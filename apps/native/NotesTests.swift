@@ -1,4 +1,6 @@
 import XCTest
+import CoreGraphics
+import ImageIO
 
 /// Exercises the actual bundled React Native shell and its offline WKWebView editor.
 final class NotesTests: XCTestCase {
@@ -18,6 +20,7 @@ final class NotesTests: XCTestCase {
         if reset { app.launchArguments.append("--doompile-reset") }
         app.launch()
         waitForInteraction(app.buttons["create-note"])
+        waitForBrandImage()
     }
 
     private func waitForInteraction(_ element: XCUIElement) {
@@ -32,6 +35,70 @@ final class NotesTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// AX existence does not establish that React Native has painted the bundled image.
+    /// Require glyph/background contrast across the whole wordmark: a centered blank
+    /// square can have global contrast while both outside thirds are still empty.
+    private func wordmarkContrast(_ screenshot: XCUIScreenshot) -> [Int]? {
+        guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              image.width >= 40, image.height >= 8 else { return nil }
+        let width = image.width
+        let height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let rendered = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+            return true
+        }
+        guard rendered else { return nil }
+        return (0..<3).map { third in
+            var minLuminance = 255, maxLuminance = 0, minAlpha = 255, maxAlpha = 0
+            for y in 0..<height {
+                for x in (width * third / 3)..<(width * (third + 1) / 3) {
+                    let offset = (y * width + x) * 4
+                    let luminance = (77 * Int(pixels[offset]) + 150 * Int(pixels[offset + 1]) + 29 * Int(pixels[offset + 2])) / 256
+                    minLuminance = min(minLuminance, luminance)
+                    maxLuminance = max(maxLuminance, luminance)
+                    minAlpha = min(minAlpha, Int(pixels[offset + 3]))
+                    maxAlpha = max(maxAlpha, Int(pixels[offset + 3]))
+                }
+            }
+            return max(maxLuminance - minLuminance, maxAlpha - minAlpha)
+        }
+    }
+
+    private func waitForBrandImage(file: StaticString = #filePath, line: UInt = #line) {
+#if os(iOS)
+        let wordmark = app.images["Doompile"].firstMatch
+        var contrast: [Int]?
+        let painted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard wordmark.exists, !wordmark.frame.isEmpty else { return false }
+            contrast = self.wordmarkContrast(wordmark.screenshot())
+            return contrast?.allSatisfy { $0 >= 48 } == true
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [painted], timeout: 15)
+        if result != .completed {
+            capture("brand-image-not-painted")
+            if wordmark.exists {
+                let image = XCTAttachment(screenshot: wordmark.screenshot())
+                image.name = "brand-image-crop"
+                image.lifetime = .keepAlways
+                add(image)
+            }
+            let diagnostics = XCTAttachment(string: "Wordmark contrast by thirds: \(String(describing: contrast))\n\(app.debugDescription)")
+            diagnostics.name = "brand-image-diagnostics"
+            diagnostics.lifetime = .keepAlways
+            add(diagnostics)
+        }
+        XCTAssertEqual(result, .completed, "The visible wordmark must contain rendered glyphs in each third", file: file, line: line)
+#endif
     }
 
     private func titleField() -> XCUIElement {
@@ -70,11 +137,13 @@ final class NotesTests: XCTestCase {
         app.launch()
         let action = app.buttons["auth-action-0"]
         waitForInteraction(action)
+        waitForBrandImage()
         capture("authentication-light")
         app.terminate()
         app.launchArguments = ["--doompile-dark"]
         app.launch()
         waitForInteraction(action)
+        waitForBrandImage()
         capture("authentication-dark")
     }
 

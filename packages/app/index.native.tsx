@@ -106,7 +106,8 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
   }
   const activeSession = useRef(session);
   activeSession.current = session;
-  const content = ready && (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} noteId={noteId} onUnauthorized={() => {
+  // Resolve local session/reset state before mounting either screen's Images.
+  const content = !ready ? null : (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} noteId={noteId} onUnauthorized={() => {
     if (activeSession.current?.token !== session?.token) return;
     setSession(null);
     void storage.setItem(`session:${apiOrigin}`, '').catch(() => {});
