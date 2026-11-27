@@ -4,6 +4,7 @@ import React_RCTAppDelegate
 import ReactAppDependencyProvider
 
 @main
+@MainActor
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     private var reactDelegate: ReactDelegate?

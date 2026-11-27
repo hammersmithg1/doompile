@@ -31,6 +31,6 @@ export default function Connect({ code }: { code: string }) {
     } catch { setError('Не удалось подключить приложение. Попробуй ещё раз.'); }
     finally { setBusy(false); }
   }
-  const actions = state?.approved ? [{ label: 'К заметкам', onPress: () => { location.href = '/doompile'; } }] : state?.signedIn ? [{ label: `Подключить ${state.label || 'Doompile'}`, onPress: () => { void approve(); }, disabled: busy }] : (state?.providers || []).filter(p => p.enabled).map(p => ({ label: p.id === 'yandex' ? 'Войти с Яндекс' : 'Войти с Google', onPress: () => { location.href = `/api/auth/${p.id}?returnTo=${encodeURIComponent(`/connect?code=${code}`)}`; } }));
+  const actions = state?.approved ? [{ label: 'К заметкам', onPress: () => { location.href = '/doompile'; } }] : state?.signedIn ? [{ label: `Подключить ${state.label || 'Doompile'}`, onPress: () => { void approve(); }, disabled: busy }] : (state?.providers || []).filter(p => p.enabled).map(p => ({ label: p.id === 'yandex' ? 'Войти через Яндекс' : 'Войти через Google', onPress: () => { location.href = `/api/auth/${p.id}?returnTo=${encodeURIComponent(`/connect?code=${code}`)}`; } }));
   return <AuthScreen loading={(!state && !error) || busy} error={error} actions={actions} status={state?.approved ? 'Приложение подключено. Вернись в Doompile.' : 'Подключение приложения к твоим заметкам'} brandImageSource={{ uri: '/brand/app-192.png' }} />;
 }

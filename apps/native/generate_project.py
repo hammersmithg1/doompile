@@ -81,7 +81,7 @@ def generate(platform):
     resources = [file('Doompile/Assets.xcassets', 'folder.assetcatalog'), file('Doompile/Bundle', 'folder')]
     file('Doompile/Info.plist', 'text.plist.xml')
     file('Doompile/App.entitlements', 'text.plist.entitlements')
-    ui_source = file('UITests/NotesTests.swift', 'sourcecode.swift')
+    ui_source = file('../native/NotesTests.swift', 'sourcecode.swift')
     app_product = obj('product:app', 'PBXFileReference', explicitFileType=q('wrapper.application'), includeInIndex='0', path=q('Doompile.app'), sourceTree=q('BUILT_PRODUCTS_DIR'))
     ui_product = obj('product:ui', 'PBXFileReference', explicitFileType=q('wrapper.cfbundle'), includeInIndex='0', path=q('DoompileUITests.xctest'), sourceTree=q('BUILT_PRODUCTS_DIR'))
     settings = {
@@ -92,11 +92,11 @@ def generate(platform):
         'CLANG_ENABLE_MODULES': 'YES', 'CLANG_ENABLE_OBJC_ARC': 'YES', 'CLANG_CXX_LANGUAGE_STANDARD': q('c++20'),
         'CURRENT_PROJECT_VERSION': '1', 'MARKETING_VERSION': q(json.loads((REPO / 'package.json').read_text())['version']),
         'ENABLE_USER_SCRIPT_SANDBOXING': 'NO', 'GENERATE_INFOPLIST_FILE': 'NO',
-        'OTHER_LDFLAGS': q('$(inherited) -ObjC'),
+        'OTHER_LDFLAGS': q('$(inherited) -ObjC -framework WebKit -framework Security'),
         'ASSETCATALOG_COMPILER_APPICON_NAME': q('AppIcon'),
         'LD_RUNPATH_SEARCH_PATHS': q('$(inherited) @executable_path/../Frameworks' if mac else '$(inherited) @executable_path/Frameworks'),
     }
-    deployment = {'MACOSX_DEPLOYMENT_TARGET': '14.0', 'SDKROOT': 'macosx', 'ENABLE_HARDENED_RUNTIME': 'YES'} if mac else {'IPHONEOS_DEPLOYMENT_TARGET': '17.0', 'TARGETED_DEVICE_FAMILY': q('1,2'), 'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_APP)')}
+    deployment = {'MACOSX_DEPLOYMENT_TARGET': '14.0', 'SDKROOT': 'macosx', 'ENABLE_HARDENED_RUNTIME': 'YES'} if mac else {'IPHONEOS_DEPLOYMENT_TARGET': '17.0', 'TARGETED_DEVICE_FAMILY': q('1'), 'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_APP)')}
     settings.update(deployment)
     packages, package_products, framework_files = [], [], []
     if mac:

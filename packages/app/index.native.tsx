@@ -6,8 +6,9 @@ import { NotesRepository } from './src/repository';
 import type { Storage } from './src/model';
 import { apiRemote } from './src/remote';
 import { AuthScreen } from './src/AuthScreen';
-import { editorDocument } from '../editor/src/document';
+import { useEditorDocument } from './src/useEditorDocument';
 import { appColors } from './src/theme';
+import { fetchWithTimeout } from './src/network';
 
 const storage = NativeModules.NotesStorage as Storage;
 type Session = { token: string; user: { id: string } };
@@ -17,15 +18,13 @@ const EditorView = requireNativeComponent<ViewProps & {
   onChange: (event: NativeSyntheticEvent<{ content: string; text: string }>) => void;
 }>('DPEditor');
 function RichEditor({ note, dark, autoFocus, onChange }: EditorProps) {
-  const current = useRef({ note, onChange });
-  current.current = { note, onChange };
-  const html = useMemo(() => editorDocument(current.current.note.content, dark, autoFocus), [note.id, dark]);
-  return <EditorView style={{ flex: 1, minHeight: 180 }} html={html} dark={dark} onChange={event => {
-    try { const content = JSON.parse(event.nativeEvent.content) as JSONContent; if (content.type === 'doc') current.current.onChange(content); } catch { /* Ignore malformed bridge events. */ }
+  const document = useEditorDocument(note, dark, autoFocus, onChange);
+  return <EditorView style={{ flex: 1, minHeight: 180 }} html={document.html} dark={dark} onChange={event => {
+    try { const content = JSON.parse(event.nativeEvent.content) as JSONContent; if (content.type === 'doc') document.change(content); } catch { /* Ignore malformed bridge events. */ }
   }} />;
 }
-function Notes({ apiOrigin, session, reviewMode }: { apiOrigin: string; session: Session | null; reviewMode?: boolean }) {
-  const repository = useMemo(() => new NotesRepository(storage, reviewMode ? 'doompile:v2:review' : `doompile:v2:${session!.user.id}`, session ? apiRemote(apiOrigin, session.user.id, session.token) : undefined), [apiOrigin, session, reviewMode]);
+function Notes({ apiOrigin, session, reviewMode, onUnauthorized }: { apiOrigin: string; session: Session | null; reviewMode?: boolean; onUnauthorized: () => void }) {
+  const repository = useMemo(() => new NotesRepository(storage, reviewMode ? 'doompile:v2:review' : `doompile:v2:${session!.user.id}`, session ? apiRemote(apiOrigin, session.user.id, session.token, onUnauthorized) : undefined), [apiOrigin, session, reviewMode]);
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => { if (state === 'active') void repository.sync(); });
     return () => sub.remove();
@@ -61,7 +60,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
     try {
       if (!/^https:\/\//.test(apiOrigin)) throw new Error('origin');
       const request = async (body: unknown) => {
-        const response = await fetch(`${apiOrigin}/api/auth/device`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+        const response = await fetchWithTimeout(`${apiOrigin}/api/auth/device`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         if (!response.ok) throw new Error('connect');
         return response.json();
       };
@@ -83,7 +82,14 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
       if (active.current && generation.current === attempt) { setError('Не удалось войти. Проверь подключение и попробуй ещё раз.'); setPairing(false); }
     }
   }
-  const content = ready && (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} /> : <AuthScreen
+  const activeSession = useRef(session);
+  activeSession.current = session;
+  const content = ready && (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} onUnauthorized={() => {
+    if (activeSession.current?.token !== session?.token) return;
+    setSession(null);
+    void storage.setItem(`session:${apiOrigin}`, '').catch(() => {});
+    setError('Сеанс завершён. Войди ещё раз, чтобы продолжить синхронизацию.');
+  }} /> : <AuthScreen
     loading={!ready || pairing} error={error}
     status={pairing ? 'Подтверди вход в открывшемся браузере. Заметки появятся здесь автоматически.' : undefined}
     actions={pairing ? [{ label: 'Отменить', onPress: () => { generation.current++; setPairing(false); } }] : [{ label: 'Войти в Doompile', onPress: () => { void connect(); }, disabled: !ready }]}

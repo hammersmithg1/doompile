@@ -35,6 +35,19 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(titleField().waitForExistence(timeout: 10))
     }
 
+    func testAuthenticationScreen() {
+        app.launchArguments = ["--doompile-light"]
+        app.launch()
+        let action = app.buttons["auth-action-0"]
+        XCTAssertTrue(action.waitForExistence(timeout: 45))
+        capture("authentication-light")
+        app.terminate()
+        app.launchArguments = ["--doompile-dark"]
+        app.launch()
+        XCTAssertTrue(action.waitForExistence(timeout: 45))
+        capture("authentication-dark")
+    }
+
     func testMinimalNotebookAndEditorPersist() {
         launch(reset: true)
         capture("notes-empty-light")

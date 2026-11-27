@@ -1,20 +1,20 @@
 'use client';
-import { useEffect, useMemo, useRef } from 'react';
-import { editorDocument } from '../../../packages/editor/src/document';
+import { useEffect, useRef } from 'react';
+import { useEditorDocument } from '../../../packages/app/src/useEditorDocument';
 import type { EditorProps } from '../../../packages/app/src/Workspace';
 
 export function RichEditor({ note, dark, autoFocus, onChange }: EditorProps) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const current = useRef({ note, onChange });
-  current.current = { note, onChange };
-  const html = useMemo(() => editorDocument(current.current.note.content, dark, autoFocus), [note.id, dark]);
+  const document = useEditorDocument(note, dark, autoFocus, onChange);
+  const current = useRef(document.change);
+  current.current = document.change;
   useEffect(() => {
     const receive = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow || event.data?.type !== 'change' || event.data.content?.type !== 'doc') return;
-      current.current.onChange(event.data.content);
+      current.current(event.data.content);
     };
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
   }, []);
-  return <iframe ref={frame} title="Редактор заметки" srcDoc={html} sandbox="allow-scripts" className="rich-editor" />;
+  return <iframe ref={frame} title="Редактор заметки" srcDoc={document.html} sandbox="allow-scripts" className="rich-editor" />;
 }

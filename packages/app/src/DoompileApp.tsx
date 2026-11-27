@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -268,16 +268,34 @@ function NoteTitle({
   onChange: (title: string) => void;
 }) {
   const [height, setHeight] = useState(64);
+  const [measuredWidth, setMeasuredWidth] = useState(0);
+  const input = useRef<TextInput>(null);
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web" || !input.current) return;
+    // A textarea's scrollHeight includes its visible height. Measure at the
+    // natural size so a shorter title can shrink as well as grow.
+    const element = input.current as unknown as HTMLTextAreaElement;
+    const previousHeight = element.style.height;
+    element.style.height = "auto";
+    setHeight(Math.max(64, Math.min(180, element.scrollHeight)));
+    element.style.height = previousHeight;
+  }, [note.title, measuredWidth, touch]);
   return (
     <TextInput
+      ref={input}
       value={note.title}
-      onChangeText={(title) => {
-        setHeight(64);
-        onChange(title);
+      onChangeText={onChange}
+      onLayout={({ nativeEvent }) => setMeasuredWidth(nativeEvent.layout.width)}
+      onContentSizeChange={({ nativeEvent }) => {
+        if (Platform.OS !== "web")
+          setHeight(
+            Math.max(64, Math.min(180, nativeEvent.contentSize.height)),
+          );
       }}
-      onContentSizeChange={({ nativeEvent }) =>
-        setHeight(Math.max(64, Math.min(180, nativeEvent.contentSize.height)))
-      }
+      onBlur={() => {
+        if (Platform.OS === "web" && input.current)
+          (input.current as unknown as HTMLTextAreaElement).scrollTop = 0;
+      }}
       placeholder="Без названия"
       placeholderTextColor={colors.muted}
       accessibilityLabel="Название заметки"

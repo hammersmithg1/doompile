@@ -5,6 +5,7 @@ import ReactAppDependencyProvider
 import Sparkle
 
 @main
+@MainActor
 struct DoompileApplication {
     static func main() {
         let application = NSApplication.shared
@@ -16,6 +17,7 @@ struct DoompileApplication {
     }
 }
 
+@MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow?
     private var delegate: ReactDelegate?
