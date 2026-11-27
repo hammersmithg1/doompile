@@ -3,6 +3,9 @@ import XCTest
 /// Exercises the actual bundled React Native shell and its offline WKWebView editor.
 final class NotesTests: XCTestCase {
     private var app: XCUIApplication!
+    private let firstBodyText = "Одна мысль. Одна заметка."
+    private let formattedBodyText = " И немного важного."
+    private var expectedBodyText: String { firstBodyText + formattedBodyText }
 
     override func setUp() {
         continueAfterFailure = false
@@ -41,6 +44,17 @@ final class NotesTests: XCTestCase {
 #endif
     }
 
+    private func assertBodyEquals(_ expected: String, file: StaticString = #filePath, line: UInt = #line) {
+        let body = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 15), file: file, line: line)
+        let exact = XCTNSPredicateExpectation(predicate: NSPredicate { element, _ in
+            guard let value = (element as? XCUIElement)?.value as? String else { return false }
+            return value.trimmingCharacters(in: .whitespacesAndNewlines) == expected
+        }, object: body)
+        XCTAssertEqual(XCTWaiter.wait(for: [exact], timeout: 10), .completed,
+                       "Expected exact body: \(expected); actual AX value: \(String(describing: body.value))", file: file, line: line)
+    }
+
     private func openCreatedNote() {
         if !titleField().exists {
             let note = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "С чистого листа")).firstMatch
@@ -48,10 +62,7 @@ final class NotesTests: XCTestCase {
             note.tap()
         }
         XCTAssertTrue(titleField().waitForExistence(timeout: 10))
-        let body = app.webViews.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Одна мысль.", "Одна мысль.")
-        ).firstMatch
-        XCTAssertTrue(body.waitForExistence(timeout: 15))
+        assertBodyEquals(expectedBodyText)
     }
 
     func testAuthenticationScreen() {
@@ -100,10 +111,12 @@ final class NotesTests: XCTestCase {
         let emptyBody = (text.value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(emptyBody, "", "Typing a title must not write into the body")
         text.tap()
-        text.typeText("Одна мысль. Одна заметка.")
+        text.typeText(firstBodyText)
+        assertBodyEquals(firstBodyText)
         // Selecting bold and entering a second phrase verifies a real WYSIWYG transaction.
         bold.tap()
-        text.typeText(" И немного важного.")
+        text.typeText(formattedBodyText)
+        assertBodyEquals(expectedBodyText)
         let saved = app.descendants(matching: .any).matching(identifier: "save-status")
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 15))
