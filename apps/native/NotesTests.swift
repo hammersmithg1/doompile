@@ -125,8 +125,14 @@ final class NotesTests: XCTestCase {
         longTitle.tap()
         longTitle.typeText(" — очень длинное название заметки, которое занимает несколько строк и остаётся полностью доступным при открытой клавиатуре")
         let restoredText = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
+        waitForInteraction(restoredText)
         restoredText.tap()
         app.typeText(" Продолжаем писать даже с длинным названием.")
+        let continued = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Продолжаем писать", "Продолжаем писать"),
+            object: restoredText
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [continued], timeout: 10), .completed)
         capture("note-long-title-and-keyboard-dark")
         app.terminate()
         launch(dark: true, reset: true)
