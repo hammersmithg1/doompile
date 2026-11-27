@@ -1,6 +1,9 @@
 import XCTest
 import CoreGraphics
 import ImageIO
+#if os(macOS)
+import AppKit
+#endif
 
 /// Exercises the actual bundled React Native shell and its offline WKWebView editor.
 final class NotesTests: XCTestCase {
@@ -218,9 +221,19 @@ final class NotesTests: XCTestCase {
         let restoredText = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
         waitForInteraction(restoredText)
         restoredText.tap()
-        app.typeText(" Продолжаем писать даже с длинным названием.")
+        let continuation = " Продолжаем писать даже с длинным названием."
+#if os(macOS)
+        // Unicode keyboard input is covered above. Exercise the focused editor
+        // after title scrolling without XCTest's Unicode Hex Input substitution.
+        NSPasteboard.general.clearContents()
+        XCTAssertTrue(NSPasteboard.general.setString(continuation, forType: .string))
+        app.typeKey("v", modifierFlags: .command)
+#else
+        app.typeText(continuation)
+#endif
+        let expectedContinuation = continuation.trimmingCharacters(in: .whitespacesAndNewlines)
         let continued = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Продолжаем писать", "Продолжаем писать"),
+            predicate: NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", expectedContinuation, expectedContinuation),
             object: restoredText
         )
         XCTAssertEqual(XCTWaiter.wait(for: [continued], timeout: 10), .completed)
