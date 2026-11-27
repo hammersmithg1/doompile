@@ -14,10 +14,14 @@ final class NotesTests: XCTestCase {
         app.launchArguments = ["--doompile-review", dark ? "--doompile-dark" : "--doompile-light"]
         if reset { app.launchArguments.append("--doompile-reset") }
         app.launch()
-        let create = app.buttons["create-note"]
-        XCTAssertTrue(create.waitForExistence(timeout: 45))
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: create)
+        waitForInteraction(app.buttons["create-note"])
+    }
+
+    private func waitForInteraction(_ element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 45))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+        XCTAssertFalse(app.staticTexts["redbox-error"].exists)
     }
 
     private func capture(_ name: String, fullScreen: Bool = false) {
@@ -49,12 +53,12 @@ final class NotesTests: XCTestCase {
         app.launchArguments = ["--doompile-light"]
         app.launch()
         let action = app.buttons["auth-action-0"]
-        XCTAssertTrue(action.waitForExistence(timeout: 45))
+        waitForInteraction(action)
         capture("authentication-light")
         app.terminate()
         app.launchArguments = ["--doompile-dark"]
         app.launch()
-        XCTAssertTrue(action.waitForExistence(timeout: 45))
+        waitForInteraction(action)
         capture("authentication-dark")
     }
 
