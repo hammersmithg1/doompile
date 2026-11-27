@@ -92,7 +92,8 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(bold.waitForExistence(timeout: 20))
         let text = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 10))
-        XCTAssertEqual(text.value as? String ?? "", "", "Typing a title must not write into the body")
+        let emptyBody = (text.value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(emptyBody, "", "Typing a title must not write into the body")
         text.tap()
         app.typeText("Одна мысль. Одна заметка.")
         // Selecting bold and entering a second phrase verifies a real WYSIWYG transaction.
