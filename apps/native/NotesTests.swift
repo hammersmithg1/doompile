@@ -100,10 +100,10 @@ final class NotesTests: XCTestCase {
         let emptyBody = (text.value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(emptyBody, "", "Typing a title must not write into the body")
         text.tap()
-        app.typeText("Одна мысль. Одна заметка.")
+        text.typeText("Одна мысль. Одна заметка.")
         // Selecting bold and entering a second phrase verifies a real WYSIWYG transaction.
         bold.tap()
-        app.typeText(" И немного важного.")
+        text.typeText(" И немного важного.")
         let saved = app.descendants(matching: .any).matching(identifier: "save-status")
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 15))
@@ -131,7 +131,7 @@ final class NotesTests: XCTestCase {
         let restoredText = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
         waitForInteraction(restoredText)
         restoredText.tap()
-        app.typeText(" Продолжаем писать даже с длинным названием.")
+        restoredText.typeText(" Продолжаем писать даже с длинным названием.")
         let continued = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Продолжаем писать", "Продолжаем писать"),
             object: restoredText
