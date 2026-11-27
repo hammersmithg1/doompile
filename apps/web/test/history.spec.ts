@@ -68,6 +68,20 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
       await expect(body(target).locator("p")).toHaveCount(3);
       await synced(target);
     }
+    await context.setOffline(true);
+    await page.getByTestId("note-history").click();
+    await expect(page.getByTestId("history-retry")).toBeVisible();
+    await expect(
+      page.getByText(
+        "Предыдущих версий пока нет. Здесь появятся сохранённые изменения.",
+        { exact: true },
+      ),
+    ).toHaveCount(0);
+    await capture("history-offline-uncached");
+    await page.getByTestId("history-close").click();
+    await context.setOffline(false);
+    await focus(page);
+    await synced(page);
     for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme });
       await page.getByTestId("note-history").click();

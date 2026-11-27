@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -26,8 +27,8 @@ const date = new Intl.DateTimeFormat("ru", {
 });
 const dateLabel = (value: string) => date.format(new Date(value));
 
-// macOS does not infer the same text accessibility defaults as iOS. Give
-// standalone copy an explicit role and label; button children stay grouped.
+// The pinned macOS Paragraph view excludes itself from the accessibility tree.
+// Keep the same text/layout, exposing standalone copy through a labelled View.
 function Text({
   children,
   accessibilityLabel,
@@ -40,14 +41,26 @@ function Text({
     (typeof children === "string" || typeof children === "number")
       ? String(children)
       : undefined);
+  const role = accessibilityRole ?? (props.accessible ? "text" : undefined);
+  if (props.accessible && Platform.OS === "macos") {
+    return (
+      <View
+        accessible
+        accessibilityRole={role}
+        accessibilityLabel={label}
+        style={{
+          minWidth: 0,
+          flexShrink: StyleSheet.flatten(props.style)?.flexShrink,
+        }}
+      >
+        <NativeText {...props} accessible={false}>
+          {children}
+        </NativeText>
+      </View>
+    );
+  }
   return (
-    <NativeText
-      {...props}
-      accessibilityRole={
-        accessibilityRole ?? (props.accessible ? "text" : undefined)
-      }
-      accessibilityLabel={label}
-    >
+    <NativeText {...props} accessibilityRole={role} accessibilityLabel={label}>
       {children}
     </NativeText>
   );
@@ -109,7 +122,7 @@ export function HistoryPanel({
     } catch {
       if (active.current)
         setError(
-          "Не удалось загрузить историю. Ниже — версии, доступные на устройстве.",
+          "Не удалось загрузить историю. Проверь подключение и повтори загрузку.",
         );
     } finally {
       if (active.current) setLoading(false);
@@ -287,7 +300,7 @@ export function HistoryPanel({
                 </Pressable>
               )}
               ListEmptyComponent={
-                !loading ? (
+                !loading && !error ? (
                   <Text
                     accessible
                     style={[styles.empty, { color: colors.muted }]}
