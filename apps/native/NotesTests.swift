@@ -86,5 +86,15 @@ final class NotesTests: XCTestCase {
         app.buttons["undo-delete"].tap()
         openCreatedNote()
         XCTAssertEqual(titleField().value as? String, "С чистого листа")
+        let longTitle = titleField()
+        longTitle.tap()
+        longTitle.typeText(" — очень длинное название заметки, которое занимает несколько строк и остаётся полностью доступным при открытой клавиатуре")
+        let restoredText = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
+        restoredText.tap()
+        app.typeText(" Продолжаем писать даже с длинным названием.")
+        capture("note-long-title-and-keyboard-dark")
+        app.terminate()
+        launch(dark: true, reset: true)
+        capture("notes-empty-dark")
     }
 }

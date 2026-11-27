@@ -96,7 +96,7 @@ def generate(platform):
         'ASSETCATALOG_COMPILER_APPICON_NAME': q('AppIcon'),
         'LD_RUNPATH_SEARCH_PATHS': q('$(inherited) @executable_path/../Frameworks' if mac else '$(inherited) @executable_path/Frameworks'),
     }
-    deployment = {'MACOSX_DEPLOYMENT_TARGET': '14.0', 'SDKROOT': 'macosx', 'ENABLE_HARDENED_RUNTIME': 'YES'} if mac else {'IPHONEOS_DEPLOYMENT_TARGET': '17.0', 'TARGETED_DEVICE_FAMILY': q('1'), 'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_APP)')}
+    deployment = {'MACOSX_DEPLOYMENT_TARGET': '14.0', 'SDKROOT': 'macosx', 'ENABLE_HARDENED_RUNTIME': 'YES'} if mac else {'SDKROOT': 'iphoneos', 'SUPPORTED_PLATFORMS': q('iphoneos iphonesimulator'), 'IPHONEOS_DEPLOYMENT_TARGET': '17.0', 'TARGETED_DEVICE_FAMILY': q('1'), 'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_APP)')}
     settings.update(deployment)
     packages, package_products, framework_files = [], [], []
     if mac:

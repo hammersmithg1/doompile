@@ -29,6 +29,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         factory.startReactNative(withModuleName: "Doompile", in: window, initialProperties: props, launchOptions: launchOptions)
         return true
     }
+
+    func application(_ application: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        RCTLinkingManager.application(application, open: url, options: options)
+    }
+
+    func application(_ application: UIApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void) -> Bool {
+        RCTLinkingManager.application(application, continue: userActivity, restorationHandler: restorationHandler)
+    }
 }
 
 private final class ReactDelegate: RCTDefaultReactNativeFactoryDelegate {
