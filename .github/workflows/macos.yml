@@ -137,7 +137,9 @@ jobs:
             -configuration Release -destination 'generic/platform=macOS' \
             -derivedDataPath "$RUNNER_TEMP/MacDerivedData" \
             ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= build
-          lipo -verify_arch arm64 x86_64 "$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app/Contents/MacOS/Doompile"
+          mac_binary="$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app/Contents/MacOS/Doompile"
+          xcrun lipo "$mac_binary" -info
+          xcrun lipo "$mac_binary" -verify_arch arm64 x86_64
           expected_build=$(python3 apps/macos/update_configuration.py)
           actual_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app/Contents/Info.plist")
           test "$actual_build" = "$expected_build"
