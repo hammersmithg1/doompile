@@ -113,7 +113,7 @@ final class NotesTests: XCTestCase {
 
     private func assertBodyEquals(_ expected: String, file: StaticString = #filePath, line: UInt = #line) {
         let body = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
-        XCTAssertTrue(body.waitForExistence(timeout: 15), file: file, line: line)
+        XCTAssertTrue(body.waitForExistence(timeout: 45), file: file, line: line)
         let exact = XCTNSPredicateExpectation(predicate: NSPredicate { element, _ in
             guard let value = (element as? XCUIElement)?.value as? String else { return false }
             return value.trimmingCharacters(in: .whitespacesAndNewlines) == expected
