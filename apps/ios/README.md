@@ -1,6 +1,6 @@
 # Doompile for iOS
 
-The iPhone and iPad app runs the same React Native components and controller as web and macOS. The only native code hosts React Native, persists the local cache atomically, stores the session token in Keychain and embeds the shared offline Tiptap editor in WKWebView. The existing `app.doompile` identity and signing team are retained. Share, Action and Safari extensions are removed.
+The iPhone app runs the same React Native components and controller as web and macOS. The only native code hosts React Native, persists the local cache atomically, stores the session token in Keychain and embeds the shared offline Tiptap editor in WKWebView. The existing `app.doompile` identity and signing team are retained. Share, Action and Safari extensions are removed.
 
 From a Mac with Xcode 26 and CocoaPods, run from the repository root:
 
