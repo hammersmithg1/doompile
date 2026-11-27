@@ -42,11 +42,16 @@ final class NotesTests: XCTestCase {
     }
 
     private func openCreatedNote() {
-        if titleField().exists { return }
-        let note = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "С чистого листа")).firstMatch
-        XCTAssertTrue(note.waitForExistence(timeout: 10))
-        note.tap()
+        if !titleField().exists {
+            let note = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "С чистого листа")).firstMatch
+            XCTAssertTrue(note.waitForExistence(timeout: 10))
+            note.tap()
+        }
         XCTAssertTrue(titleField().waitForExistence(timeout: 10))
+        let body = app.webViews.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Одна мысль.", "Одна мысль.")
+        ).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 15))
     }
 
     func testAuthenticationScreen() {
@@ -108,7 +113,6 @@ final class NotesTests: XCTestCase {
         capture("notes-list-light")
         openCreatedNote()
         XCTAssertEqual(titleField().value as? String, "С чистого листа")
-        XCTAssertTrue(app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Одна мысль.", "Одна мысль.")).firstMatch.waitForExistence(timeout: 15))
         capture("note-restored-light")
         app.terminate()
         launch(dark: true)
