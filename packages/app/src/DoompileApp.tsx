@@ -276,7 +276,7 @@ function NoteTitle({
     // natural size so a shorter title can shrink as well as grow.
     const element = input.current as unknown as HTMLTextAreaElement;
     const previousHeight = element.style.height;
-    element.style.height = "auto";
+    element.style.height = "0px";
     setHeight(Math.max(64, Math.min(180, element.scrollHeight)));
     element.style.height = previousHeight;
   }, [note.title, measuredWidth, touch]);
