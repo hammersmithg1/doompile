@@ -20,6 +20,7 @@ import {
 import { mergeNotes, versionKey } from "./merge";
 import {
   checkpoint,
+  archiveFits,
   mergeHistory,
   summarize,
   type CachedVersion,
@@ -310,6 +311,7 @@ export class NotesRepository {
   remove(id: string) {
     const note = this.notes.get(id);
     if (note && !note.deletedAt) {
+      this.versions = mergeHistory(this.versions, [checkpoint(note)]);
       this.undoOriginal = { id, note };
       this.mutate({
         ...note,
@@ -524,7 +526,9 @@ export class NotesRepository {
           if (!validNote(result.note) || result.note.id !== operation.note.id)
             throw new Error("invalid acknowledgement");
           this.versions = mergeHistory(this.versions, [
-            checkpoint(operation.note, true),
+            ...(!operation.note.deletedAt
+              ? [checkpoint(operation.note, true)]
+              : []),
             checkpoint(result.note, true),
           ]);
           if (sameMutation(latest, operation)) {
@@ -552,7 +556,7 @@ export class NotesRepository {
       }
       if (remote.archive)
         for (const version of this.versions.filter(
-          (version) => !version.published,
+          (version) => !version.published && archiveFits(version.note),
         )) {
           await this.settledDisk();
           if (this.pending.has(version.note.id)) continue;

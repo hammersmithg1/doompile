@@ -240,6 +240,11 @@ export function HistoryPanel({
                   >
                     {item.title || "Без названия"}
                   </Text>
+                  {item.local && (
+                    <Text style={[styles.caption, { color: colors.muted }]}>
+                      На устройстве
+                    </Text>
+                  )}
                   {item.kind === "merge" && (
                     <Text style={[styles.caption, { color: colors.accent }]}>
                       Объединение правок

@@ -14,9 +14,12 @@ export type VersionSummary = Omit<NoteVersion, "note"> & {
   updatedAt: string;
   deletedAt: string | null;
   current?: boolean;
+  local?: boolean;
 };
 export type VersionPage = { versions: VersionSummary[]; before: number | null };
-export function summarize(version: NoteVersion): VersionSummary {
+export function summarize(
+  version: NoteVersion & { published?: boolean },
+): VersionSummary {
   const { id, recordedAt, kind, note } = version;
   return {
     id,
@@ -26,7 +29,17 @@ export function summarize(version: NoteVersion): VersionSummary {
     preview: note.preview,
     updatedAt: note.updatedAt,
     deletedAt: note.deletedAt,
+    ...(version.published === false ? { local: true } : {}),
   };
+}
+export function archiveFits(note: Note): boolean {
+  let bytes = 0;
+  for (const character of JSON.stringify({ note })) {
+    const code = character.codePointAt(0)!;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes > 2 * 1024 * 1024) return false;
+  }
+  return true;
 }
 export function checkpoint(
   note: Note,

@@ -178,3 +178,23 @@ test('restoration is a new edit under the same ID and retains the replaced versi
   assert.ok(reopened.localHistory(current.id).some(version => version.note.title === current.title));
   assert.ok(reopened.localHistory(current.id).some(version => version.note.title === previous.note.title));
 });
+
+test('deleting an offline edited note archives its unsent body even though the tombstone upload is compact', async () => {
+  const original = { ...newNote(), title: 'До удаления', revision: 1 };
+  const edited = { ...original, content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Ещё не отправленный текст' }] }] } };
+  let value = JSON.stringify({ version: 2, notes: [edited], pending: [{ note: edited, baseRevision: 1, baseNote: original }] });
+  const disk: Storage = { async getItem() { return value; }, async setItem(_key, next) { value = next; } };
+  const offline = new NotesRepository(disk, 'deleted');
+  await offline.load(); offline.remove(original.id); await offline.retry();
+  const archived: Note[] = [];
+  const remote: Remote = {
+    async list() { return [original]; },
+    async put(note) { return { note: { ...note, content: { type: 'doc', content: [{ type: 'paragraph' }] }, preview: '', revision: 2 } }; },
+    async archive(version) { archived.push(version.note); },
+  };
+  const online = new NotesRepository(disk, 'deleted', remote);
+  await online.load(); await online.sync();
+  assert.equal(online.getSnapshot().notes.length, 0);
+  assert.equal(JSON.parse(value).pending.length, 0);
+  assert.ok(archived.some(note => !note.deletedAt && JSON.stringify(note.content).includes('Ещё не отправленный текст')));
+});
