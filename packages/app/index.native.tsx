@@ -12,6 +12,10 @@ import { fetchWithTimeout } from './src/network';
 
 const storage = NativeModules.NotesStorage as Storage;
 type Session = { token: string; user: { id: string } };
+function validSession(value: unknown): value is Session {
+  const session = value as Partial<Session> | null;
+  return Boolean(session && typeof session.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(session.token) && typeof session.user?.id === 'string' && /^[0-9a-f-]{36}$/.test(session.user.id));
+}
 type NativeProps = { apiOrigin: string; reviewMode?: boolean; reviewReset?: boolean };
 const EditorView = requireNativeComponent<ViewProps & {
   html: string; dark: boolean;
@@ -23,23 +27,12 @@ function RichEditor({ note, dark, autoFocus, onChange }: EditorProps) {
     try { const content = JSON.parse(event.nativeEvent.content) as JSONContent; if (content.type === 'doc') document.change(content); } catch { /* Ignore malformed bridge events. */ }
   }} />;
 }
-function Notes({ apiOrigin, session, reviewMode, onUnauthorized }: { apiOrigin: string; session: Session | null; reviewMode?: boolean; onUnauthorized: () => void }) {
-  const [noteId, setNoteId] = useState<string | undefined>();
+function Notes({ apiOrigin, session, reviewMode, onUnauthorized, noteId }: { apiOrigin: string; session: Session | null; reviewMode?: boolean; onUnauthorized: () => void; noteId?: string }) {
   const repository = useMemo(() => new NotesRepository(storage, reviewMode ? 'doompile:v2:review' : `doompile:v2:${session!.user.id}`, session ? apiRemote(apiOrigin, session.user.id, session.token, onUnauthorized) : undefined), [apiOrigin, session, reviewMode]);
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => { if (state === 'active') void repository.sync(); });
     return () => sub.remove();
   }, [repository]);
-  useEffect(() => {
-    const open = (url: string | null) => {
-      if (!url) return;
-      const match = /^(?:https?:\/\/[^/]+\/notes\/|doompile:\/\/notes\/)([0-9a-f-]{36})(?:[?#].*)?$/i.exec(url);
-      if (match) setNoteId(match[1].toLowerCase());
-    };
-    void Linking.getInitialURL().then(open).catch(() => {});
-    const listener = Linking.addEventListener('url', event => open(event.url));
-    return () => listener.remove();
-  }, []);
   return <Workspace repository={repository} initialNoteId={noteId} synced={Boolean(session)} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
 }
 export default function Application({ apiOrigin, reviewMode = false, reviewReset = false }: NativeProps) {
@@ -48,6 +41,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
   const [ready, setReady] = useState(false);
   const [pairing, setPairing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [noteId, setNoteId] = useState<string | undefined>();
   const generation = useRef(0);
   const active = useRef(true);
   useEffect(() => {
@@ -58,13 +52,27 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
           if (reviewReset) await storage.setItem('doompile:v2:review', JSON.stringify({ version: 2, notes: [], pending: [] }));
         } else {
           const raw = await storage.getItem(`session:${apiOrigin}`);
-          if (raw && active.current) setSession(JSON.parse(raw) as Session);
+          if (raw) {
+            const saved: unknown = JSON.parse(raw);
+            if (!validSession(saved)) { await storage.setItem(`session:${apiOrigin}`, ''); throw new Error('session'); }
+            if (active.current) setSession(saved);
+          }
         }
       } catch { if (active.current) setError('Не удалось прочитать данные приложения. Попробуй открыть его ещё раз.'); }
       finally { if (active.current) setReady(true); }
     })();
     return () => { active.current = false; generation.current++; };
   }, [apiOrigin, reviewMode, reviewReset]);
+  useEffect(() => {
+    const open = (url: string | null) => {
+      if (!url) return;
+      const match = /^(?:https?:\/\/[^/]+\/notes\/|doompile:\/\/notes\/)([0-9a-f-]{36})(?:[?#].*)?$/i.exec(url);
+      if (match) setNoteId(match[1].toLowerCase());
+    };
+    void Linking.getInitialURL().then(open).catch(() => {});
+    const listener = Linking.addEventListener('url', event => open(event.url));
+    return () => listener.remove();
+  }, []);
   async function connect() {
     const attempt = ++generation.current;
     setPairing(true); setError(null);
@@ -76,6 +84,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
         return response.json();
       };
       const flow = await request({ label: `Doompile ${Platform.OS === 'macos' ? 'macOS' : 'iOS'}` });
+      if (!active.current || generation.current !== attempt) return;
       await Linking.openURL(flow.verificationUrl);
       for (let count = 0; count < 200 && active.current && generation.current === attempt; count++) {
         await new Promise(resolve => setTimeout(resolve, 3000));
@@ -84,6 +93,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
         if (!active.current || generation.current !== attempt) return;
         if (result.status === 'approved') {
           const value = { token: result.token, user: result.user } as Session;
+          if (!validSession(value)) throw new Error('session');
           await storage.setItem(`session:${apiOrigin}`, JSON.stringify(value));
           if (active.current && generation.current === attempt) { setSession(value); setPairing(false); }
           return;
@@ -96,7 +106,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
   }
   const activeSession = useRef(session);
   activeSession.current = session;
-  const content = ready && (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} onUnauthorized={() => {
+  const content = ready && (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} noteId={noteId} onUnauthorized={() => {
     if (activeSession.current?.token !== session?.token) return;
     setSession(null);
     void storage.setItem(`session:${apiOrigin}`, '').catch(() => {});
