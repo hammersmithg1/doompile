@@ -190,6 +190,14 @@ jobs:
         env:
           IOS_SIGNING_MODE: ${{ inputs.signing_mode || vars.DOOMPILE_IOS_SIGNING_MODE || 'manual' }}
         run: python3 "$HOME/.agents/common/scripts/agent_secrets.py" --scope device -- python3 .agents/ci/native.py ios
+      - name: Preserve confirmed TestFlight availability
+        if: inputs.upload_testflight
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-testflight-availability-${{ github.run_attempt }}
+          path: apps/ios/build/release/TestFlight-availability.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Seal native release and symbols
         if: inputs.upload_testflight
         env:

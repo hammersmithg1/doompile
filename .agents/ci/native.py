@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Native release entry point; invoke through the canonical setec wrapper."""
 import importlib.util
+import json
+from datetime import datetime, timezone
 import os
 import socket
 from pathlib import Path
@@ -75,25 +77,38 @@ def main():
         raise SystemExit('Expected ios, macos-personal or macos-notarized')
     subprocess.run(command, cwd=ROOT, env=environment, check=True)
     if kind == 'ios':
-        deadline = time.monotonic()+1200
-        while time.monotonic()<deadline:
-            api.access_token.cache_clear()
-            found = next((b for b in api.builds().get('data',[]) if b['attributes']['version']==number), None)
-            state = found['attributes']['processingState'] if found else 'WAITING_FOR_APPLE'
-            print('App Store Connect '+number+': '+state, flush=True)
-            if state == 'VALID':
-                detail = api.request('/v1/builds/'+found['id']+'/buildBetaDetail')
-                beta_state = detail['data']['attributes']['internalBuildState']
-                print('TestFlight '+number+': '+beta_state, flush=True)
-                if beta_state == 'IN_BETA_TESTING' or os.environ.get('GITHUB_EVENT_NAME') != 'push':
-                    break
-                if beta_state in ('MISSING_EXPORT_COMPLIANCE', 'PROCESSING_EXCEPTION', 'EXPIRED'):
-                    raise SystemExit('TestFlight cannot distribute build '+number+': '+beta_state)
-            if state in ('FAILED','INVALID'):
-                raise SystemExit('Apple rejected build '+number)
-            time.sleep(20)
-        else:
-            raise SystemExit('Timed out waiting for the build to be processed and available in TestFlight')
+        availability = wait_for_testflight(api, number)
+        availability.update(commit=environment.get('GITHUB_SHA', ''), platform='ios', schema=1)
+        output = ROOT/'apps/ios/build/release/TestFlight-availability.json'
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(availability, indent=2)+'\n')
+        print('Confirmed TestFlight availability receipt: '+str(output.relative_to(ROOT)), flush=True)
+
+
+def wait_for_testflight(api, number, *, timeout=1200, poll_interval=20, now=time.monotonic, sleep=time.sleep):
+    """Return evidence only when the exact uploaded build is available to testers."""
+    deadline = now()+timeout
+    while now()<deadline:
+        api.access_token.cache_clear()
+        found = next((b for b in api.builds().get('data',[]) if b['attributes']['version']==number), None)
+        state = found['attributes']['processingState'] if found else 'WAITING_FOR_APPLE'
+        print('App Store Connect '+number+': '+state, flush=True)
+        if state == 'VALID':
+            detail = api.request('/v1/builds/'+found['id']+'/buildBetaDetail')
+            beta_state = detail['data']['attributes']['internalBuildState']
+            print('TestFlight '+number+': '+beta_state, flush=True)
+            if beta_state == 'IN_BETA_TESTING':
+                return {
+                    'buildNumber': number, 'buildId': found['id'],
+                    'processingState': state, 'internalBuildState': beta_state,
+                    'verifiedAt': datetime.now(timezone.utc).isoformat(),
+                }
+            if beta_state in ('MISSING_EXPORT_COMPLIANCE', 'PROCESSING_EXCEPTION', 'EXPIRED'):
+                raise SystemExit('TestFlight cannot distribute build '+number+': '+beta_state)
+        if state in ('FAILED','INVALID'):
+            raise SystemExit('Apple rejected build '+number)
+        sleep(poll_interval)
+    raise SystemExit('Timed out waiting for the build to be processed and available in TestFlight')
 
 if __name__ == '__main__':
     main()
