@@ -16,10 +16,11 @@ export function GET(request: Request, context: Context) {
 export function PUT(request: Request, context: Context) {
   return api(request, async user => {
     const { id } = await context.params;
-    const body = await readJSON(request) as { note?: unknown; baseRevision?: unknown } | null;
+    const body = await readJSON(request) as { note?: unknown; baseRevision?: unknown; baseNote?: unknown } | null;
     if (!body || !Number.isSafeInteger(body.baseRevision) || (body.baseRevision as number) < 0) throw new RequestError("Некорректная версия заметки.");
     const note = parseNote(body.note, id);
-    const result = notes(user.id).save(note, body.baseRevision as number);
-    return result.ok ? Response.json({ note: result.note }) : Response.json({ error: "Заметка изменилась на другом устройстве.", current: result.current }, { status: 409 });
+    const baseNote = body.baseNote === undefined ? undefined : { ...parseNote(body.baseNote, id), revision: body.baseRevision as number };
+    const result = notes(user.id).save(note, body.baseRevision as number, baseNote);
+    return Response.json({ note: result.note });
   });
 }

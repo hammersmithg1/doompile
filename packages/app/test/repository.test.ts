@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { newNote, type Note, type Storage } from '../src/model';
 import { NotesRepository, type Remote } from '../src/repository';
+import { checkpoint } from '../src/history';
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -138,21 +139,42 @@ test('downloaded notes are visible only after their durable save finishes', asyn
   assert.equal(JSON.parse(disk.value!).notes[0].revision, 3);
 });
 
-test('a conflicting draft is preserved as a bounded-title copy and uploaded separately', async () => {
+test('an older CAS server is rebased without a duplicate and both variants remain in local history', async () => {
   const local = { ...newNote(), title: 'x'.repeat(500), revision: 1 };
   const server = { ...local, title: 'Другая версия', revision: 2 };
   let value = JSON.stringify({ version: 2, notes: [local], pending: [{ note: local, baseRevision: 1 }] });
   const disk: Storage = { async getItem() { return value; }, async setItem(_key, next) { value = next; } };
-  const remote: Remote = { async list() { return [server]; }, async put(note, base) { return note.id === local.id ? { current: server } : { note: { ...note, revision: base + 1 } }; } };
+  const remote: Remote = { async list() { return [server]; }, async put(note, base) { return base === 1 ? { current: server } : { note: { ...note, revision: base + 1 } }; } };
   const repository = new NotesRepository(disk, 'notes', remote);
   await repository.load();
   await repository.sync();
   const cache = JSON.parse(value);
-  assert.equal(cache.notes.length, 2);
+  assert.equal(cache.notes.length, 1);
   assert.equal(cache.pending.length, 0);
-  assert.equal(cache.notes.find((note: Note) => note.id === local.id).title, server.title);
-  const copy = cache.notes.find((note: Note) => note.id !== local.id);
-  assert.ok(copy.title.length <= 500);
-  assert.match(copy.title, /копия$/);
+  assert.equal(cache.notes[0].id, local.id);
+  assert.ok(repository.localHistory(local.id).some(version => version.note.title === local.title));
+  assert.ok(repository.localHistory(local.id).some(version => version.note.title === server.title));
   assert.equal(repository.getSnapshot().status, 'saved');
+});
+
+test('restoration is a new edit under the same ID and retains the replaced version across a restart', async () => {
+  const current = { ...newNote(), title: 'Новая редакция', revision: 4 };
+  const previous = checkpoint({ ...current, title: 'Старая редакция', updatedAt: '2026-01-01T00:00:00.000Z', revision: 2 }, true);
+  let value = JSON.stringify({ version: 3, notes: [current], pending: [], history: [previous] });
+  const disk: Storage = { async getItem() { return value; }, async setItem(_key, next) { value = next; } };
+  const repo = new NotesRepository(disk, 'restore');
+  await repo.load();
+  repo.restoreVersion(current.id, previous);
+  await repo.retry();
+  const restored = repo.getSnapshot().notes[0];
+  assert.equal(restored.id, current.id);
+  assert.equal(restored.title, previous.note.title);
+  assert.equal(restored.revision, 4);
+  assert.ok(Date.parse(restored.updatedAt) > Date.parse(previous.note.updatedAt));
+  assert.equal(JSON.parse(value).pending[0].baseRevision, 4);
+  const reopened = new NotesRepository(disk, 'restore');
+  await reopened.load();
+  assert.equal(reopened.getSnapshot().notes.length, 1);
+  assert.ok(reopened.localHistory(current.id).some(version => version.note.title === current.title));
+  assert.ok(reopened.localHistory(current.id).some(version => version.note.title === previous.note.title));
 });

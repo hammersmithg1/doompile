@@ -13,9 +13,19 @@ import {
   mergeCache,
   sameMutation,
   validNote,
+  validVersion,
   type Cache,
   type Pending,
 } from "./cache";
+import { mergeNotes, versionKey } from "./merge";
+import {
+  checkpoint,
+  mergeHistory,
+  summarize,
+  type CachedVersion,
+  type NoteVersion,
+  type VersionPage,
+} from "./history";
 
 export type Snapshot = {
   ready: boolean;
@@ -28,7 +38,11 @@ export interface Remote {
   put(
     note: Note,
     baseRevision: number,
+    baseNote?: Note,
   ): Promise<{ note: Note } | { current: Note | null }>;
+  history?(id: string, before?: number): Promise<VersionPage>;
+  version?(id: string, version: string): Promise<NoteVersion>;
+  archive?(version: NoteVersion): Promise<void>;
 }
 const readError =
   "Не удалось прочитать заметки на устройстве. Попробуй открыть приложение ещё раз.";
@@ -39,6 +53,8 @@ const writeError =
 export class NotesRepository {
   private notes = new Map<string, Note>();
   private pending = new Map<string, Pending>();
+  private versions: CachedVersion[] = [];
+  private checkpointAt = new Map<string, number>();
   private listeners = new Set<() => void>();
   private disk: Promise<void> = Promise.resolve();
   private syncing: Promise<void> | null = null;
@@ -87,14 +103,16 @@ export class NotesRepository {
   };
   private cache(): Cache {
     return {
-      version: 2,
+      version: 3,
       notes: [...this.notes.values()],
       pending: [...this.pending.values()],
+      history: this.versions,
     };
   }
   private install(cache: Cache) {
     this.notes = new Map(cache.notes.map((n) => [n.id, n]));
     this.pending = new Map(cache.pending.map((p) => [p.note.id, p]));
+    this.versions = cache.history ?? [];
   }
   private pullStorage(): Promise<void> {
     const read = this.storageRead
@@ -152,9 +170,6 @@ export class NotesRepository {
       error = blocked.error.message;
       if (status === "saved" || status === "offline") status = "error";
     }
-    if (error === null && this.localConflict)
-      error =
-        "Заметка изменилась в другой вкладке. Твой вариант сохранён отдельной копией.";
     this.snapshot = {
       ready: this.writable,
       notes: [...this.notes.values()]
@@ -233,6 +248,14 @@ export class NotesRepository {
     }
     this.localConflict = false;
     this.blocked.delete(note.id);
+    const previous = this.notes.get(note.id);
+    if (
+      previous &&
+      Date.now() - (this.checkpointAt.get(note.id) ?? 0) >= 60_000
+    ) {
+      this.versions = mergeHistory(this.versions, [checkpoint(previous)]);
+      this.checkpointAt.set(note.id, Date.now());
+    } else if (!previous) this.checkpointAt.set(note.id, Date.now());
     this.notes.set(note.id, note);
     const previousDraft = this.draftIds.get(note.id);
     const draftId =
@@ -246,6 +269,7 @@ export class NotesRepository {
       baseRevision: this.pending.get(note.id)?.baseRevision ?? note.revision,
       mutationId: uuid(),
       draftId,
+      baseNote: this.pending.get(note.id)?.baseNote ?? previous,
     });
     const generation = ++this.generation;
     this.emit("saving", null);
@@ -314,6 +338,85 @@ export class NotesRepository {
       if (original) this.undoOriginal = null;
     }
   }
+  localHistory(id: string): NoteVersion[] {
+    return this.versions.filter((version) => version.note.id === id);
+  }
+  async history(id: string, before?: number): Promise<VersionPage> {
+    const current = this.notes.get(id);
+    const local = this.localHistory(id).map((version) => ({
+      ...summarize(version),
+      current: Boolean(
+        current && versionKey(version.note) === versionKey(current),
+      ),
+    }));
+    if (this.remote?.history) {
+      const page = await this.remote.history(id, before);
+      if (
+        !Array.isArray(page.versions) ||
+        (page.before !== null && !Number.isSafeInteger(page.before))
+      )
+        throw new Error("invalid history");
+      const unpublished = new Set(
+        this.versions
+          .filter((version) => version.note.id === id && !version.published)
+          .map((version) => version.id),
+      );
+      return {
+        ...page,
+        versions: [
+          ...new Map(
+            [
+              ...(!before
+                ? local.filter((version) => unpublished.has(version.id))
+                : []),
+              ...page.versions,
+            ].map((version) => [version.id, version]),
+          ).values(),
+        ],
+      };
+    }
+    return { versions: local, before: null };
+  }
+  async version(id: string, versionID: string): Promise<NoteVersion> {
+    const cached = this.versions.find(
+      (version) => version.id === versionID && version.note.id === id,
+    );
+    if (cached) return cached;
+    if (!this.remote?.version) throw new Error("version unavailable");
+    const version = await this.remote.version(id, versionID);
+    if (
+      !validVersion(version) ||
+      version.note.id !== id ||
+      version.id !== versionID
+    )
+      throw new Error("invalid version");
+    this.versions = mergeHistory(this.versions, [
+      { ...version, published: true },
+    ]);
+    ++this.generation;
+    await this.persist();
+    this.emit();
+    return version;
+  }
+  restoreVersion(id: string, version: NoteVersion) {
+    const current = this.notes.get(id);
+    if (
+      !current ||
+      current.deletedAt ||
+      version.note.id !== id ||
+      !validVersion(version)
+    )
+      return;
+    this.versions = mergeHistory(this.versions, [checkpoint(current)]);
+    this.mutate({
+      ...current,
+      title: version.note.title,
+      content: version.note.content,
+      preview: documentText(version.note.content).slice(0, 280),
+      updatedAt: new Date().toISOString(),
+      deletedAt: null,
+    });
+  }
   async retry() {
     if (!this.writable) {
       await this.load();
@@ -372,7 +475,11 @@ export class NotesRepository {
         if (!operation) break;
         let result: Awaited<ReturnType<Remote["put"]>>;
         try {
-          result = await remote.put(operation.note, operation.baseRevision);
+          result = await remote.put(
+            operation.note,
+            operation.baseRevision,
+            operation.baseNote,
+          );
         } catch (error) {
           if (
             !(error instanceof RemoteError) ||
@@ -390,51 +497,80 @@ export class NotesRepository {
         if ("current" in result) {
           if (result.current && !validNote(result.current))
             throw new Error("invalid conflict");
-          // Preserve both versions: a conflict never silently replaces a draft.
-          if (latest && !latest.note.deletedAt) {
-            const local = {
-              ...latest.note,
-              id: uuid(),
-              title: `${(latest.note.title || "Без названия").slice(0, 490)} — копия`,
-              revision: 0,
-            };
-            this.notes.set(local.id, local);
-            this.pending.set(local.id, {
-              note: local,
-              baseRevision: 0,
+          // Compatibility with a server still using CAS during rolling updates.
+          if (latest) {
+            this.versions = mergeHistory(this.versions, [
+              checkpoint(latest.note),
+              ...(result.current ? [checkpoint(result.current, true)] : []),
+            ]);
+            const note = result.current
+              ? mergeNotes(
+                  operation.baseNote ?? null,
+                  latest.note,
+                  result.current,
+                )
+              : { ...latest.note, revision: 0 };
+            this.notes.set(note.id, note);
+            this.pending.set(note.id, {
+              ...latest,
+              note,
+              baseRevision: result.current?.revision ?? 0,
+              baseNote: result.current ?? undefined,
               mutationId: uuid(),
-              draftId: uuid(),
             });
           }
-          this.pending.delete(operation.note.id);
-          if (result.current) this.notes.set(result.current.id, result.current);
-          else this.notes.delete(operation.note.id);
           conflict = true;
         } else {
           if (!validNote(result.note) || result.note.id !== operation.note.id)
             throw new Error("invalid acknowledgement");
+          this.versions = mergeHistory(this.versions, [
+            checkpoint(operation.note, true),
+            checkpoint(result.note, true),
+          ]);
           if (sameMutation(latest, operation)) {
             this.notes.set(result.note.id, result.note);
             this.pending.delete(result.note.id);
           } else if (latest) {
-            const note = { ...latest.note, revision: result.note.revision };
+            this.versions = mergeHistory(this.versions, [
+              checkpoint(latest.note),
+            ]);
+            const note = {
+              ...mergeNotes(operation.note, latest.note, result.note),
+              revision: result.note.revision,
+            };
             this.notes.set(note.id, note);
             this.pending.set(note.id, {
               ...latest,
               note,
               baseRevision: result.note.revision,
+              baseNote: result.note,
             });
           }
         }
         ++this.generation;
         await this.persist();
       }
+      if (remote.archive)
+        for (const version of this.versions.filter(
+          (version) => !version.published,
+        )) {
+          await this.settledDisk();
+          if (this.pending.has(version.note.id)) continue;
+          await remote.archive(version);
+          const key = versionKey(version.note);
+          this.versions = mergeHistory(
+            this.versions.map((item) =>
+              versionKey(item.note) === key
+                ? { ...item, published: true }
+                : item,
+            ),
+          );
+          ++this.generation;
+          await this.persist();
+        }
       this.emit(
-        rejection ? "error" : "saved",
-        rejection?.message ??
-          (conflict
-            ? "Заметка изменилась на другом устройстве. Проверь сохранённые варианты."
-            : null),
+        rejection ? "error" : this.pending.size ? "offline" : "saved",
+        rejection?.message ?? null,
       );
     } catch (error) {
       if (this.durableGeneration !== this.generation)

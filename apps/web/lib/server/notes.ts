@@ -1,6 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { mergeNotes, versionKey } from "../../../../packages/app/src/merge";
+import type { Note } from "../../../../packages/app/src/model";
+import { summarize, type NoteVersion, type VersionPage } from "../../../../packages/app/src/history";
 import { dataDirectory } from "./identity";
 import { RequestError } from "./http";
 
@@ -11,7 +15,7 @@ export type DocumentNode = {
   marks?: { type: string; attrs?: Record<string, string | number | boolean | null> }[];
   content?: DocumentNode[];
 };
-export type Note = { id: string; title: string; content: DocumentNode; preview: string; createdAt: string; updatedAt: string; revision: number; deletedAt: string | null };
+export type { Note } from "../../../../packages/app/src/model";
 export const noteID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const nodeTypes = new Set(["doc", "paragraph", "text", "heading", "bulletList", "orderedList", "listItem", "blockquote", "codeBlock", "hardBreak", "horizontalRule", "taskList", "taskItem"]);
 const markTypes = new Set(["bold", "italic", "underline", "strike", "code", "link"]);
@@ -55,18 +59,80 @@ export class Notes {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(resolve(directory, "notes.sqlite"));
     this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)");
+    this.db.exec(`CREATE TABLE IF NOT EXISTS note_versions (
+      sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+      note_id TEXT NOT NULL, fingerprint TEXT NOT NULL, payload TEXT NOT NULL,
+      recorded_at TEXT NOT NULL, kind TEXT NOT NULL, UNIQUE(note_id, fingerprint));
+      CREATE INDEX IF NOT EXISTS note_versions_page ON note_versions(note_id, sequence DESC);
+      CREATE TABLE IF NOT EXISTS note_revisions (note_id TEXT NOT NULL, revision INTEGER NOT NULL,
+        payload TEXT NOT NULL, PRIMARY KEY(note_id, revision));
+      CREATE TABLE IF NOT EXISTS note_mutations (note_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+        PRIMARY KEY(note_id, fingerprint));
+      INSERT OR IGNORE INTO note_revisions(note_id, revision, payload)
+        SELECT id, json_extract(payload, '$.revision'), payload FROM notes;`);
   }
   list(): Note[] { return (this.db.prepare("SELECT payload FROM notes ORDER BY updated_at DESC,id").all() as { payload: string }[]).map(row => JSON.parse(row.payload)); }
   get(id: string): Note | null { const row = this.db.prepare("SELECT payload FROM notes WHERE id=?").get(id) as { payload: string } | undefined; return row ? JSON.parse(row.payload) : null; }
-  save(incoming: Omit<Note, "revision">, baseRevision: number): { ok: true; note: Note } | { ok: false; current: Note | null } {
+  private record(note: Note, kind: NoteVersion["kind"] = "edit", id: string = randomUUID()): NoteVersion {
+    const fingerprint = createHash("sha256").update(versionKey(note)).digest("hex");
+    const existing = this.db.prepare("SELECT id, payload, recorded_at, kind FROM note_versions WHERE note_id = ? AND fingerprint = ?").get(note.id, fingerprint) as { id: string; payload: string; recorded_at: string; kind: NoteVersion["kind"] } | undefined;
+    if (existing) return { id: existing.id, note: JSON.parse(existing.payload), recordedAt: existing.recorded_at, kind: existing.kind };
+    // A client UUID cannot overwrite a different archived snapshot.
+    if (this.db.prepare("SELECT id FROM note_versions WHERE id = ?").get(id)) id = randomUUID();
+    const recordedAt = new Date().toISOString();
+    this.db.prepare("INSERT INTO note_versions(id, note_id, fingerprint, payload, recorded_at, kind) VALUES (?, ?, ?, ?, ?, ?)").run(id, note.id, fingerprint, JSON.stringify(note), recordedAt, kind);
+    return { id, note, recordedAt, kind };
+  }
+  history(id: string, before?: number): VersionPage {
+    const current = this.get(id);
+    if (!current) throw new RequestError("Заметка не найдена.", 404);
+    this.record(current);
+    const rows = this.db.prepare("SELECT sequence, id, payload, recorded_at, kind FROM note_versions WHERE note_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT 21").all(id, before ?? Number.MAX_SAFE_INTEGER) as { sequence: number; id: string; payload: string; recorded_at: string; kind: NoteVersion["kind"] }[];
+    const page = rows.slice(0, 20);
+    return { versions: page.map(row => {
+      const note: Note = JSON.parse(row.payload);
+      return { ...summarize({ id: row.id, note, recordedAt: row.recorded_at, kind: row.kind }), current: versionKey(note) === versionKey(current) };
+    }), before: rows.length > 20 ? page.at(-1)!.sequence : null };
+  }
+  version(id: string, versionID: string): NoteVersion {
+    const row = this.db.prepare("SELECT payload, recorded_at, kind FROM note_versions WHERE note_id = ? AND id = ?").get(id, versionID) as { payload: string; recorded_at: string; kind: NoteVersion["kind"] } | undefined;
+    if (!row) throw new RequestError("Версия не найдена.", 404);
+    return { id: versionID, note: JSON.parse(row.payload), recordedAt: row.recorded_at, kind: row.kind };
+  }
+  archive(note: Note, id: string): NoteVersion {
+    if (!this.get(note.id)) throw new RequestError("Заметка не найдена.", 404);
+    return this.record(note, "edit", id);
+  }
+  save(incoming: Omit<Note, "revision">, baseRevision: number, suppliedBase?: Note): { ok: true; note: Note } {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const current = this.get(incoming.id);
+      if (current) this.record(current);
+      const draft: Note = { ...incoming, createdAt: current?.createdAt ?? incoming.createdAt, revision: baseRevision };
+      const fingerprint = createHash("sha256").update(versionKey(draft)).digest("hex");
+      if (current && this.db.prepare("SELECT 1 FROM note_mutations WHERE note_id = ? AND fingerprint = ?").get(draft.id, fingerprint)) {
+        this.db.exec("COMMIT"); return { ok: true, note: current };
+      }
+      const processed = () => this.db.prepare("INSERT OR IGNORE INTO note_mutations(note_id, fingerprint) VALUES (?, ?)").run(draft.id, fingerprint);
+      this.record(draft);
       // Retry after a lost response must not create a conflict or extra revision.
-      if (current && current.title === incoming.title && JSON.stringify(current.content) === JSON.stringify(incoming.content) && current.deletedAt === incoming.deletedAt && current.updatedAt === incoming.updatedAt) { this.db.exec("COMMIT"); return { ok: true, note: current }; }
-      if ((current?.revision ?? 0) !== baseRevision) { this.db.exec("ROLLBACK"); return { ok: false, current }; }
-      const note: Note = { ...incoming, createdAt: current?.createdAt ?? incoming.createdAt, revision: baseRevision + 1 };
+      if (current && versionKey(current) === versionKey(draft)) { processed(); this.db.exec("COMMIT"); return { ok: true, note: current }; }
+      if (baseRevision > (current?.revision ?? 0)) throw new RequestError("Некорректная исходная версия заметки.");
+      let note = draft;
+      const stale = current && current.revision !== baseRevision;
+      if (stale) {
+        const row = this.db.prepare("SELECT payload FROM note_revisions WHERE note_id = ? AND revision = ?").get(draft.id, baseRevision) as { payload: string } | undefined;
+        const base = row ? JSON.parse(row.payload) as Note : baseRevision === 0 ? suppliedBase ?? null : null;
+        note = mergeNotes(base, draft, current);
+        parseNote(note, note.id);
+        if (Buffer.byteLength(JSON.stringify(note)) > 2 * 1024 * 1024) throw new RequestError("Слишком большая заметка.", 413);
+        if (versionKey(note) === versionKey(current)) { processed(); this.db.exec("COMMIT"); return { ok: true, note: current }; }
+      }
+      note = { ...note, revision: (current?.revision ?? 0) + 1 };
       this.db.prepare("INSERT INTO notes VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at").run(note.id, JSON.stringify(note), note.updatedAt);
+      this.db.prepare("INSERT INTO note_revisions(note_id, revision, payload) VALUES (?, ?, ?)").run(note.id, note.revision, JSON.stringify(note));
+      this.record(note, stale ? "merge" : "edit");
+      processed();
       this.db.exec("COMMIT"); return { ok: true, note };
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }

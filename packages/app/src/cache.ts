@@ -1,26 +1,28 @@
 import { uuid, type Note } from "./model";
+import { equal, mergeNotes } from "./merge";
+import { checkpoint, mergeHistory, type CachedVersion } from "./history";
 
 export type Pending = {
   note: Note;
   baseRevision: number;
   mutationId?: string;
   draftId?: string;
+  baseNote?: Note;
 };
-export type Cache = { version: 2; notes: Note[]; pending: Pending[] };
-export const emptyCache = (): Cache => ({ version: 2, notes: [], pending: [] });
+export type Cache = {
+  version: 2 | 3;
+  notes: Note[];
+  pending: Pending[];
+  history?: CachedVersion[];
+};
+export const emptyCache = (): Cache => ({
+  version: 3,
+  notes: [],
+  pending: [],
+  history: [],
+});
 const idPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const canonical = (value: unknown): string =>
-  JSON.stringify(value, (_key, item) =>
-    item && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(
-          Object.keys(item)
-            .sort()
-            .map((key) => [key, item[key]]),
-        )
-      : item,
-  );
-const equal = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 function validDocument(value: unknown): boolean {
   let count = 0;
   const visit = (value: unknown, depth: number): boolean => {
@@ -75,9 +77,10 @@ export function readCache(raw: string | null): Cache {
   if (raw === null) return emptyCache();
   const cache = JSON.parse(raw) as Cache;
   if (
-    cache?.version !== 2 ||
+    ![2, 3].includes(cache?.version) ||
     !Array.isArray(cache.notes) ||
     !Array.isArray(cache.pending) ||
+    (cache.version === 3 && !Array.isArray(cache.history)) ||
     !cache.notes.every(validNote) ||
     !cache.pending.every(
       (p) =>
@@ -86,8 +89,12 @@ export function readCache(raw: string | null): Cache {
         Number.isSafeInteger(p.baseRevision) &&
         p.baseRevision >= 0 &&
         (p.mutationId === undefined || idPattern.test(p.mutationId)) &&
-        (p.draftId === undefined || idPattern.test(p.draftId)),
-    )
+        (p.draftId === undefined || idPattern.test(p.draftId)) &&
+        (p.baseNote === undefined ||
+          (validNote(p.baseNote) && p.baseNote.id === p.note.id)),
+    ) ||
+    (cache.history !== undefined &&
+      (!Array.isArray(cache.history) || !cache.history.every(validVersion)))
   )
     throw new Error("invalid cache");
   const notes = new Map(cache.notes.map((note) => [note.id, note]));
@@ -100,7 +107,24 @@ export function readCache(raw: string | null): Cache {
     throw new Error("invalid cache");
   for (const operation of cache.pending)
     notes.set(operation.note.id, operation.note);
-  return { version: 2, notes: [...notes.values()], pending: cache.pending };
+  return {
+    version: 3,
+    notes: [...notes.values()],
+    pending: cache.pending,
+    history: cache.history ?? [],
+  };
+}
+export function validVersion(value: unknown): value is CachedVersion {
+  const version = value as CachedVersion | null;
+  return Boolean(
+    version &&
+    idPattern.test(version.id) &&
+    validNote(version.note) &&
+    ["edit", "merge"].includes(version.kind) &&
+    typeof version.recordedAt === "string" &&
+    Number.isFinite(Date.parse(version.recordedAt)) &&
+    (version.published === undefined || typeof version.published === "boolean"),
+  );
 }
 export function sameMutation(
   a: Pending | undefined,
@@ -129,6 +153,7 @@ export function mergeCache(
   const oldQueue = new Map(base.pending.map((p) => [p.note.id, p]));
   const newQueue = new Map(local.pending.map((p) => [p.note.id, p]));
   const queue = new Map(current.pending.map((p) => [p.note.id, p]));
+  let history = mergeHistory(current.history ?? [], local.history ?? []);
   let conflict = false;
   for (const id of new Set([...before.keys(), ...after.keys()])) {
     const old = before.get(id),
@@ -148,26 +173,25 @@ export function mergeCache(
         !sameMutation(diskPending, nextPending) &&
         !sameDraft
       ) {
-        // A stable fork id coalesces successive queued keystrokes from one draft.
-        let copyId = nextPending.draftId || nextPending.mutationId || uuid();
-        if (
-          copyId === id ||
-          (queue.has(copyId) &&
-            queue.get(copyId)?.draftId !== nextPending.draftId)
-        )
-          copyId = nextPending.mutationId || uuid();
-        const prior = notes.get(copyId);
-        const copy = {
-          ...nextPending.note,
-          id: copyId,
-          title: `${(nextPending.note.title || "Без названия").slice(0, 490)} — копия`,
-          revision: prior?.revision ?? 0,
-        };
-        notes.set(copyId, copy);
-        queue.set(copyId, {
+        const note = mergeNotes(
+          old ?? nextPending.baseNote ?? diskPending.baseNote ?? null,
+          nextPending.note,
+          diskPending.note,
+        );
+        history = mergeHistory(history, [
+          checkpoint(nextPending.note),
+          checkpoint(diskPending.note),
+        ]);
+        notes.set(id, note);
+        queue.set(id, {
           ...nextPending,
-          note: copy,
-          baseRevision: prior?.revision ?? 0,
+          note,
+          mutationId: uuid(),
+          baseRevision: Math.min(
+            nextPending.baseRevision,
+            diskPending.baseRevision,
+          ),
+          baseNote: nextPending.baseNote ?? diskPending.baseNote,
         });
         conflict = true;
         continue;
@@ -183,17 +207,27 @@ export function mergeCache(
         revision = Math.max(revision, disk.revision);
       if (diskPending && (sameMutation(diskPending, nextPending) || sameDraft))
         revision = Math.max(revision, diskPending.baseRevision);
-      const note = {
+      let note = {
         ...nextPending.note,
         revision: Math.max(nextPending.note.revision, revision),
       };
+      if (old && disk && !samePayload(old, disk) && !samePayload(note, disk))
+        note = { ...mergeNotes(old, note, disk), revision: note.revision };
       notes.set(id, note);
-      queue.set(id, { ...nextPending, note, baseRevision: revision });
+      queue.set(id, {
+        ...nextPending,
+        note,
+        baseRevision: revision,
+        baseNote:
+          revision > nextPending.baseRevision && disk
+            ? disk
+            : nextPending.baseNote,
+      });
     } else if (diskPending && !sameMutation(diskPending, oldPending)) {
       // An acknowledgement must not erase a newer edit from another tab.
       if (next && oldPending && samePayload(next, oldPending.note)) {
         const note = {
-          ...diskPending.note,
+          ...mergeNotes(oldPending.note, diskPending.note, next),
           revision: Math.max(diskPending.note.revision, next.revision),
         };
         notes.set(id, note);
@@ -201,6 +235,7 @@ export function mergeCache(
           ...diskPending,
           note,
           baseRevision: Math.max(diskPending.baseRevision, next.revision),
+          baseNote: next,
         });
       }
     } else {
@@ -218,9 +253,10 @@ export function mergeCache(
   }
   return {
     cache: {
-      version: 2,
+      version: 3,
       notes: [...notes.values()],
       pending: [...queue.values()],
+      history,
     },
     conflict,
   };

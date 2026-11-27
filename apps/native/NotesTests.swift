@@ -126,8 +126,8 @@ final class NotesTests: XCTestCase {
 #endif
     }
 
-    private func assertBodyEquals(_ expected: String, file: StaticString = #filePath, line: UInt = #line) {
-        let body = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
+    private func assertBodyEquals(_ expected: String, label: String = "Текст заметки", file: StaticString = #filePath, line: UInt = #line) {
+        let body = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
         XCTAssertTrue(body.waitForExistence(timeout: 45), file: file, line: line)
         let exact = XCTNSPredicateExpectation(predicate: NSPredicate { element, _ in
             guard let value = (element as? XCUIElement)?.value as? String else { return false }
@@ -145,6 +145,32 @@ final class NotesTests: XCTestCase {
         }
         XCTAssertTrue(titleField().waitForExistence(timeout: 10))
         assertBodyEquals(expectedBodyText)
+    }
+
+    private func reviewHistory(_ theme: String) {
+        let title = titleField()
+        title.tap()
+        title.typeText(" — правка")
+        XCTAssertEqual(titleField().value as? String, "С чистого листа — правка")
+        waitForInteraction(app.buttons["note-history"])
+        app.buttons["note-history"].tap()
+        let previous = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label ENDSWITH %@", "history-version-", ". С чистого листа")).firstMatch
+        waitForInteraction(previous)
+        capture("history-list-\(theme)")
+        previous.tap()
+        assertBodyEquals(expectedBodyText, label: "Текст версии")
+        capture("history-version-\(theme)")
+        waitForInteraction(app.buttons["history-diff"])
+        app.buttons["history-diff"].tap()
+        let changes = app.descendants(matching: .any).matching(identifier: "history-diff-lines").firstMatch
+        XCTAssertTrue(changes.waitForExistence(timeout: 15))
+        capture("history-diff-\(theme)")
+        waitForInteraction(app.buttons["history-restore"])
+        app.buttons["history-restore"].tap()
+        XCTAssertTrue(titleField().waitForExistence(timeout: 15))
+        XCTAssertEqual(titleField().value as? String, "С чистого листа")
+        assertBodyEquals(expectedBodyText)
+        capture("history-restored-\(theme)")
     }
 
     func testAuthenticationScreen() {
@@ -232,11 +258,13 @@ final class NotesTests: XCTestCase {
         openCreatedNote()
         XCTAssertEqual(titleField().value as? String, "С чистого листа")
         capture("note-restored-light")
+        reviewHistory("light")
         app.terminate()
         launch(dark: true)
         capture("notes-list-dark")
         openCreatedNote()
         capture("note-editor-dark")
+        reviewHistory("dark")
         app.buttons["delete-note"].tap()
         XCTAssertTrue(app.buttons["undo-delete"].waitForExistence(timeout: 10))
         capture("note-delete-undo")

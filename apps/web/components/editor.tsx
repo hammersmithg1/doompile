@@ -3,9 +3,9 @@ import { useEffect, useRef } from 'react';
 import { useEditorDocument } from '../../../packages/app/src/useEditorDocument';
 import type { EditorProps } from '../../../packages/app/src/Workspace';
 
-export function RichEditor({ note, dark, autoFocus, onChange }: EditorProps) {
+export function RichEditor({ note, dark, autoFocus, onChange, readOnly = false }: EditorProps) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const document = useEditorDocument(note, dark, autoFocus, onChange);
+  const document = useEditorDocument(note, dark, autoFocus, onChange, readOnly);
   const current = useRef(document.change);
   current.current = document.change;
   useEffect(() => {
@@ -16,5 +16,5 @@ export function RichEditor({ note, dark, autoFocus, onChange }: EditorProps) {
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
   }, []);
-  return <iframe ref={frame} title="Редактор заметки" srcDoc={document.html} sandbox="allow-scripts" className="rich-editor" />;
+  return <iframe ref={frame} title={readOnly ? "Версия заметки" : "Редактор заметки"} srcDoc={document.html} sandbox="allow-scripts" className="rich-editor" />;
 }

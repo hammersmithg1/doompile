@@ -33,10 +33,11 @@ export function uuid(): string {
   });
 }
 export function documentText(content: JSONContent): string {
+  if (content.type === "hardBreak") return "\n";
   if (typeof content.text === "string") return content.text;
   return (content.content || [])
     .map(documentText)
-    .join(content.type === "doc" ? "\n" : "");
+    .join(["doc", "bulletList", "orderedList", "listItem", "blockquote", "taskList", "taskItem"].includes(content.type ?? "") ? "\n" : "");
 }
 export function newNote(): Note {
   const now = new Date().toISOString();

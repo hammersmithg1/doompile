@@ -4,6 +4,7 @@ import { NotesRepository, type Remote } from "../src/repository";
 import { emptyDocument, newNote, uuid, type Storage } from "../src/model";
 import { mergeCache, readCache, type Cache } from "../src/cache";
 import { RemoteError } from "../src/network";
+import { documentText } from "../src/model";
 
 class AtomicStorage implements Storage {
   value: string | null;
@@ -63,6 +64,38 @@ async function until(predicate: () => boolean) {
   assert.ok(predicate(), "operation settles");
 }
 
+test("queued keystrokes from one tab retain the independent paragraph written by another tab", async () => {
+  const content = (...lines: string[]) => ({ type: "doc", content: lines.map(text => ({ type: "paragraph", content: [{ type: "text", text }] })) });
+  const note = { ...newNote(), title: "Общий план", revision: 1, content: content("Один", "Два", "Три") };
+  const disk = new AtomicStorage({ version: 2, notes: [note], pending: [] });
+  const a = new NotesRepository(disk, "shared", offline), b = new NotesRepository(disk, "shared", offline);
+  await Promise.all([a.load(), b.load()]);
+  a.update(note.id, { content: content("Правка A", "Два", "Три") });
+  b.update(note.id, { content: content("Один", "Правка B", "Три") });
+  b.update(note.id, { content: content("Один", "Правка B дописана", "Три") });
+  b.update(note.id, { content: content("Один", "Правка B дописана", "Ещё одна правка B") });
+  await until(() => a.getSnapshot().status === "offline" && b.getSnapshot().status === "offline");
+  const saved = readCache(disk.value);
+  assert.equal(saved.notes.length, 1);
+  assert.equal(documentText(saved.notes[0].content), "Правка A\nПравка B дописана\nЕщё одна правка B");
+  assert.equal(saved.pending.length, 1);
+  assert.equal(saved.pending[0].baseRevision, 1);
+  assert.deepEqual(saved.pending[0].baseNote?.content, note.content);
+  assert.ok(saved.history?.some(version => documentText(version.note.content).startsWith("Правка A")));
+});
+
+test("v2 cache migrates without changing note IDs, pending drafts or the storage key", () => {
+  const note = newNote();
+  const migrated = readCache(JSON.stringify({ version: 2, notes: [note], pending: [{ note, baseRevision: 0 }] }));
+  assert.equal(migrated.version, 3);
+  assert.deepEqual(migrated.notes, [note]);
+  assert.deepEqual(migrated.pending, [{ note, baseRevision: 0 }]);
+  assert.deepEqual(migrated.history, []);
+  assert.deepEqual(readCache(null).history, []);
+  assert.throws(() => readCache(JSON.stringify({ version: 3, notes: [], pending: [] })));
+  assert.throws(() => readCache(JSON.stringify({ ...migrated, history: [{ note: "broken" }] })));
+});
+
 test("two offline tabs retain independent durable notes when both initially read an empty cache", async () => {
   const disk = new AtomicStorage();
   const a = new NotesRepository(disk, "same-account", offline),
@@ -89,7 +122,7 @@ test("two offline tabs retain independent durable notes when both initially read
   assert.equal(readCache(disk.value).pending.length, 2);
 });
 
-test("concurrent same-note drafts keep both versions and coalesce a writer’s queued keystrokes into one copy", async () => {
+test("concurrent same-note drafts use one note and retain competing variants in history", async () => {
   const note = { ...newNote(), title: "Исходная", revision: 1 };
   const disk = new AtomicStorage({ version: 2, notes: [note], pending: [] });
   const a = new NotesRepository(disk, "same-account", offline),
@@ -105,12 +138,11 @@ test("concurrent same-note drafts keep both versions and coalesce a writer’s q
       b.getSnapshot().status === "offline",
   );
   const saved = readCache(disk.value);
-  assert.equal(saved.notes.length, 2);
-  assert.deepEqual(saved.notes.map((n) => n.title).sort(), [
-    "Вариант A",
-    "Вариант B полностью дописан — копия",
-  ]);
-  assert.equal(saved.pending.length, 2);
+  assert.equal(saved.notes.length, 1);
+  assert.equal(saved.notes[0].id, note.id);
+  assert.equal(saved.notes[0].title, "Вариант B полностью дописан");
+  assert.ok(saved.history?.some(version => version.note.title === "Вариант A"));
+  assert.equal(saved.pending.length, 1);
 });
 
 test("a queued transaction recovers all local edits after the preceding transaction fails", async () => {
@@ -129,7 +161,7 @@ test("a queued transaction recovers all local edits after the preceding transact
   );
 });
 
-test("separate conflict episodes preserve the previously synchronized copy", async () => {
+test("separate conflict episodes retain earlier history under the original ID", async () => {
   const note = { ...newNote(), title: "Исходная", revision: 1 };
   const disk = new AtomicStorage({ version: 2, notes: [note], pending: [] });
   const server = new Map([[note.id, note]]);
@@ -163,8 +195,9 @@ test("separate conflict episodes preserve the previously synchronized copy", asy
   offline = false;
   await a.sync();
   await b.sync();
-  const firstCopy = readCache(disk.value).notes.find((n) => n.id !== note.id)!;
-  assert.equal(firstCopy.title, "Первый B — копия");
+  const firstHistory = readCache(disk.value).history!;
+  assert.ok(firstHistory.some(version => version.note.title === "Первый A"));
+  assert.ok(firstHistory.some(version => version.note.title === "Первый B"));
   assert.equal(readCache(disk.value).pending.length, 0);
   offline = true;
   a.update(note.id, { title: "Второй A" });
@@ -175,16 +208,10 @@ test("separate conflict episodes preserve the previously synchronized copy", asy
       b.getSnapshot().status === "offline",
   );
   const saved = readCache(disk.value);
-  assert.equal(saved.notes.length, 3);
-  assert.equal(
-    saved.notes.find((n) => n.id === firstCopy.id)?.title,
-    firstCopy.title,
-  );
-  assert.ok(
-    saved.notes.some(
-      (n) => n.id !== firstCopy.id && n.title === "Второй B — копия",
-    ),
-  );
+  assert.equal(saved.notes.length, 1);
+  assert.equal(saved.notes[0].id, note.id);
+  for (const title of ["Первый A", "Первый B", "Второй A"])
+    assert.ok(saved.history?.some(version => version.note.title === title), title);
 });
 
 test("an acknowledgement cannot clear a newer pending draft or another note’s queue", () => {

@@ -7,6 +7,7 @@ declare global {
     __DOOMPILE_DOCUMENT__?: import('@tiptap/core').JSONContent;
     __DOOMPILE_DARK__?: boolean;
     __DOOMPILE_AUTOFOCUS__?: boolean;
+    __DOOMPILE_READONLY__?: boolean;
     ReactNativeWebView?: { postMessage: (value: string) => void };
   }
 }
@@ -17,6 +18,8 @@ function send(message: unknown) {
 }
 
 document.documentElement.dataset.theme = window.__DOOMPILE_DARK__ ? 'dark' : 'light';
+const readOnly = Boolean(window.__DOOMPILE_READONLY__);
+document.documentElement.dataset.readonly = String(readOnly);
 let initialized = false;
 const editor = new Editor({
   element: document.getElementById('editor')!,
@@ -25,7 +28,8 @@ const editor = new Editor({
   // Initialization must not steal focus from the title, which lives outside
   // this document on both web and native. Users choose a field explicitly.
   autofocus: false,
-  editorProps: { attributes: { 'aria-label': 'Текст заметки', role: 'textbox', 'aria-multiline': 'true', spellcheck: 'true' } },
+  editable: !readOnly,
+  editorProps: { attributes: { 'aria-label': readOnly ? 'Текст версии' : 'Текст заметки', role: 'textbox', 'aria-readonly': String(readOnly), 'aria-multiline': 'true', spellcheck: 'true' } },
   onUpdate: ({ editor }) => { send({ type: 'change', content: editor.getJSON(), text: editor.getText() }); refresh(); },
   onSelectionUpdate: () => refresh(),
   onTransaction: () => refresh(),

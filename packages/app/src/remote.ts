@@ -1,6 +1,7 @@
 import type { Remote } from "./repository";
 import { emptyDocument, type Note } from "./model";
 import { fetchWithTimeout, responseError } from "./network";
+import type { NoteVersion, VersionPage } from "./history";
 
 export function apiRemote(
   origin: string,
@@ -29,19 +30,35 @@ export function apiRemote(
       if (!response.ok) throw await responseError(response);
       return (await response.json()).notes as Note[];
     },
-    async put(note, baseRevision) {
+    async put(note, baseRevision, baseNote) {
       // Deleting an oversized rejected draft must not upload its large body again.
       const outgoing = note.deletedAt
         ? { ...note, content: emptyDocument(), preview: "" }
         : note;
       const response = await request(`/api/v2/notes/${note.id}`, {
         method: "PUT",
-        body: JSON.stringify({ note: outgoing, baseRevision }),
+        body: JSON.stringify({ note: outgoing, baseRevision, ...(baseRevision === 0 && baseNote && !note.deletedAt ? { baseNote } : {}) }),
       });
       if (response.status === 409)
         return { current: (await response.json()).current as Note | null };
       if (!response.ok) throw await responseError(response);
       return { note: (await response.json()).note as Note };
+    },
+    async history(id, before) {
+      const response = await request(`/api/v2/notes/${id}/history${before ? `?before=${before}` : ""}`);
+      if (!response.ok) throw await responseError(response);
+      return await response.json() as VersionPage;
+    },
+    async version(id, version) {
+      const response = await request(`/api/v2/notes/${id}/history/${version}`);
+      if (!response.ok) throw await responseError(response);
+      return (await response.json()).version as NoteVersion;
+    },
+    async archive(version) {
+      const response = await request(`/api/v2/notes/${version.note.id}/history/${version.id}`, {
+        method: "PUT", body: JSON.stringify({ note: version.note }),
+      });
+      if (!response.ok) throw await responseError(response);
     },
   };
 }

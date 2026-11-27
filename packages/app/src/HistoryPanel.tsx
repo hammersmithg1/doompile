@@ -1,0 +1,568 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import type { EditorProps } from "./Workspace";
+import type { NotesRepository } from "./repository";
+import type { Note } from "./model";
+import { summarize, type NoteVersion, type VersionSummary } from "./history";
+import { equal, noteDiff, versionKey } from "./merge";
+import { appColors } from "./theme";
+
+const date = new Intl.DateTimeFormat("ru", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+const dateLabel = (value: string) => date.format(new Date(value));
+
+export function HistoryPanel({
+  repository,
+  current,
+  dark,
+  renderEditor,
+  onClose,
+  onRestore,
+}: {
+  repository: NotesRepository;
+  current: Note;
+  dark: boolean;
+  renderEditor: (props: EditorProps) => ReactNode;
+  onClose: () => void;
+  onRestore: (version: NoteVersion) => void;
+}) {
+  const colors = appColors(dark);
+  const [width, setWidth] = useState(0);
+  const split = width >= 720;
+  const local = () =>
+    repository
+      .localHistory(current.id)
+      .filter((version) => versionKey(version.note) !== versionKey(current));
+  const [versions, setVersions] = useState<VersionSummary[]>(() =>
+    local().map(summarize),
+  );
+  const [before, setBefore] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [selected, setSelected] = useState<NoteVersion | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [selectionError, setSelectionError] = useState(false);
+  const [diff, setDiff] = useState(false);
+  const selection = useRef(0);
+  const active = useRef(true);
+  const selectedNote = selected?.note ?? current;
+
+  async function load(cursor?: number) {
+    setLoading(true);
+    setError(null);
+    try {
+      const page = await repository.history(current.id, cursor);
+      if (!active.current) return;
+      const next = page.versions.filter((version) => !version.current);
+      setVersions((previous) => [
+        ...new Map(
+          [...(cursor ? previous : []), ...next].map((version) => [
+            version.id,
+            version,
+          ]),
+        ).values(),
+      ]);
+      setBefore(page.before);
+    } catch {
+      if (active.current)
+        setError(
+          "Не удалось загрузить историю. Ниже — версии, доступные на устройстве.",
+        );
+    } finally {
+      if (active.current) setLoading(false);
+    }
+  }
+  useEffect(() => {
+    active.current = true;
+    void load();
+    return () => {
+      active.current = false;
+      selection.current++;
+    };
+  }, [repository, current.id]);
+
+  async function select(version: VersionSummary | null) {
+    const request = ++selection.current;
+    setPreviewOpen(true);
+    setSelectionError(false);
+    setDiff(false);
+    if (!version) {
+      setSelected(null);
+      setSelecting(false);
+      return;
+    }
+    setSelecting(true);
+    try {
+      const value = await repository.version(current.id, version.id);
+      if (active.current && selection.current === request) setSelected(value);
+    } catch {
+      if (active.current && selection.current === request)
+        setSelectionError(true);
+    } finally {
+      if (active.current && selection.current === request) setSelecting(false);
+    }
+  }
+  const button = (
+    label: string,
+    onPress: () => void,
+    testID: string,
+    selected = false,
+  ) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected }}
+      testID={testID}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.button,
+        {
+          backgroundColor: selected ? colors.limeSoft : "transparent",
+          opacity: pressed ? 0.6 : 1,
+        },
+      ]}
+    >
+      <Text
+        style={[
+          styles.buttonText,
+          { color: selected ? colors.accent : colors.text },
+        ]}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+  const changes =
+    diff && !selecting && !selectionError
+      ? noteDiff(current, selectedNote)
+      : [];
+  const textChanged = changes.some((line) => line.kind !== "same");
+  const formattingChanged = !equal(current.content, selectedNote.content);
+  return (
+    <View
+      style={styles.root}
+      testID="note-history-panel"
+      onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
+    >
+      <View style={[styles.header, { borderBottomColor: colors.line }]}>
+        {button("К заметке", onClose, "history-close")}
+        <Text
+          accessibilityRole="header"
+          style={[styles.heading, { color: colors.text }]}
+        >
+          История версий
+        </Text>
+      </View>
+      <View
+        style={[styles.content, { flexDirection: split ? "row" : "column" }]}
+      >
+        {(split || !previewOpen) && (
+          <View
+            style={[
+              styles.list,
+              split && styles.listSplit,
+              {
+                backgroundColor: colors.background,
+                borderRightColor: colors.line,
+              },
+            ]}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Текущая версия"
+              accessibilityState={{ selected: !selected && previewOpen }}
+              testID="history-current"
+              onPress={() => {
+                void select(null);
+              }}
+              style={({ pressed }) => [
+                styles.row,
+                {
+                  backgroundColor:
+                    !selected && previewOpen ? colors.limeSoft : "transparent",
+                  opacity: pressed ? 0.65 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.rowTitle, { color: colors.text }]}>
+                Текущая версия
+              </Text>
+              <Text style={[styles.caption, { color: colors.muted }]}>
+                {dateLabel(current.updatedAt)}
+              </Text>
+            </Pressable>
+            <FlatList
+              data={versions}
+              keyExtractor={(version) => version.id}
+              testID="history-versions"
+              contentContainerStyle={styles.listContent}
+              renderItem={({ item }) => (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${dateLabel(item.updatedAt)}. ${item.title || "Без названия"}${item.kind === "merge" ? ". Объединение" : ""}`}
+                  accessibilityState={{ selected: selected?.id === item.id }}
+                  testID={`history-version-${item.id}`}
+                  onPress={() => {
+                    void select(item);
+                  }}
+                  style={({ pressed }) => [
+                    styles.row,
+                    {
+                      backgroundColor:
+                        selected?.id === item.id
+                          ? colors.limeSoft
+                          : "transparent",
+                      opacity: pressed ? 0.65 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.rowTitle, { color: colors.text }]}>
+                    {dateLabel(item.updatedAt)}
+                  </Text>
+                  <Text
+                    numberOfLines={2}
+                    style={[styles.caption, { color: colors.muted }]}
+                  >
+                    {item.title || "Без названия"}
+                  </Text>
+                  {item.kind === "merge" && (
+                    <Text style={[styles.caption, { color: colors.accent }]}>
+                      Объединение правок
+                    </Text>
+                  )}
+                  {item.deletedAt && (
+                    <Text style={[styles.caption, { color: colors.danger }]}>
+                      Удаление
+                    </Text>
+                  )}
+                </Pressable>
+              )}
+              ListEmptyComponent={
+                !loading ? (
+                  <Text style={[styles.empty, { color: colors.muted }]}>
+                    Предыдущих версий пока нет. Здесь появятся сохранённые
+                    изменения.
+                  </Text>
+                ) : null
+              }
+              ListFooterComponent={
+                <View style={styles.listFooter}>
+                  {loading && <ActivityIndicator color={colors.accent} />}
+                  {error && (
+                    <>
+                      <Text
+                        accessibilityRole="alert"
+                        style={[styles.caption, { color: colors.muted }]}
+                      >
+                        {error}
+                      </Text>
+                      {button(
+                        "Повторить",
+                        () => {
+                          void load();
+                        },
+                        "history-retry",
+                      )}
+                    </>
+                  )}
+                  {before !== null &&
+                    !loading &&
+                    button(
+                      "Ранее",
+                      () => {
+                        void load(before);
+                      },
+                      "history-more",
+                    )}
+                </View>
+              }
+            />
+          </View>
+        )}
+        {(split || previewOpen) && (
+          <View style={styles.preview} testID="history-preview">
+            <View
+              style={[styles.previewHeader, { borderBottomColor: colors.line }]}
+            >
+              {!split &&
+                button(
+                  "Все версии",
+                  () => {
+                    setPreviewOpen(false);
+                  },
+                  "history-back",
+                )}
+              <Text style={[styles.caption, { color: colors.muted }]}>
+                {selected
+                  ? dateLabel(selected.note.updatedAt)
+                  : "Текущая версия"}
+              </Text>
+            </View>
+            {selecting ? (
+              <View style={styles.center}>
+                <ActivityIndicator color={colors.accent} />
+                <Text style={[styles.caption, { color: colors.muted }]}>
+                  Загружаем версию…
+                </Text>
+              </View>
+            ) : selectionError ? (
+              <View style={styles.center}>
+                <Text
+                  accessibilityRole="alert"
+                  style={[styles.empty, { color: colors.text }]}
+                >
+                  Не удалось открыть версию. Проверь подключение и выбери её ещё
+                  раз.
+                </Text>
+                {button(
+                  "Все версии",
+                  () => setPreviewOpen(false),
+                  "history-selection-back",
+                )}
+              </View>
+            ) : (
+              <>
+                <View style={styles.tabs}>
+                  {button(
+                    "Версия",
+                    () => setDiff(false),
+                    "history-document",
+                    !diff,
+                  )}
+                  {button(
+                    "Изменения",
+                    () => setDiff(true),
+                    "history-diff",
+                    diff,
+                  )}
+                </View>
+                {diff ? (
+                  <View style={styles.diff}>
+                    <Text style={[styles.diffHelp, { color: colors.muted }]}>
+                      Относительно текущей заметки: − убрано, + добавлено в этой
+                      версии.
+                    </Text>
+                    {!textChanged && (
+                      <Text style={[styles.diffHelp, { color: colors.text }]}>
+                        {formattingChanged
+                          ? "Изменилось форматирование."
+                          : "Текст совпадает с текущей заметкой."}
+                      </Text>
+                    )}
+                    <FlatList
+                      data={changes}
+                      keyExtractor={(_item, index) => String(index)}
+                      testID="history-diff-lines"
+                      renderItem={({ item }) => (
+                        <View
+                          style={[
+                            styles.diffLine,
+                            {
+                              backgroundColor:
+                                item.kind === "added"
+                                  ? colors.limeSoft
+                                  : item.kind === "removed"
+                                    ? colors.urgent
+                                    : "transparent",
+                            },
+                          ]}
+                        >
+                          <Text
+                            accessibilityElementsHidden
+                            style={[
+                              styles.diffSign,
+                              {
+                                color:
+                                  item.kind === "added"
+                                    ? colors.accent
+                                    : item.kind === "removed"
+                                      ? colors.danger
+                                      : colors.muted,
+                              },
+                            ]}
+                          >
+                            {item.kind === "added"
+                              ? "+"
+                              : item.kind === "removed"
+                                ? "−"
+                                : " "}
+                          </Text>
+                          <Text
+                            selectable
+                            style={[styles.diffText, { color: colors.text }]}
+                          >
+                            {item.text || " "}
+                          </Text>
+                        </View>
+                      )}
+                    />
+                  </View>
+                ) : (
+                  <View style={styles.document}>
+                    <ScrollView style={styles.titleScroll}>
+                      <Text
+                        selectable
+                        accessibilityRole="header"
+                        testID="history-title"
+                        style={[styles.title, { color: colors.text }]}
+                      >
+                        {selectedNote.title || "Без названия"}
+                      </Text>
+                    </ScrollView>
+                    <View style={styles.editor}>
+                      {renderEditor({
+                        note: selectedNote,
+                        dark,
+                        autoFocus: false,
+                        readOnly: true,
+                        onChange: () => {},
+                      })}
+                    </View>
+                  </View>
+                )}
+                {selected &&
+                  versionKey(selected.note) !== versionKey(current) && (
+                    <View
+                      style={[
+                        styles.restoreFooter,
+                        { borderTopColor: colors.line },
+                      ]}
+                    >
+                      <Text style={[styles.caption, { color: colors.muted }]}>
+                        Сохранится новой версией
+                      </Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Восстановить версию"
+                        testID="history-restore"
+                        onPress={() => onRestore(selected)}
+                        style={({ pressed }) => [
+                          styles.restore,
+                          {
+                            backgroundColor: colors.lime,
+                            opacity: pressed ? 0.65 : 1,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[styles.buttonText, { color: colors.onLime }]}
+                        >
+                          Восстановить
+                        </Text>
+                      </Pressable>
+                    </View>
+                  )}
+              </>
+            )}
+          </View>
+        )}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, minHeight: 0, minWidth: 0 },
+  header: {
+    minHeight: 68,
+    paddingHorizontal: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  heading: { fontSize: 18, fontWeight: "600", flexShrink: 1 },
+  content: { flex: 1, minHeight: 0, minWidth: 0 },
+  button: {
+    minHeight: 44,
+    paddingHorizontal: 12,
+    borderRadius: 7,
+    justifyContent: "center",
+  },
+  buttonText: { fontSize: 13, fontWeight: "600" },
+  list: { flex: 1, minHeight: 0, padding: 10 },
+  listSplit: {
+    flex: 0,
+    width: 254,
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  listContent: { paddingTop: 4, paddingBottom: 16 },
+  row: { minHeight: 72, padding: 13, borderRadius: 8, gap: 5, marginBottom: 4 },
+  rowTitle: { fontSize: 13, lineHeight: 19, fontWeight: "600" },
+  caption: { fontSize: 12, lineHeight: 18, flexShrink: 1 },
+  listFooter: { gap: 12, paddingHorizontal: 12, paddingVertical: 16 },
+  empty: { fontSize: 14, lineHeight: 22, padding: 16 },
+  preview: { flex: 1, minWidth: 0, minHeight: 0 },
+  previewHeader: {
+    minHeight: 52,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  center: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 16,
+    gap: 12,
+  },
+  tabs: {
+    flexDirection: "row",
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  document: { flex: 1, minHeight: 0, paddingHorizontal: 24, paddingTop: 10 },
+  titleScroll: { maxHeight: 132, flexGrow: 0, marginBottom: 12 },
+  title: {
+    fontSize: 26,
+    lineHeight: 34,
+    fontWeight: "700",
+    letterSpacing: -0.6,
+  },
+  editor: { flex: 1, minHeight: 0 },
+  diff: { flex: 1, minHeight: 0, paddingHorizontal: 16 },
+  diffHelp: { fontSize: 12, lineHeight: 18, marginBottom: 14 },
+  diffLine: {
+    flexDirection: "row",
+    paddingVertical: 5,
+    paddingHorizontal: 8,
+    minHeight: 28,
+  },
+  diffSign: { width: 22, fontSize: 14, lineHeight: 22 },
+  diffText: { flex: 1, fontSize: 14, lineHeight: 22 },
+  restoreFooter: {
+    minHeight: 70,
+    padding: 12,
+    gap: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  restore: {
+    minHeight: 44,
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    justifyContent: "center",
+  },
+});

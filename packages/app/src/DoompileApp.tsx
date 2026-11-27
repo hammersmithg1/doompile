@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   FlatList,
   Image,
+  Keyboard,
   Platform,
   Pressable,
   StyleSheet,
@@ -487,7 +488,7 @@ export function DoompileApp(props: DoompileAppProps) {
           <View
             style={[styles.editorPane, { backgroundColor: colors.surface }]}
           >
-            {selected ? (
+            {selected ? props.renderHistory ? props.renderHistory({ dark }) : (
               <>
                 <View
                   style={[
@@ -534,6 +535,14 @@ export function DoompileApp(props: DoompileAppProps) {
                       />
                     )}
                   </View>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                  {props.onHistory && <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="История версий"
+                    testID="note-history"
+                    onPress={() => { Keyboard.dismiss(); setFreshNote(false); props.onHistory?.(); }}
+                    style={({ pressed }) => [styles.deleteButton, { opacity: pressed ? 0.5 : 1 }]}
+                  ><Text style={[styles.deleteText, { color: colors.text }]}>История</Text></Pressable>}
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Удалить заметку"
@@ -553,6 +562,7 @@ export function DoompileApp(props: DoompileAppProps) {
                       Удалить
                     </Text>
                   </Pressable>
+                  </View>
                 </View>
                 {!split && (
                   <View style={styles.mobileStatus}>

@@ -31,6 +31,8 @@ export interface DoompileAppProps {
   onCreate: () => void;
   onTitleChange: (id: string, title: string) => void;
   onDelete: (id: string) => void;
+  onHistory?: () => void;
+  renderHistory?: (props: { dark: boolean }) => ReactNode;
   onRetry?: () => void;
   onUndo?: () => void;
   canUndo?: boolean;

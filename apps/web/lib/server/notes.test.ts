@@ -5,6 +5,9 @@ import { testEnvironment } from "./test-accounts";
 import { notes, parseNote } from "./notes";
 import { GET as list } from "../../app/api/v2/notes/route";
 import { GET as get, PUT as put } from "../../app/api/v2/notes/[id]/route";
+import { GET as history } from "../../app/api/v2/notes/[id]/history/route";
+import { GET as version, PUT as archive } from "../../app/api/v2/notes/[id]/history/[version]/route";
+import { documentText } from "../../../../packages/app/src/model";
 
 const origin = "https://notes.example.test";
 function draft() {
@@ -14,8 +17,74 @@ function request(token: string, note: { id: string } & Record<string, unknown>, 
   return new Request(`${origin}/api/v2/notes/${note.id}`, { method: "PUT", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ note, baseRevision: revision }) });
 }
 const context = (id: string) => ({ params: Promise.resolve({ id }) });
+const lines = (...values: string[]) => ({ type: "doc", content: values.map(text => ({ type: "paragraph", content: [{ type: "text", text }] })) });
+const time = (second: number) => `2026-11-27T12:00:${String(second).padStart(2, "0")}.000Z`;
+const authorized = (token: string, path: string) => new Request(`${origin}${path}`, { headers: { Authorization: `Bearer ${token}` } });
 
-test("CRUD isolates accounts, rejects stale writes, retries safely and propagates deletion", async () => {
+test("offline branches merge from their common revision, archive the loser and replay a lost response idempotently", async () => {
+  const fixture = testEnvironment(), account = fixture.account("merge");
+  try {
+    for (const reversed of [false, true]) {
+      const original = { ...draft(), content: lines("Один", "Два", "Три"), updatedAt: time(0) };
+      await put(request(account.token, original, 0), context(original.id));
+      const earlier = { ...original, content: lines("Ранняя спорная строка", "Правка второго абзаца", "Три"), updatedAt: time(1) };
+      const later = { ...original, content: lines("Поздняя спорная строка", "Два", "Три"), updatedAt: time(9) };
+      const order = reversed ? [later, earlier] : [earlier, later];
+      for (const incoming of order) assert.equal((await put(request(account.token, incoming, 1), context(original.id))).status, 200);
+      const saved = notes(account.user.id).get(original.id)!;
+      assert.equal(documentText(saved.content), "Поздняя спорная строка\nПравка второго абзаца\nТри");
+      assert.equal(saved.revision, 3);
+      const archiveBeforeRetry = notes(account.user.id).history(original.id);
+      for (const incoming of order) {
+        const response = await put(request(account.token, incoming, 1), context(original.id));
+        assert.deepEqual((await response.json()).note, saved);
+      }
+      assert.deepEqual(notes(account.user.id).history(original.id), archiveBeforeRetry);
+      assert.equal(notes(account.user.id).list().filter(note => note.id === original.id).length, 1);
+      const archived = archiveBeforeRetry.versions.map(summary => notes(account.user.id).version(original.id, summary.id));
+      assert.ok(archived.some(version => documentText(version.note.content).includes("Ранняя спорная строка")));
+      assert.ok(archived.some(version => documentText(version.note.content) === documentText(saved.content)));
+      assert.ok(archived.some(version => version.kind === "merge"));
+    }
+  } finally { fixture.cleanup(); }
+});
+
+test("history is private, paginated, append-only and restoring creates another revision", async () => {
+  const fixture = testEnvironment(), alice = fixture.account("history"), bob = fixture.account("other-history"), original = draft();
+  const path = `/api/v2/notes/${original.id}/history`;
+  try {
+    const store = notes(alice.user.id);
+    let saved = store.save(parseNote({ ...original, updatedAt: time(0) }, original.id), 0).note;
+    for (let second = 1; second <= 25; second++) saved = store.save(parseNote({ ...saved, title: `Изменение ${second}`, updatedAt: time(second) }, saved.id), saved.revision).note;
+    assert.equal((await history(authorized(bob.token, path), context(saved.id))).status, 404);
+    assert.equal((await history(new Request(`${origin}${path}`), context(saved.id))).status, 401);
+    const first = await (await history(authorized(alice.token, path), context(saved.id))).json();
+    assert.equal(first.versions.length, 20);
+    assert.ok(first.before);
+    const second = await (await history(authorized(alice.token, `${path}?before=${first.before}`), context(saved.id))).json();
+    assert.equal(second.versions.length, 6);
+    assert.equal(second.before, null);
+    assert.equal(new Set([...first.versions, ...second.versions].map(item => item.id)).size, 26);
+    const id = second.versions.at(-1).id;
+    const versionContext = { params: Promise.resolve({ id: saved.id, version: id }) };
+    assert.equal((await version(authorized(bob.token, `${path}/${id}`), versionContext)).status, 404);
+    const previous = (await (await version(authorized(alice.token, `${path}/${id}`), versionContext)).json()).version;
+    assert.equal(previous.note.title, original.title);
+    const restored = await put(request(alice.token, { ...previous.note, updatedAt: time(30) }, saved.revision), context(saved.id));
+    assert.equal((await restored.json()).note.revision, 27);
+    assert.equal(store.history(saved.id).versions[0].title, original.title);
+    assert.equal(store.version(saved.id, id).note.title, original.title);
+    const offline = { ...original, title: "Вариант из вкладки", updatedAt: time(2) };
+    const offlineID = randomUUID();
+    const archived = await archive(new Request(`${origin}${path}/${offlineID}`, { method: "PUT", headers: { Authorization: `Bearer ${alice.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ note: offline }) }), { params: Promise.resolve({ id: saved.id, version: offlineID }) });
+    assert.equal(archived.status, 200);
+    assert.equal(store.get(saved.id)?.title, original.title, "archiving a branch cannot replace the active note");
+    assert.equal(store.version(saved.id, offlineID).note.title, offline.title);
+    assert.equal((await history(authorized(alice.token, `${path}?before=NaN`), context(saved.id))).status, 400);
+  } finally { fixture.cleanup(); }
+});
+
+test("CRUD isolates accounts, accepts stale writes without a copy, retries safely and propagates deletion", async () => {
   const fixture = testEnvironment(), alice = fixture.account("alice"), bob = fixture.account("bob"), note = draft();
   try {
     assert.equal((await list(new Request(`${origin}/api/v2/notes`))).status, 401);
@@ -27,16 +96,18 @@ test("CRUD isolates accounts, rejects stale writes, retries safely and propagate
     assert.equal((await duplicate.json()).note.revision, 1);
     assert.equal((await get(new Request(`${origin}/api/v2/notes/${note.id}`, { headers: { Authorization: `Bearer ${bob.token}` } }), context(note.id))).status, 404);
     assert.deepEqual((await (await list(new Request(`${origin}/api/v2/notes`, { headers: { Authorization: `Bearer ${bob.token}` } }))).json()).notes, []);
-    const edited = { ...note, title: "Изменено" };
+    const edited = { ...note, title: "Изменено", updatedAt: new Date(Date.parse(note.updatedAt) + 1000).toISOString() };
     const conflict = await put(request(alice.token, edited, 0), context(note.id));
-    assert.equal(conflict.status, 409);
-    assert.equal((await conflict.json()).current.title, note.title);
+    assert.equal(conflict.status, 200);
+    assert.equal((await conflict.json()).note.title, edited.title);
     assert.equal((await put(request(alice.token, edited, 1), context(note.id))).status, 200);
-    const removed = { ...edited, deletedAt: new Date().toISOString() };
+    const removed = { ...edited, deletedAt: new Date(Date.parse(edited.updatedAt) + 1000).toISOString(), updatedAt: new Date(Date.parse(edited.updatedAt) + 1000).toISOString() };
     assert.equal((await put(request(alice.token, removed, 2), context(note.id))).status, 200);
     assert.equal((await get(new Request(`${origin}/api/v2/notes/${note.id}`, { headers: { Authorization: `Bearer ${alice.token}` } }), context(note.id))).status, 404);
     assert.ok((await (await list(new Request(`${origin}/api/v2/notes`, { headers: { Authorization: `Bearer ${alice.token}` } }))).json()).notes[0].deletedAt);
-    assert.equal((await put(request(alice.token, edited, 2), context(note.id))).status, 409);
+    assert.equal((await put(request(alice.token, edited, 2), context(note.id))).status, 200);
+    assert.ok(notes(alice.user.id).get(note.id)?.deletedAt, "retrying an already applied edit cannot resurrect a deleted note");
+    assert.equal(notes(alice.user.id).list().length, 1);
   } finally { fixture.cleanup(); }
 });
 
