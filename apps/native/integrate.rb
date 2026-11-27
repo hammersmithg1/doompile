@@ -12,5 +12,22 @@ def integrate_native_dependencies!(installer, root)
     application_project.main_group.new_reference(pods_project.path)
   end
   application.add_dependency(aggregate)
+  driver = application_project.targets.find { |target| target.name == 'DoompileUITests' }
+  if driver && driver.build_configurations.any? { |config| config.base_configuration_reference&.path&.include?('Pods-Doompile') }
+    raise 'The UI test driver must not inherit application Pods or link the Hermes runtime'
+  end
+  if ENV['USE_CCACHE'] == '1'
+    # Xcode compiler tasks receive project build settings, not the full job env.
+    base = ENV['CCACHE_BASEDIR'] || File.expand_path('../..', root)
+    directory = ENV['CCACHE_DIR'] || File.join(base, '.agents/local/ccache')
+    [application_project, pods_project].each do |project|
+      project.build_configurations.each do |config|
+        config.build_settings['CCACHE_DIR'] = directory
+        config.build_settings['CCACHE_BASEDIR'] = base
+        config.build_settings['CCACHE_MAXSIZE'] = '1G'
+      end
+    end
+    pods_project.save
+  end
   application_project.save
 end

@@ -79,17 +79,20 @@ jobs:
           path: |
             ~/Library/Caches/CocoaPods
             ~/.cocoapods
-          key: ${{ runner.os }}-pods-macos-${{ hashFiles('package-lock.json', 'apps/macos/Podfile') }}
+          key: ${{ runner.os }}-pods-macos-${{ hashFiles('apps/macos/Podfile', 'apps/macos/Podfile.lock') }}
       - name: Enable native compiler cache
         run: |
           command -v ccache >/dev/null || brew install ccache
           ccache --max-size=1G
+          env -u CCACHE_DIR ccache --max-size=1G
       - uses: actions/cache/restore@v4
         id: ccache
         with:
-          path: ${{ github.workspace }}/.agents/local/ccache
-          key: ${{ runner.os }}-native-macos-xcode26-${{ hashFiles('package-lock.json', 'apps/macos/Podfile') }}-${{ github.sha }}
-          restore-keys: ${{ runner.os }}-native-macos-xcode26-${{ hashFiles('package-lock.json', 'apps/macos/Podfile') }}-
+          path: |
+            ${{ github.workspace }}/.agents/local/ccache
+            ~/Library/Caches/ccache
+          key: ${{ runner.os }}-native-macos-xcode26-${{ hashFiles('apps/macos/Podfile', 'apps/macos/Podfile.lock') }}-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-native-macos-xcode26-${{ hashFiles('apps/macos/Podfile', 'apps/macos/Podfile.lock') }}-
       - run: npm ci
       - run: npm run shared:check
       - name: Bundle the common app and install React Native macOS Pods
@@ -127,11 +130,20 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/MacDerivedData" \
             ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= build
           lipo -verify_arch arm64 x86_64 "$RUNNER_TEMP/MacDerivedData/Build/Products/Debug/Doompile.app/Contents/MacOS/Doompile"
+      - name: Report actual native compiler cache use
+        if: always() && steps.ccache.outcome == 'success'
+        run: |
+          ccache --show-config
+          ccache --show-stats
+          env -u CCACHE_DIR ccache --show-config
+          env -u CCACHE_DIR ccache --show-stats
       - name: Preserve native compilation cache
         if: always() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ github.workspace }}/.agents/local/ccache
+          path: |
+            ${{ github.workspace }}/.agents/local/ccache
+            ~/Library/Caches/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Test atomic Mac update publication
         run: python3 -m unittest discover -s infra -p 'publish_macos_update_test.py'

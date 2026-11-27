@@ -86,17 +86,20 @@ jobs:
           path: |
             ~/Library/Caches/CocoaPods
             ~/.cocoapods
-          key: ${{ runner.os }}-pods-ios-${{ hashFiles('package-lock.json', 'apps/ios/Podfile') }}
+          key: ${{ runner.os }}-pods-ios-${{ hashFiles('apps/ios/Podfile', 'apps/ios/Podfile.lock') }}
       - name: Enable native compiler cache
         run: |
           command -v ccache >/dev/null || brew install ccache
           ccache --max-size=1G
+          env -u CCACHE_DIR ccache --max-size=1G
       - uses: actions/cache/restore@v4
         id: ccache
         with:
-          path: ${{ github.workspace }}/.agents/local/ccache
-          key: ${{ runner.os }}-native-ios-xcode26-${{ hashFiles('package-lock.json', 'apps/ios/Podfile') }}-${{ github.sha }}
-          restore-keys: ${{ runner.os }}-native-ios-xcode26-${{ hashFiles('package-lock.json', 'apps/ios/Podfile') }}-
+          path: |
+            ${{ github.workspace }}/.agents/local/ccache
+            ~/Library/Caches/ccache
+          key: ${{ runner.os }}-native-ios-xcode26-${{ hashFiles('apps/ios/Podfile', 'apps/ios/Podfile.lock') }}-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-native-ios-xcode26-${{ hashFiles('apps/ios/Podfile', 'apps/ios/Podfile.lock') }}-
       - run: npm ci
       - run: npm run shared:check
       - name: Bundle the common app and install React Native Pods
@@ -136,11 +139,20 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/iOS-Notes.xcresult" \
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test
+      - name: Report actual native compiler cache use
+        if: always() && steps.ccache.outcome == 'success'
+        run: |
+          ccache --show-config
+          ccache --show-stats
+          env -u CCACHE_DIR ccache --show-config
+          env -u CCACHE_DIR ccache --show-stats
       - name: Preserve native compilation cache
         if: always() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ github.workspace }}/.agents/local/ccache
+          path: |
+            ${{ github.workspace }}/.agents/local/ccache
+            ~/Library/Caches/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Export actual iPhone review captures
         if: always() && !inputs.reuse_validation
