@@ -26,18 +26,17 @@ function stop(code = 0) {
   proxy?.closeAllConnections();
   proxy?.close();
   if (child?.pid) {
-    try { process.kill(-child.pid, 'SIGTERM'); }
-    catch { child.kill('SIGTERM'); }
+    child.kill('SIGTERM');
   }
   fixture?.close();
   rmSync(data, { recursive: true, force: true });
   process.exitCode = code;
 }
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => stop());
-process.on('exit', () => { rmSync(data, { recursive: true, force: true }); });
+process.on('exit', () => { child?.kill('SIGTERM'); rmSync(data, { recursive: true, force: true }); });
 
 function launch(command, args) {
-  child = spawn(command, args, { stdio: 'inherit', env, detached: true });
+  child = spawn(command, args, { stdio: 'inherit', env });
   child.on('error', error => { console.error(error.message); stop(1); });
   return child;
 }

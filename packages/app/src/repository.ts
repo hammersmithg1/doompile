@@ -54,6 +54,7 @@ export class NotesRepository {
     { operation: Pending; error: RemoteError }
   >();
   private draftIds = new Map<string, string>();
+  private undoOriginal: { id: string; note: Note } | null = null;
   private stopStorage?: () => void;
   private refreshing: Promise<void> | null = null;
   private storageRead: Promise<void> = Promise.resolve();
@@ -279,21 +280,34 @@ export class NotesRepository {
   }
   remove(id: string) {
     const note = this.notes.get(id);
-    if (note)
+    if (note && !note.deletedAt) {
+      this.undoOriginal = { id, note };
       this.mutate({
         ...note,
         deletedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       });
+    }
   }
   restore(id: string) {
     const note = this.notes.get(id);
-    if (note)
+    const original =
+      this.undoOriginal?.id === id ? this.undoOriginal.note : null;
+    if (note) {
       this.mutate({
         ...note,
+        ...(original
+          ? {
+              title: original.title,
+              content: original.content,
+              preview: original.preview,
+            }
+          : {}),
         deletedAt: null,
         updatedAt: new Date().toISOString(),
       });
+      if (original) this.undoOriginal = null;
+    }
   }
   async retry() {
     if (!this.writable) {

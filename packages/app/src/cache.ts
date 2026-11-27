@@ -115,7 +115,7 @@ const samePayload = (a: Note, b: Note) =>
   a.title === b.title &&
   a.updatedAt === b.updatedAt &&
   a.deletedAt === b.deletedAt &&
-  equal(a.content, b.content);
+  (Boolean(a.deletedAt && b.deletedAt) || equal(a.content, b.content));
 
 /** Apply only this writer's changes, preserving unrelated notes and queues. */
 export function mergeCache(

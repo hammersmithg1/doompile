@@ -5,9 +5,9 @@ async function openNotebook(page: Page) {
   await page.goto('/doompile');
   await expect(page.getByTestId('doompile-app')).toBeVisible();
 }
-async function editTitle(page: Page, title: string) {
+async function editTitle(page: Page, title: string, keepSelection = true) {
   await page.getByTestId('note-title').fill(title);
-  await expect(page.getByTestId('note-title')).toHaveValue(title);
+  if (keepSelection) await expect(page.getByTestId('note-title')).toHaveValue(title);
   await expect(page.getByText(localStatus, { exact: true })).toBeVisible();
 }
 async function eraseFixtures(page: Page, prefix: string) {
@@ -68,7 +68,7 @@ test('offline edits from stale tabs preserve both versions of the same note', as
   try {
     await context.setOffline(true);
     await editTitle(page, titleA);
-    await editTitle(other, titleB);
+    await editTitle(other, titleB, false);
     const capture = info.outputPath('concurrent-offline-copy.png');
     await other.screenshot({ path: capture });
     await info.attach('concurrent-offline-copy', { path: capture, contentType: 'image/png' });

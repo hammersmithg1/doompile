@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NotesRepository, type Remote } from "../src/repository";
-import { newNote, uuid, type Storage } from "../src/model";
+import { emptyDocument, newNote, uuid, type Storage } from "../src/model";
 import { mergeCache, readCache, type Cache } from "../src/cache";
 import { RemoteError } from "../src/network";
 
@@ -250,4 +250,70 @@ test("one permanently rejected note leaves its draft queued and does not block v
   repository.update(bad.id, { title: "Исправленная" });
   await until(() => repository.getSnapshot().status === "saved");
   assert.equal(readCache(value).pending.length, 0);
+});
+
+test("deletion clears a rejected oversized draft and undo retains its original text after acknowledgement and download", async () => {
+  const text = "x".repeat(2 * 1024 * 1024 + 128);
+  const note = {
+    ...newNote(),
+    title: "Большая заметка",
+    revision: 1,
+    content: {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    },
+  };
+  let value = JSON.stringify({
+    version: 2,
+    notes: [note],
+    pending: [{ note, baseRevision: 1 }],
+  });
+  let server = { ...note, content: emptyDocument() };
+  const remote: Remote = {
+    async list() {
+      return [server];
+    },
+    async put(incoming, base) {
+      if (!incoming.deletedAt)
+        throw new RemoteError(413, "Слишком большая заметка.");
+      server = {
+        ...incoming,
+        content: emptyDocument(),
+        preview: "",
+        revision: base + 1,
+      };
+      return { note: server };
+    },
+  };
+  const repository = new NotesRepository(
+    {
+      async getItem() {
+        return value;
+      },
+      async setItem(_key, next) {
+        value = next;
+      },
+    },
+    "account",
+    remote,
+  );
+  await repository.load();
+  await repository.sync();
+  assert.equal(repository.getSnapshot().status, "error");
+  repository.remove(note.id);
+  await until(() => repository.getSnapshot().status === "saved");
+  assert.equal(readCache(value).pending.length, 0);
+  assert.equal(repository.getSnapshot().notes.length, 0);
+  await repository.sync();
+  assert.deepEqual(readCache(value).notes[0].content, emptyDocument());
+  repository.restore(note.id);
+  await until(() => repository.getSnapshot().status === "error");
+  const restored = repository.getSnapshot().notes[0];
+  assert.equal(restored.title, note.title);
+  assert.deepEqual(restored.content, note.content);
+  assert.equal(restored.revision, server.revision);
+  assert.equal(
+    readCache(value).pending[0].note.content.content?.[0].content?.[0].text,
+    text,
+  );
 });
