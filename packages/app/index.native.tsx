@@ -16,7 +16,7 @@ function validSession(value: unknown): value is Session {
   const session = value as Partial<Session> | null;
   return Boolean(session && typeof session.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(session.token) && typeof session.user?.id === 'string' && /^[0-9a-f-]{36}$/.test(session.user.id));
 }
-type NativeProps = { apiOrigin: string; reviewMode?: boolean; reviewReset?: boolean };
+type NativeProps = { apiOrigin: string; reviewMode?: boolean; reviewReset?: boolean; reviewStorageKey?: string };
 const EditorView = requireNativeComponent<ViewProps & {
   html: string; dark: boolean;
   onDocumentChange: (event: NativeSyntheticEvent<{ content: string; text: string }>) => void;
@@ -27,15 +27,15 @@ function RichEditor({ note, dark, autoFocus, onChange }: EditorProps) {
     try { const content = JSON.parse(event.nativeEvent.content) as JSONContent; if (content.type === 'doc') document.change(content); } catch { /* Ignore malformed bridge events. */ }
   }} />;
 }
-function Notes({ apiOrigin, session, reviewMode, onUnauthorized, noteId }: { apiOrigin: string; session: Session | null; reviewMode?: boolean; onUnauthorized: () => void; noteId?: string }) {
-  const repository = useMemo(() => new NotesRepository(storage, reviewMode ? 'doompile:v2:review' : `doompile:v2:${apiOrigin}:${session!.user.id}`, session ? apiRemote(apiOrigin, session.user.id, session.token, onUnauthorized) : undefined), [apiOrigin, session, reviewMode]);
+function Notes({ apiOrigin, session, reviewMode, reviewStorageKey, onUnauthorized, noteId }: { apiOrigin: string; session: Session | null; reviewMode?: boolean; reviewStorageKey: string; onUnauthorized: () => void; noteId?: string }) {
+  const repository = useMemo(() => new NotesRepository(storage, reviewMode ? reviewStorageKey : `doompile:v2:${apiOrigin}:${session!.user.id}`, session ? apiRemote(apiOrigin, session.user.id, session.token, onUnauthorized) : undefined), [apiOrigin, session, reviewMode, reviewStorageKey]);
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => { if (state === 'active') void repository.sync(); });
     return () => sub.remove();
   }, [repository]);
   return <Workspace repository={repository} initialNoteId={noteId} synced={Boolean(session)} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
 }
-export default function Application({ apiOrigin, reviewMode = false, reviewReset = false }: NativeProps) {
+export default function Application({ apiOrigin, reviewMode = false, reviewReset = false, reviewStorageKey = 'doompile:v2:review' }: NativeProps) {
   const dark = useColorScheme() === 'dark';
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
@@ -49,7 +49,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
     void (async () => {
       try {
         if (reviewMode) {
-          if (reviewReset) await storage.setItem('doompile:v2:review', JSON.stringify({ version: 2, notes: [], pending: [] }));
+          if (reviewReset) await storage.setItem(reviewStorageKey, JSON.stringify({ version: 2, notes: [], pending: [] }));
         } else {
           const raw = await storage.getItem(`session:${apiOrigin}`);
           if (raw) {
@@ -62,7 +62,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
       finally { if (active.current) setReady(true); }
     })();
     return () => { active.current = false; generation.current++; };
-  }, [apiOrigin, reviewMode, reviewReset]);
+  }, [apiOrigin, reviewMode, reviewReset, reviewStorageKey]);
   useEffect(() => {
     const open = (url: string | null) => {
       if (!url) return;
@@ -107,7 +107,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
   const activeSession = useRef(session);
   activeSession.current = session;
   // Resolve local session/reset state before mounting either screen's Images.
-  const content = !ready ? null : (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} noteId={noteId} onUnauthorized={() => {
+  const content = !ready ? null : (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} reviewStorageKey={reviewStorageKey} noteId={noteId} onUnauthorized={() => {
     if (activeSession.current?.token !== session?.token) return;
     setSession(null);
     void storage.setItem(`session:${apiOrigin}`, '').catch(() => {});

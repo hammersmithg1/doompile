@@ -51,11 +51,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let factory = RCTReactNativeFactory(delegate: delegate)
         self.delegate = delegate
         self.factory = factory
-        let root = factory.rootViewFactory.view(withModuleName: "Doompile", initialProperties: [
+        var props: [String: Any] = [
             "apiOrigin": Bundle.main.object(forInfoDictionaryKey: "DoompilePublicURL") as? String ?? "",
             "reviewMode": arguments.contains("--doompile-review"),
             "reviewReset": arguments.contains("--doompile-reset"),
-        ])
+        ]
+        let isUITesting = ProcessInfo.processInfo.environment["DOOMPILE_UI_TESTING"] == "1"
+        if isUITesting, let key = ProcessInfo.processInfo.environment["DOOMPILE_REVIEW_STORAGE_KEY"] {
+            props["reviewStorageKey"] = key
+        }
+        let root = factory.rootViewFactory.view(withModuleName: "Doompile", initialProperties: props)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 780), styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Doompile"
         window.minSize = NSSize(width: 480, height: 480)
@@ -66,7 +71,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.center()
         self.window = window
         createMenu()
-        let isUITesting = ProcessInfo.processInfo.environment["DOOMPILE_UI_TESTING"] == "1"
         if !arguments.contains("--doompile-review"), !isUITesting, Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
             updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
         }

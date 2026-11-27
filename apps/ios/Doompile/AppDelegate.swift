@@ -19,11 +19,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let window = UIWindow(frame: UIScreen.main.bounds)
         self.window = window
         let arguments = ProcessInfo.processInfo.arguments
-        let props: [String: Any] = [
+        var props: [String: Any] = [
             "apiOrigin": Bundle.main.object(forInfoDictionaryKey: "DoompilePublicURL") as? String ?? "",
             "reviewMode": arguments.contains("--doompile-review"),
             "reviewReset": arguments.contains("--doompile-reset"),
         ]
+        if ProcessInfo.processInfo.environment["DOOMPILE_UI_TESTING"] == "1",
+           let key = ProcessInfo.processInfo.environment["DOOMPILE_REVIEW_STORAGE_KEY"] {
+            props["reviewStorageKey"] = key
+        }
         if arguments.contains("--doompile-dark") { window.overrideUserInterfaceStyle = .dark }
         if arguments.contains("--doompile-light") { window.overrideUserInterfaceStyle = .light }
         factory.startReactNative(withModuleName: "Doompile", in: window, initialProperties: props, launchOptions: launchOptions)

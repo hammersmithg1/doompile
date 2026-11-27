@@ -13,6 +13,7 @@ final class NotesTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchEnvironment["DOOMPILE_UI_TESTING"] = "1"
+        app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] = "doompile:v2:https://review.invalid:\(UUID().uuidString.lowercased())"
     }
 
     private func launch(dark: Bool = false, reset: Bool = false) {
@@ -164,7 +165,9 @@ final class NotesTests: XCTestCase {
 #endif
 
     func testMinimalNotebookAndEditorPersist() {
-        launch(reset: true)
+        // A new account has no cache file. Its first read must work without a
+        // preparatory write; retain this namespace for every following relaunch.
+        launch()
         capture("notes-empty-light")
         app.buttons["create-note"].tap()
         let title = titleField()
