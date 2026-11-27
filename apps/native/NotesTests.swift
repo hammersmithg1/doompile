@@ -34,6 +34,17 @@ final class NotesTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["redbox-error"].exists)
     }
 
+#if os(macOS)
+    private func pasteText(_ text: String) {
+        // XCTest's Unicode Hex Input substituted Cyrillic in WKWebView. Keep
+        // exact Unicode fixtures through the app's real Paste command; the
+        // editor also has an explicit keyboard probe and native title typing.
+        NSPasteboard.general.clearContents()
+        XCTAssertTrue(NSPasteboard.general.setString(text, forType: .string))
+        app.typeKey("v", modifierFlags: .command)
+    }
+#endif
+
     private func capture(_ name: String, fullScreen: Bool = false) {
         let attachment = XCTAttachment(screenshot: fullScreen ? XCUIScreen.main.screenshot() : app.screenshot())
         attachment.name = name
@@ -187,12 +198,23 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(emptyBody, "", "Typing a title must not write into the body")
         waitForInteraction(text)
         text.tap()
+#if os(macOS)
+        app.typeText("keyboard")
+        assertBodyEquals("keyboard")
+        app.typeKey("a", modifierFlags: .command)
+        pasteText(firstBodyText)
+#else
         app.typeText(firstBodyText)
+#endif
         assertBodyEquals(firstBodyText)
         // Selecting bold and entering a second phrase verifies a real WYSIWYG transaction.
         bold.tap()
         waitForInteraction(text)
+#if os(macOS)
+        pasteText(formattedBodyText)
+#else
         app.typeText(formattedBodyText)
+#endif
         assertBodyEquals(expectedBodyText)
         let saved = app.descendants(matching: .any).matching(identifier: "save-status")
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
@@ -223,11 +245,7 @@ final class NotesTests: XCTestCase {
         restoredText.tap()
         let continuation = " Продолжаем писать даже с длинным названием."
 #if os(macOS)
-        // Unicode keyboard input is covered above. Exercise the focused editor
-        // after title scrolling without XCTest's Unicode Hex Input substitution.
-        NSPasteboard.general.clearContents()
-        XCTAssertTrue(NSPasteboard.general.setString(continuation, forType: .string))
-        app.typeKey("v", modifierFlags: .command)
+        pasteText(continuation)
 #else
         app.typeText(continuation)
 #endif
