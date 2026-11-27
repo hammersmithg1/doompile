@@ -210,7 +210,7 @@ jobs:
           IOS_SIGNING_MODE: ${{ inputs.signing_mode || vars.DOOMPILE_IOS_SIGNING_MODE || 'manual' }}
         run: python3 "$HOME/.agents/common/scripts/agent_secrets.py" --scope device -- python3 .agents/ci/native.py ios
       - name: Preserve confirmed TestFlight availability
-        if: inputs.upload_testflight
+        if: always() && inputs.upload_testflight && hashFiles('apps/ios/build/release/TestFlight-availability.json') != ''
         uses: actions/upload-artifact@v4
         with:
           name: ios-testflight-availability-${{ github.run_attempt }}
@@ -218,14 +218,15 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Seal native release and symbols
-        if: inputs.upload_testflight
+        id: seal_native
+        if: always() && inputs.upload_testflight && hashFiles('apps/ios/build/release/release.json') != '' && hashFiles('apps/ios/build/diagnostics/Doompile-iOS-dSYMs.zip') != ''
         env:
           DOOMPILE_DELIVERY_RECIPIENT: ${{ vars.DOOMPILE_DELIVERY_RECIPIENT }}
         run: |
           python3 infra/seal_native_artifact.py apps/ios/build/release apps/ios/build/diagnostics "$RUNNER_TEMP/native.tar.age"
       - name: Upload private native artifact
         id: sealed
-        if: inputs.upload_testflight
+        if: always() && inputs.upload_testflight && steps.seal_native.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: doompile-native-ios-${{ github.run_attempt }}
@@ -233,12 +234,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Write release receipt
-        if: inputs.upload_testflight
+        id: receipt
+        if: success() && inputs.upload_testflight && steps.sealed.outcome == 'success' && hashFiles('apps/ios/build/release/TestFlight-availability.json') != ''
         env:
           ARTIFACT_ID: ${{ steps.sealed.outputs.artifact-id }}
         run: python3 infra/release_receipt.py ios "$RUNNER_TEMP/delivery.json" --artifact-id "$ARTIFACT_ID"
       - name: Hand release to the delivery server
-        if: inputs.upload_testflight
+        if: success() && inputs.upload_testflight && steps.receipt.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: doompile-delivery-ios-${{ github.run_attempt }}

@@ -157,11 +157,12 @@ xcodebuild -exportArchive -archivePath "$signing_dir/Doompile.xcarchive" \
   -exportOptionsPlist "$signing_dir/ExportOptions.plist" -exportPath "$signing_dir/export" \
   ${auth_args[@]+"${auth_args[@]}"}
 
-# altool locates AuthKey_<id>.p8 through this environment variable. No Apple password is used.
-export API_PRIVATE_KEYS_DIR="$signing_dir"
-python3 .agents/ci/upload_ios.py "$signing_dir/export/Doompile.ipa"
-
-# Preserve the uploaded binary without retaining any private signing input.
+# Preserve the exact export before transport: a network failure may occur after
+# Apple has accepted it. Signing credentials remain in the temporary directory.
 mkdir -p apps/ios/build/release
 ditto "$signing_dir/export/Doompile.ipa" "apps/ios/build/release/Doompile-iOS-$build_number.ipa"
 node scripts/release-manifest.mjs "apps/ios/build/release/Doompile-iOS-$build_number.ipa" ios
+
+# altool locates AuthKey_<id>.p8 through this environment variable. No Apple password is used.
+export API_PRIVATE_KEYS_DIR="$signing_dir"
+python3 .agents/ci/upload_ios.py "apps/ios/build/release/Doompile-iOS-$build_number.ipa"
