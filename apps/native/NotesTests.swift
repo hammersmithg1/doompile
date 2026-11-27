@@ -99,7 +99,8 @@ final class NotesTests: XCTestCase {
         // Selecting bold and entering a second phrase verifies a real WYSIWYG transaction.
         bold.tap()
         app.typeText(" И немного важного.")
-        let saved = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Сохранено")).firstMatch
+        let saved = app.descendants(matching: .any).matching(identifier: "save-status")
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 15))
         capture("note-editor-light")
         app.terminate()
