@@ -97,6 +97,10 @@ jobs:
       - run: npm run shared:check
       - name: Bundle the common app and install React Native macOS Pods
         run: python3 apps/native/prepare.py macos
+      - name: Verify the independent UI test driver's resolved tools
+        run: |
+          python3 -m unittest discover -s infra -p 'native_ui_driver_test.py'
+          python3 apps/native/verify_ui_driver.py macos
       - name: Test the bundled Mac app and capture review states
         run: |
           xcodebuild -workspace apps/macos/Doompile.xcworkspace -scheme Doompile \
@@ -121,6 +125,7 @@ jobs:
             apps/macos/Doompile.xcodeproj/project.pbxproj
             apps/macos/Doompile.xcworkspace/contents.xcworkspacedata
             apps/macos/Pods/Pods.xcodeproj/project.pbxproj
+            apps/macos/build/ui-driver-settings.json
           if-no-files-found: warn
           retention-days: 14
       - name: Build a universal Mac app for installed Intel and Apple Silicon clients

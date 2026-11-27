@@ -16,6 +16,19 @@ def integrate_native_dependencies!(installer, root)
   if driver && driver.build_configurations.any? { |config| config.base_configuration_reference&.path&.include?('Pods-Doompile') }
     raise 'The UI test driver must not inherit application Pods or link the Hermes runtime'
   end
+  # RN installs these compiler wrappers at project scope. Only the application
+  # has a Pods xcconfig defining PODS_ROOT, which those wrappers require. The
+  # separate XCTest driver must keep the SDK's ordinary compiler and linker.
+  compiler_settings = %w[CC CXX LD LDPLUSPLUS CCACHE_BINARY]
+  application_project.build_configurations.each do |project_config|
+    next unless project_config.build_settings['CC']&.include?('ccache-clang')
+    app_config = application.build_configurations.find { |config| config.name == project_config.name }
+    raise "Missing application configuration #{project_config.name}" unless app_config
+    compiler_settings.each do |key|
+      value = project_config.build_settings.delete(key)
+      app_config.build_settings[key] = value if value
+    end
+  end
   if ENV['USE_CCACHE'] == '1'
     # Xcode compiler tasks receive project build settings, not the full job env.
     base = ENV['CCACHE_BASEDIR'] || File.expand_path('../..', root)

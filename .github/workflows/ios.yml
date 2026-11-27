@@ -104,6 +104,10 @@ jobs:
       - run: npm run shared:check
       - name: Bundle the common app and install React Native Pods
         run: python3 apps/native/prepare.py ios
+      - name: Verify the independent UI test driver's resolved tools
+        run: |
+          python3 -m unittest discover -s infra -p 'native_ui_driver_test.py'
+          python3 apps/native/verify_ui_driver.py ios
       - name: Validate upload tooling
         run: |
           bash -n apps/ios/scripts/testflight.sh
@@ -173,6 +177,7 @@ jobs:
             apps/ios/Doompile.xcodeproj/project.pbxproj
             apps/ios/Doompile.xcworkspace/contents.xcworkspacedata
             apps/ios/Pods/Pods.xcodeproj/project.pbxproj
+            apps/ios/build/ui-driver-settings.json
           if-no-files-found: warn
           retention-days: 14
       - name: Prepare private release packaging
