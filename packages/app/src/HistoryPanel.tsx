@@ -5,8 +5,9 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
+  Text as NativeText,
   View,
+  type TextProps,
 } from "react-native";
 import type { EditorProps } from "./Workspace";
 import type { NotesRepository } from "./repository";
@@ -24,6 +25,33 @@ const date = new Intl.DateTimeFormat("ru", {
   second: "2-digit",
 });
 const dateLabel = (value: string) => date.format(new Date(value));
+
+// macOS does not infer the same text accessibility defaults as iOS. Give
+// standalone copy an explicit role and label; button children stay grouped.
+function Text({
+  children,
+  accessibilityLabel,
+  accessibilityRole,
+  ...props
+}: TextProps) {
+  const label =
+    accessibilityLabel ??
+    (props.accessible &&
+    (typeof children === "string" || typeof children === "number")
+      ? String(children)
+      : undefined);
+  return (
+    <NativeText
+      {...props}
+      accessibilityRole={
+        accessibilityRole ?? (props.accessible ? "text" : undefined)
+      }
+      accessibilityLabel={label}
+    >
+      {children}
+    </NativeText>
+  );
+}
 
 export function HistoryPanel({
   repository,
@@ -260,7 +288,10 @@ export function HistoryPanel({
               )}
               ListEmptyComponent={
                 !loading ? (
-                  <Text accessible style={[styles.empty, { color: colors.muted }]}>
+                  <Text
+                    accessible
+                    style={[styles.empty, { color: colors.muted }]}
+                  >
                     Предыдущих версий пока нет. Здесь появятся сохранённые
                     изменения.
                   </Text>
@@ -314,7 +345,10 @@ export function HistoryPanel({
                   },
                   "history-back",
                 )}
-              <Text accessible style={[styles.caption, { color: colors.muted }]}>
+              <Text
+                accessible
+                style={[styles.caption, { color: colors.muted }]}
+              >
                 {selected
                   ? dateLabel(selected.note.updatedAt)
                   : "Текущая версия"}
@@ -323,7 +357,10 @@ export function HistoryPanel({
             {selecting ? (
               <View style={styles.center}>
                 <ActivityIndicator color={colors.accent} />
-                <Text accessible style={[styles.caption, { color: colors.muted }]}>
+                <Text
+                  accessible
+                  style={[styles.caption, { color: colors.muted }]}
+                >
                   Загружаем версию…
                 </Text>
               </View>
@@ -361,12 +398,18 @@ export function HistoryPanel({
                 </View>
                 {diff ? (
                   <View style={styles.diff}>
-                    <Text accessible style={[styles.diffHelp, { color: colors.muted }]}>
+                    <Text
+                      accessible
+                      style={[styles.diffHelp, { color: colors.muted }]}
+                    >
                       Относительно текущей заметки: − убрано, + добавлено в этой
                       версии.
                     </Text>
                     {!textChanged && (
-                      <Text accessible style={[styles.diffHelp, { color: colors.text }]}>
+                      <Text
+                        accessible
+                        style={[styles.diffHelp, { color: colors.text }]}
+                      >
                         {formattingChanged
                           ? "Изменилось форматирование."
                           : "Текст совпадает с текущей заметкой."}
@@ -455,7 +498,10 @@ export function HistoryPanel({
                         { borderTopColor: colors.line },
                       ]}
                     >
-                      <Text accessible style={[styles.caption, { color: colors.muted }]}>
+                      <Text
+                        accessible
+                        style={[styles.caption, { color: colors.muted }]}
+                      >
                         Сохранится новой версией
                       </Text>
                       <Pressable

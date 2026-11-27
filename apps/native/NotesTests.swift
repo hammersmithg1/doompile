@@ -168,7 +168,7 @@ final class NotesTests: XCTestCase {
         capture("history-version-\(theme)")
         waitForInteraction(app.buttons["history-diff"])
         app.buttons["history-diff"].tap()
-        let changes = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Относительно текущей заметки")).firstMatch
+        let changes = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "Относительно текущей заметки", "Относительно текущей заметки")).firstMatch
         XCTAssertTrue(changes.waitForExistence(timeout: 15))
         for expectedTitle in ["Добавлено: С чистого листа", "Убрано: С чистого листа — правка"] {
             let line = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR value == %@", expectedTitle, expectedTitle)).firstMatch
@@ -204,7 +204,8 @@ final class NotesTests: XCTestCase {
             app.buttons["create-note"].tap()
             waitForInteraction(app.buttons["note-history"])
             app.buttons["note-history"].tap()
-            let empty = app.staticTexts["Предыдущих версий пока нет. Здесь появятся сохранённые изменения."].firstMatch
+            let message = "Предыдущих версий пока нет. Здесь появятся сохранённые изменения."
+            let empty = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR value == %@", message, message)).firstMatch
             XCTAssertTrue(empty.waitForExistence(timeout: 15))
             XCTAssertGreaterThanOrEqual(app.buttons["history-current"].frame.width, 200)
             capture(dark ? "history-empty-dark" : "history-empty-light")

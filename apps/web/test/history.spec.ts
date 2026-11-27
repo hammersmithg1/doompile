@@ -38,7 +38,10 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
   const second = await other.newPage();
   const capture = async (name: string) => {
     const path = info.outputPath(`${name}.png`);
-    const action = name === "history-restored" ? page.getByTestId("note-history") : page.getByTestId("history-close");
+    const action =
+      name === "history-restored"
+        ? page.getByTestId("note-history")
+        : page.getByTestId("history-close");
     await expect(action).toBeInViewport();
     await page.screenshot({ path });
     await info.attach(name, { path, contentType: "image/png" });
