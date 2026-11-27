@@ -108,6 +108,9 @@ def build(source):
     destination.mkdir(parents=True)
     excludes=['.git','node_modules/','.next*/','build/','DerivedData/','.build/','apps/macos/dist/',
               'packages/editor/dist/','.ops-build/','Pods/','main.jsbundle','/data/','/runtime/','/migration/','/releases/',
+              '/apps/ios/Doompile/Bundle/','/apps/macos/Doompile/Bundle/',
+              '/apps/ios/Doompile.xcworkspace/','/apps/macos/Doompile.xcworkspace/',
+              '/apps/ios/.xcode.env*','/apps/macos/.xcode.env*',
               'test-results/','playwright-report/','.test-build/','__pycache__/','.DS_Store','/.agents/',
               '.env*','*.p8','*.p12','*.mobileprovision']
     command=['rsync','-a']

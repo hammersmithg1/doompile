@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 test('shared notebook: rich text, persistence, deletion and undo', async ({ page }, info) => {
-  const title = `Мысли ${info.project.name} ${Date.now()}`;
+  const title = `Мысли ${info.project.name}`;
   await page.request.post('/api/auth/development');
   await page.goto('/doompile');
   await expect(page.getByTestId('doompile-app')).toBeVisible();
