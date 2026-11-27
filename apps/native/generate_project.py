@@ -72,7 +72,7 @@ def generate(platform):
     def configs(target, settings):
         values = []
         for name in ['Debug', 'Release']:
-            build = {**settings, 'SWIFT_OPTIMIZATION_LEVEL': q('-Onone' if name == 'Debug' else '-O'), 'DEBUG_INFORMATION_FORMAT': q('dwarf-with-dsym'), 'SWIFT_ACTIVE_COMPILATION_CONDITIONS': q('DEBUG $(inherited)' if name == 'Debug' else '$(inherited)')}
+            build = {**settings, 'ONLY_ACTIVE_ARCH': 'YES' if name == 'Debug' else 'NO', 'SWIFT_OPTIMIZATION_LEVEL': q('-Onone' if name == 'Debug' else '-O'), 'DEBUG_INFORMATION_FORMAT': q('dwarf-with-dsym'), 'SWIFT_ACTIVE_COMPILATION_CONDITIONS': q('DEBUG $(inherited)' if name == 'Debug' else '$(inherited)')}
             values.append(obj('config:' + target + name, 'XCBuildConfiguration', buildSettings='{' + ' '.join(k + ' = ' + v + ';' for k, v in build.items()) + '}', name=q(name)))
         return obj('configs:' + target, 'XCConfigurationList', buildConfigurations=arr(values), defaultConfigurationIsVisible='0', defaultConfigurationName=q('Release'))
 

@@ -101,12 +101,6 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/MacDerivedData" \
             -resultBundlePath "$RUNNER_TEMP/MacNotes.xcresult" \
             -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= test
-      - name: Preserve native compilation cache
-        if: always() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ github.workspace }}/.agents/local/ccache
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Export actual Mac review captures
         if: always()
         run: |
@@ -126,6 +120,19 @@ jobs:
             apps/macos/Pods/Pods.xcodeproj/project.pbxproj
           if-no-files-found: warn
           retention-days: 14
+      - name: Build a universal Mac app for installed Intel and Apple Silicon clients
+        run: |
+          xcodebuild -workspace apps/macos/Doompile.xcworkspace -scheme Doompile \
+            -configuration Debug -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/MacDerivedData" \
+            ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= build
+          lipo -verify_arch arm64 x86_64 "$RUNNER_TEMP/MacDerivedData/Build/Products/Debug/Doompile.app/Contents/MacOS/Doompile"
+      - name: Preserve native compilation cache
+        if: always() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/.agents/local/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Test atomic Mac update publication
         run: python3 -m unittest discover -s infra -p 'publish_macos_update_test.py'
       - name: Verify signed update delivery with an ephemeral key
