@@ -129,6 +129,64 @@ test("a queued transaction recovers all local edits after the preceding transact
   );
 });
 
+test("separate conflict episodes preserve the previously synchronized copy", async () => {
+  const note = { ...newNote(), title: "Исходная", revision: 1 };
+  const disk = new AtomicStorage({ version: 2, notes: [note], pending: [] });
+  const server = new Map([[note.id, note]]);
+  let offline = true;
+  const remote: Remote = {
+    async list() {
+      if (offline) throw new Error("offline");
+      return [...server.values()];
+    },
+    async put(incoming, base) {
+      if (offline) throw new Error("offline");
+      const current = server.get(incoming.id);
+      if ((current?.revision ?? 0) !== base)
+        return { current: current ?? null };
+      const saved = { ...incoming, revision: base + 1 };
+      server.set(saved.id, saved);
+      return { note: saved };
+    },
+  };
+  const a = new NotesRepository(disk, "same-account", remote),
+    b = new NotesRepository(disk, "same-account", remote);
+  await Promise.all([a.load(), b.load()]);
+  a.update(note.id, { title: "Первый A" });
+  b.update(note.id, { title: "Первый B" });
+  await until(
+    () =>
+      a.getSnapshot().status === "offline" &&
+      b.getSnapshot().status === "offline",
+  );
+  await Promise.all([a.sync(), b.sync()]);
+  offline = false;
+  await a.sync();
+  await b.sync();
+  const firstCopy = readCache(disk.value).notes.find((n) => n.id !== note.id)!;
+  assert.equal(firstCopy.title, "Первый B — копия");
+  assert.equal(readCache(disk.value).pending.length, 0);
+  offline = true;
+  a.update(note.id, { title: "Второй A" });
+  b.update(note.id, { title: "Второй B" });
+  await until(
+    () =>
+      a.getSnapshot().status === "offline" &&
+      b.getSnapshot().status === "offline",
+  );
+  const saved = readCache(disk.value);
+  assert.equal(saved.notes.length, 3);
+  assert.equal(
+    saved.notes.find((n) => n.id === firstCopy.id)?.title,
+    firstCopy.title,
+  );
+  assert.ok(
+    saved.notes.some(
+      (n) => n.id !== firstCopy.id && n.title === "Второй B — копия",
+    ),
+  );
+});
+
 test("an acknowledgement cannot clear a newer pending draft or another note’s queue", () => {
   const note = { ...newNote(), title: "Отправляем", revision: 1 };
   const operation = {

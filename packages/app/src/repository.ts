@@ -234,7 +234,12 @@ export class NotesRepository {
     this.localConflict = false;
     this.blocked.delete(note.id);
     this.notes.set(note.id, note);
-    const draftId = this.draftIds.get(note.id) ?? uuid();
+    const previousDraft = this.draftIds.get(note.id);
+    const draftId =
+      previousDraft &&
+      [...this.pending.values()].some((p) => p.draftId === previousDraft)
+        ? previousDraft
+        : uuid();
     this.draftIds.set(note.id, draftId);
     this.pending.set(note.id, {
       note,
