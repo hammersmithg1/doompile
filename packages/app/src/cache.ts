@@ -123,7 +123,9 @@ export function validVersion(value: unknown): value is CachedVersion {
     ["edit", "merge"].includes(version.kind) &&
     typeof version.recordedAt === "string" &&
     Number.isFinite(Date.parse(version.recordedAt)) &&
-    (version.published === undefined || typeof version.published === "boolean"),
+    (version.published === undefined ||
+      typeof version.published === "boolean") &&
+    (version.serverId === undefined || idPattern.test(version.serverId)),
   );
 }
 export function sameMutation(

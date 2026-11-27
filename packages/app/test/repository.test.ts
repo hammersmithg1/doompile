@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newNote, type Note, type Storage } from '../src/model';
+import { newNote, uuid, type Note, type Storage } from '../src/model';
 import { NotesRepository, type Remote } from '../src/repository';
 import { checkpoint } from '../src/history';
 
@@ -197,4 +197,27 @@ test('deleting an offline edited note archives its unsent body even though the t
   assert.equal(online.getSnapshot().notes.length, 0);
   assert.equal(JSON.parse(value).pending.length, 0);
   assert.ok(archived.some(note => !note.deletedAt && JSON.stringify(note.content).includes('Ещё не отправленный текст')));
+});
+
+test('a fetched server version remains available offline after deduplication and restart', async () => {
+  const original = { ...newNote(), title: 'Раньше', revision: 1 };
+  const current = { ...original, title: 'Сейчас', updatedAt: new Date(Date.now() + 1000).toISOString(), revision: 2 };
+  const local = checkpoint(original, true), serverID = uuid();
+  let value = JSON.stringify({ version: 3, notes: [current], pending: [], history: [local] });
+  const disk: Storage = { async getItem() { return value; }, async setItem(_key, next) { value = next; }, async updateItem(_key, update) { value = update(value); return value; } };
+  let downloads = 0;
+  const remote: Remote = {
+    async list() { return [current]; },
+    async put() { throw new Error('unexpected'); },
+    async version() { downloads++; return { ...local, id: serverID }; },
+  };
+  const repo = new NotesRepository(disk, 'cached-history', remote);
+  await repo.load(); await repo.sync();
+  assert.equal((await repo.version(current.id, serverID)).note.title, original.title);
+  assert.equal((await repo.version(current.id, serverID)).id, serverID);
+  assert.equal(downloads, 1);
+  const reopened = new NotesRepository(disk, 'cached-history');
+  await reopened.load();
+  assert.equal((await reopened.version(current.id, serverID)).note.title, original.title);
+  assert.equal((await reopened.history(current.id)).versions[0].id, serverID);
 });

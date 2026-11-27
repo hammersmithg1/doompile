@@ -65,7 +65,6 @@ export class NotesRepository {
   private durableGeneration = 0;
   private committed = emptyCache();
   private submitted = emptyCache();
-  private localConflict = false;
   private blocked = new Map<
     string,
     { operation: Pending; error: RemoteError }
@@ -130,7 +129,6 @@ export class NotesRepository {
           this.submitted = mergeCache(base, this.submitted, incoming).cache;
           this.committed = incoming;
           this.install(merged.cache);
-          this.localConflict ||= merged.conflict;
           this.emit(
             this.durableGeneration !== this.generation
               ? "saving"
@@ -216,10 +214,8 @@ export class NotesRepository {
       )
       .then(async (effectiveBase) => {
         if (this.storage.updateItem) {
-          let conflict = false;
           const raw = await this.storage.updateItem(this.key, (current) => {
             const merged = mergeCache(effectiveBase, local, readCache(current));
-            conflict = merged.conflict;
             return JSON.stringify(merged.cache);
           });
           const stored = readCache(raw);
@@ -227,7 +223,6 @@ export class NotesRepository {
           this.submitted = mergeCache(local, this.submitted, stored).cache;
           this.committed = stored;
           this.install(merged.cache);
-          this.localConflict ||= conflict || merged.conflict;
         } else await this.storage.setItem(this.key, JSON.stringify(local));
         this.durableGeneration = Math.max(this.durableGeneration, generation);
       });
@@ -247,7 +242,6 @@ export class NotesRepository {
       this.emit("error", readError);
       return;
     }
-    this.localConflict = false;
     this.blocked.delete(note.id);
     const previous = this.notes.get(note.id);
     if (
@@ -381,9 +375,11 @@ export class NotesRepository {
   }
   async version(id: string, versionID: string): Promise<NoteVersion> {
     const cached = this.versions.find(
-      (version) => version.id === versionID && version.note.id === id,
+      (version) =>
+        (version.id === versionID || version.serverId === versionID) &&
+        version.note.id === id,
     );
-    if (cached) return cached;
+    if (cached) return { ...cached, id: versionID };
     if (!this.remote?.version) throw new Error("version unavailable");
     const version = await this.remote.version(id, versionID);
     if (
@@ -393,7 +389,7 @@ export class NotesRepository {
     )
       throw new Error("invalid version");
     this.versions = mergeHistory(this.versions, [
-      { ...version, published: true },
+      { ...version, published: true, serverId: version.id },
     ]);
     ++this.generation;
     await this.persist();
@@ -449,7 +445,6 @@ export class NotesRepository {
     return this.syncing;
   }
   private async performSync() {
-    let conflict = false;
     const rejected = new Set<string>();
     let rejection: RemoteError | null = null;
     try {
@@ -521,7 +516,6 @@ export class NotesRepository {
               mutationId: uuid(),
             });
           }
-          conflict = true;
         } else {
           if (!validNote(result.note) || result.note.id !== operation.note.id)
             throw new Error("invalid acknowledgement");

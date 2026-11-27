@@ -162,8 +162,12 @@ final class NotesTests: XCTestCase {
         capture("history-version-\(theme)")
         waitForInteraction(app.buttons["history-diff"])
         app.buttons["history-diff"].tap()
-        let changes = app.descendants(matching: .any).matching(identifier: "history-diff-lines").firstMatch
+        let changes = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Относительно текущей заметки")).firstMatch
         XCTAssertTrue(changes.waitForExistence(timeout: 15))
+        for expectedTitle in ["С чистого листа", "С чистого листа — правка"] {
+            let line = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR value == %@", expectedTitle, expectedTitle)).firstMatch
+            XCTAssertTrue(line.waitForExistence(timeout: 10))
+        }
         capture("history-diff-\(theme)")
         waitForInteraction(app.buttons["history-restore"])
         app.buttons["history-restore"].tap()

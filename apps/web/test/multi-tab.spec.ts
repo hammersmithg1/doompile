@@ -62,7 +62,7 @@ test('two offline tabs retain independent drafts through reload and reconnection
   }
 });
 
-test('offline edits from stale tabs preserve both versions of the same note', async ({ page, context }, info) => {
+test('offline edits from stale tabs use one note and retain the earlier title in history', async ({ page, context }, info) => {
   // Background tabs can pause notifications. Keep each tab's last-read baseline
   // stale while exercising the real shared IndexedDB write transactions.
   await context.addInitScript(() => { if ('BroadcastChannel' in globalThis) BroadcastChannel.prototype.postMessage = () => {}; });
@@ -81,21 +81,28 @@ test('offline edits from stale tabs preserve both versions of the same note', as
     await context.setOffline(true);
     await editTitle(page, titleA);
     await editTitle(other, titleB, false);
-    const capture = info.outputPath('concurrent-offline-copy.png');
+    const capture = info.outputPath('concurrent-offline-merged.png');
     await other.screenshot({ path: capture });
-    await info.attach('concurrent-offline-copy', { path: capture, contentType: 'image/png' });
+    await info.attach('concurrent-offline-merged', { path: capture, contentType: 'image/png' });
     await Promise.all([page.reload(), other.reload()]);
     for (const tab of [page, other]) {
       await expect(tab.getByTestId('doompile-app')).toBeVisible();
-      await expect(tab.getByRole('button', { name: new RegExp(`^${titleA}`) })).toBeVisible();
       await expect(tab.getByRole('button', { name: new RegExp(`^${titleB}`) })).toBeVisible();
+      await expect(tab.getByRole('button', { name: new RegExp(`^${titleA}`) })).toHaveCount(0);
+      await expect(tab.getByTestId(`note-${note.id}`)).toHaveCount(1);
     }
     await context.setOffline(false);
     await expect.poll(async () => {
       const response = await page.request.get('/api/v2/notes');
       if (!response.ok()) return false;
       const notes = (await response.json()).notes.filter((value: { title: string; deletedAt: string | null }) => !value.deletedAt && value.title.startsWith(prefix));
-      return notes.some((value: { title: string }) => value.title.startsWith(titleA)) && notes.some((value: { title: string }) => value.title.startsWith(titleB));
+      return notes.map((value: { title: string }) => value.title);
+    }).toEqual([titleB]);
+    await expect.poll(async () => {
+      const response = await page.request.get(`/api/v2/notes/${note.id}/history`);
+      if (!response.ok()) return false;
+      const versions = (await response.json()).versions;
+      return versions.some((value: { title: string }) => value.title === titleA) && versions.some((value: { title: string }) => value.title === titleB);
     }).toBe(true);
   } finally {
     await context.setOffline(false);

@@ -42,7 +42,7 @@ export function HistoryPanel({
 }) {
   const colors = appColors(dark);
   const [width, setWidth] = useState(0);
-  const split = width >= 720;
+  const split = width >= 640;
   const local = () =>
     repository
       .localHistory(current.id)

@@ -15,7 +15,12 @@ import {
 } from "react-native";
 import brand from "../../design/brand.json";
 import { defaultBrandSource, wordmarkSource } from "./branding";
-import { appColors, appLayout, useAppColorScheme, type AppColors } from "./theme";
+import {
+  appColors,
+  appLayout,
+  useAppColorScheme,
+  type AppColors,
+} from "./theme";
 import type { DoompileAppProps, NoteSummary, SaveStatus } from "./types";
 
 const dateFormat = new Intl.DateTimeFormat("ru", {
@@ -187,7 +192,10 @@ function CreateButton({
       style={({ pressed, hovered }: InteractionState) => [
         styles.createButton,
         compact && styles.createButtonCompact,
-        { backgroundColor: colors.lime, opacity: disabled ? 0.45 : pressed ? 0.75 : 1 },
+        {
+          backgroundColor: colors.lime,
+          opacity: disabled ? 0.45 : pressed ? 0.75 : 1,
+        },
         hovered && styles.hovered,
       ]}
     >
@@ -404,7 +412,11 @@ export function DoompileApp(props: DoompileAppProps) {
               </Text>
             </View>
             <View style={styles.createContainer}>
-              <CreateButton onPress={createNote} colors={colors} disabled={props.loading} />
+              <CreateButton
+                onPress={createNote}
+                colors={colors}
+                disabled={props.loading}
+              />
             </View>
             {props.loading ? (
               <View style={[styles.listEmpty, { flex: 1 }]}>
@@ -488,120 +500,149 @@ export function DoompileApp(props: DoompileAppProps) {
           <View
             style={[styles.editorPane, { backgroundColor: colors.surface }]}
           >
-            {selected ? props.renderHistory ? props.renderHistory({ dark }) : (
-              <>
-                <View
-                  style={[
-                    styles.editorTopbar,
-                    { borderBottomColor: colors.line },
-                  ]}
-                >
-                  <View style={styles.editorTopbarLeft}>
-                    {!split && (
+            {selected ? (
+              props.renderHistory ? (
+                props.renderHistory({ dark })
+              ) : (
+                <>
+                  <View
+                    style={[
+                      styles.editorTopbar,
+                      { borderBottomColor: colors.line },
+                    ]}
+                  >
+                    <View style={styles.editorTopbarLeft}>
+                      {!split && (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="К списку заметок"
+                          testID="back-to-notes"
+                          onPress={() => {
+                            setMobileEditorOpen(false);
+                            props.onSelect(null);
+                          }}
+                          style={({ pressed }) => [
+                            styles.backButton,
+                            { opacity: pressed ? 0.5 : 1 },
+                          ]}
+                        >
+                          <Glyph kind="back" color={colors.text} />
+                          <Text
+                            style={[styles.backText, { color: colors.text }]}
+                          >
+                            Заметки
+                          </Text>
+                        </Pressable>
+                      )}
+                      {split && (
+                        <Text
+                          style={[
+                            styles.editorSectionLabel,
+                            { color: colors.muted },
+                          ]}
+                        >
+                          Заметка
+                        </Text>
+                      )}
+                      {split && (
+                        <Status
+                          status={props.saveStatus}
+                          label={props.statusLabel}
+                          colors={colors}
+                        />
+                      )}
+                    </View>
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 2,
+                      }}
+                    >
+                      {props.onHistory && (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="История версий"
+                          testID="note-history"
+                          onPress={() => {
+                            Keyboard.dismiss();
+                            setFreshNote(false);
+                            props.onHistory?.();
+                          }}
+                          style={({ pressed }) => [
+                            styles.deleteButton,
+                            { opacity: pressed ? 0.5 : 1 },
+                          ]}
+                        >
+                          <Text
+                            style={[styles.deleteText, { color: colors.text }]}
+                          >
+                            История
+                          </Text>
+                        </Pressable>
+                      )}
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel="К списку заметок"
-                        testID="back-to-notes"
-                        onPress={() => {
-                          setMobileEditorOpen(false);
-                          props.onSelect(null);
-                        }}
-                        style={({ pressed }) => [
-                          styles.backButton,
-                          { opacity: pressed ? 0.5 : 1 },
+                        accessibilityLabel="Удалить заметку"
+                        testID="delete-note"
+                        onPress={() => props.onDelete(selected.id)}
+                        style={({ pressed, hovered }: InteractionState) => [
+                          styles.deleteButton,
+                          {
+                            opacity: pressed ? 0.5 : 1,
+                            backgroundColor: hovered
+                              ? colors.urgent
+                              : "transparent",
+                          },
                         ]}
                       >
-                        <Glyph kind="back" color={colors.text} />
-                        <Text style={[styles.backText, { color: colors.text }]}>
-                          Заметки
+                        <Text
+                          style={[styles.deleteText, { color: colors.danger }]}
+                        >
+                          Удалить
                         </Text>
                       </Pressable>
-                    )}
-                    {split && (
-                      <Text
-                        style={[
-                          styles.editorSectionLabel,
-                          { color: colors.muted },
-                        ]}
-                      >
-                        Заметка
-                      </Text>
-                    )}
-                    {split && (
+                    </View>
+                  </View>
+                  {!split && (
+                    <View style={styles.mobileStatus}>
                       <Status
                         status={props.saveStatus}
                         label={props.statusLabel}
                         colors={colors}
                       />
-                    )}
-                  </View>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                  {props.onHistory && <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="История версий"
-                    testID="note-history"
-                    onPress={() => { Keyboard.dismiss(); setFreshNote(false); props.onHistory?.(); }}
-                    style={({ pressed }) => [styles.deleteButton, { opacity: pressed ? 0.5 : 1 }]}
-                  ><Text style={[styles.deleteText, { color: colors.text }]}>История</Text></Pressable>}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Удалить заметку"
-                    testID="delete-note"
-                    onPress={() => props.onDelete(selected.id)}
-                    style={({ pressed, hovered }: InteractionState) => [
-                      styles.deleteButton,
-                      {
-                        opacity: pressed ? 0.5 : 1,
-                        backgroundColor: hovered
-                          ? colors.urgent
-                          : "transparent",
-                      },
+                    </View>
+                  )}
+                  <View
+                    onLayout={({ nativeEvent }) =>
+                      setDocumentHeight(nativeEvent.layout.height)
+                    }
+                    style={[
+                      styles.document,
+                      !split && styles.documentMobile,
+                      { maxWidth: appLayout.contentWidth },
                     ]}
                   >
-                    <Text style={[styles.deleteText, { color: colors.danger }]}>
-                      Удалить
-                    </Text>
-                  </Pressable>
-                  </View>
-                </View>
-                {!split && (
-                  <View style={styles.mobileStatus}>
-                    <Status
-                      status={props.saveStatus}
-                      label={props.statusLabel}
+                    <NoteTitle
+                      key={selected.id}
+                      note={selected}
                       colors={colors}
+                      touch={!split}
+                      maxHeight={titleMaxHeight}
+                      onChange={(title) =>
+                        props.onTitleChange(selected.id, title)
+                      }
                     />
+                    <View style={styles.richEditor} testID="note-editor">
+                      {props.renderEditor({
+                        noteId: selected.id,
+                        dark,
+                        autoFocus: freshNote,
+                      })}
+                    </View>
                   </View>
-                )}
-                <View
-                  onLayout={({ nativeEvent }) =>
-                    setDocumentHeight(nativeEvent.layout.height)
-                  }
-                  style={[
-                    styles.document,
-                    !split && styles.documentMobile,
-                    { maxWidth: appLayout.contentWidth },
-                  ]}
-                >
-                  <NoteTitle
-                    key={selected.id}
-                    note={selected}
-                    colors={colors}
-                    touch={!split}
-                    maxHeight={titleMaxHeight}
-                    onChange={(title) =>
-                      props.onTitleChange(selected.id, title)
-                    }
-                  />
-                  <View style={styles.richEditor} testID="note-editor">
-                    {props.renderEditor({
-                      noteId: selected.id,
-                      dark,
-                      autoFocus: freshNote,
-                    })}
-                  </View>
-                </View>
-              </>
+                </>
+              )
             ) : (
               <View style={styles.welcome}>
                 <Image

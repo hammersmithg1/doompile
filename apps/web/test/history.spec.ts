@@ -49,6 +49,14 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
     target.evaluate(() => window.dispatchEvent(new Event("focus")));
   const synced = (target: typeof page) =>
     expect(target.getByText("Синхронизировано", { exact: true })).toBeVisible();
+  const editLine = async (target: typeof page, index: number, text: string) => {
+    // A paragraph inherits contenteditable but cannot itself receive focus.
+    // Focus the real editor before replacing the selected paragraph text.
+    await body(target).click();
+    await body(target).locator("p").nth(index).fill(text);
+    await expect(body(target).locator("p").nth(index)).toHaveText(text);
+    await expect(body(target).locator("p")).toHaveCount(3);
+  };
   try {
     for (const target of [page, second]) {
       await target.goto(`/notes/${id}`);
@@ -57,13 +65,13 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
     }
     await context.setOffline(true);
     await other.setOffline(true);
-    await body(page).locator("p").nth(0).fill("Правка первого устройства");
+    await editLine(page, 0, "Правка первого устройства");
     await expect(
       page.getByText("Сохранено на устройстве · ожидает отправки", {
         exact: true,
       }),
     ).toBeVisible();
-    await body(second).locator("p").nth(1).fill("Правка второго устройства");
+    await editLine(second, 1, "Правка второго устройства");
     await expect(
       second.getByText("Сохранено на устройстве · ожидает отправки", {
         exact: true,
@@ -81,13 +89,13 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
     await expect(body(second)).toContainText("Правка первого устройства");
     await context.setOffline(true);
     await other.setOffline(true);
-    await body(page).locator("p").nth(0).fill("Ранняя спорная правка");
+    await editLine(page, 0, "Ранняя спорная правка");
     await expect(
       page.getByText("Сохранено на устройстве · ожидает отправки", {
         exact: true,
       }),
     ).toBeVisible();
-    await body(second).locator("p").nth(0).fill("Поздняя спорная правка");
+    await editLine(second, 0, "Поздняя спорная правка");
     await expect(
       second.getByText("Сохранено на устройстве · ожидает отправки", {
         exact: true,
@@ -174,9 +182,27 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
     await page.getByTestId("note-history").click();
     await expect(page.getByTestId("history-retry")).toBeVisible();
     await capture("history-offline");
+    await page.getByTestId(`history-version-${earlier.id}`).click();
+    await expect(
+      page
+        .frameLocator('iframe[title="Версия заметки"]')
+        .getByRole("textbox", { name: "Текст версии" }),
+    ).toContainText("Ранняя спорная правка");
+    await capture("history-offline-version");
     await page.getByTestId("history-close").click();
   } finally {
     await context.setOffline(false);
     await other.close();
+    const response = await page.request.get(`/api/v2/notes/${id}`);
+    if (response.ok()) {
+      const { note } = await response.json();
+      const deletedAt = new Date().toISOString();
+      await page.request.put(`/api/v2/notes/${id}`, {
+        data: {
+          note: { ...note, deletedAt, updatedAt: deletedAt },
+          baseRevision: note.revision,
+        },
+      });
+    }
   }
 });

@@ -7,7 +7,10 @@ export type NoteVersion = {
   recordedAt: string;
   kind: "edit" | "merge";
 };
-export type CachedVersion = NoteVersion & { published: boolean };
+export type CachedVersion = NoteVersion & {
+  published: boolean;
+  serverId?: string;
+};
 export type VersionSummary = Omit<NoteVersion, "note"> & {
   title: string;
   preview: string;
@@ -18,11 +21,11 @@ export type VersionSummary = Omit<NoteVersion, "note"> & {
 };
 export type VersionPage = { versions: VersionSummary[]; before: number | null };
 export function summarize(
-  version: NoteVersion & { published?: boolean },
+  version: NoteVersion & { published?: boolean; serverId?: string },
 ): VersionSummary {
   const { id, recordedAt, kind, note } = version;
   return {
-    id,
+    id: version.serverId ?? id,
     recordedAt,
     kind,
     title: note.title,
@@ -65,7 +68,11 @@ export function mergeHistory(
     unique.set(
       key,
       previous
-        ? { ...previous, published: previous.published || version.published }
+        ? {
+            ...previous,
+            published: previous.published || version.published,
+            serverId: previous.serverId ?? version.serverId,
+          }
         : version,
     );
   }
