@@ -11,7 +11,7 @@
     "start": "next start apps/web --hostname 127.0.0.1",
     "editor:build": "node packages/editor/build.mjs",
     "shared:generate": "node scripts/generate-design.mjs",
-    "shared:check": "node scripts/generate-design.mjs --check",
+    "shared:check": "node scripts/check-react-versions.mjs && node scripts/generate-design.mjs --check",
     "design:generate": "node scripts/generate-design.mjs",
     "design:check": "node scripts/generate-design.mjs --check",
     "verify": "node scripts/verify.mjs",
@@ -26,7 +26,8 @@
     "editor:check": "node packages/editor/build.mjs --check",
     "typecheck": "next typegen apps/web && tsc --noEmit -p apps/web/tsconfig.json && tsc --noEmit -p packages/app/tsconfig.json && tsc --noEmit -p packages/editor/tsconfig.json",
     "test": "node --import tsx --test packages/app/test/*.test.ts apps/web/lib/server/*.test.ts",
-    "test:ui": "playwright test -c apps/web/playwright.config.ts"
+    "test:ui": "playwright test -c apps/web/playwright.config.ts",
+    "check:versions": "node scripts/check-react-versions.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1161.0",
@@ -37,8 +38,8 @@
     "@tiptap/starter-kit": "^3.0.0",
     "jose": "^6.2.14",
     "next": "16.4.5",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
     "zod": "^4.0.0",
     "react-native": "0.83.10",
     "react-native-macos": "0.83.0",
