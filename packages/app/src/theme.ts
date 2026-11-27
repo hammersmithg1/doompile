@@ -1,4 +1,21 @@
+import { useSyncExternalStore } from "react";
+import { Appearance } from "react-native";
 import designTokens from "../../design/tokens.json";
+
+const subscribeToAppearance = (onStoreChange: () => void) => {
+  const subscription = Appearance.addChangeListener(onStoreChange);
+  return () => subscription.remove();
+};
+
+// Read the current value on every render, including renders caused by layout.
+// RN Web's state-based hook can retain an older value if a change is missed.
+export function useAppColorScheme() {
+  return useSyncExternalStore(
+    subscribeToAppearance,
+    Appearance.getColorScheme,
+    () => null,
+  );
+}
 
 export type AppColors = {
   [Key in keyof typeof designTokens.colors]: string;

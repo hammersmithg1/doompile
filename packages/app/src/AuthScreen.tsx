@@ -7,12 +7,11 @@ import {
   StyleSheet,
   Text,
   View,
-  useColorScheme,
   type ImageSourcePropType,
 } from "react-native";
 import brand from "../../design/brand.json";
 import { defaultBrandSource, wordmarkSource } from "./branding";
-import { appColors } from "./theme";
+import { appColors, useAppColorScheme } from "./theme";
 
 export interface AuthAction {
   label: string;
@@ -33,7 +32,7 @@ export interface AuthScreenProps {
 }
 
 export function AuthScreen(props: AuthScreenProps) {
-  const systemDark = useColorScheme() === "dark";
+  const systemDark = useAppColorScheme() === "dark";
   const colors = appColors(props.dark ?? systemDark);
   return (
     <ScrollView

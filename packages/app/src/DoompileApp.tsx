@@ -9,13 +9,12 @@ import {
   Text,
   TextInput,
   View,
-  useColorScheme,
   useWindowDimensions,
   type ViewStyle,
 } from "react-native";
 import brand from "../../design/brand.json";
 import { defaultBrandSource, wordmarkSource } from "./branding";
-import { appColors, appLayout, type AppColors } from "./theme";
+import { appColors, appLayout, useAppColorScheme, type AppColors } from "./theme";
 import type { DoompileAppProps, NoteSummary, SaveStatus } from "./types";
 
 const dateFormat = new Intl.DateTimeFormat("ru", {
@@ -325,7 +324,7 @@ function NoteTitle({
 }
 
 export function DoompileApp(props: DoompileAppProps) {
-  const systemDark = useColorScheme() === "dark";
+  const systemDark = useAppColorScheme() === "dark";
   const dark = props.dark ?? systemDark;
   const colors = useMemo(() => appColors(dark), [dark]);
   const { width } = useWindowDimensions();
