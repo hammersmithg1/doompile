@@ -42,6 +42,11 @@ def update_configuration(environment=None, *, required=False, defaults=None):
 def release_build_number(environment=None):
     environment = os.environ if environment is None else environment
     build = environment.get('DOOMPILE_MACOS_BUILD_NUMBER', '').strip()
+    if not build and environment.get('DOOMPILE_MACOS_BUILD_SERIES'):
+        parts = [environment.get(name, '') for name in ('DOOMPILE_MACOS_BUILD_SERIES', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')]
+        if not all(part.isdecimal() and int(part) > 0 for part in parts):
+            raise ValueError('CI Mac builds require a positive series, run ID and attempt.')
+        build = '.'.join(parts)
     if not build and environment.get('GITHUB_RUN_NUMBER'):
         build = environment['GITHUB_RUN_NUMBER'] + '.' + environment.get('GITHUB_RUN_ATTEMPT', '1')
     if not re.fullmatch(r'[1-9][0-9]*(?:\.[0-9]+){0,2}', build):

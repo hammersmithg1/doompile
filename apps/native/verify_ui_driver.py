@@ -37,7 +37,7 @@ def main():
     project = ROOT / 'apps' / args.platform
     result = subprocess.run([
         'xcodebuild', '-project', str(project / 'Doompile.xcodeproj'),
-        '-target', 'DoompileUITests', '-configuration', 'Debug',
+        '-target', 'DoompileUITests', '-configuration', 'Release',
         '-sdk', 'iphonesimulator' if args.platform == 'ios' else 'macosx',
         '-showBuildSettings', '-json', 'CODE_SIGNING_ALLOWED=NO',
     ], capture_output=True, text=True, check=True, timeout=180)

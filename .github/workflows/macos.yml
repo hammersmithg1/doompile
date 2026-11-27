@@ -97,7 +97,9 @@ jobs:
       - run: npm ci
       - run: npm run shared:check
       - name: Bundle the common app and install React Native macOS Pods
-        run: python3 apps/native/prepare.py macos
+        run: |
+          python3 -m unittest discover -s infra -p 'macos_build_number_test.py'
+          python3 apps/native/prepare.py macos
       - name: Verify the independent UI test driver's resolved tools
         run: |
           python3 -m unittest discover -s infra -p 'native_ui_driver_test.py'
@@ -105,7 +107,7 @@ jobs:
       - name: Test the bundled Mac app and capture review states
         run: |
           xcodebuild -workspace apps/macos/Doompile.xcworkspace -scheme Doompile \
-            -configuration Debug -destination 'platform=macOS' \
+            -configuration Release ONLY_ACTIVE_ARCH=YES -destination 'platform=macOS' \
             -derivedDataPath "$RUNNER_TEMP/MacDerivedData" \
             -resultBundlePath "$RUNNER_TEMP/MacNotes.xcresult" \
             -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= test
@@ -132,10 +134,13 @@ jobs:
       - name: Build a universal Mac app for installed Intel and Apple Silicon clients
         run: |
           xcodebuild -workspace apps/macos/Doompile.xcworkspace -scheme Doompile \
-            -configuration Debug -destination 'generic/platform=macOS' \
+            -configuration Release -destination 'generic/platform=macOS' \
             -derivedDataPath "$RUNNER_TEMP/MacDerivedData" \
             ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= build
-          lipo -verify_arch arm64 x86_64 "$RUNNER_TEMP/MacDerivedData/Build/Products/Debug/Doompile.app/Contents/MacOS/Doompile"
+          lipo -verify_arch arm64 x86_64 "$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app/Contents/MacOS/Doompile"
+          expected_build=$(python3 apps/macos/update_configuration.py)
+          actual_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app/Contents/Info.plist")
+          test "$actual_build" = "$expected_build"
       - name: Report actual native compiler cache use
         if: always() && steps.ccache.outcome == 'success'
         run: |
@@ -156,10 +161,10 @@ jobs:
       - name: Verify signed update delivery with an ephemeral key
         run: >-
           python3 apps/macos/scripts/test-update-delivery.py
-          "$RUNNER_TEMP/MacDerivedData/Build/Products/Debug/Doompile.app"
+          "$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app"
           "$RUNNER_TEMP/MacDerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
       - name: Package unsigned developer build
-        run: ditto -c -k --keepParent "$RUNNER_TEMP/MacDerivedData/Build/Products/Debug/Doompile.app" "$RUNNER_TEMP/Doompile-macOS-unsigned.zip"
+        run: ditto -c -k --keepParent "$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app" "$RUNNER_TEMP/Doompile-macOS-unsigned.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: Doompile-macOS-unsigned
@@ -190,7 +195,7 @@ jobs:
       - name: Package personal Mac update using setec
         if: inputs.publish_release && !inputs.signed_release
         env:
-          DOOMPILE_MACOS_APP_PATH: ${{ runner.temp }}/MacDerivedData/Build/Products/Debug/Doompile.app
+          DOOMPILE_MACOS_APP_PATH: ${{ runner.temp }}/MacDerivedData/Build/Products/Release/Doompile.app
           DOOMPILE_SPARKLE_BIN: ${{ runner.temp }}/MacDerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin
         run: python3 "$HOME/.agents/common/scripts/agent_secrets.py" --scope device -- python3 .agents/ci/native.py macos-personal
       - name: Sign and notarize release download using setec
@@ -202,7 +207,7 @@ jobs:
           DOOMPILE_DELIVERY_RECIPIENT: ${{ vars.DOOMPILE_DELIVERY_RECIPIENT }}
           NOTARIZED: ${{ inputs.signed_release }}
         run: |
-          symbols="$RUNNER_TEMP/MacDerivedData/Build/Products/Debug/Doompile.app.dSYM"
+          symbols="$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app.dSYM"
           if [ "$NOTARIZED" = true ]; then symbols=apps/macos/dist/symbols; fi
           python3 infra/seal_native_artifact.py apps/macos/dist/release "$symbols" "$RUNNER_TEMP/native.tar.age"
       - name: Upload private native artifact

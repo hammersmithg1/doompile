@@ -19,11 +19,11 @@ function validSession(value: unknown): value is Session {
 type NativeProps = { apiOrigin: string; reviewMode?: boolean; reviewReset?: boolean };
 const EditorView = requireNativeComponent<ViewProps & {
   html: string; dark: boolean;
-  onChange: (event: NativeSyntheticEvent<{ content: string; text: string }>) => void;
+  onDocumentChange: (event: NativeSyntheticEvent<{ content: string; text: string }>) => void;
 }>('DPEditor');
 function RichEditor({ note, dark, autoFocus, onChange }: EditorProps) {
   const document = useEditorDocument(note, dark, autoFocus, onChange);
-  return <EditorView style={{ flex: 1, minHeight: 0 }} html={document.html} dark={dark} onChange={event => {
+  return <EditorView style={{ flex: 1, minHeight: 0 }} html={document.html} dark={dark} onDocumentChange={event => {
     try { const content = JSON.parse(event.nativeEvent.content) as JSONContent; if (content.type === 'doc') document.change(content); } catch { /* Ignore malformed bridge events. */ }
   }} />;
 }

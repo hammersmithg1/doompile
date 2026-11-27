@@ -19,9 +19,10 @@ import os, plistlib
 from pathlib import Path
 path = Path(os.environ['DOOMPILE_PERSONAL_RELEASE_APP'])/'Contents/Info.plist'
 info = plistlib.loads(path.read_bytes())
-info['CFBundleVersion'] = os.environ['DOOMPILE_MACOS_BUILD_NUMBER']
-info['DoompilePublicURL'] = os.environ['DOOMPILE_PUBLIC_URL']
-path.write_bytes(plistlib.dumps(info))
+if info['CFBundleVersion'] != os.environ['DOOMPILE_MACOS_BUILD_NUMBER']:
+    raise SystemExit('Validated Mac app and update channel build numbers differ')
+if info.get('DoompilePublicURL') != os.environ['DOOMPILE_PUBLIC_URL']:
+    raise SystemExit('Validated Mac app and update channel API origins differ')
 PY
 codesign --force --deep --sign - --timestamp=none "$release_temp/Doompile.app"
 codesign --verify --deep --strict "$release_temp/Doompile.app"

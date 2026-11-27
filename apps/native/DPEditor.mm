@@ -16,7 +16,7 @@
 @interface DPEditorView : RCTView <WKNavigationDelegate>
 @property (nonatomic, copy) NSString *html;
 @property (nonatomic, assign) BOOL dark;
-@property (nonatomic, copy) RCTDirectEventBlock onChange;
+@property (nonatomic, copy) RCTDirectEventBlock onDocumentChange;
 @property (nonatomic, copy) RCTDirectEventBlock onReady;
 @property (nonatomic, strong) WKWebView *webView;
 - (void)receiveMessage:(WKScriptMessage *)message;
@@ -77,8 +77,8 @@
     NSData *json = [NSJSONSerialization dataWithJSONObject:content options:0 error:nil];
     content = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
   }
-  if ([content isKindOfClass:NSString.class] && self.onChange) {
-    self.onChange(@{@"content": content, @"text": [payload[@"text"] isKindOfClass:NSString.class] ? payload[@"text"] : @""});
+  if ([content isKindOfClass:NSString.class] && self.onDocumentChange) {
+    self.onDocumentChange(@{@"content": content, @"text": [payload[@"text"] isKindOfClass:NSString.class] ? payload[@"text"] : @""});
   }
 }
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
@@ -107,6 +107,6 @@ RCT_EXPORT_MODULE(DPEditor)
 - (RCTView *)view { return [DPEditorView new]; }
 RCT_EXPORT_VIEW_PROPERTY(html, NSString)
 RCT_EXPORT_VIEW_PROPERTY(dark, BOOL)
-RCT_EXPORT_VIEW_PROPERTY(onChange, RCTDirectEventBlock)
+RCT_EXPORT_VIEW_PROPERTY(onDocumentChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onReady, RCTDirectEventBlock)
 @end

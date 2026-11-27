@@ -66,7 +66,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.center()
         self.window = window
         createMenu()
-        if !arguments.contains("--doompile-review"), Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
+        let isUITesting = ProcessInfo.processInfo.environment["DOOMPILE_UI_TESTING"] == "1"
+        if !arguments.contains("--doompile-review"), !isUITesting, Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
             updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
         }
         window.makeKeyAndOrderFront(nil)

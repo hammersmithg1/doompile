@@ -139,6 +139,7 @@ jobs:
           }
           trap stop_video EXIT
           xcodebuild -workspace apps/ios/Doompile.xcworkspace -scheme Doompile \
+            -configuration Release ONLY_ACTIVE_ARCH=YES \
             "${filter_args[@]}" -destination "platform=iOS Simulator,id=$simulator_id" \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -resultBundlePath "$RUNNER_TEMP/iOS-Notes.xcresult" \

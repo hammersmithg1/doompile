@@ -7,13 +7,17 @@ final class NotesTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
+        app.launchEnvironment["DOOMPILE_UI_TESTING"] = "1"
     }
 
     private func launch(dark: Bool = false, reset: Bool = false) {
         app.launchArguments = ["--doompile-review", dark ? "--doompile-dark" : "--doompile-light"]
         if reset { app.launchArguments.append("--doompile-reset") }
         app.launch()
-        XCTAssertTrue(app.buttons["create-note"].waitForExistence(timeout: 45))
+        let create = app.buttons["create-note"]
+        XCTAssertTrue(create.waitForExistence(timeout: 45))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: create)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
     }
 
     private func capture(_ name: String, fullScreen: Bool = false) {
@@ -24,7 +28,13 @@ final class NotesTests: XCTestCase {
     }
 
     private func titleField() -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: "note-title").firstMatch
+        let field = app.descendants(matching: .any).matching(identifier: "note-title").firstMatch
+        // RN macOS puts the test ID on the scroll wrapper around NSTextView.
+#if os(macOS)
+        return field.descendants(matching: .textView).firstMatch
+#else
+        return field
+#endif
     }
 
     private func openCreatedNote() {
@@ -72,10 +82,13 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 15))
         title.tap()
         title.typeText("С чистого листа")
-        let bold = app.webViews.buttons["Жирный"]
+        XCTAssertEqual(titleField().value as? String, "С чистого листа")
+        // aria-pressed maps to CheckBox on macOS and Button on iOS.
+        let bold = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Жирный")).firstMatch
         XCTAssertTrue(bold.waitForExistence(timeout: 20))
         let text = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 10))
+        XCTAssertEqual(text.value as? String ?? "", "", "Typing a title must not write into the body")
         text.tap()
         app.typeText("Одна мысль. Одна заметка.")
         // Selecting bold and entering a second phrase verifies a real WYSIWYG transaction.

@@ -37,7 +37,7 @@ def generate(platform):
     entitlements = {'com.apple.security.application-groups': ['group.app.doompile'], **link_entitlements}
     if mac:
         sys.path.insert(0, str(root))
-        from update_configuration import update_configuration
+        from update_configuration import update_configuration, release_build_number
         info.update(update_configuration())
         info.update({'NSPrincipalClass': 'NSApplication', 'LSMinimumSystemVersion': '$(MACOSX_DEPLOYMENT_TARGET)', 'NSHighResolutionCapable': True, 'SUEnableInstallerLauncherService': True})
         entitlements.update({'com.apple.security.app-sandbox': True, 'com.apple.security.network.client': True, 'com.apple.security.temporary-exception.mach-lookup.global-name': ['$(PRODUCT_BUNDLE_IDENTIFIER)-spks', '$(PRODUCT_BUNDLE_IDENTIFIER)-spki']})
@@ -84,13 +84,16 @@ def generate(platform):
     ui_source = file('../native/NotesTests.swift', 'sourcecode.swift')
     app_product = obj('product:app', 'PBXFileReference', explicitFileType=q('wrapper.application'), includeInIndex='0', path=q('Doompile.app'), sourceTree=q('BUILT_PRODUCTS_DIR'))
     ui_product = obj('product:ui', 'PBXFileReference', explicitFileType=q('wrapper.cfbundle'), includeInIndex='0', path=q('DoompileUITests.xctest'), sourceTree=q('BUILT_PRODUCTS_DIR'))
+    build_number = '1'
+    if mac and (os.environ.get('DOOMPILE_MACOS_BUILD_NUMBER') or os.environ.get('GITHUB_RUN_NUMBER') or os.environ.get('DOOMPILE_MACOS_BUILD_SERIES')):
+        build_number = release_build_number()
     settings = {
         'PRODUCT_BUNDLE_IDENTIFIER': q(bundle), 'PRODUCT_NAME': q('$(TARGET_NAME)'),
         'INFOPLIST_FILE': q('Doompile/Info.plist'), 'CODE_SIGN_ENTITLEMENTS': q('Doompile/App.entitlements'),
         'CODE_SIGN_STYLE': q('$(DOOMPILE_SIGNING_STYLE)'), 'DOOMPILE_SIGNING_STYLE': q('Automatic'),
         'SWIFT_VERSION': '5.0', 'SWIFT_STRICT_CONCURRENCY': q('minimal'),
         'CLANG_ENABLE_MODULES': 'YES', 'CLANG_ENABLE_OBJC_ARC': 'YES', 'CLANG_CXX_LANGUAGE_STANDARD': q('c++20'),
-        'CURRENT_PROJECT_VERSION': '1', 'MARKETING_VERSION': q(json.loads((REPO / 'package.json').read_text())['version']),
+        'CURRENT_PROJECT_VERSION': q(build_number), 'MARKETING_VERSION': q(json.loads((REPO / 'package.json').read_text())['version']),
         'ENABLE_USER_SCRIPT_SANDBOXING': 'NO', 'GENERATE_INFOPLIST_FILE': 'NO',
         'OTHER_LDFLAGS': q('$(inherited) -ObjC -framework WebKit -framework Security'),
         'ASSETCATALOG_COMPILER_APPICON_NAME': q('AppIcon'),
