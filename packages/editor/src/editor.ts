@@ -22,7 +22,9 @@ const editor = new Editor({
   element: document.getElementById('editor')!,
   content: window.__DOOMPILE_DOCUMENT__ ?? { type: 'doc', content: [{ type: 'paragraph' }] },
   extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true } }), Placeholder.configure({ placeholder: 'Начни писать…' })],
-  autofocus: window.__DOOMPILE_AUTOFOCUS__ ? 'end' : false,
+  // Initialization must not steal focus from the title, which lives outside
+  // this document on both web and native. Users choose a field explicitly.
+  autofocus: false,
   editorProps: { attributes: { 'aria-label': 'Текст заметки', role: 'textbox', 'aria-multiline': 'true', spellcheck: 'true' } },
   onUpdate: ({ editor }) => { send({ type: 'change', content: editor.getJSON(), text: editor.getText() }); refresh(); },
   onSelectionUpdate: () => refresh(),

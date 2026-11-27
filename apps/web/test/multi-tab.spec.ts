@@ -5,6 +5,16 @@ async function openNotebook(page: Page) {
   await page.goto('/doompile');
   await expect(page.getByTestId('doompile-app')).toBeVisible();
 }
+async function waitForOfflineShell(page: Page) {
+  // Application visibility precedes service-worker installation and its asset
+  // seeding. Only disconnect after this tab can reload its complete shell.
+  await expect.poll(() => page.evaluate(async () => {
+    if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return false;
+    const cache = await caches.open('doompile-v2.2-notebook-shell');
+    const assets = performance.getEntriesByType('resource').map(entry => entry.name).filter(url => new URL(url).pathname.startsWith('/_next/static/'));
+    return Boolean(await cache.match('/doompile')) && assets.length > 0 && (await Promise.all(assets.map(url => cache.match(url)))).every(Boolean);
+  }), { timeout: 30000 }).toBe(true);
+}
 async function editTitle(page: Page, title: string, keepSelection = true) {
   await page.getByTestId('note-title').fill(title);
   if (keepSelection) await expect(page.getByTestId('note-title')).toHaveValue(title);
@@ -27,6 +37,7 @@ test('two offline tabs retain independent drafts through reload and reconnection
   const other = await context.newPage();
   await Promise.all([openNotebook(page), openNotebook(other)]);
   try {
+    await Promise.all([waitForOfflineShell(page), waitForOfflineShell(other)]);
     await context.setOffline(true);
     await page.getByTestId('create-note').click();
     await editTitle(page, titleA);
@@ -66,6 +77,7 @@ test('offline edits from stale tabs preserve both versions of the same note', as
   await Promise.all([openNotebook(page), openNotebook(other)]);
   await Promise.all([page.getByRole('button', { name: new RegExp(`^${prefix}`) }).click(), other.getByRole('button', { name: new RegExp(`^${prefix}`) }).click()]);
   try {
+    await Promise.all([waitForOfflineShell(page), waitForOfflineShell(other)]);
     await context.setOffline(true);
     await editTitle(page, titleA);
     await editTitle(other, titleB, false);

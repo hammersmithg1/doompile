@@ -162,21 +162,25 @@ function CreateButton({
   onPress,
   colors,
   compact = false,
+  disabled = false,
 }: {
   onPress: () => void;
   colors: AppColors;
   compact?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="Новая заметка"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       testID="create-note"
       onPress={onPress}
       style={({ pressed, hovered }: InteractionState) => [
         styles.createButton,
         compact && styles.createButtonCompact,
-        { backgroundColor: colors.lime, opacity: pressed ? 0.75 : 1 },
+        { backgroundColor: colors.lime, opacity: disabled ? 0.45 : pressed ? 0.75 : 1 },
         hovered && styles.hovered,
       ]}
     >
@@ -387,10 +391,10 @@ export function DoompileApp(props: DoompileAppProps) {
               </Text>
             </View>
             <View style={styles.createContainer}>
-              <CreateButton onPress={createNote} colors={colors} />
+              <CreateButton onPress={createNote} colors={colors} disabled={props.loading} />
             </View>
             {props.loading ? (
-              <View style={styles.listEmpty}>
+              <View style={[styles.listEmpty, { flex: 1 }]}>
                 <ActivityIndicator color={colors.accent} />
                 <Text style={[styles.emptyBody, { color: colors.muted }]}>
                   Загружаем заметки…
