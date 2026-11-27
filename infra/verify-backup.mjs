@@ -22,26 +22,161 @@ function database(filename) {
   return db;
 }
 function history(db) {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_versions'").get()) return;
-  for (const row of db.prepare("SELECT hash,payload FROM note_history_blobs").all()) {
+  if (
+    !db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_versions'",
+      )
+      .get()
+  )
+    return;
+  for (const row of db
+    .prepare("SELECT hash,payload FROM note_history_blobs")
+    .all()) {
     let bytes;
-    try { bytes = gunzipSync(row.payload, { maxOutputLength: 16 * 1024 * 1024 }); }
-    catch { throw new Error("Backup note history has a damaged compressed blob."); }
-    if (createHash("sha256").update(bytes).digest("hex") !== row.hash) throw new Error("Backup note history hash mismatch.");
+    try {
+      bytes = gunzipSync(row.payload, { maxOutputLength: 16 * 1024 * 1024 });
+    } catch {
+      throw new Error("Backup note history has a damaged compressed blob.");
+    }
+    if (createHash("sha256").update(bytes).digest("hex") !== row.hash)
+      throw new Error("Backup note history hash mismatch.");
   }
   for (const row of db.prepare("SELECT * FROM note_versions").all()) {
-    for (const key of ["delta_hash", "checkpoint_hash", "input_hash", "snapshot_hash", "legacy_hash"]) {
-      if (row[key] && !db.prepare("SELECT 1 FROM note_history_blobs WHERE hash=?").get(row[key])) throw new Error("Backup note history references a missing blob.");
+    for (const key of [
+      "delta_hash",
+      "checkpoint_hash",
+      "input_hash",
+      "snapshot_hash",
+      "legacy_hash",
+    ]) {
+      if (
+        row[key] &&
+        !db
+          .prepare("SELECT 1 FROM note_history_blobs WHERE hash=?")
+          .get(row[key])
+      )
+        throw new Error("Backup note history references a missing blob.");
     }
-    if (row.parent_revision !== null && !db.prepare("SELECT 1 FROM note_versions WHERE note_id=? AND revision=?").get(row.note_id, row.parent_revision)) throw new Error("Backup note history has a missing parent version.");
+    if (
+      row.parent_revision !== null &&
+      !db
+        .prepare("SELECT 1 FROM note_versions WHERE note_id=? AND revision=?")
+        .get(row.note_id, row.parent_revision)
+    )
+      throw new Error("Backup note history has a missing parent version.");
   }
-  for (const row of db.prepare("SELECT note_id,state FROM note_replicas").all()) {
-    try { gunzipSync(row.state, { maxOutputLength: 16 * 1024 * 1024 }); }
-    catch { throw new Error("Backup current note state is damaged."); }
-    const latest = db.prepare("SELECT MAX(revision) AS revision FROM note_versions WHERE note_id=?").get(row.note_id);
-    const note = db.prepare("SELECT payload FROM notes WHERE id=?").get(row.note_id);
-    if (!note || JSON.parse(note.payload).revision !== latest.revision) throw new Error("Backup note and history revisions differ.");
+  for (const row of db
+    .prepare("SELECT note_id,state FROM note_replicas")
+    .all()) {
+    try {
+      gunzipSync(row.state, { maxOutputLength: 16 * 1024 * 1024 });
+    } catch {
+      throw new Error("Backup current note state is damaged.");
+    }
+    const latest = db
+      .prepare(
+        "SELECT MAX(revision) AS revision FROM note_versions WHERE note_id=?",
+      )
+      .get(row.note_id);
+    const note = db
+      .prepare("SELECT payload FROM notes WHERE id=?")
+      .get(row.note_id);
+    if (!note || JSON.parse(note.payload).revision !== latest.revision)
+      throw new Error("Backup note and history revisions differ.");
   }
+}
+const canonical = (value) =>
+  JSON.stringify(value, (_key, item) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.keys(item)
+            .sort()
+            .map((key) => [key, item[key]]),
+        )
+      : item,
+  );
+const versionKey = (note) =>
+  canonical({
+    id: note.id,
+    title: note.title,
+    content: note.content,
+    createdAt: note.createdAt,
+    updatedAt: note.updatedAt,
+    deletedAt: note.deletedAt,
+  });
+function notebookHistory(db) {
+  if (
+    !db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_versions'",
+      )
+      .get()
+  )
+    return;
+  for (const row of db
+    .prepare(
+      "SELECT id,note_id,fingerprint,payload,recorded_at,kind FROM note_versions",
+    )
+    .iterate()) {
+    const note = JSON.parse(row.payload);
+    if (
+      !uuid.test(row.id) ||
+      note.id !== row.note_id ||
+      !uuid.test(note.id) ||
+      typeof note.title !== "string" ||
+      note.content?.type !== "doc" ||
+      !Number.isSafeInteger(note.revision) ||
+      note.revision < 0 ||
+      !["edit", "merge"].includes(row.kind) ||
+      !Number.isFinite(Date.parse(row.recorded_at)) ||
+      !db.prepare("SELECT 1 FROM notes WHERE id=?").get(row.note_id)
+    )
+      throw new Error("Backup contains an invalid notebook history entry.");
+    if (
+      createHash("sha256").update(versionKey(note)).digest("hex") !==
+      row.fingerprint
+    )
+      throw new Error("Backup notebook history hash mismatch.");
+  }
+  for (const row of db
+    .prepare("SELECT note_id,revision,payload FROM note_revisions")
+    .iterate()) {
+    const note = JSON.parse(row.payload);
+    if (
+      note.id !== row.note_id ||
+      note.revision !== row.revision ||
+      !Number.isSafeInteger(row.revision) ||
+      row.revision < 1 ||
+      note.content?.type !== "doc" ||
+      !db.prepare("SELECT 1 FROM notes WHERE id=?").get(row.note_id)
+    )
+      throw new Error("Backup contains an invalid notebook merge base.");
+  }
+  for (const row of db.prepare("SELECT id,payload FROM notes").iterate()) {
+    const note = JSON.parse(row.payload);
+    const revision = db
+      .prepare(
+        "SELECT payload FROM note_revisions WHERE note_id=? AND revision=?",
+      )
+      .get(row.id, note.revision);
+    if (
+      !revision ||
+      versionKey(JSON.parse(revision.payload)) !== versionKey(note)
+    )
+      throw new Error("Backup notebook and current history revision differ.");
+  }
+  for (const row of db
+    .prepare("SELECT note_id,fingerprint FROM note_mutations")
+    .iterate())
+    if (
+      !db
+        .prepare(
+          "SELECT 1 FROM note_versions WHERE note_id=? AND fingerprint=?",
+        )
+        .get(row.note_id, row.fingerprint)
+    )
+      throw new Error("Backup notebook has a missing submitted version.");
 }
 async function file(filename, size) {
   const entry = await stat(filename);
@@ -89,12 +224,23 @@ if (existsSync(identityFile)) {
     if (existsSync(mvpFile)) {
       const mvp = database(mvpFile);
       try {
+        notebookHistory(mvp);
         for (const row of mvp.prepare("SELECT id,payload FROM notes").all()) {
           const note = JSON.parse(row.payload);
-          if (note.id !== row.id || !uuid.test(note.id) || typeof note.title !== "string" || note.content?.type !== "doc" || !Number.isSafeInteger(note.revision) || note.revision < 1) throw new Error("Backup contains an invalid note.");
+          if (
+            note.id !== row.id ||
+            !uuid.test(note.id) ||
+            typeof note.title !== "string" ||
+            note.content?.type !== "doc" ||
+            !Number.isSafeInteger(note.revision) ||
+            note.revision < 1
+          )
+            throw new Error("Backup contains an invalid note.");
           notes++;
         }
-      } finally { mvp.close(); }
+      } finally {
+        mvp.close();
+      }
     }
     const legacyFile = path.join(directory, "users", id, "doompile.sqlite");
     if (!existsSync(legacyFile)) continue;

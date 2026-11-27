@@ -175,7 +175,7 @@ export function HistoryPanel({
           <View
             style={[
               styles.list,
-              split && styles.listSplit,
+              split ? styles.listSplit : styles.listFull,
               {
                 backgroundColor: colors.background,
                 borderRightColor: colors.line,
@@ -375,6 +375,9 @@ export function HistoryPanel({
                       testID="history-diff-lines"
                       renderItem={({ item }) => (
                         <View
+                          accessible
+                          accessibilityRole="text"
+                          accessibilityLabel={`${item.kind === "added" ? "Добавлено: " : item.kind === "removed" ? "Убрано: " : ""}${item.text || "Пустая строка"}`}
                           style={[
                             styles.diffLine,
                             {
@@ -500,9 +503,11 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   buttonText: { fontSize: 13, fontWeight: "600" },
-  list: { flex: 1, minHeight: 0, padding: 10 },
+  list: { minHeight: 0, padding: 10 },
+  listFull: { flex: 1 },
   listSplit: {
-    flex: 0,
+    flexGrow: 0,
+    flexShrink: 0,
     width: 254,
     borderRightWidth: StyleSheet.hairlineWidth,
   },

@@ -63,6 +63,33 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
       await expect(body(target).locator("p")).toHaveCount(3);
       await synced(target);
     }
+    for (const theme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.getByTestId("note-history").click();
+      await expect(
+        page.getByText(
+          "Предыдущих версий пока нет. Здесь появятся сохранённые изменения.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect
+        .poll(
+          async () =>
+            (await page.getByTestId("history-current").boundingBox())?.width ??
+            0,
+        )
+        .toBeGreaterThanOrEqual(200);
+      await capture(`history-empty-${theme}`);
+      await page.getByTestId("history-current").click();
+      await expect(
+        page
+          .frameLocator('iframe[title="Версия заметки"]')
+          .getByRole("textbox", { name: "Текст версии" }),
+      ).toContainText("Первая строка");
+      await capture(`history-current-${theme}`);
+      await page.getByTestId("history-close").click();
+    }
+    await page.emulateMedia({ colorScheme: "light" });
     await context.setOffline(true);
     await other.setOffline(true);
     await editLine(page, 0, "Правка первого устройства");

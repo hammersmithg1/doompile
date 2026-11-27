@@ -149,7 +149,13 @@ final class NotesTests: XCTestCase {
 
     private func reviewHistory(_ theme: String) {
         let title = titleField()
+#if os(iOS)
+        // A restored UITextView starts with its insertion point at zero.
+        // Tap after the last glyph on the first line before appending text.
+        title.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.35)).tap()
+#else
         title.tap()
+#endif
         title.typeText(" — правка")
         XCTAssertEqual(titleField().value as? String, "С чистого листа — правка")
         waitForInteraction(app.buttons["note-history"])
@@ -164,7 +170,7 @@ final class NotesTests: XCTestCase {
         app.buttons["history-diff"].tap()
         let changes = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Относительно текущей заметки")).firstMatch
         XCTAssertTrue(changes.waitForExistence(timeout: 15))
-        for expectedTitle in ["С чистого листа", "С чистого листа — правка"] {
+        for expectedTitle in ["Добавлено: С чистого листа", "Убрано: С чистого листа — правка"] {
             let line = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR value == %@", expectedTitle, expectedTitle)).firstMatch
             XCTAssertTrue(line.waitForExistence(timeout: 10))
         }
@@ -190,6 +196,20 @@ final class NotesTests: XCTestCase {
         waitForInteraction(action)
         waitForBrandImage()
         capture("authentication-dark")
+    }
+
+    func testEmptyVersionHistory() {
+        for dark in [false, true] {
+            launch(dark: dark, reset: true)
+            app.buttons["create-note"].tap()
+            waitForInteraction(app.buttons["note-history"])
+            app.buttons["note-history"].tap()
+            let empty = app.staticTexts["Предыдущих версий пока нет. Здесь появятся сохранённые изменения."].firstMatch
+            XCTAssertTrue(empty.waitForExistence(timeout: 15))
+            XCTAssertGreaterThanOrEqual(app.buttons["history-current"].frame.width, 200)
+            capture(dark ? "history-empty-dark" : "history-empty-light")
+            app.terminate()
+        }
     }
 
 #if os(macOS)
