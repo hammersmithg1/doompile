@@ -28,7 +28,7 @@ function RichEditor({ note, dark, autoFocus, onChange }: EditorProps) {
   }} />;
 }
 function Notes({ apiOrigin, session, reviewMode, onUnauthorized, noteId }: { apiOrigin: string; session: Session | null; reviewMode?: boolean; onUnauthorized: () => void; noteId?: string }) {
-  const repository = useMemo(() => new NotesRepository(storage, reviewMode ? 'doompile:v2:review' : `doompile:v2:${session!.user.id}`, session ? apiRemote(apiOrigin, session.user.id, session.token, onUnauthorized) : undefined), [apiOrigin, session, reviewMode]);
+  const repository = useMemo(() => new NotesRepository(storage, reviewMode ? 'doompile:v2:review' : `doompile:v2:${apiOrigin}:${session!.user.id}`, session ? apiRemote(apiOrigin, session.user.id, session.token, onUnauthorized) : undefined), [apiOrigin, session, reviewMode]);
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => { if (state === 'active') void repository.sync(); });
     return () => sub.remove();

@@ -1,4 +1,4 @@
-const CACHE = 'doompile-v2.1-notebook-shell';
+const CACHE = 'doompile-v2.2-notebook-shell';
 const shell = ['/doompile', '/', '/icon.svg', '/manifest.webmanifest', '/brand/app-192.png', '/brand/app-512.png'];
 const asset = pathname => pathname.startsWith('/_next/static/') || pathname.startsWith('/brand/') || pathname === '/icon.svg' || pathname === '/manifest.webmanifest';
 self.addEventListener('install', event => {
@@ -36,6 +36,11 @@ self.addEventListener('fetch', event => {
     event.respondWith(fetch(event.request).then(async response => {
       if (response.ok) { const cache = await caches.open(CACHE); await cache.put(event.request, response.clone()); }
       return response;
-    }).catch(async () => (await caches.match(event.request)) || Response.error()));
+    }).catch(async () => {
+      const cache = await caches.open(CACHE);
+      // Next dev appends a render timestamp; production build hashes remain in
+      // the pathname and still have to match exactly for an offline fallback.
+      return (await cache.match(event.request, { ignoreSearch: url.pathname.startsWith('/_next/static/') })) || Response.error();
+    }));
   }
 });

@@ -35,9 +35,9 @@
     ".next/types/**/*.ts",
     ".next-verify/types/**/*.ts",
     ".next/dev/types/**/*.ts",
-    ".next-ui/types/**/*.ts",
-    ".next-ui/dev/types/**/*.ts",
-    ".next-verify/dev/types/**/*.ts"
+    ".next-verify/dev/types/**/*.ts",
+    ".next-ui-build/types/**/*.ts",
+    ".next-ui-build/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

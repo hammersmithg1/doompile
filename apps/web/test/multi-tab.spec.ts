@@ -1,0 +1,93 @@
+import { test, expect, type Page } from '@playwright/test';
+
+const localStatus = 'Сохранено на устройстве · ожидает отправки';
+async function openNotebook(page: Page) {
+  await page.goto('/doompile');
+  await expect(page.getByTestId('doompile-app')).toBeVisible();
+}
+async function editTitle(page: Page, title: string) {
+  await page.getByTestId('note-title').fill(title);
+  await expect(page.getByTestId('note-title')).toHaveValue(title);
+  await expect(page.getByText(localStatus, { exact: true })).toBeVisible();
+}
+async function eraseFixtures(page: Page, prefix: string) {
+  const response = await page.request.get('/api/v2/notes');
+  if (!response.ok()) return;
+  for (const note of (await response.json()).notes) {
+    if (!note.deletedAt && note.title.startsWith(prefix)) {
+      await page.request.put(`/api/v2/notes/${note.id}`, { data: { note: { ...note, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }, baseRevision: note.revision } });
+    }
+  }
+}
+
+test('two offline tabs retain independent drafts through reload and reconnection', async ({ page, context }, info) => {
+  const prefix = `Две вкладки ${info.project.name} ${Date.now()}`;
+  const titleA = `${prefix} A`, titleB = `${prefix} B`;
+  await page.request.post('/api/auth/development');
+  const other = await context.newPage();
+  await Promise.all([openNotebook(page), openNotebook(other)]);
+  try {
+    await context.setOffline(true);
+    await page.getByTestId('create-note').click();
+    await editTitle(page, titleA);
+    await other.getByTestId('create-note').click();
+    await editTitle(other, titleB);
+    await Promise.all([page.reload(), other.reload()]);
+    for (const tab of [page, other]) {
+      await expect(tab.getByTestId('doompile-app')).toBeVisible();
+      await expect(tab.getByRole('button', { name: new RegExp(`^${titleA}`) })).toBeVisible();
+      await expect(tab.getByRole('button', { name: new RegExp(`^${titleB}`) })).toBeVisible();
+    }
+    await context.setOffline(false);
+    await expect.poll(async () => {
+      const response = await page.request.get('/api/v2/notes');
+      if (!response.ok()) return [];
+      return (await response.json()).notes.filter((note: { title: string; deletedAt: string | null }) => !note.deletedAt && note.title.startsWith(prefix)).map((note: { title: string }) => note.title).sort();
+    }).toEqual([titleA, titleB]);
+  } finally {
+    await context.setOffline(false);
+    await other.close();
+    await eraseFixtures(page, prefix);
+  }
+});
+
+test('offline edits from stale tabs preserve both versions of the same note', async ({ page, context }, info) => {
+  // Background tabs can pause notifications. Keep each tab's last-read baseline
+  // stale while exercising the real shared IndexedDB write transactions.
+  await context.addInitScript(() => { if ('BroadcastChannel' in globalThis) BroadcastChannel.prototype.postMessage = () => {}; });
+  const prefix = `Варианты ${info.project.name} ${Date.now()}`;
+  const titleA = `${prefix} A`, titleB = `${prefix} B`;
+  await page.request.post('/api/auth/development');
+  const now = new Date().toISOString();
+  const note = { id: crypto.randomUUID(), title: prefix, content: { type: 'doc', content: [{ type: 'paragraph' }] }, preview: '', createdAt: now, updatedAt: now, revision: 0, deletedAt: null };
+  const created = await page.request.put(`/api/v2/notes/${note.id}`, { data: { note, baseRevision: 0 } });
+  expect(created.ok()).toBeTruthy();
+  const other = await context.newPage();
+  await Promise.all([openNotebook(page), openNotebook(other)]);
+  await Promise.all([page.getByRole('button', { name: new RegExp(`^${prefix}`) }).click(), other.getByRole('button', { name: new RegExp(`^${prefix}`) }).click()]);
+  try {
+    await context.setOffline(true);
+    await editTitle(page, titleA);
+    await editTitle(other, titleB);
+    const capture = info.outputPath('concurrent-offline-copy.png');
+    await other.screenshot({ path: capture });
+    await info.attach('concurrent-offline-copy', { path: capture, contentType: 'image/png' });
+    await Promise.all([page.reload(), other.reload()]);
+    for (const tab of [page, other]) {
+      await expect(tab.getByTestId('doompile-app')).toBeVisible();
+      await expect(tab.getByRole('button', { name: new RegExp(`^${titleA}`) })).toBeVisible();
+      await expect(tab.getByRole('button', { name: new RegExp(`^${titleB}`) })).toBeVisible();
+    }
+    await context.setOffline(false);
+    await expect.poll(async () => {
+      const response = await page.request.get('/api/v2/notes');
+      if (!response.ok()) return false;
+      const notes = (await response.json()).notes.filter((value: { title: string; deletedAt: string | null }) => !value.deletedAt && value.title.startsWith(prefix));
+      return notes.some((value: { title: string }) => value.title.startsWith(titleA)) && notes.some((value: { title: string }) => value.title.startsWith(titleB));
+    }).toBe(true);
+  } finally {
+    await context.setOffline(false);
+    await other.close();
+    await eraseFixtures(page, prefix);
+  }
+});

@@ -5,6 +5,7 @@ import { NotesRepository } from '../../../packages/app/src/repository';
 import { apiRemote } from '../../../packages/app/src/remote';
 import { AuthScreen } from '../../../packages/app/src/AuthScreen';
 import { RichEditor } from './editor';
+import { browserStorage } from '../lib/client/browser-storage';
 
 type Session = { authenticated: boolean; user: { id: string } | null; providers: { id: string; enabled: boolean }[]; development: boolean };
 const sessionKey = 'doompile:v2:validated-session';
@@ -22,10 +23,7 @@ function cacheSession(session: Session) {
   } catch { /* Session caching is optional; note storage handles its own errors. */ }
 }
 
-export const webStorage = {
-  async getItem(key: string) { return localStorage.getItem(key); },
-  async setItem(key: string, value: string) { localStorage.setItem(key, value); },
-};
+export const webStorage = browserStorage;
 function Notes({ userId, initialNoteId, onUnauthorized }: { userId: string; initialNoteId?: string; onUnauthorized: () => void }) {
   const repository = useMemo(() => new NotesRepository(webStorage, `doompile:v2:${userId}`, apiRemote('', userId, undefined, onUnauthorized)), [userId]);
   useEffect(() => {

@@ -60,3 +60,5 @@ apps/ios/.xcode.env*
 apps/macos/.xcode.env*
 
 apps/web/.next-ui/
+
+apps/web/.next-ui-build/

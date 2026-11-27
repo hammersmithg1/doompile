@@ -1,0 +1,253 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { NotesRepository, type Remote } from "../src/repository";
+import { newNote, uuid, type Storage } from "../src/model";
+import { mergeCache, readCache, type Cache } from "../src/cache";
+import { RemoteError } from "../src/network";
+
+class AtomicStorage implements Storage {
+  value: string | null;
+  failNext = false;
+  private queue: Promise<unknown> = Promise.resolve();
+  private listeners = new Set<() => void>();
+  constructor(value: Cache | null = null) {
+    this.value = value ? JSON.stringify(value) : null;
+  }
+  async getItem() {
+    await this.queue;
+    return this.value;
+  }
+  async setItem(_key: string, value: string) {
+    this.value = value;
+  }
+  updateItem(_key: string, update: (current: string | null) => string) {
+    const write = this.queue
+      .catch(() => {})
+      .then(() => {
+        if (this.failNext) {
+          this.failNext = false;
+          throw new Error("disk full");
+        }
+        this.value = update(this.value);
+        return this.value;
+      });
+    this.queue = write;
+    void write.then(
+      () => {
+        for (const listener of this.listeners) listener();
+      },
+      () => {},
+    );
+    return write;
+  }
+  subscribe(_key: string, listener: () => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+}
+const offline: Remote = {
+  async list() {
+    throw new Error("offline");
+  },
+  async put() {
+    throw new Error("offline");
+  },
+};
+async function until(predicate: () => boolean) {
+  for (let i = 0; i < 500; i++) {
+    if (predicate()) return;
+    await Promise.resolve();
+  }
+  assert.ok(predicate(), "operation settles");
+}
+
+test("two offline tabs retain independent durable notes when both initially read an empty cache", async () => {
+  const disk = new AtomicStorage();
+  const a = new NotesRepository(disk, "same-account", offline),
+    b = new NotesRepository(disk, "same-account", offline);
+  await Promise.all([a.load(), b.load()]);
+  const first = a.create();
+  a.update(first, { title: "Из вкладки A" });
+  const second = b.create();
+  b.update(second, { title: "Из вкладки B" });
+  await until(
+    () =>
+      a.getSnapshot().status === "offline" &&
+      b.getSnapshot().status === "offline",
+  );
+  const reopened = new NotesRepository(disk, "same-account", offline);
+  await reopened.load();
+  assert.deepEqual(
+    reopened
+      .getSnapshot()
+      .notes.map((n) => n.title)
+      .sort(),
+    ["Из вкладки A", "Из вкладки B"],
+  );
+  assert.equal(readCache(disk.value).pending.length, 2);
+});
+
+test("concurrent same-note drafts keep both versions and coalesce a writer’s queued keystrokes into one copy", async () => {
+  const note = { ...newNote(), title: "Исходная", revision: 1 };
+  const disk = new AtomicStorage({ version: 2, notes: [note], pending: [] });
+  const a = new NotesRepository(disk, "same-account", offline),
+    b = new NotesRepository(disk, "same-account", offline);
+  await Promise.all([a.load(), b.load()]);
+  a.update(note.id, { title: "Вариант A" });
+  b.update(note.id, { title: "Вариант B" });
+  b.update(note.id, { title: "Вариант B дописан" });
+  b.update(note.id, { title: "Вариант B полностью дописан" });
+  await until(
+    () =>
+      a.getSnapshot().status === "offline" &&
+      b.getSnapshot().status === "offline",
+  );
+  const saved = readCache(disk.value);
+  assert.equal(saved.notes.length, 2);
+  assert.deepEqual(saved.notes.map((n) => n.title).sort(), [
+    "Вариант A",
+    "Вариант B полностью дописан — копия",
+  ]);
+  assert.equal(saved.pending.length, 2);
+});
+
+test("a queued transaction recovers all local edits after the preceding transaction fails", async () => {
+  const disk = new AtomicStorage();
+  const repository = new NotesRepository(disk, "same-account");
+  await repository.load();
+  disk.failNext = true;
+  const first = repository.create(),
+    second = repository.create();
+  await until(() => repository.getSnapshot().status === "saved");
+  assert.deepEqual(
+    readCache(disk.value)
+      .notes.map((n) => n.id)
+      .sort(),
+    [first, second].sort(),
+  );
+});
+
+test("an acknowledgement cannot clear a newer pending draft or another note’s queue", () => {
+  const note = { ...newNote(), title: "Отправляем", revision: 1 };
+  const operation = {
+    note,
+    baseRevision: 1,
+    mutationId: uuid(),
+    draftId: uuid(),
+  };
+  const next = { ...note, title: "Дописываем после отправки" };
+  const newer = {
+    note: next,
+    baseRevision: 1,
+    mutationId: uuid(),
+    draftId: uuid(),
+  };
+  const other = newNote();
+  const base: Cache = { version: 2, notes: [note], pending: [operation] };
+  const ack: Cache = {
+    version: 2,
+    notes: [{ ...note, revision: 2 }],
+    pending: [],
+  };
+  const current: Cache = {
+    version: 2,
+    notes: [next, other],
+    pending: [newer, { note: other, baseRevision: 0 }],
+  };
+  const merged = mergeCache(base, ack, current).cache;
+  assert.equal(merged.notes.find((n) => n.id === note.id)?.title, next.title);
+  assert.equal(
+    merged.pending.find((p) => p.note.id === note.id)?.mutationId,
+    newer.mutationId,
+  );
+  assert.equal(
+    merged.pending.find((p) => p.note.id === note.id)?.baseRevision,
+    2,
+  );
+  assert.ok(merged.pending.some((p) => p.note.id === other.id));
+});
+
+test("storage notifications update another open notebook without replacing its unsent draft", async () => {
+  const disk = new AtomicStorage();
+  const a = new NotesRepository(disk, "same-account", offline),
+    b = new NotesRepository(disk, "same-account", offline);
+  const stopA = a.subscribe(() => {}),
+    stopB = b.subscribe(() => {});
+  try {
+    await Promise.all([a.load(), b.load()]);
+    a.update(a.create(), { title: "Общая локальная заметка" });
+    await until(() =>
+      b.getSnapshot().notes.some((n) => n.title === "Общая локальная заметка"),
+    );
+    b.update(b.create(), { title: "Своя новая заметка" });
+    await until(
+      () =>
+        a.getSnapshot().notes.length === 2 &&
+        b.getSnapshot().notes.length === 2,
+    );
+    assert.equal(readCache(disk.value).pending.length, 2);
+  } finally {
+    stopA();
+    stopB();
+  }
+});
+
+test("one permanently rejected note leaves its draft queued and does not block valid notes", async () => {
+  const bad = { ...newNote(), title: "Слишком большая" },
+    good = { ...newNote(), title: "Обычная" };
+  let value = JSON.stringify({
+    version: 2,
+    notes: [bad, good],
+    pending: [
+      { note: bad, baseRevision: 0 },
+      { note: good, baseRevision: 0 },
+    ],
+  });
+  const sent: string[] = [];
+  const remote: Remote = {
+    async list() {
+      return [];
+    },
+    async put(note, base) {
+      sent.push(note.title);
+      if (note.title === bad.title)
+        throw new RemoteError(413, "Слишком большая заметка.");
+      return { note: { ...note, revision: base + 1 } };
+    },
+  };
+  const repository = new NotesRepository(
+    {
+      async getItem() {
+        return value;
+      },
+      async setItem(_key, next) {
+        value = next;
+      },
+    },
+    "account",
+    remote,
+  );
+  await repository.load();
+  await repository.sync();
+  assert.deepEqual(sent, [bad.title, good.title]);
+  assert.equal(repository.getSnapshot().status, "error");
+  assert.equal(repository.getSnapshot().error, "Слишком большая заметка.");
+  assert.deepEqual(
+    readCache(value).pending.map((p) => p.note.id),
+    [bad.id],
+  );
+  await repository.sync();
+  assert.deepEqual(
+    sent,
+    [bad.title, good.title],
+    "an unchanged rejected draft waits for an edit or explicit retry",
+  );
+  assert.equal(repository.getSnapshot().error, "Слишком большая заметка.");
+  await repository.retry();
+  assert.deepEqual(sent, [bad.title, good.title, bad.title]);
+  repository.update(bad.id, { title: "Исправленная" });
+  await until(() => repository.getSnapshot().status === "saved");
+  assert.equal(readCache(value).pending.length, 0);
+});

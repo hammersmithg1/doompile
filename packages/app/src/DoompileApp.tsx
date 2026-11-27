@@ -432,9 +432,21 @@ export function DoompileApp(props: DoompileAppProps) {
             <View
               style={[styles.sidebarFooter, { borderTopColor: colors.line }]}
             >
-              <Text style={[styles.motto, { color: colors.muted }]}>
-                {brand.copy.motto}
-              </Text>
+              {!selected && props.saveStatus && props.saveStatus !== "saved" ? (
+                <Status
+                  status={props.saveStatus}
+                  label={
+                    props.saveStatus === "offline"
+                      ? "Ожидает синхронизации"
+                      : props.statusLabel
+                  }
+                  colors={colors}
+                />
+              ) : (
+                <Text style={[styles.motto, { color: colors.muted }]}>
+                  {brand.copy.motto}
+                </Text>
+              )}
               {props.onThemeChange && (
                 <Pressable
                   accessibilityRole="button"
