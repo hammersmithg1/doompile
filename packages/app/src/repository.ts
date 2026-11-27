@@ -1,4 +1,5 @@
 import { documentText, newNote, uuid, type Note, type Storage, type SaveStatus } from './model';
+import { RemoteError } from './network';
 
 type Pending = { note: Note; baseRevision: number };
 type Cache = { version: 2; notes: Note[]; pending: Pending[] };
@@ -175,9 +176,10 @@ export class NotesRepository {
         await this.persist();
       }
       this.emit('saved', conflict ? 'Заметка изменилась на другом устройстве. Проверь сохранённые варианты.' : null);
-    } catch {
+    } catch (error) {
       if (this.durableGeneration !== this.generation) this.emit('error', writeError);
-      else this.emit('offline', 'Сохранено на устройстве. Синхронизируем при подключении.');
+      else if (error instanceof RemoteError) this.emit('error', error.message);
+      else this.emit('offline', null);
     }
   }
 }

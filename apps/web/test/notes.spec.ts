@@ -65,11 +65,11 @@ test('an authenticated tab reloads and edits its notebook offline', async ({ pag
   await expect(page.getByText('Синхронизировано', { exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(async () => {
     if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return false;
-    const cache = await caches.open('doompile-v2-notebook-shell');
+    const cache = await caches.open('doompile-v2.1-notebook-shell');
     const assets = performance.getEntriesByType('resource').map(entry => entry.name).filter(url => new URL(url).pathname.startsWith('/_next/static/'));
     return Boolean(await cache.match('/doompile')) && assets.length > 0 && (await Promise.all(assets.map(url => cache.match(url)))).every(Boolean);
   }), { timeout: 30000 }).toBe(true);
-  expect(await page.evaluate(async () => (await caches.open('doompile-v2-notebook-shell')).keys().then(keys => keys.map(key => new URL(key.url).pathname).filter(path => path.startsWith('/api/') || path === '/connect' || path === '/admin')))).toEqual([]);
+  expect(await page.evaluate(async () => (await caches.open('doompile-v2.1-notebook-shell')).keys().then(keys => keys.map(key => new URL(key.url).pathname).filter(path => path.startsWith('/api/') || path === '/connect' || path === '/admin')))).toEqual([]);
   try {
     await context.setOffline(true);
     await page.reload();
@@ -77,7 +77,7 @@ test('an authenticated tab reloads and edits its notebook offline', async ({ pag
     await page.getByRole('button', { name: new RegExp(`^${title}`) }).click();
     await expect(editor).toContainText('Этот текст остаётся на устройстве.');
     await page.getByTestId('note-title').fill(`${title} без сети`);
-    await expect(page.getByText('Нет подключения', { exact: true })).toBeVisible();
+    await expect(page.getByText('Сохранено на устройстве · ожидает отправки', { exact: true })).toBeVisible();
     await page.reload();
     await expect(page.getByTestId('doompile-app')).toBeVisible();
     await page.getByRole('button', { name: new RegExp(`^${title} без сети`) }).click();

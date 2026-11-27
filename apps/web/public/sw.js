@@ -1,4 +1,4 @@
-const CACHE = 'doompile-v2-notebook-shell';
+const CACHE = 'doompile-v2.1-notebook-shell';
 const shell = ['/doompile', '/', '/icon.svg', '/manifest.webmanifest', '/brand/app-192.png', '/brand/app-512.png'];
 const asset = pathname => pathname.startsWith('/_next/static/') || pathname.startsWith('/brand/') || pathname === '/icon.svg' || pathname === '/manifest.webmanifest';
 self.addEventListener('install', event => {
@@ -13,7 +13,7 @@ self.addEventListener('message', event => {
   if (event.data?.type !== 'CACHE_SHELL_ASSETS' || !Array.isArray(event.data.urls)) return;
   event.waitUntil(caches.open(CACHE).then(cache => Promise.all(event.data.urls.filter(value => {
     try { const url = new URL(value); return url.origin === self.location.origin && asset(url.pathname); } catch { return false; }
-  }).map(async url => { if (!(await cache.match(url))) await cache.add(url).catch(() => {}); }))));
+  }).map(url => cache.add(url).catch(() => {})))));
 });
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
@@ -31,9 +31,11 @@ self.addEventListener('fetch', event => {
     return;
   }
   if (asset(url.pathname)) {
-    event.respondWith(caches.match(event.request).then(cached => cached || fetch(event.request).then(async response => {
+    // Dev chunk paths can keep their URL while their contents change. Prefer
+    // current bytes online; cached assets remain the fallback for offline use.
+    event.respondWith(fetch(event.request).then(async response => {
       if (response.ok) { const cache = await caches.open(CACHE); await cache.put(event.request, response.clone()); }
       return response;
-    })));
+    }).catch(async () => (await caches.match(event.request)) || Response.error()));
   }
 });

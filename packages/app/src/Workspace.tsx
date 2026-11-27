@@ -13,6 +13,7 @@ export function Workspace({ repository, renderEditor, brandImageSource, initialN
   const [selectedId, setSelectedId] = useState<string | null>(initialNoteId ?? null);
   const [deletedId, setDeletedId] = useState<string | null>(null);
   const selected = state.notes.find(n => n.id === selectedId) ?? null;
+  useEffect(() => { if (initialNoteId) setSelectedId(initialNoteId); }, [initialNoteId]);
   useEffect(() => { void repository.load(); }, [repository]);
   useEffect(() => {
     const timer = setInterval(() => { void repository.sync(); }, 15000);
