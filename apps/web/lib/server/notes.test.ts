@@ -49,6 +49,24 @@ test("offline branches merge from their common revision, archive the loser and r
   } finally { fixture.cleanup(); }
 });
 
+test("causal edits with the same timestamp can return to an earlier value without being mistaken for retries", async () => {
+  const fixture = testEnvironment(), account = fixture.account("coarse-clock");
+  const original = { ...draft(), updatedAt: time(0) };
+  try {
+    await put(request(account.token, original, 0), context(original.id));
+    const a = { ...original, title: "Вариант A", updatedAt: time(20) };
+    const b = { ...original, title: "Вариант B", updatedAt: time(20) };
+    await put(request(account.token, a, 1), context(original.id));
+    await put(request(account.token, b, 2), context(original.id));
+    const returned = (await (await put(request(account.token, a, 3), context(original.id))).json()).note;
+    assert.equal(returned.title, a.title);
+    assert.equal(returned.revision, 4);
+    const retry = (await (await put(request(account.token, a, 1), context(original.id))).json()).note;
+    assert.equal(retry.revision, 4);
+    assert.ok(notes(account.user.id).history(original.id).versions.some(version => version.title === b.title));
+  } finally { fixture.cleanup(); }
+});
+
 test("history is private, paginated, append-only and restoring creates another revision", async () => {
   const fixture = testEnvironment(), alice = fixture.account("history"), bob = fixture.account("other-history"), original = draft();
   const path = `/api/v2/notes/${original.id}/history`;

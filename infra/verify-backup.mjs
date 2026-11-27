@@ -167,9 +167,11 @@ function notebookHistory(db) {
       throw new Error("Backup notebook and current history revision differ.");
   }
   for (const row of db
-    .prepare("SELECT note_id,fingerprint FROM note_mutations")
+    .prepare("SELECT note_id,fingerprint,base_revision FROM note_mutations")
     .iterate())
     if (
+      !Number.isSafeInteger(row.base_revision) ||
+      row.base_revision < 0 ||
       !db
         .prepare(
           "SELECT 1 FROM note_versions WHERE note_id=? AND fingerprint=?",

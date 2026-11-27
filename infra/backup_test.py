@@ -25,7 +25,7 @@ class BackupVerificationTests(unittest.TestCase):
             notebook.executescript('''CREATE TABLE notes(id TEXT PRIMARY KEY,payload TEXT);
                 CREATE TABLE note_versions(id TEXT,note_id TEXT,fingerprint TEXT,payload TEXT,recorded_at TEXT,kind TEXT);
                 CREATE TABLE note_revisions(note_id TEXT,revision INTEGER,payload TEXT);
-                CREATE TABLE note_mutations(note_id TEXT,fingerprint TEXT);''')
+                CREATE TABLE note_mutations(note_id TEXT,fingerprint TEXT,base_revision INTEGER);''')
             note_id = '2eaf64c6-371a-4332-801b-a783ec176d59'
             original = {'id': note_id, 'title': 'Ранняя правка', 'content': {'type': 'doc'},
                         'revision': 0, 'preview': '', 'createdAt': '2026-01-01T00:00:00.000Z',
@@ -40,7 +40,7 @@ class BackupVerificationTests(unittest.TestCase):
                 hashes.append(fingerprint)
                 notebook.execute('INSERT INTO note_versions VALUES (?,?,?,?,?,?)',
                                  (version_id, note_id, fingerprint, json.dumps(note), current['updatedAt'], 'edit'))
-                notebook.execute('INSERT INTO note_mutations VALUES (?,?)', (note_id, fingerprint))
+                notebook.execute('INSERT INTO note_mutations VALUES (?,?,?)', (note_id, fingerprint, 0))
             notebook.execute('INSERT INTO notes VALUES (?,?)', (note_id, json.dumps(current)))
             notebook.execute('INSERT INTO note_revisions VALUES (?,?,?)', (note_id, 1, json.dumps(current)))
             notebook.commit()

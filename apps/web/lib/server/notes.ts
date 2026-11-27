@@ -67,7 +67,7 @@ export class Notes {
       CREATE TABLE IF NOT EXISTS note_revisions (note_id TEXT NOT NULL, revision INTEGER NOT NULL,
         payload TEXT NOT NULL, PRIMARY KEY(note_id, revision));
       CREATE TABLE IF NOT EXISTS note_mutations (note_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
-        PRIMARY KEY(note_id, fingerprint));
+        base_revision INTEGER NOT NULL, PRIMARY KEY(note_id, fingerprint, base_revision));
       INSERT OR IGNORE INTO note_revisions(note_id, revision, payload)
         SELECT id, json_extract(payload, '$.revision'), payload FROM notes;`);
   }
@@ -110,10 +110,10 @@ export class Notes {
       if (current) this.record(current);
       const draft: Note = { ...incoming, createdAt: current?.createdAt ?? incoming.createdAt, revision: baseRevision };
       const fingerprint = createHash("sha256").update(versionKey(draft)).digest("hex");
-      if (current && this.db.prepare("SELECT 1 FROM note_mutations WHERE note_id = ? AND fingerprint = ?").get(draft.id, fingerprint)) {
+      if (current && this.db.prepare("SELECT 1 FROM note_mutations WHERE note_id = ? AND fingerprint = ? AND base_revision = ?").get(draft.id, fingerprint, baseRevision)) {
         this.db.exec("COMMIT"); return { ok: true, note: current };
       }
-      const processed = () => this.db.prepare("INSERT OR IGNORE INTO note_mutations(note_id, fingerprint) VALUES (?, ?)").run(draft.id, fingerprint);
+      const processed = () => this.db.prepare("INSERT OR IGNORE INTO note_mutations(note_id, fingerprint, base_revision) VALUES (?, ?, ?)").run(draft.id, fingerprint, baseRevision);
       this.record(draft);
       // Retry after a lost response must not create a conflict or extra revision.
       if (current && versionKey(current) === versionKey(draft)) { processed(); this.db.exec("COMMIT"); return { ok: true, note: current }; }
