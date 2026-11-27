@@ -29,6 +29,12 @@ def integrate_native_dependencies!(installer, root)
       app_config.build_settings[key] = value if value
     end
   end
+  # Xcode 26 omits implicit compiler defaults from -showBuildSettings. Spell out
+  # the driver's normal SDK tools so its independent toolchain is verifiable.
+  driver&.build_configurations&.each do |config|
+    %w[CC LD].each { |key| config.build_settings[key] = '$(DT_TOOLCHAIN_DIR)/usr/bin/clang' }
+    %w[CXX LDPLUSPLUS].each { |key| config.build_settings[key] = '$(DT_TOOLCHAIN_DIR)/usr/bin/clang++' }
+  end
   if ENV['USE_CCACHE'] == '1'
     # Xcode compiler tasks receive project build settings, not the full job env.
     base = ENV['CCACHE_BASEDIR'] || File.expand_path('../..', root)
