@@ -25,9 +25,6 @@
             "devices/doompile-ci/IOS_DISTRIBUTION_P12_BASE64",
             "devices/doompile-ci/IOS_DISTRIBUTION_P12_PASSWORD",
             "devices/doompile-ci/IOS_PROFILE_APP_BASE64",
-            "devices/doompile-ci/IOS_PROFILE_SHARE_BASE64",
-            "devices/doompile-ci/IOS_PROFILE_SAFARI_BASE64",
-            "devices/doompile-ci/IOS_PROFILE_ACTION_BASE64",
             "devices/doompile-ci/MACOS_DEVELOPER_ID_P12_BASE64",
             "devices/doompile-ci/MACOS_DEVELOPER_ID_P12_PASSWORD",
             "devices/doompile-ci/DOOMPILE_MACOS_UPDATE_PRIVATE_KEY"

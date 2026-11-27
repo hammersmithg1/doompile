@@ -5,6 +5,11 @@ const config: NextConfig = {
   agentRules: false,
   devIndicators: process.env.DOOMPILE_MOBILE_TEST || process.env.DOOMPILE_EDITOR_TEST ? false : undefined,
   output: 'standalone',
+  transpilePackages: ['react-native-web'],
+  webpack(config) {
+    config.resolve.alias = { ...config.resolve.alias, 'react-native$': 'react-native-web' };
+    return config;
+  },
   // Keep native clients on the origin API while exposing the web entry at /doompile.
   async rewrites() { return [{ source: '/doompile', destination: '/' }]; },
   env: { NEXT_PUBLIC_DOOMPILE_RELEASE: process.env.DOOMPILE_RELEASE || process.env.DOOMPILE_BUILD_COMMIT || process.env.GITHUB_SHA || 'development' },

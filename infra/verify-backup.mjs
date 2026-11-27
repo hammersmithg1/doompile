@@ -85,7 +85,20 @@ if (existsSync(identityFile)) {
   for (const id of folders) {
     if (!uuid.test(id) || !users.has(id))
       throw new Error("Backup collection has no registered owner.");
-    const db = database(path.join(directory, "users", id, "doompile.sqlite"));
+    const mvpFile = path.join(directory, "users", id, "notes.sqlite");
+    if (existsSync(mvpFile)) {
+      const mvp = database(mvpFile);
+      try {
+        for (const row of mvp.prepare("SELECT id,payload FROM notes").all()) {
+          const note = JSON.parse(row.payload);
+          if (note.id !== row.id || !uuid.test(note.id) || typeof note.title !== "string" || note.content?.type !== "doc" || !Number.isSafeInteger(note.revision) || note.revision < 1) throw new Error("Backup contains an invalid note.");
+          notes++;
+        }
+      } finally { mvp.close(); }
+    }
+    const legacyFile = path.join(directory, "users", id, "doompile.sqlite");
+    if (!existsSync(legacyFile)) continue;
+    const db = database(legacyFile);
     try {
       history(db);
       for (const { payload } of db.prepare("SELECT payload FROM notes").all()) {

@@ -7,12 +7,6 @@ if (!archive || !["macos", "ios"].includes(platform))
   throw new Error(
     "Usage: node scripts/release-manifest.mjs <archive> <macos|ios>",
   );
-const protocol = JSON.parse(
-  await readFile(
-    new URL("../packages/contracts/protocol.json", import.meta.url),
-    "utf8",
-  ),
-);
 const pkg = JSON.parse(
   await readFile(new URL("../package.json", import.meta.url), "utf8"),
 );
@@ -26,8 +20,8 @@ const manifest = {
   commit:
     process.env.GITHUB_SHA ||
     execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-  apiVersion: protocol.apiVersion,
-  documentVersion: protocol.documentVersion,
+  apiVersion: 2,
+  documentVersion: 2,
   file: basename(archive),
   size: bytes.length,
   sha256: createHash("sha256").update(bytes).digest("hex"),

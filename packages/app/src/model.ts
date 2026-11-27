@@ -1,0 +1,32 @@
+import type { JSONContent } from '@tiptap/core';
+
+export interface Note {
+  id: string;
+  title: string;
+  content: JSONContent;
+  preview: string;
+  createdAt: string;
+  updatedAt: string;
+  revision: number;
+  deletedAt: string | null;
+}
+export type SaveStatus = 'saving' | 'saved' | 'offline' | 'error';
+export interface Storage {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+}
+export const emptyDocument = (): JSONContent => ({ type: 'doc', content: [{ type: 'paragraph' }] });
+export function uuid(): string {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = Math.floor(Math.random() * 16);
+    return (c === 'x' ? r : (r & 3) | 8).toString(16);
+  });
+}
+export function documentText(content: JSONContent): string {
+  if (typeof content.text === 'string') return content.text;
+  return (content.content || []).map(documentText).join(content.type === 'doc' ? '\n' : '');
+}
+export function newNote(): Note {
+  const now = new Date().toISOString();
+  return { id: uuid(), title: '', content: emptyDocument(), preview: '', createdAt: now, updatedAt: now, revision: 0, deletedAt: null };
+}

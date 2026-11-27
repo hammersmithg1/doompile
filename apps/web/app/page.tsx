@@ -1,9 +1,2 @@
-import Doompile from "@/components/doompile";
-import AccountGate from "@/components/account-gate";
-export default function Page() {
-  return (
-    <AccountGate>
-      <Doompile />
-    </AccountGate>
-  );
-}
+import ClientApp from '../components/client-app';
+export default function Page() { return <ClientApp />; }

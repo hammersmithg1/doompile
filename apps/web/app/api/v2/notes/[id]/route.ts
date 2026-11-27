@@ -1,0 +1,25 @@
+import { api, options, readJSON, RequestError } from "../../../../../lib/server/http";
+import { noteID, notes, parseNote } from "../../../../../lib/server/notes";
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const OPTIONS = options;
+type Context = { params: Promise<{ id: string }> };
+export function GET(request: Request, context: Context) {
+  return api(request, async user => {
+    const { id } = await context.params;
+    if (!noteID.test(id)) throw new RequestError("Некорректный адрес заметки.");
+    const note = notes(user.id).get(id);
+    if (!note || note.deletedAt) throw new RequestError("Заметка не найдена.", 404);
+    return Response.json({ note });
+  });
+}
+export function PUT(request: Request, context: Context) {
+  return api(request, async user => {
+    const { id } = await context.params;
+    const body = await readJSON(request) as { note?: unknown; baseRevision?: unknown } | null;
+    if (!body || !Number.isSafeInteger(body.baseRevision) || (body.baseRevision as number) < 0) throw new RequestError("Некорректная версия заметки.");
+    const note = parseNote(body.note, id);
+    const result = notes(user.id).save(note, body.baseRevision as number);
+    return result.ok ? Response.json({ note: result.note }) : Response.json({ error: "Заметка изменилась на другом устройстве.", current: result.current }, { status: 409 });
+  });
+}

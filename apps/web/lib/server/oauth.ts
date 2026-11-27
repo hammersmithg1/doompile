@@ -1,4 +1,3 @@
-import { observedUser, serverEvent } from "./telemetry";
 import { createHash } from "node:crypto";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import {
@@ -206,8 +205,6 @@ export async function finishOAuth(
     const user = identities().login(
       await exchangeProfile(provider, code, attempt, origin),
     );
-    observedUser(user.id);
-    serverEvent("auth.succeeded", { provider: user.provider });
     const session = identities().issue(user.id, "web");
     headers.append("Set-Cookie", sessionCookie(session.token, secure));
     headers.set("Location", origin + attempt.returnTo);

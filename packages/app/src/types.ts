@@ -1,0 +1,39 @@
+import type { ReactNode } from "react";
+import type { ImageSourcePropType } from "react-native";
+
+/** Only the presentation fields cross the shared UI boundary. */
+export interface NoteSummary {
+  id: string;
+  title: string;
+  preview?: string;
+  updatedAt: string;
+}
+
+export type SaveStatus = "saved" | "saving" | "offline" | "error";
+
+export interface EditorRenderProps {
+  noteId: string;
+  dark: boolean;
+  autoFocus: boolean;
+}
+
+export interface DoompileAppProps {
+  notes: NoteSummary[];
+  selectedNote: NoteSummary | null;
+  loading?: boolean;
+  error?: string | null;
+  saveStatus?: SaveStatus;
+  /** Set this only when the host can confirm the exact storage state. */
+  statusLabel?: string;
+  dark?: boolean;
+  onThemeChange?: (dark: boolean) => void;
+  onSelect: (id: string | null) => void;
+  onCreate: () => void;
+  onTitleChange: (id: string, title: string) => void;
+  onDelete: (id: string) => void;
+  onRetry?: () => void;
+  onUndo?: () => void;
+  canUndo?: boolean;
+  brandImageSource?: ImageSourcePropType;
+  renderEditor: (props: EditorRenderProps) => ReactNode;
+}

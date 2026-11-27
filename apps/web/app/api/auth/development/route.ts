@@ -1,5 +1,3 @@
-import { observedUser, serverEvent } from "../../../../lib/server/telemetry";
-import { observedRoute } from "../../../../lib/server/telemetry";
 import {
   authConfiguration,
   publicOrigin,
@@ -18,8 +16,7 @@ function POSTHandler(request: Request) {
     email: "local@localhost",
     emailVerified: false,
   });
-  observedUser(user.id);
-  serverEvent("auth.succeeded", { provider: "development" });
+
   return new Response(null, {
     status: 303,
     headers: {
@@ -33,4 +30,4 @@ function POSTHandler(request: Request) {
   });
 }
 
-export const POST = observedRoute(POSTHandler);
+export const POST = POSTHandler;

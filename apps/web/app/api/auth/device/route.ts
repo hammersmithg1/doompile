@@ -1,5 +1,3 @@
-import { observedUser, serverEvent } from "../../../../lib/server/telemetry";
-import { observedRoute } from "../../../../lib/server/telemetry";
 import {
   corsHeaders,
   publicOrigin,
@@ -34,7 +32,7 @@ async function POSTHandler(request: Request) {
       const result = identities().exchangeDevice(body.code, body.secret);
       if (result.status === "expired")
         throw new RequestError("Connection expired. Start sign-in again.", 410);
-      if (result.status === "approved") { observedUser(result.user.id); serverEvent("auth.succeeded", { provider: "device" }); }
+
       return Response.json(
         result.status === "approved"
           ? { ...result, user: publicUser(result.user) }
@@ -68,4 +66,4 @@ async function POSTHandler(request: Request) {
   }
 }
 
-export const POST = observedRoute(POSTHandler);
+export const POST = POSTHandler;

@@ -1,4 +1,3 @@
-import { observedRoute } from "../../../../lib/server/telemetry";
 import { startOAuth } from "@/lib/server/oauth";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,4 +8,4 @@ async function GETHandler(
   return startOAuth(request, (await context.params).provider);
 }
 
-export const GET = observedRoute(GETHandler);
+export const GET = GETHandler;

@@ -1,6 +1,6 @@
 # Server operations
 
-Set the public HTTPS origins before deploying. The site is available at /doompile. Native clients and the clipper use the origin, without /doompile. Keep staging on a separate origin with independent SQLite, S3 data, downloads and backups.
+Set the public HTTPS origins before deploying. The site is available at /doompile. Native clients use the origin, without /doompile. Keep staging on a separate origin with independent SQLite, S3 data, downloads and backups.
 
 | Setting | Purpose |
 | --- | --- |
@@ -16,9 +16,9 @@ Set the public HTTPS origins before deploying. The site is available at /doompil
 
 Supply these values through the process environment or a secret provider. On a setec installation, use the delivery server's device scope for its instance settings and runtime credentials. The optional private .agents/local/instance.json accepts the origins, administrator, Apple app IDs and repository identity. Keep credentials in the secret provider. An existing agent_secrets.py wrapper is picked up by infra/ops, or can be selected with DOOMPILE_SECRETS_WRAPPER.
 
-Register each deployment's OAuth callback at its provider. Keep the browser, iOS, macOS and clipper pointed at the intended origin. Configure signed Apple builds with DOOMPILE_PUBLIC_URL. See [authentication](authentication.md) and [Apple signing](apple-signing-setup.md).
+Register each deployment's OAuth callback at its provider. Keep the browser, iOS and macOS pointed at the intended origin. Configure signed Apple builds with DOOMPILE_PUBLIC_URL. See [authentication](authentication.md) and [Apple signing](apple-signing-setup.md).
 
-When moving the same instance to another public origin, set DOOMPILE_PUBLIC_URL to the new origin and DOOMPILE_PREVIOUS_PUBLIC_URL to the old one in the Apple and clipper builds. Keep the previous origin in build settings so clients continue to use their existing on-device account storage. Update DOOMPILE_MACOS_UPDATE_FEED_URL to the new origin with the same feed path and signing key.
+When moving the same instance to another public origin, set DOOMPILE_PUBLIC_URL to the new origin and DOOMPILE_PREVIOUS_PUBLIC_URL to the old one in the Apple builds. Keep the previous origin in build settings so clients continue to use their existing on-device account storage. Update DOOMPILE_MACOS_UPDATE_FEED_URL to the new origin with the same feed path and signing key.
 
 Use the pinned Node version, Docker Compose and rsync.
 
@@ -50,3 +50,7 @@ The receiver stores checked binaries and symbols under runtime/diagnostics/nativ
 ## Diagnostics
 
 Use ./infra/ops status, logs and traces for the relevant environment. Bound telemetry queries and redact account credentials and note contents. Verify the running image using /api/health and verify backups using infra/verify-backup.mjs.
+
+## Doompile 2 notebook
+
+The new application stores Tiptap JSON notes in `users/<uuid>/notes.sqlite`. Existing accounts and login configuration are retained. Old collections and object storage are excluded from the new UI and remain covered by verified backups. Backup verification supports both formats. Do not delete existing runtime directories while replacing application source.

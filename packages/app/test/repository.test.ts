@@ -1,0 +1,158 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { newNote, type Note, type Storage } from '../src/model';
+import { NotesRepository, type Remote } from '../src/repository';
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+async function turn() { for (let i = 0; i < 15; i++) await Promise.resolve(); }
+class ControlledStorage implements Storage {
+  writes: { value: string; gate: ReturnType<typeof deferred> }[] = [];
+  constructor(public value: string | null = null) {}
+  async getItem() { return this.value; }
+  setItem(_key: string, value: string) {
+    const gate = deferred();
+    this.writes.push({ value, gate });
+    return gate.promise.then(() => { this.value = value; });
+  }
+  async finish(index: number) { assert.ok(this.writes[index], `write ${index} exists`); this.writes[index].gate.resolve(); await turn(); }
+}
+
+test('saved waits until the newest queued edit reaches disk', async () => {
+  const disk = new ControlledStorage();
+  const repository = new NotesRepository(disk, 'notes');
+  await repository.load();
+  const id = repository.create();
+  await turn();
+  repository.update(id, { title: 'Новый заголовок' });
+  assert.equal(repository.getSnapshot().status, 'saving');
+  await disk.finish(0);
+  assert.equal(repository.getSnapshot().status, 'saving');
+  assert.equal(disk.writes.length, 2);
+  await disk.finish(1);
+  assert.equal(repository.getSnapshot().status, 'saved');
+  assert.equal(JSON.parse(disk.value!).notes[0].title, 'Новый заголовок');
+});
+
+test('corrupt cache is never replaced by an empty collection or a new note', async () => {
+  const disk = new ControlledStorage('{broken');
+  const repository = new NotesRepository(disk, 'notes');
+  await repository.load();
+  assert.equal(repository.getSnapshot().ready, false);
+  assert.equal(repository.getSnapshot().status, 'error');
+  assert.equal(repository.create(), '');
+  await repository.retry();
+  await turn();
+  assert.equal(disk.writes.length, 0);
+  assert.equal(disk.value, '{broken');
+});
+
+test('a structurally broken document also blocks writes until a successful reload', async () => {
+  const note = { ...newNote(), content: { type: 'doc', content: 'broken' } };
+  const disk = new ControlledStorage(JSON.stringify({ version: 2, notes: [note], pending: [] }));
+  const repository = new NotesRepository(disk, 'notes');
+  await repository.load();
+  assert.equal(repository.getSnapshot().status, 'error');
+  assert.equal(repository.create(), '');
+  assert.equal(disk.writes.length, 0);
+  disk.value = JSON.stringify({ version: 2, notes: [], pending: [] });
+  await repository.retry();
+  assert.equal(repository.getSnapshot().ready, true);
+});
+
+test('failed disk write reports an error and sends no unsaved edit to the server', async () => {
+  const disk = new ControlledStorage();
+  let puts = 0;
+  const remote: Remote = { async list() { return []; }, async put(note) { puts++; return { note: { ...note, revision: 1 } }; } };
+  const repository = new NotesRepository(disk, 'notes', remote);
+  await repository.load();
+  await turn();
+  await disk.finish(0);
+  await turn();
+  repository.create();
+  await turn();
+  disk.writes[1].gate.reject(new Error('disk full'));
+  await turn();
+  assert.equal(repository.getSnapshot().status, 'error');
+  assert.equal(puts, 0);
+  await repository.sync();
+  assert.equal(repository.getSnapshot().status, 'error');
+  assert.equal(puts, 0);
+});
+
+test('every edit during an in-flight upload reaches disk before the next upload', async () => {
+  const disk = new ControlledStorage();
+  const firstAck = deferred<{ note: Note }>();
+  const sent: { note: Note; base: number }[] = [];
+  const remote: Remote = {
+    async list() { return []; },
+    async put(note, base) {
+      sent.push({ note, base });
+      if (sent.length === 1) return firstAck.promise;
+      return { note: { ...note, revision: base + 1 } };
+    },
+  };
+  const repository = new NotesRepository(disk, 'notes', remote);
+  await repository.load();
+  await turn();
+  await disk.finish(0);
+  await turn();
+  const id = repository.create();
+  await turn();
+  await disk.finish(1);
+  await disk.finish(2);
+  assert.equal(sent.length, 1);
+  repository.update(id, { title: 'Правка во время отправки' });
+  await turn();
+  firstAck.resolve({ note: { ...sent[0].note, revision: 1 } });
+  await turn();
+  assert.equal(sent.length, 1);
+  await disk.finish(3);
+  assert.equal(sent.length, 1);
+  await disk.finish(4);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].base, 1);
+  assert.equal(sent[1].note.title, 'Правка во время отправки');
+  await disk.finish(5);
+  await turn();
+  assert.equal(repository.getSnapshot().status, 'saved');
+  assert.equal(JSON.parse(disk.value!).pending.length, 0);
+  assert.equal(JSON.parse(disk.value!).notes[0].title, 'Правка во время отправки');
+});
+
+test('downloaded notes are visible only after their durable save finishes', async () => {
+  const disk = new ControlledStorage();
+  const note = { ...newNote(), title: 'С другого устройства', revision: 3 };
+  const remote: Remote = { async list() { return [note]; }, async put() { throw new Error('unexpected'); } };
+  const repository = new NotesRepository(disk, 'notes', remote);
+  await repository.load();
+  await turn();
+  assert.equal(repository.getSnapshot().notes.length, 0);
+  await disk.finish(0);
+  await turn();
+  assert.equal(repository.getSnapshot().notes[0].title, note.title);
+  assert.equal(JSON.parse(disk.value!).notes[0].revision, 3);
+});
+
+test('a conflicting draft is preserved as a bounded-title copy and uploaded separately', async () => {
+  const local = { ...newNote(), title: 'x'.repeat(500), revision: 1 };
+  const server = { ...local, title: 'Другая версия', revision: 2 };
+  let value = JSON.stringify({ version: 2, notes: [local], pending: [{ note: local, baseRevision: 1 }] });
+  const disk: Storage = { async getItem() { return value; }, async setItem(_key, next) { value = next; } };
+  const remote: Remote = { async list() { return [server]; }, async put(note, base) { return note.id === local.id ? { current: server } : { note: { ...note, revision: base + 1 } }; } };
+  const repository = new NotesRepository(disk, 'notes', remote);
+  await repository.load();
+  await repository.sync();
+  const cache = JSON.parse(value);
+  assert.equal(cache.notes.length, 2);
+  assert.equal(cache.pending.length, 0);
+  assert.equal(cache.notes.find((note: Note) => note.id === local.id).title, server.title);
+  const copy = cache.notes.find((note: Note) => note.id !== local.id);
+  assert.ok(copy.title.length <= 500);
+  assert.match(copy.title, /копия$/);
+  assert.equal(repository.getSnapshot().status, 'saved');
+});

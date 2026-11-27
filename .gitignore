@@ -46,3 +46,17 @@ apps/web/.next-auth-build/
 /.agents/local/
 
 /.agents/checks/
+
+.ops-build/
+
+# Reproducible CocoaPods integration and immutable native JS bundles.
+apps/ios/Pods/
+apps/macos/Pods/
+apps/ios/Doompile.xcworkspace/
+apps/macos/Doompile.xcworkspace/
+apps/ios/Doompile/Bundle/
+apps/macos/Doompile/Bundle/
+apps/ios/.xcode.env*
+apps/macos/.xcode.env*
+
+apps/web/.next-ui/

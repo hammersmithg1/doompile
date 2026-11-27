@@ -43,7 +43,7 @@ async function files(folder) {
   const result = [];
   for (const item of await readdir(new URL(folder + "/", root), {
     withFileTypes: true,
-  })) {
+  }).catch(error => { if (error.code === "ENOENT") return []; throw error; })) {
     if (item.name.startsWith(".") || skip.has(item.name)) continue;
     const name = folder + "/" + item.name;
     if (item.isDirectory()) result.push(...(await files(name)));
@@ -106,13 +106,10 @@ function checkCopy(file, value, line) {
 }
 const roots = [
   "apps/web/components",
+  "packages/app/src",
   "packages/editor/src",
-  "extensions/clipper/src",
   "apps/ios/Doompile",
-  "apps/ios/Share",
-  "apps/ios/Shared",
   "apps/macos/Doompile",
-  "apps/macos/Support",
 ];
 for (const file of (await Promise.all(roots.map(files))).flat()) {
   const source = await read(file);

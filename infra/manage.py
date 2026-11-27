@@ -107,7 +107,7 @@ def build(source):
     destination=ROOT/'releases'/release_id
     destination.mkdir(parents=True)
     excludes=['.git','node_modules/','.next*/','build/','DerivedData/','.build/','apps/macos/dist/',
-              'extensions/clipper/dist/','packages/editor/dist/','/data/','/runtime/','/migration/','/releases/',
+              'packages/editor/dist/','.ops-build/','Pods/','main.jsbundle','/data/','/runtime/','/migration/','/releases/',
               'test-results/','playwright-report/','.test-build/','__pycache__/','.DS_Store','/.agents/',
               '.env*','*.p8','*.p12','*.mobileprovision']
     command=['rsync','-a']

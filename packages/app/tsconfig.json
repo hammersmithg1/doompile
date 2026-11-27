@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "lib": ["ES2022", "DOM"], "module": "ESNext", "moduleResolution": "bundler",
+    "strict": true, "noEmit": true, "jsx": "react-jsx", "esModuleInterop": true,
+    "resolveJsonModule": true, "skipLibCheck": true, "allowJs": true
+  },
+  "include": ["src", "index.native.tsx", "../editor/src/document.ts"]
+}

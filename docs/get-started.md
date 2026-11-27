@@ -1,80 +1,44 @@
 # Быстрый старт Doompile
 
-## Облако
-
-Открой облачный Doompile, войди в браузере и сохрани первую заметку. В приложениях и расширении используй тот же способ входа, чтобы открыть ту же коллекцию. [Облачный Doompile](https://doompile.space/doompile)
-
-## Свой сервер
-
-Для запуска понадобятся Linux-сервер с Git, Docker Compose и OpenSSL, домен с HTTPS и OAuth-клиент Яндекса или Google. Контейнер приложения хранит заметки в SQLite, а вложения — в приватном MinIO. Compose собирает оба образа из этого репозитория.
-
-### Подготовь сервер
-
-~~~sh
-git clone https://github.com/hammersmithg1/doompile.git
-cd doompile
-mkdir -p runtime/self-host/downloads/macos
-sudo install -d -o 1000 -g 1000 -m 0750 runtime/self-host/data runtime/self-host/s3
-
-umask 077
-(
-  set -C
-  cat > .env <<EOF
-DOOMPILE_PUBLIC_URL=https://notes.example.org
-DOOMPILE_COMPOSE_PROJECT=doompile-self-host
-DOOMPILE_DATA_PATH=../runtime/self-host/data
-DOOMPILE_S3_DATA_PATH=../runtime/self-host/s3
-DOOMPILE_MACOS_RELEASES_PATH=../runtime/self-host/downloads/macos
-DOOMPILE_S3_ACCESS_KEY=doompile
-DOOMPILE_S3_SECRET_KEY=$(openssl rand -hex 32)
-EOF
-)
-~~~
-
-Замени `https://notes.example.org` на адрес своего сервера без `/doompile`. Файл `.env` предназначен для сервера и исключён из Git. Настройки можно передать через окружение или менеджер секретов.
-
-### Подключи вход
-
-Зарегистрируй у провайдера OAuth-клиент для веб-приложения. Используй свой домен в адресе возврата и добавь пару значений для выбранного провайдера в серверное окружение или `.env`.
-
-| Провайдер | Адрес возврата | Переменные |
-| --- | --- | --- |
-| Яндекс | `https://notes.example.org/api/auth/yandex/callback` | `DOOMPILE_YANDEX_CLIENT_ID`, `DOOMPILE_YANDEX_CLIENT_SECRET` |
-| Google | `https://notes.example.org/api/auth/google/callback` | `DOOMPILE_GOOGLE_CLIENT_ID`, `DOOMPILE_GOOGLE_CLIENT_SECRET` |
-
-Разрешения OAuth и настройки аккаунтов описаны отдельно. [Настройка входа](authentication.md#яндекс-и-google)
-
-### Запусти Doompile
-
-~~~sh
-docker compose --env-file .env -f infra/compose.yml up -d --build --wait
-~~~
-
-Направь домен на сервер, открой порты 80 и 443 и настрой HTTPS-прокси к `127.0.0.1:3102`. Если используешь Caddy на сервере, добавь этот блок в Caddyfile. [Руководство Caddy](https://caddyserver.com/docs/quick-starts/reverse-proxy)
-
-~~~caddyfile
-notes.example.org {
-    reverse_proxy 127.0.0.1:3102
-}
-~~~
-
-Проверь `https://notes.example.org/api/health` и открой `https://notes.example.org/doompile`. В клиентах открой **Своя конфигурация**, введи свой домен и подтверди вход в браузере. Данные сохраняются в `runtime/self-host` при пересоздании контейнеров. Для staging, обновлений и проверяемых бэкапов см. [эксплуатацию сервера](server-operations.md).
+Открой [Doompile](https://doompile.space/doompile), войди и нажми кнопку добавления заметки. Внутри заметки доступны заголовок и визуальный редактор. Приложения iOS/macOS используют тот же интерфейс и аккаунт.
 
 ## Локальный запуск
 
-Для знакомства с вебом на своём компьютере установи [mise](https://mise.jdx.dev/) и выполни команды из корня репозитория.
-
-~~~sh
+```sh
 mise install
 mise exec -- npm ci
-DOOMPILE_STORAGE=filesystem DOOMPILE_DEV_LOGIN=1 \
-  mise exec -- npm run dev -- --hostname 127.0.0.1
-~~~
+mise exec -- npm run shared:generate
+DOOMPILE_DEV_LOGIN=1 mise exec -- npm run dev
+```
 
-Открой [localhost:3000](http://localhost:3000) и нажми **Локальный тестовый аккаунт**. Этот режим использует локальные файлы и тестовый вход.
+Открой [localhost:3000](http://localhost:3000). Тестовый вход включается только в development. Сервер разработки слушает loopback.
+
+## Свой сервер
+
+Нужны Linux, Docker Compose и HTTPS-домен. Передай настройки экземпляра и OAuth через окружение или менеджер секретов. В этой среде используй настроенный setec и `python3 ~/.agents/common/scripts/agent_secrets.py -- <команда>`; секреты в Git не добавляются.
+
+| Переменная | Назначение |
+| --- | --- |
+| `DOOMPILE_PUBLIC_URL` | HTTPS origin без `/doompile` |
+| `DOOMPILE_DATA_PATH` | Постоянная папка SQLite |
+| `DOOMPILE_S3_DATA_PATH` | Существующее хранилище для резервных копий старых данных |
+| `DOOMPILE_MACOS_RELEASES_PATH` | Публичные подписанные Mac releases |
+| `DOOMPILE_S3_ACCESS_KEY`, `DOOMPILE_S3_SECRET_KEY` | Доступ к существующему хранилищу |
+| `DOOMPILE_YANDEX_CLIENT_ID`, `DOOMPILE_YANDEX_CLIENT_SECRET` | OAuth Яндекса |
+| `DOOMPILE_GOOGLE_CLIENT_ID`, `DOOMPILE_GOOGLE_CLIENT_SECRET` | OAuth Google |
+
+Зарегистрируй callback `/api/auth/yandex/callback` или `/api/auth/google/callback` на своём origin. Подробности — в [настройке входа](authentication.md).
+
+```sh
+docker compose -f infra/compose.yml up -d --build --wait
+```
+
+Проксируй HTTPS origin на приватный `127.0.0.1:3102`. Проверь `/api/health`, открой `/doompile`. Порты приложения, SQLite и MinIO остаются приватными. Настройку двух окружений, обновления и проверяемые резервные копии смотри в [эксплуатации](server-operations.md).
 
 ## Клиенты
 
-- **Веб** открывается по адресу `/doompile`.
-- **iPhone и Mac** подключаются по адресу сервера без `/doompile`. В настройках выбери **Войти через браузер**. [iPhone](../apps/ios/README.md) · [Mac](../apps/macos/README.md)
-- **Web Clipper** сохраняет выделения и ссылки из браузера. [Установка и подключение](../extensions/clipper/README.md)
+- Веб: `/doompile`.
+- [iOS](../apps/ios/README.md): новая сборка прежнего приложения через TestFlight.
+- [macOS](../apps/macos/README.md): новый клиент через существующий канал обновления.
+
+Браузерные и системные расширения удалены из новой версии.

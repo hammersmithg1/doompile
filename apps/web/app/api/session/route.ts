@@ -1,4 +1,3 @@
-import { observedRoute } from "../../../lib/server/telemetry";
 import {
   authConfiguration,
   corsHeaders,
@@ -46,5 +45,5 @@ function DELETEHandler(request: Request) {
   return Response.json({ authenticated: false }, { headers });
 }
 
-export const GET = observedRoute(GETHandler);
-export const DELETE = observedRoute(DELETEHandler);
+export const GET = GETHandler;
+export const DELETE = DELETEHandler;

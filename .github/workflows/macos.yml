@@ -1,5 +1,4 @@
 name: macOS
-
 on:
   workflow_call:
     inputs:
@@ -21,33 +20,28 @@ on:
         required: false
   workflow_dispatch:
     inputs:
-      review_composer:
-        description: "Capture the native composer and upload states with local fixtures"
-        type: boolean
-        default: false
       publish_release:
-        description: "Publish a personal ad-hoc release signed with the existing Sparkle key"
+        description: Publish a personal update signed with the existing Sparkle key
         type: boolean
         default: false
       signed_release:
-        description: "Build a signed and notarized download (requires Developer ID credentials)"
+        description: Build a signed and notarized download
         type: boolean
         default: false
       build_number:
-        description: "Optional increasing Mac build number (e.g. 124.1)"
+        description: Optional increasing Mac build number
         type: string
         default: ''
-
 permissions:
   contents: read
   id-token: write
-
 concurrency:
-  group: macos-${{ github.ref }}-${{ inputs.review_composer && 'composer-review' || 'build' }}
+  group: macos-${{ github.ref }}-${{ (inputs.publish_release || inputs.signed_release) && 'release' || 'validation' }}
   cancel-in-progress: ${{ !inputs.publish_release && !inputs.signed_release }}
-
 jobs:
   build:
+    runs-on: macos-15
+    timeout-minutes: 75
     env:
       DOOMPILE_PUBLIC_URL: ${{ vars.DOOMPILE_PUBLIC_URL }}
       DOOMPILE_PREVIOUS_PUBLIC_URL: ${{ vars.DOOMPILE_PREVIOUS_PUBLIC_URL }}
@@ -55,15 +49,11 @@ jobs:
       DOOMPILE_MACOS_UPDATE_PUBLIC_KEY: ${{ vars.DOOMPILE_MACOS_UPDATE_PUBLIC_KEY }}
       DOOMPILE_MACOS_BUILD_NUMBER: ${{ inputs.build_number }}
       DOOMPILE_MACOS_BUILD_SERIES: ${{ vars.DOOMPILE_MACOS_BUILD_SERIES }}
-    runs-on: macos-15
-    timeout-minutes: ${{ (inputs.publish_release || inputs.signed_release) && 60 || 25 }}
+      DOOMPILE_NATIVE_PLATFORM: macos
     steps:
       - name: Require a trusted release run
         if: inputs.publish_release || inputs.signed_release
-        env:
-          MAC_REVIEW: ${{ inputs.review_composer }}
         run: |
-          test "$MAC_REVIEW" != true
           test "$GITHUB_REF" = refs/heads/main
           case "$GITHUB_EVENT_NAME" in push|workflow_dispatch) ;; *) exit 1 ;; esac
       - uses: actions/checkout@v4
@@ -71,7 +61,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 22.18.0
           cache: npm
       - name: Select Xcode 26
         run: |
@@ -79,83 +69,51 @@ jobs:
             sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer
           elif [ -d /Applications/Xcode_26.1.app ]; then
             sudo xcode-select -s /Applications/Xcode_26.1.app/Contents/Developer
-          else
-            xcodebuild -version
           fi
+          xcodebuild -version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods
+          key: ${{ runner.os }}-pods-macos-${{ hashFiles('package-lock.json', 'apps/macos/Podfile') }}
       - run: npm ci
       - run: npm run shared:check
-      - name: Prepare Safari and offline editor resources
+      - name: Bundle the common app and install React Native macOS Pods
+        run: python3 apps/native/prepare.py macos
+      - name: Test the bundled Mac app and capture review states
         run: |
-          npm run clipper:build
-          npm run editor:build
-          python3 apps/macos/generate_project.py
-      - name: Test shared native storage
-        run: swift test --package-path apps/ios --scratch-path "$RUNNER_TEMP/macos-core-tests"
-      - name: Test Mac capture, shortcut preferences and timeline
-        run: bash apps/macos/scripts/test.sh
-      - name: Test atomic Mac update publication
-        run: python3 -m unittest discover -s infra -p 'publish_macos_update_test.py'
-      - name: Test native editor capture behavior in WebKit
+          xcodebuild -workspace apps/macos/Doompile.xcworkspace -scheme Doompile \
+            -configuration Debug -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/MacDerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/MacNotes.xcresult" \
+            -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= test
+      - name: Export actual Mac review captures
+        if: always()
         run: |
-          npx playwright install webkit
-          npx playwright test -c packages/editor/playwright.macos.config.ts --project=webkit
-      - name: Test real WebKit audio encoding and checkpoint recovery on macOS
-        run: npx playwright test -c packages/editor/playwright.config.ts --project=web-webkit --grep "native MediaRecorder produces playable" --workers=1 --reporter=line
-      - name: Preserve failed browser diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-browser-test-results
-          path: test-results
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Build native Mac app and embedded Safari Extension
-        if: ${{ !inputs.review_composer }}
-        run: >-
-          xcodebuild -project apps/macos/Doompile.xcodeproj -scheme Doompile
-          -configuration Debug -destination 'generic/platform=macOS'
-          -derivedDataPath "$RUNNER_TEMP/MacDerivedData"
-          CODE_SIGNING_ALLOWED=NO DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
-      - name: Review the native Mac composer
-        if: inputs.review_composer
-        run: |
-          python3 apps/macos/scripts/composer-fixture.py > "$RUNNER_TEMP/mac-composer-fixture.log" 2>&1 &
-          fixture_pid=$!
-          trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
-          curl --fail --silent --retry 10 --retry-connrefused http://127.0.0.1:18743/api/notes >/dev/null
-          xcodebuild -project apps/macos/Doompile.xcodeproj -scheme Doompile \
-            -configuration Debug -destination 'platform=macOS' -parallel-testing-enabled NO \
-            -derivedDataPath "$RUNNER_TEMP/MacDerivedData" -resultBundlePath "$RUNNER_TEMP/MacComposer.xcresult" \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= \
-            'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG DOOMPILE_MAC_UI_REVIEW' test
-      - name: Export Mac composer review captures
-        if: always() && inputs.review_composer
-        run: |
-          if [[ -d "$RUNNER_TEMP/MacComposer.xcresult" ]]; then
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/MacComposer.xcresult" --output-path "$RUNNER_TEMP/MacComposer-attachments"
+          if [[ -d "$RUNNER_TEMP/MacNotes.xcresult" ]]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/MacNotes.xcresult" --output-path "$RUNNER_TEMP/MacNotes-attachments"
           fi
-      - name: Preserve Mac composer review results
-        if: always() && inputs.review_composer
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: macos-composer-review
+          name: macos-notes-review
           path: |
-            ${{ runner.temp }}/MacComposer-attachments
-            ${{ runner.temp }}/MacComposer.xcresult
-            ${{ runner.temp }}/mac-composer-fixture.log
+            ${{ runner.temp }}/MacNotes.xcresult
+            ${{ runner.temp }}/MacNotes-attachments
+            apps/macos/Podfile.lock
           if-no-files-found: warn
           retention-days: 14
-      - name: Verify signed update delivery with an ephemeral test key
-        if: ${{ !inputs.review_composer }}
+      - name: Test atomic Mac update publication
+        run: python3 -m unittest discover -s infra -p 'publish_macos_update_test.py'
+      - name: Verify signed update delivery with an ephemeral key
         run: >-
           python3 apps/macos/scripts/test-update-delivery.py
           "$RUNNER_TEMP/MacDerivedData/Build/Products/Debug/Doompile.app"
           "$RUNNER_TEMP/MacDerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
       - name: Package unsigned developer build
-        if: ${{ !inputs.review_composer }}
         run: ditto -c -k --keepParent "$RUNNER_TEMP/MacDerivedData/Build/Products/Debug/Doompile.app" "$RUNNER_TEMP/Doompile-macOS-unsigned.zip"
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.review_composer }}
         with:
           name: Doompile-macOS-unsigned
           path: ${{ runner.temp }}/Doompile-macOS-unsigned.zip

@@ -28,11 +28,13 @@ const users = (
   })
 ).filter((id) => /^[a-f0-9-]{36}$/.test(id));
 for (const id of users) {
-  const source = resolve(root, "users", id, "doompile.sqlite");
-  if (!existsSync(source)) continue;
-  const folder = resolve(destination, "users", id);
-  await mkdir(folder, { recursive: true, mode: 0o700 });
-  await snapshot(source, resolve(folder, "doompile.sqlite"));
+  for (const filename of ["doompile.sqlite", "notes.sqlite"]) {
+    const source = resolve(root, "users", id, filename);
+    if (!existsSync(source)) continue;
+    const folder = resolve(destination, "users", id);
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    await snapshot(source, resolve(folder, filename));
+  }
 }
 // Identity is snapshotted after enumerating users, so all copied collections have their owners.
 await snapshot(

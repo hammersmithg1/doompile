@@ -1,8 +1,8 @@
 {
   "name": "Doompile",
   "short_name": "Doompile",
-  "description": "Ссылки, находки и мысли — в одну кучу.",
-  "start_url": "/",
+  "description": "Простой заметочник. Save it. Forget it.",
+  "start_url": "/doompile",
   "display": "standalone",
   "background_color": "#111210",
   "theme_color": "#111210",

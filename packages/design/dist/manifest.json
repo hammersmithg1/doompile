@@ -12,6 +12,7 @@
     "packages/design/BrandAssets.xcassets/dp-mark.imageset/mark.svg": "b3a84e73ab48f957890e9808793e0ec037f6d90b85a215ed90b9b8485568729c",
     "packages/design/BrandAssets.xcassets/dp-mark.imageset/Contents.json": "fe542e150b8c7601a8b0935019f5eb00922176f01d6ff45ff99fd739be004e5d",
     "packages/design/dist/wordmark.svg": "23a0aaab4f8a9894c0d4b36ffa85de5cb549bf2e98312451968cf42c925b2f58",
+    "packages/design/dist/wordmark.png": "922c1192e232987a881b769dcca67b2c325f6c377da8adb248718332e3150506",
     "packages/design/artwork.generated.ts": "ed5e7e52a1f93a030ea052d7d3f0783146407e382f27061df400ccb036a35b59",
     "apps/web/public/brand/wordmark.svg": "23a0aaab4f8a9894c0d4b36ffa85de5cb549bf2e98312451968cf42c925b2f58",
     "packages/design/BrandAssets.xcassets/dp-wordmark.imageset/wordmark.svg": "cfbace94dfbfc389a0e95f2b92ecbfaedccdc3ae34ed60abef0668f1b24f5894",
@@ -55,8 +56,6 @@
     "packages/design/dist/toolbar-38.png": "11d9bfbd80a4fb81582d64fe1b58e007fee6e966affdf13227894fda6e691d96",
     "packages/design/dist/toolbar-64.png": "e83dbb2b0f817106fe781c7d98f18d52b2633b520282121bac54ed9deb013021",
     "packages/design/dist/toolbar-128.png": "cdefae891099d074566f8e90eab40f5f69664d0fdab5eb302c1f0a7ddd4f9f54",
-    "apps/ios/Action/SaveAction@2x.png": "588c852889c77143b644c6efc66b2ba5828e7928f198544babfd854c32c25f93",
-    "apps/ios/Action/SaveAction@3x.png": "15382f391929a16308f2ce032b3e81728d2a2413298066f5e55f3ff3b6a9c3ee",
     "packages/design/dist/icons/arrow-down-to-line.svg": "87f4b2859ce6afd61e83ca5117dbef39c2548fc3edcf5bce85ac3ddb70b3f338",
     "packages/design/BrandAssets.xcassets/dp-arrow-down-to-line.imageset/arrow-down-to-line.svg": "87f4b2859ce6afd61e83ca5117dbef39c2548fc3edcf5bce85ac3ddb70b3f338",
     "packages/design/BrandAssets.xcassets/dp-arrow-down-to-line.imageset/Contents.json": "d051331860c2d5fce8d4dd142b67c3dbb371d80dc2a4679637fe01cf780eae92",
@@ -236,8 +235,6 @@
     "packages/design/BrandAssets.xcassets/dp-cat.imageset/Contents.json": "ed5a4ab6b1d568723c7e813ab2c961f0162b4f3e2b1197d7c94c1f1a84e4c067",
     "packages/design/ui-icons.tsx": "df55c3084a5374771f95607086ae36d2cdf80173220ab84e4df1d91e529f2783",
     "packages/design/copy.ts": "370cdc8edde0622a188aca540207fbe722a39b5d1a9063fb1decf47e3a574503",
-    "extensions/clipper/src/design.generated.js": "d1a0cbc6200f1fdc9993f145376a35d4b252b5a3e968e530347a6873b3fd68c3",
-    "apps/ios/Shared/Brand.generated.swift": "c777f9f154643c557ce83452fee8ccc12ce36cd93bb685034563cd91d012b95d",
     "docs/design/preview.html": "ae7fdd9485d76ea79e71297f0eb05ea724977c019a3c306a70f12349c9de57fb"
   }
 }

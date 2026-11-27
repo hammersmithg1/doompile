@@ -1,4 +1,4 @@
-name: Web and clipper
+name: Doompile
 on:
   push:
   pull_request:
@@ -21,10 +21,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run verify
-      - run: npm run clipper:build
-        env:
-          DOOMPILE_PUBLIC_URL: ${{ vars.DOOMPILE_PUBLIC_URL }}
-          DOOMPILE_PREVIOUS_PUBLIC_URL: ${{ vars.DOOMPILE_PREVIOUS_PUBLIC_URL }}
       - uses: actions/upload-artifact@v4
         with:
           name: web-standalone
@@ -33,11 +29,7 @@ jobs:
             apps/web/.next-verify/static
           include-hidden-files: true
           retention-days: 7
-      - uses: actions/upload-artifact@v4
-        with:
-          name: browser-clipper
-          path: extensions/clipper/dist
-          retention-days: 14
+
   ui:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -53,10 +45,12 @@ jobs:
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run verify:ui
       - uses: actions/upload-artifact@v4
-        if: failure() || cancelled()
+        if: always()
         with:
           name: browser-test-results
-          path: test-results
+          path: |
+            test-results
+            playwright-report
           retention-days: 7
   ios:
     permissions:

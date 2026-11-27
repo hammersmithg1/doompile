@@ -1,18 +1,7 @@
-import type { Metadata } from "next";
-import { notFound } from "next/navigation";
-import { noteIDPattern } from "@doompile/core";
-import Doompile from "@/components/doompile";
-import AccountGate from "@/components/account-gate";
-export const metadata: Metadata = {
-  title: "Заметка — Doompile",
-  robots: { index: false, follow: false },
-};
-export default async function NotePage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+import { notFound } from 'next/navigation';
+import ClientApp from '../../../components/client-app';
+export default async function Page({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  if (!noteIDPattern.test(id)) notFound();
-  return <AccountGate><Doompile initialNoteID={id.toLowerCase()} /></AccountGate>;
+  if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
+  return <ClientApp initialNoteId={id.toLowerCase()} />;
 }

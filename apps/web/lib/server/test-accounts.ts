@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { identities } from "./identity";
-import { store } from "./store";
+import { notes } from "./notes";
 export function testAccount(subject = "test") {
   const user = identities().login({
     provider: "google",
@@ -30,7 +30,7 @@ export function testEnvironment() {
       return account;
     },
     cleanup() {
-      for (const account of accounts) store(account.user.id).close();
+      for (const account of accounts) notes(account.user.id).close();
       identities().close();
       rmSync(directory, { recursive: true, force: true });
       if (previous.directory === undefined)

@@ -10,7 +10,7 @@ case "$signing_mode" in
 esac
 required=(APPLE_TEAM_ID APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID APP_STORE_CONNECT_P8_BASE64)
 if [[ "$signing_mode" == manual ]]; then
-  required+=(IOS_DISTRIBUTION_P12_BASE64 IOS_PROFILE_APP_BASE64 IOS_PROFILE_SHARE_BASE64 IOS_PROFILE_SAFARI_BASE64 IOS_PROFILE_ACTION_BASE64)
+  required+=(IOS_DISTRIBUTION_P12_BASE64 IOS_PROFILE_APP_BASE64)
 fi
 for name in "${required[@]}"; do
   if [[ -z "${!name:-}" ]]; then
@@ -49,7 +49,7 @@ from pathlib import Path
 directory = Path(os.environ['DOOMPILE_SIGNING_DIRECTORY'])
 inputs = [('APP_STORE_CONNECT_P8_BASE64', 'AuthKey_' + os.environ['APP_STORE_CONNECT_KEY_ID'] + '.p8')]
 if os.environ['DOOMPILE_SIGNING_MODE'] == 'manual':
-    inputs += [('IOS_DISTRIBUTION_P12_BASE64', 'certificate.p12'), ('IOS_PROFILE_APP_BASE64', 'app.mobileprovision'), ('IOS_PROFILE_SHARE_BASE64', 'share.mobileprovision'), ('IOS_PROFILE_SAFARI_BASE64', 'safari.mobileprovision'), ('IOS_PROFILE_ACTION_BASE64', 'action.mobileprovision')]
+    inputs += [('IOS_DISTRIBUTION_P12_BASE64', 'certificate.p12'), ('IOS_PROFILE_APP_BASE64', 'app.mobileprovision')]
 for name, filename in inputs:
     path = directory / filename
     try:
@@ -73,7 +73,7 @@ security default-keychain -d user -s "$signing_keychain"
 if [[ "$signing_mode" == manual ]]; then
   security import "$signing_dir/certificate.p12" -P "${IOS_DISTRIBUTION_P12_PASSWORD:-}" -A -t cert -f pkcs12 -k "$signing_keychain" >/dev/null
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$signing_password" "$signing_keychain" >/dev/null
-  for target in app share safari action; do
+  for target in app; do
     security cms -D -i "$signing_dir/$target.mobileprovision" > "$signing_dir/$target.plist"
   done
 fi
@@ -88,7 +88,7 @@ if os.environ['DOOMPILE_SIGNING_MODE'] == 'manual':
     profiles = {}
     prefixes = set()
     installed = []
-    for target, bundle in [('app', 'app.doompile'), ('share', 'app.doompile.share'), ('safari', 'app.doompile.safari'), ('action', 'app.doompile.action')]:
+    for target, bundle in [('app', 'app.doompile')]:
         profile = plistlib.loads((directory / (target + '.plist')).read_bytes())
         entitlements = profile['Entitlements']
         if team not in profile.get('TeamIdentifier', []):
@@ -117,7 +117,7 @@ if os.environ['DOOMPILE_SIGNING_MODE'] == 'manual':
         profiles[bundle] = profile['UUID']
         (directory / (target + '.uuid')).write_text(profile['UUID'])
     if len(prefixes) != 1:
-        raise SystemExit('All three targets must share an App ID prefix for Keychain sharing.')
+        raise SystemExit('App ID prefix must be consistent.')
     export.update(signingCertificate='Apple Distribution', provisioningProfiles=profiles)
 (directory / 'ExportOptions.plist').write_bytes(plistlib.dumps(export))
 PY
@@ -136,16 +136,13 @@ else
     CODE_SIGN_STYLE=Manual DOOMPILE_SIGNING_STYLE=Manual
     CODE_SIGN_IDENTITY='Apple Distribution'
     DOOMPILE_PROFILE_APP="$(cat "$signing_dir/app.uuid")"
-    DOOMPILE_PROFILE_SHARE="$(cat "$signing_dir/share.uuid")"
-    DOOMPILE_PROFILE_SAFARI="$(cat "$signing_dir/safari.uuid")"
-    DOOMPILE_PROFILE_ACTION="$(cat "$signing_dir/action.uuid")"
   )
   auth_args=()
 fi
 
 # A rerun gets a distinct valid CFBundleVersion instead of retrying an already-uploaded number.
 build_number="${DOOMPILE_IOS_BUILD_NUMBER:-${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}}"
-xcodebuild -project apps/ios/Doompile.xcodeproj -scheme Doompile \
+xcodebuild -workspace apps/ios/Doompile.xcworkspace -scheme Doompile \
   -configuration Release -destination 'generic/platform=iOS' \
   -archivePath "$signing_dir/Doompile.xcarchive" \
   CURRENT_PROJECT_VERSION="$build_number" \

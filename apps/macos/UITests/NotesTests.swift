@@ -1,0 +1,77 @@
+import XCTest
+
+/// Exercises the actual bundled React Native shell and its offline WKWebView editor.
+final class NotesTests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        app = XCUIApplication()
+    }
+
+    private func launch(dark: Bool = false, reset: Bool = false) {
+        app.launchArguments = ["--doompile-review", dark ? "--doompile-dark" : "--doompile-light"]
+        if reset { app.launchArguments.append("--doompile-reset") }
+        app.launch()
+        XCTAssertTrue(app.buttons["create-note"].waitForExistence(timeout: 45))
+    }
+
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func titleField() -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "note-title").firstMatch
+    }
+
+    private func openCreatedNote() {
+        if titleField().exists { return }
+        let note = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "С чистого листа")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.tap()
+        XCTAssertTrue(titleField().waitForExistence(timeout: 10))
+    }
+
+    func testMinimalNotebookAndEditorPersist() {
+        launch(reset: true)
+        capture("notes-empty-light")
+        app.buttons["create-note"].tap()
+        let title = titleField()
+        XCTAssertTrue(title.waitForExistence(timeout: 15))
+        title.tap()
+        title.typeText("С чистого листа")
+        let bold = app.webViews.buttons["Жирный"]
+        XCTAssertTrue(bold.waitForExistence(timeout: 20))
+        let text = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 10))
+        text.tap()
+        app.typeText("Одна мысль. Одна заметка.")
+        // Selecting bold and entering a second phrase verifies a real WYSIWYG transaction.
+        bold.tap()
+        app.typeText(" И немного важного.")
+        let saved = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Сохранено")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 15))
+        capture("note-editor-light")
+        app.terminate()
+        launch()
+        capture("notes-list-light")
+        openCreatedNote()
+        XCTAssertEqual(titleField().value as? String, "С чистого листа")
+        XCTAssertTrue(app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Одна мысль.", "Одна мысль.")).firstMatch.waitForExistence(timeout: 15))
+        capture("note-restored-light")
+        app.terminate()
+        launch(dark: true)
+        capture("notes-list-dark")
+        openCreatedNote()
+        capture("note-editor-dark")
+        app.buttons["delete-note"].tap()
+        XCTAssertTrue(app.buttons["undo-delete"].waitForExistence(timeout: 10))
+        capture("note-delete-undo")
+        app.buttons["undo-delete"].tap()
+        openCreatedNote()
+        XCTAssertEqual(titleField().value as? String, "С чистого листа")
+    }
+}

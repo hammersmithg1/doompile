@@ -1,5 +1,4 @@
 name: iOS
-
 on:
   workflow_call:
     inputs:
@@ -7,7 +6,6 @@ on:
         type: boolean
         default: false
       reuse_validation:
-        description: "Sign the main commit validated by the caller's iOS job"
         type: boolean
         default: false
       test_filter:
@@ -18,7 +16,7 @@ on:
         default: ''
       signing_mode:
         type: string
-        default: manual
+        default: automatic
     secrets:
       DOOMPILE_CI_SETEC_URL:
         required: false
@@ -29,62 +27,48 @@ on:
   workflow_dispatch:
     inputs:
       upload_testflight:
-        description: "Sign and upload this build to TestFlight (requires configured Apple credentials)"
+        description: Upload the validated main build to TestFlight
         type: boolean
         default: false
       test_filter:
-        description: "Optional single test for unsigned diagnostics (DoompileUITests/TouchUXTests/testName)"
+        description: Optional unsigned DoompileUITests/NotesTests/testName
         type: string
         default: ''
-      record_motion:
-        description: "Record simulator video for a targeted unsigned test"
-        type: boolean
-        default: false
       simulator_os:
-        description: "Optional iOS simulator version; empty selects the newest available runtime"
+        description: Optional simulator version
         type: string
         default: ''
       signing_mode:
-        description: "Apple signing: automatic needs only Team ID and the Team API key"
+        description: Apple signing mode
         type: choice
         options: [automatic, manual]
-        default: manual
-
+        default: automatic
 permissions:
   contents: read
   id-token: write
-
 concurrency:
-  group: ios-${{ github.ref }}-${{ inputs.test_filter || 'full' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && vars.DOOMPILE_TESTFLIGHT_AUTO_UPLOAD != 'true') }}
-
+  group: ios-${{ github.ref }}-${{ inputs.upload_testflight && 'release' || 'validation' }}
+  cancel-in-progress: ${{ !inputs.upload_testflight }}
 jobs:
   build:
+    runs-on: macos-15
+    timeout-minutes: 75
     env:
       DOOMPILE_PUBLIC_URL: ${{ vars.DOOMPILE_PUBLIC_URL }}
       DOOMPILE_PREVIOUS_PUBLIC_URL: ${{ vars.DOOMPILE_PREVIOUS_PUBLIC_URL }}
-    runs-on: macos-15
-    timeout-minutes: ${{ inputs.upload_testflight && 60 || 45 }}
+      DOOMPILE_NATIVE_PLATFORM: ios
     steps:
       - name: Require a trusted release run
         if: inputs.upload_testflight || inputs.reuse_validation
-        env:
-          IOS_UPLOAD_REQUESTED: ${{ inputs.upload_testflight }}
-          IOS_REUSE_VALIDATION: ${{ inputs.reuse_validation }}
         run: |
           test "$GITHUB_REF" = refs/heads/main
           case "$GITHUB_EVENT_NAME" in push|workflow_dispatch) ;; *) exit 1 ;; esac
-          if [[ "$IOS_REUSE_VALIDATION" == true ]]; then
-            test "$IOS_UPLOAD_REQUESTED" = true
-            test "$GITHUB_EVENT_NAME" = push
-            test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/web.yml@refs/heads/main"
-          fi
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 22.18.0
           cache: npm
       - name: Select Xcode 26
         run: |
@@ -92,108 +76,56 @@ jobs:
             sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer
           elif [ -d /Applications/Xcode_26.1.app ]; then
             sudo xcode-select -s /Applications/Xcode_26.1.app/Contents/Developer
-          else
-            xcodebuild -version
           fi
+          xcodebuild -version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods
+          key: ${{ runner.os }}-pods-ios-${{ hashFiles('package-lock.json', 'apps/ios/Podfile') }}
       - run: npm ci
       - run: npm run shared:check
-      - name: Validate signing script and Apple upload receipts
+      - name: Bundle the common app and install React Native Pods
+        run: python3 apps/native/prepare.py ios
+      - name: Validate upload tooling
         run: |
           bash -n apps/ios/scripts/testflight.sh
           python3 -m unittest discover -s infra -p 'ios_upload_test.py'
-      - name: Build Safari resources and generate Xcode project
-        run: |
-          node extensions/clipper/build.mjs
-          npm run editor:build
-          python3 apps/ios/generate_project.py
-      - name: Test storage and shared models
-        if: ${{ !inputs.reuse_validation }}
-        run: swift test --package-path apps/ios --scratch-path "$RUNNER_TEMP/swift-tests"
-      - name: Build app, Share Extension and Safari Extension
-        if: ${{ !inputs.reuse_validation && inputs.test_filter == '' }}
-        run: >-
-          xcodebuild -project apps/ios/Doompile.xcodeproj -scheme Doompile
-          -destination 'generic/platform=iOS Simulator'
-          -derivedDataPath "$RUNNER_TEMP/DerivedData"
-          CODE_SIGNING_ALLOWED=NO build
-      - name: Test iPhone touch flows
+      - name: Test the bundled app on iPhone
         if: ${{ !inputs.reuse_validation }}
         env:
-          IOS_TEST_FILTER: ${{ inputs.test_filter }}
           IOS_SIMULATOR_OS: ${{ inputs.simulator_os }}
-          IOS_UPLOAD_REQUESTED: ${{ inputs.upload_testflight }}
-          IOS_RECORD_MOTION: ${{ inputs.record_motion }}
+          IOS_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           filter_args=()
           if [[ -n "$IOS_TEST_FILTER" ]]; then
-            if [[ "$IOS_UPLOAD_REQUESTED" == true || ! "$IOS_TEST_FILTER" =~ ^DoompileUITests/TouchUXTests/test[A-Za-z0-9]+$ ]]; then
-              echo 'A single-test filter is supported only for unsigned diagnostics.' >&2
-              exit 1
-            fi
+            [[ "$IOS_TEST_FILTER" =~ ^DoompileUITests/NotesTests/test[A-Za-z0-9]+$ ]]
             filter_args+=("-only-testing:$IOS_TEST_FILTER")
           fi
-          if [[ "$IOS_RECORD_MOTION" == true && -z "$IOS_TEST_FILTER" ]]; then
-            echo 'Recording requires a single unsigned test selected with test_filter.' >&2
-            exit 1
-          fi
-
           simulator_id=$(python3 .agents/ci/select_ios_simulator.py --os "$IOS_SIMULATOR_OS")
-          if [[ -z "$IOS_TEST_FILTER" || "$IOS_TEST_FILTER" == */testCompactComposerAttachmentAndVoiceStates || "$IOS_TEST_FILTER" == */testOfflineEditsMergeAndHistoryRestoresSameNote ]]; then
-            DOOMPILE_COMPOSER_FIXTURE_DELAY=18 python3 apps/macos/scripts/composer-fixture.py > "$RUNNER_TEMP/ios-composer-fixture.log" 2>&1 &
-            fixture_pid=$!
-            stop_fixture() {
-              kill "$fixture_pid" 2>/dev/null || true
-              wait "$fixture_pid" 2>/dev/null || true
-            }
-            trap stop_fixture EXIT
-            curl --silent --show-error --fail --retry 5 --retry-connrefused http://127.0.0.1:18743/api/notes > /dev/null
-          else
-            stop_fixture() { :; }
-          fi
-          if [[ "$IOS_RECORD_MOTION" == true ]]; then
-            (
-              until xcrun simctl spawn "$simulator_id" launchctl print system >/dev/null 2>&1; do sleep 1; done
-              exec xcrun simctl io "$simulator_id" recordVideo --codec=h264 "$RUNNER_TEMP/iOS-Touch-motion.mp4"
-            ) &
-            video_pid=$!
-            stop_video() {
-              kill -INT "$video_pid" 2>/dev/null || true
-              for _ in {1..20}; do
-                if ! kill -0 "$video_pid" 2>/dev/null; then break; fi
-                sleep 0.2
-              done
-              kill -KILL "$video_pid" 2>/dev/null || true
-              wait "$video_pid" || true
-            }
-            trap 'stop_video; stop_fixture' EXIT
-          fi
-          xcodebuild -project apps/ios/Doompile.xcodeproj -scheme Doompile \
+          xcodebuild -workspace apps/ios/Doompile.xcworkspace -scheme Doompile \
             "${filter_args[@]}" -destination "platform=iOS Simulator,id=$simulator_id" \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            -resultBundlePath "$RUNNER_TEMP/iOS-Touch.xcresult" \
-            -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
+            -resultBundlePath "$RUNNER_TEMP/iOS-Notes.xcresult" \
+            -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test
-      - name: Export touch test attachments
-        if: >-
-          ${{ !inputs.reuse_validation && (failure() || (!cancelled() && github.event_name == 'workflow_dispatch' &&
-            !inputs.upload_testflight && inputs.test_filter != '')) }}
+      - name: Export actual iPhone review captures
+        if: always() && !inputs.reuse_validation
         run: |
-          if [[ -d "$RUNNER_TEMP/iOS-Touch.xcresult" ]]; then
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/iOS-Touch.xcresult" --output-path "$RUNNER_TEMP/iOS-Touch-attachments"
+          if [[ -d "$RUNNER_TEMP/iOS-Notes.xcresult" ]]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/iOS-Notes.xcresult" --output-path "$RUNNER_TEMP/iOS-Notes-attachments"
           fi
-      - name: Upload touch test results
-        if: >-
-          ${{ !inputs.reuse_validation && (failure() || (!cancelled() && github.event_name == 'workflow_dispatch' &&
-            !inputs.upload_testflight && inputs.test_filter != '')) }}
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
+        if: always() && !inputs.reuse_validation
         with:
-          name: ios-touch-test-results
+          name: ios-notes-review
           path: |
-            ${{ runner.temp }}/iOS-Touch.xcresult
-            ${{ runner.temp }}/iOS-Touch-attachments
-            ${{ runner.temp }}/iOS-Touch-motion.mp4
-            ${{ runner.temp }}/ios-composer-fixture.log
-          if-no-files-found: ignore
+            ${{ runner.temp }}/iOS-Notes.xcresult
+            ${{ runner.temp }}/iOS-Notes-attachments
+            apps/ios/Podfile.lock
+          if-no-files-found: warn
+          retention-days: 14
       - name: Prepare private release packaging
         if: inputs.upload_testflight
         env:

@@ -44,11 +44,9 @@ security default-keychain -d user -s "$signing_keychain"
 security import "$signing_dir/DeveloperID.p12" -P "${MACOS_DEVELOPER_ID_P12_PASSWORD:-}" -A -t cert -f pkcs12 -k "$signing_keychain" >/dev/null
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$signing_password" "$signing_keychain" >/dev/null
 cd "$repository_root"
-node extensions/clipper/build.mjs --out-dir "$signing_dir/clipper"
-npm run editor:build
-DOOMPILE_CLIPPER_DIR="$signing_dir/clipper/safari" python3 apps/macos/generate_project.py
+python3 apps/native/prepare.py macos
 auth_args=(-allowProvisioningUpdates -authenticationKeyPath "$signing_dir/AuthKey.p8" -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID")
-xcodebuild -project apps/macos/Doompile.xcodeproj -scheme Doompile -configuration Release -destination 'generic/platform=macOS' \
+xcodebuild -workspace apps/macos/Doompile.xcworkspace -scheme Doompile -configuration Release -destination 'generic/platform=macOS' \
   -derivedDataPath "$signing_dir/DerivedData" \
   -archivePath "$signing_dir/Doompile.xcarchive" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
   CODE_SIGN_IDENTITY='Developer ID Application' ENABLE_HARDENED_RUNTIME=YES \

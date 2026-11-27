@@ -4,7 +4,7 @@ export type IconNode = [string, Record<string, string>];
 export type IconName = keyof typeof registry.icons;
 export const iconNodes = registry.icons;
 
-/** One geometry for the editor, React UI, clipper and native asset catalogs. */
+/** One geometry for the editor, React UI and native asset catalogs. */
 export function createIcon(name: IconName, size = 18) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   for (const [key, value] of Object.entries({

@@ -1,0 +1,93 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, KeyboardAvoidingView, Linking, NativeModules, Platform, SafeAreaView, StatusBar, View, useColorScheme, requireNativeComponent, type ViewProps, type NativeSyntheticEvent } from 'react-native';
+import type { JSONContent } from '@tiptap/core';
+import { Workspace, type EditorProps } from './src/Workspace';
+import { NotesRepository } from './src/repository';
+import type { Storage } from './src/model';
+import { apiRemote } from './src/remote';
+import { AuthScreen } from './src/AuthScreen';
+import { editorDocument } from '../editor/src/document';
+import { appColors } from './src/theme';
+
+const storage = NativeModules.NotesStorage as Storage;
+type Session = { token: string; user: { id: string } };
+type NativeProps = { apiOrigin: string; reviewMode?: boolean; reviewReset?: boolean };
+const EditorView = requireNativeComponent<ViewProps & {
+  html: string; dark: boolean;
+  onChange: (event: NativeSyntheticEvent<{ content: string; text: string }>) => void;
+}>('DPEditor');
+function RichEditor({ note, dark, autoFocus, onChange }: EditorProps) {
+  const current = useRef({ note, onChange });
+  current.current = { note, onChange };
+  const html = useMemo(() => editorDocument(current.current.note.content, dark, autoFocus), [note.id, dark]);
+  return <EditorView style={{ flex: 1, minHeight: 180 }} html={html} dark={dark} onChange={event => {
+    try { const content = JSON.parse(event.nativeEvent.content) as JSONContent; if (content.type === 'doc') current.current.onChange(content); } catch { /* Ignore malformed bridge events. */ }
+  }} />;
+}
+function Notes({ apiOrigin, session, reviewMode }: { apiOrigin: string; session: Session | null; reviewMode?: boolean }) {
+  const repository = useMemo(() => new NotesRepository(storage, reviewMode ? 'doompile:v2:review' : `doompile:v2:${session!.user.id}`, session ? apiRemote(apiOrigin, session.user.id, session.token) : undefined), [apiOrigin, session, reviewMode]);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', state => { if (state === 'active') void repository.sync(); });
+    return () => sub.remove();
+  }, [repository]);
+  return <Workspace repository={repository} synced={Boolean(session)} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
+}
+export default function Application({ apiOrigin, reviewMode = false, reviewReset = false }: NativeProps) {
+  const dark = useColorScheme() === 'dark';
+  const [session, setSession] = useState<Session | null>(null);
+  const [ready, setReady] = useState(false);
+  const [pairing, setPairing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const generation = useRef(0);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    void (async () => {
+      try {
+        if (reviewMode) {
+          if (reviewReset) await storage.setItem('doompile:v2:review', JSON.stringify({ version: 2, notes: [], pending: [] }));
+        } else {
+          const raw = await storage.getItem(`session:${apiOrigin}`);
+          if (raw && active.current) setSession(JSON.parse(raw) as Session);
+        }
+      } catch { if (active.current) setError('Не удалось прочитать данные приложения. Попробуй открыть его ещё раз.'); }
+      finally { if (active.current) setReady(true); }
+    })();
+    return () => { active.current = false; generation.current++; };
+  }, [apiOrigin, reviewMode, reviewReset]);
+  async function connect() {
+    const attempt = ++generation.current;
+    setPairing(true); setError(null);
+    try {
+      if (!/^https:\/\//.test(apiOrigin)) throw new Error('origin');
+      const request = async (body: unknown) => {
+        const response = await fetch(`${apiOrigin}/api/auth/device`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+        if (!response.ok) throw new Error('connect');
+        return response.json();
+      };
+      const flow = await request({ label: `Doompile ${Platform.OS === 'macos' ? 'macOS' : 'iOS'}` });
+      await Linking.openURL(flow.verificationUrl);
+      for (let count = 0; count < 200 && active.current && generation.current === attempt; count++) {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        if (!active.current || generation.current !== attempt) return;
+        const result = await request({ code: flow.code, secret: flow.secret });
+        if (result.status === 'approved') {
+          const value = { token: result.token, user: result.user } as Session;
+          await storage.setItem(`session:${apiOrigin}`, JSON.stringify(value));
+          if (active.current && generation.current === attempt) { setSession(value); setPairing(false); }
+          return;
+        }
+      }
+      throw new Error('expired');
+    } catch {
+      if (active.current && generation.current === attempt) { setError('Не удалось войти. Проверь подключение и попробуй ещё раз.'); setPairing(false); }
+    }
+  }
+  const content = ready && (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} /> : <AuthScreen
+    loading={!ready || pairing} error={error}
+    status={pairing ? 'Подтверди вход в открывшемся браузере. Заметки появятся здесь автоматически.' : undefined}
+    actions={pairing ? [{ label: 'Отменить', onPress: () => { generation.current++; setPairing(false); } }] : [{ label: 'Войти в Doompile', onPress: () => { void connect(); }, disabled: !ready }]}
+  />;
+  const Container = Platform.OS === 'ios' ? SafeAreaView : View;
+  return <Container style={{ flex: 1, backgroundColor: appColors(dark).background }}><StatusBar barStyle={dark ? 'light-content' : 'dark-content'} /><KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>{content}</KeyboardAvoidingView></Container>;
+}

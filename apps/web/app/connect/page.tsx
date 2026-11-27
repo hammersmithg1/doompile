@@ -1,17 +1,6 @@
-import AccountGate from "@/components/account-gate";
-import ConnectDevice from "@/components/connect-device";
-export const metadata = {
-  title: "Подключить приложение — Doompile",
-  robots: { index: false, follow: false },
-};
-export default async function Page({
-  searchParams,
-}: {
-  searchParams: Promise<{ code?: string }>;
-}) {
-  return (
-    <AccountGate>
-      <ConnectDevice code={(await searchParams).code || ""} />
-    </AccountGate>
-  );
+import dynamic from 'next/dynamic';
+import Connect from '../../components/connect';
+export const metadata = { title: 'Подключить приложение — Doompile' };
+export default async function Page({ searchParams }: { searchParams: Promise<{ code?: string }> }) {
+ return <Connect code={(await searchParams).code || ''} />;
 }

@@ -9,6 +9,28 @@ import unittest
 
 
 class BackupVerificationTests(unittest.TestCase):
+    def test_new_notebook_backup_verifies_without_legacy_tables(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            owner = 'c2b23054-e742-4cd7-96c9-0149c41d453b'
+            identity = sqlite3.connect(directory / 'identity.sqlite')
+            identity.execute('CREATE TABLE users(id TEXT PRIMARY KEY)')
+            identity.execute('INSERT INTO users VALUES (?)', (owner,))
+            identity.commit()
+            identity.close()
+            folder = directory / 'users' / owner
+            folder.mkdir(parents=True)
+            notebook = sqlite3.connect(folder / 'notes.sqlite')
+            notebook.execute('CREATE TABLE notes(id TEXT PRIMARY KEY,payload TEXT)')
+            note_id = '2eaf64c6-371a-4332-801b-a783ec176d59'
+            notebook.execute('INSERT INTO notes VALUES (?,?)', (note_id, json.dumps({'id': note_id, 'title': 'New note', 'content': {'type': 'doc'}, 'revision': 1})))
+            notebook.commit()
+            self.assertEqual(self.verify(directory).returncode, 0)
+            notebook.execute('UPDATE notes SET payload=?', ('{}',))
+            notebook.commit()
+            self.assertNotEqual(self.verify(directory).returncode, 0)
+            notebook.close()
+
     def verify(self, directory):
         return subprocess.run(
             ['node', str(Path(__file__).with_name('verify-backup.mjs')), str(directory)],
