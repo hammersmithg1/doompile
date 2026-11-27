@@ -50,6 +50,9 @@ jobs:
       DOOMPILE_MACOS_BUILD_NUMBER: ${{ inputs.build_number }}
       DOOMPILE_MACOS_BUILD_SERIES: ${{ vars.DOOMPILE_MACOS_BUILD_SERIES }}
       DOOMPILE_NATIVE_PLATFORM: macos
+      USE_CCACHE: '1'
+      CCACHE_DIR: ${{ runner.temp }}/native-ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
     steps:
       - name: Require a trusted release run
         if: inputs.publish_release || inputs.signed_release
@@ -77,6 +80,16 @@ jobs:
             ~/Library/Caches/CocoaPods
             ~/.cocoapods
           key: ${{ runner.os }}-pods-macos-${{ hashFiles('package-lock.json', 'apps/macos/Podfile') }}
+      - name: Enable native compiler cache
+        run: |
+          command -v ccache >/dev/null || brew install ccache
+          ccache --max-size=1G
+      - uses: actions/cache/restore@v4
+        id: ccache
+        with:
+          path: ${{ runner.temp }}/native-ccache
+          key: ${{ runner.os }}-native-macos-xcode26-${{ hashFiles('package-lock.json', 'apps/macos/Podfile') }}-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-native-macos-xcode26-${{ hashFiles('package-lock.json', 'apps/macos/Podfile') }}-
       - run: npm ci
       - run: npm run shared:check
       - name: Bundle the common app and install React Native macOS Pods
@@ -88,6 +101,12 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/MacDerivedData" \
             -resultBundlePath "$RUNNER_TEMP/MacNotes.xcresult" \
             -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= test
+      - name: Preserve native compilation cache
+        if: always() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/native-ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Export actual Mac review captures
         if: always()
         run: |
@@ -102,6 +121,9 @@ jobs:
             ${{ runner.temp }}/MacNotes.xcresult
             ${{ runner.temp }}/MacNotes-attachments
             apps/macos/Podfile.lock
+            apps/macos/Doompile.xcodeproj/project.pbxproj
+            apps/macos/Doompile.xcworkspace/contents.xcworkspacedata
+            apps/macos/Pods/Pods.xcodeproj/project.pbxproj
           if-no-files-found: warn
           retention-days: 14
       - name: Test atomic Mac update publication

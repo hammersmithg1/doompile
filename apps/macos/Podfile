@@ -1,3 +1,4 @@
+require_relative '../native/integrate'
 require_relative '../../node_modules/react-native-macos/scripts/react_native_pods'
 platform :macos, '14.0'
 prepare_react_native_project!
@@ -11,6 +12,10 @@ target 'Doompile' do
     inherit! :search_paths
   end
   post_install do |installer|
-    react_native_post_install(installer, '../../node_modules/react-native-macos')
+    react_native_post_install(installer, '../../node_modules/react-native-macos', :ccache_enabled => ENV['USE_CCACHE'] == '1')
   end
+end
+
+post_integrate do |installer|
+  integrate_native_dependencies!(installer, __dir__)
 end

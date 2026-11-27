@@ -57,6 +57,9 @@ jobs:
       DOOMPILE_PUBLIC_URL: ${{ vars.DOOMPILE_PUBLIC_URL }}
       DOOMPILE_PREVIOUS_PUBLIC_URL: ${{ vars.DOOMPILE_PREVIOUS_PUBLIC_URL }}
       DOOMPILE_NATIVE_PLATFORM: ios
+      USE_CCACHE: '1'
+      CCACHE_DIR: ${{ runner.temp }}/native-ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
     steps:
       - name: Require a trusted release run
         if: inputs.upload_testflight || inputs.reuse_validation
@@ -84,6 +87,16 @@ jobs:
             ~/Library/Caches/CocoaPods
             ~/.cocoapods
           key: ${{ runner.os }}-pods-ios-${{ hashFiles('package-lock.json', 'apps/ios/Podfile') }}
+      - name: Enable native compiler cache
+        run: |
+          command -v ccache >/dev/null || brew install ccache
+          ccache --max-size=1G
+      - uses: actions/cache/restore@v4
+        id: ccache
+        with:
+          path: ${{ runner.temp }}/native-ccache
+          key: ${{ runner.os }}-native-ios-xcode26-${{ hashFiles('package-lock.json', 'apps/ios/Podfile') }}-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-native-ios-xcode26-${{ hashFiles('package-lock.json', 'apps/ios/Podfile') }}-
       - run: npm ci
       - run: npm run shared:check
       - name: Bundle the common app and install React Native Pods
@@ -110,6 +123,12 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/iOS-Notes.xcresult" \
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test
+      - name: Preserve native compilation cache
+        if: always() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/native-ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Export actual iPhone review captures
         if: always() && !inputs.reuse_validation
         run: |
@@ -124,6 +143,9 @@ jobs:
             ${{ runner.temp }}/iOS-Notes.xcresult
             ${{ runner.temp }}/iOS-Notes-attachments
             apps/ios/Podfile.lock
+            apps/ios/Doompile.xcodeproj/project.pbxproj
+            apps/ios/Doompile.xcworkspace/contents.xcworkspacedata
+            apps/ios/Pods/Pods.xcodeproj/project.pbxproj
           if-no-files-found: warn
           retention-days: 14
       - name: Prepare private release packaging
