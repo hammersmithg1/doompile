@@ -143,7 +143,14 @@ function Status({
   if (!text) return <View />;
   const color = status === "error" ? colors.danger : colors.muted;
   return (
-    <View accessibilityLiveRegion="polite" style={styles.status}>
+    <View
+      accessible
+      accessibilityRole="text"
+      accessibilityLabel={text}
+      accessibilityLiveRegion="polite"
+      testID="save-status"
+      style={styles.status}
+    >
       {status === "saving" ? (
         <ActivityIndicator size="small" color={colors.muted} />
       ) : status === "saved" ? (
@@ -265,13 +272,15 @@ function NoteTitle({
   colors,
   touch,
   onChange,
+  maxHeight,
 }: {
   note: NoteSummary;
   colors: AppColors;
   touch: boolean;
   onChange: (title: string) => void;
+  maxHeight: number;
 }) {
-  const [height, setHeight] = useState(64);
+  const [contentHeight, setContentHeight] = useState(64);
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const input = useRef<TextInput>(null);
   useLayoutEffect(() => {
@@ -281,7 +290,7 @@ function NoteTitle({
     const element = input.current as unknown as HTMLTextAreaElement;
     const previousHeight = element.style.height;
     element.style.height = "0px";
-    setHeight(Math.max(64, Math.min(180, element.scrollHeight)));
+    setContentHeight(element.scrollHeight);
     element.style.height = previousHeight;
   }, [note.title, measuredWidth, touch]);
   return (
@@ -292,9 +301,7 @@ function NoteTitle({
       onLayout={({ nativeEvent }) => setMeasuredWidth(nativeEvent.layout.width)}
       onContentSizeChange={({ nativeEvent }) => {
         if (Platform.OS !== "web")
-          setHeight(
-            Math.max(64, Math.min(180, nativeEvent.contentSize.height)),
-          );
+          setContentHeight(nativeEvent.contentSize.height);
       }}
       onBlur={() => {
         if (Platform.OS === "web" && input.current)
@@ -311,7 +318,7 @@ function NoteTitle({
         styles.documentTitle,
         { color: colors.text },
         touch && styles.documentTitleMobile,
-        { height },
+        { height: Math.max(64, Math.min(maxHeight, contentHeight)), maxHeight },
       ]}
     />
   );
@@ -327,6 +334,7 @@ export function DoompileApp(props: DoompileAppProps) {
     Boolean(props.selectedNote),
   );
   const [freshNote, setFreshNote] = useState(false);
+  const [documentHeight, setDocumentHeight] = useState(0);
   const source = props.brandImageSource ?? defaultBrandSource();
 
   useEffect(() => {
@@ -347,6 +355,11 @@ export function DoompileApp(props: DoompileAppProps) {
   const showList = split || !mobileEditorOpen || !props.selectedNote;
   const showEditor = split || (mobileEditorOpen && props.selectedNote);
   const selected = props.selectedNote;
+  // Leave room for the tools and text when a keyboard shrinks the document.
+  const titleMaxHeight = Math.max(
+    64,
+    Math.min(180, documentHeight ? Math.floor(documentHeight / 3) : 180),
+  );
 
   return (
     <View
@@ -552,6 +565,9 @@ export function DoompileApp(props: DoompileAppProps) {
                   </View>
                 )}
                 <View
+                  onLayout={({ nativeEvent }) =>
+                    setDocumentHeight(nativeEvent.layout.height)
+                  }
                   style={[
                     styles.document,
                     !split && styles.documentMobile,
@@ -563,6 +579,7 @@ export function DoompileApp(props: DoompileAppProps) {
                     note={selected}
                     colors={colors}
                     touch={!split}
+                    maxHeight={titleMaxHeight}
                     onChange={(title) =>
                       props.onTitleChange(selected.id, title)
                     }
@@ -638,7 +655,7 @@ export function DoompileApp(props: DoompileAppProps) {
             onPress={props.onUndo}
             style={styles.bannerAction}
           >
-            <Text style={[styles.bannerActionText, { color: colors.lime }]}>
+            <Text style={[styles.bannerActionText, { color: colors.surface }]}>
               Отменить
             </Text>
           </Pressable>
