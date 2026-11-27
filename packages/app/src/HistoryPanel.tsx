@@ -162,6 +162,7 @@ export function HistoryPanel({
       <View style={[styles.header, { borderBottomColor: colors.line }]}>
         {button("К заметке", onClose, "history-close")}
         <Text
+          accessible
           accessibilityRole="header"
           style={[styles.heading, { color: colors.text }]}
         >
@@ -214,7 +215,7 @@ export function HistoryPanel({
               renderItem={({ item }) => (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`${dateLabel(item.updatedAt)}. ${item.title || "Без названия"}${item.kind === "merge" ? ". Объединение" : ""}`}
+                  accessibilityLabel={`${dateLabel(item.updatedAt)}${item.local ? ". На устройстве" : ""}${item.kind === "merge" ? ". Объединение" : ""}${item.deletedAt ? ". Удаление" : ""}. ${item.title || "Без названия"}`}
                   accessibilityState={{ selected: selected?.id === item.id }}
                   testID={`history-version-${item.id}`}
                   onPress={() => {
@@ -259,7 +260,7 @@ export function HistoryPanel({
               )}
               ListEmptyComponent={
                 !loading ? (
-                  <Text style={[styles.empty, { color: colors.muted }]}>
+                  <Text accessible style={[styles.empty, { color: colors.muted }]}>
                     Предыдущих версий пока нет. Здесь появятся сохранённые
                     изменения.
                   </Text>
@@ -271,6 +272,7 @@ export function HistoryPanel({
                   {error && (
                     <>
                       <Text
+                        accessible
                         accessibilityRole="alert"
                         style={[styles.caption, { color: colors.muted }]}
                       >
@@ -312,7 +314,7 @@ export function HistoryPanel({
                   },
                   "history-back",
                 )}
-              <Text style={[styles.caption, { color: colors.muted }]}>
+              <Text accessible style={[styles.caption, { color: colors.muted }]}>
                 {selected
                   ? dateLabel(selected.note.updatedAt)
                   : "Текущая версия"}
@@ -321,13 +323,14 @@ export function HistoryPanel({
             {selecting ? (
               <View style={styles.center}>
                 <ActivityIndicator color={colors.accent} />
-                <Text style={[styles.caption, { color: colors.muted }]}>
+                <Text accessible style={[styles.caption, { color: colors.muted }]}>
                   Загружаем версию…
                 </Text>
               </View>
             ) : selectionError ? (
               <View style={styles.center}>
                 <Text
+                  accessible
                   accessibilityRole="alert"
                   style={[styles.empty, { color: colors.text }]}
                 >
@@ -358,12 +361,12 @@ export function HistoryPanel({
                 </View>
                 {diff ? (
                   <View style={styles.diff}>
-                    <Text style={[styles.diffHelp, { color: colors.muted }]}>
+                    <Text accessible style={[styles.diffHelp, { color: colors.muted }]}>
                       Относительно текущей заметки: − убрано, + добавлено в этой
                       версии.
                     </Text>
                     {!textChanged && (
-                      <Text style={[styles.diffHelp, { color: colors.text }]}>
+                      <Text accessible style={[styles.diffHelp, { color: colors.text }]}>
                         {formattingChanged
                           ? "Изменилось форматирование."
                           : "Текст совпадает с текущей заметкой."}
@@ -424,6 +427,7 @@ export function HistoryPanel({
                   <View style={styles.document}>
                     <ScrollView style={styles.titleScroll}>
                       <Text
+                        accessible
                         selectable
                         accessibilityRole="header"
                         testID="history-title"
@@ -451,7 +455,7 @@ export function HistoryPanel({
                         { borderTopColor: colors.line },
                       ]}
                     >
-                      <Text style={[styles.caption, { color: colors.muted }]}>
+                      <Text accessible style={[styles.caption, { color: colors.muted }]}>
                         Сохранится новой версией
                       </Text>
                       <Pressable
