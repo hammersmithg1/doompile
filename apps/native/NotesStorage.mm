@@ -42,7 +42,7 @@ RCT_EXPORT_METHOD(getItem:(NSString *)key resolver:(RCTPromiseResolveBlock)resol
     };
     CFTypeRef result = NULL;
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
-    if (status == errSecItemNotFound) { resolve(nil); return; }
+    if (status == errSecItemNotFound) { resolve([NSNull null]); return; }
     if (status != errSecSuccess) { reject(@"KEYCHAIN_READ_FAILED", @"Не удалось прочитать сеанс входа.", nil); return; }
     NSData *data = CFBridgingRelease(result);
     resolve([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
@@ -52,7 +52,7 @@ RCT_EXPORT_METHOD(getItem:(NSString *)key resolver:(RCTPromiseResolveBlock)resol
   NSURL *url = [self urlForKey:key error:&error];
   if (!url) { reject(@"READ_FAILED", @"Не удалось открыть хранилище заметок.", error); return; }
   NSData *data = [NSData dataWithContentsOfURL:url options:0 error:&error];
-  if (!data && error.code == NSFileReadNoSuchFileError) { resolve(nil); return; }
+  if (!data && error.code == NSFileReadNoSuchFileError) { resolve([NSNull null]); return; }
   NSString *value = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
   if (!value) { reject(@"READ_FAILED", @"Не удалось прочитать заметки.", error); return; }
   resolve(value);
