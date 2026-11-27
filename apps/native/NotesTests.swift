@@ -16,8 +16,8 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(app.buttons["create-note"].waitForExistence(timeout: 45))
     }
 
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+    private func capture(_ name: String, fullScreen: Bool = false) {
+        let attachment = XCTAttachment(screenshot: fullScreen ? XCUIScreen.main.screenshot() : app.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -47,6 +47,22 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(action.waitForExistence(timeout: 45))
         capture("authentication-dark")
     }
+
+#if os(macOS)
+    func testMacMenus() {
+        launch(reset: true)
+        let applicationMenu = app.menuBars.menuBarItems["Doompile"]
+        XCTAssertTrue(applicationMenu.waitForExistence(timeout: 10))
+        applicationMenu.click()
+        capture("mac-application-menu", fullScreen: true)
+        app.typeKey(.escape, modifierFlags: [])
+        let editMenu = app.menuBars.menuBarItems["Правка"]
+        XCTAssertTrue(editMenu.exists)
+        editMenu.click()
+        capture("mac-edit-menu", fullScreen: true)
+        app.typeKey(.escape, modifierFlags: [])
+    }
+#endif
 
     func testMinimalNotebookAndEditorPersist() {
         launch(reset: true)

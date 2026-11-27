@@ -58,7 +58,7 @@ jobs:
       DOOMPILE_PREVIOUS_PUBLIC_URL: ${{ vars.DOOMPILE_PREVIOUS_PUBLIC_URL }}
       DOOMPILE_NATIVE_PLATFORM: ios
       USE_CCACHE: '1'
-      CCACHE_DIR: ${{ runner.temp }}/native-ccache
+      CCACHE_DIR: ${{ github.workspace }}/.agents/local/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
     steps:
       - name: Require a trusted release run
@@ -94,7 +94,7 @@ jobs:
       - uses: actions/cache/restore@v4
         id: ccache
         with:
-          path: ${{ runner.temp }}/native-ccache
+          path: ${{ github.workspace }}/.agents/local/ccache
           key: ${{ runner.os }}-native-ios-xcode26-${{ hashFiles('package-lock.json', 'apps/ios/Podfile') }}-${{ github.sha }}
           restore-keys: ${{ runner.os }}-native-ios-xcode26-${{ hashFiles('package-lock.json', 'apps/ios/Podfile') }}-
       - run: npm ci
@@ -127,7 +127,7 @@ jobs:
         if: always() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ runner.temp }}/native-ccache
+          path: ${{ github.workspace }}/.agents/local/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Export actual iPhone review captures
         if: always() && !inputs.reuse_validation
