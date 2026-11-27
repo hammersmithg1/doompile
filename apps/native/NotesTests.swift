@@ -207,12 +207,18 @@ final class NotesTests: XCTestCase {
         app.typeText(firstBodyText)
 #endif
         assertBodyEquals(firstBodyText)
+#if os(macOS)
+        // Paste plain text, then format the exact selected suffix through the
+        // visible toolbar. Paste does not use the editor's stored typing marks.
+        waitForInteraction(text)
+        pasteText(formattedBodyText)
+        for _ in formattedBodyText { app.typeKey(.leftArrow, modifierFlags: .shift) }
+        bold.tap()
+        app.typeKey(.rightArrow, modifierFlags: [])
+#else
         // Selecting bold and entering a second phrase verifies a real WYSIWYG transaction.
         bold.tap()
         waitForInteraction(text)
-#if os(macOS)
-        pasteText(formattedBodyText)
-#else
         app.typeText(formattedBodyText)
 #endif
         assertBodyEquals(expectedBodyText)
