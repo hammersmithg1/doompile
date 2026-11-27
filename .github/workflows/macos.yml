@@ -120,7 +120,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: macos-notes-review
+          name: macos-notes-review${{ (inputs.publish_release || inputs.signed_release) && '-release' || '' }}
           path: |
             ${{ runner.temp }}/MacNotes.xcresult
             ${{ runner.temp }}/MacNotes-attachments
@@ -169,7 +169,7 @@ jobs:
         run: ditto -c -k --keepParent "$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app" "$RUNNER_TEMP/Doompile-macOS-unsigned.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: Doompile-macOS-unsigned
+          name: Doompile-macOS-unsigned${{ (inputs.publish_release || inputs.signed_release) && '-release' || '' }}
           path: ${{ runner.temp }}/Doompile-macOS-unsigned.zip
           retention-days: 14
       - name: Prepare private release packaging
