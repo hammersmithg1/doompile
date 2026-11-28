@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +24,22 @@ class PreviewCLITests(unittest.TestCase):
     def test_timing_ignores_skipped_steps(self):
         self.assertIsNone(cli.elapsed('0001-01-01T00:00:00Z', '0001-01-01T00:00:00Z'))
         self.assertEqual(cli.elapsed('2026-11-28T10:00:00Z', '2026-11-28T10:01:23Z'), 83)
+
+    @patch.object(cli.subprocess, 'run')
+    @patch.object(cli, 'gh_json')
+    @patch.object(cli, 'require_preview_run', return_value='owner/repo')
+    def test_collection_retains_api_step_timings(self, _identity, gh, command):
+        command.return_value.returncode = 0
+        gh.side_effect = [
+            {'conclusion': 'success', 'jobs': []},
+            {'jobs': [{'name': 'Preview ios', 'conclusion': 'success',
+                       'started_at': '2026-11-28T10:00:00Z', 'completed_at': '2026-11-28T10:01:23Z',
+                       'steps': [{'name': 'Bundle', 'started_at': '2026-11-28T10:00:00Z',
+                                  'completed_at': '2026-11-28T10:00:08Z'}]}]},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertTrue(cli.collect(123, Path(directory)))
+            self.assertIn('started_at', (Path(directory) / 'workflow.json').read_text())
 
 
 if __name__ == '__main__':

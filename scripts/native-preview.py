@@ -58,20 +58,23 @@ def require_preview_run(run_id):
     run = gh_json('api', f'repos/{repository}/actions/runs/{run_id}')
     if run.get('path', '').split('@', 1)[0] != '.github/workflows/native-preview.yml':
         raise ValueError('The selected run is not a Native preview workflow.')
+    return repository
 
 
 def collect(run_id, directory):
-    require_preview_run(run_id)
+    repository = require_preview_run(run_id)
     run = gh_json('run', 'view', str(run_id), '--json',
                   'databaseId,headSha,url,status,conclusion,createdAt,startedAt,updatedAt,jobs')
+    # gh run view omits individual step timestamps. The Jobs API retains them.
+    run['timedJobs'] = gh_json('api', f'repos/{repository}/actions/runs/{run_id}/jobs?per_page=100')['jobs']
     directory.mkdir(parents=True, exist_ok=True)
     (directory / 'workflow.json').write_text(json.dumps(run, indent=2) + '\n')
     downloaded = subprocess.run(['gh', 'run', 'download', str(run_id), '--dir', str(directory)], cwd=ROOT)
-    for job in run.get('jobs', []):
-        total = elapsed(job.get('startedAt'), job.get('completedAt'))
+    for job in run['timedJobs']:
+        total = elapsed(job.get('started_at'), job.get('completed_at'))
         print(f"{job['name']}: {job['conclusion']}, {total}s", flush=True)
         for step in job.get('steps', []):
-            duration = elapsed(step.get('startedAt'), step.get('completedAt'))
+            duration = elapsed(step.get('started_at'), step.get('completed_at'))
             if duration and duration >= 2:
                 print(f"  {duration:>6}s  {step['name']}", flush=True)
     print(f'Artifacts: {directory}', flush=True)
