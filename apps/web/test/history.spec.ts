@@ -106,6 +106,8 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
           .getByRole("textbox", { name: "Текст версии" }),
       ).toContainText("Первая строка");
       await capture(`history-current-${theme}`);
+      await expect(page.getByTestId('history-preview').getByRole('heading', { name: title, exact: true })).toHaveCount(0);
+      await expect(page.frameLocator('iframe[title="Версия заметки"]').locator('h1')).toHaveText(title);
       await page.getByTestId("history-close").click();
     }
     await page.emulateMedia({ colorScheme: "light" });

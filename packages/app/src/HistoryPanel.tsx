@@ -4,7 +4,6 @@ import {
   FlatList,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text as NativeText,
   View,
@@ -481,17 +480,6 @@ export function HistoryPanel({
                   </View>
                 ) : (
                   <View style={styles.document}>
-                    <ScrollView style={styles.titleScroll}>
-                      <Text
-                        accessible
-                        selectable
-                        accessibilityRole="header"
-                        testID="history-title"
-                        style={[styles.title, { color: colors.text }]}
-                      >
-                        {selectedNote.title || "Без названия"}
-                      </Text>
-                    </ScrollView>
                     <View style={styles.editor}>
                       {renderEditor({
                         note: selectedNote,
@@ -605,13 +593,6 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   document: { flex: 1, minHeight: 0, paddingHorizontal: 24, paddingTop: 10 },
-  titleScroll: { maxHeight: 132, flexGrow: 0, marginBottom: 12 },
-  title: {
-    fontSize: 26,
-    lineHeight: 34,
-    fontWeight: "700",
-    letterSpacing: -0.6,
-  },
   editor: { flex: 1, minHeight: 0 },
   diff: { flex: 1, minHeight: 0, paddingHorizontal: 16 },
   diffHelp: { fontSize: 12, lineHeight: 18, marginBottom: 14 },
