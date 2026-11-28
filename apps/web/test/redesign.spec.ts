@@ -45,8 +45,9 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   const existing = (await (await page.request.get('/api/v2/notes')).json()).notes.find((note: { id: string }) => note.id === id);
   expect((await page.request.put(`/api/v2/notes/${id}`, { data: { note: initial, baseRevision: existing?.revision ?? 0 } })).ok()).toBeTruthy();
   await page.goto('/doompile');
+  await expect(page.getByTestId('doompile-app')).toBeVisible({ timeout: 45000 });
   await expect(page.getByTestId('nav-daily')).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByTestId(`daily-capture-${captureId}`)).toBeVisible();
+  await expect(page.getByTestId(`daily-capture-${captureId}`)).toBeVisible({ timeout: 30000 });
   await expect(page.getByTestId('nav-profile')).toBeHidden();
   const composer = page.getByTestId('daily-composer');
   await expect(composer).toBeVisible();

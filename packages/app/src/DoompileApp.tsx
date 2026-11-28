@@ -692,6 +692,7 @@ export function DoompileApp(props: DoompileAppProps) {
                     props.onThemeChange?.(value);
                   }}
                   trackColor={{ false: colors.line, true: colors.accent }}
+                  thumbColor={colors.text}
                 />
               </View>
               <Pressable
