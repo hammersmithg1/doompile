@@ -85,6 +85,17 @@ class MacOSRuntimePatchTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), patch["patched"])
         self.assertFalse(patcher.patch_macos_runtime(self.root))
 
+    def test_previous_editable_patch_is_upgraded_once(self):
+        patch = patcher.PATCHES[1]
+        source = self.root / "node_modules/react-native-macos" / patch["path"]
+        previous = self.originals[source].replace(patcher.ACCESSIBILITY_GETTER, patcher.RESPONDER_GETTER, 1)
+        previous = previous.replace(patcher.PROPS_UPDATE, patcher.EDITABLE_UPDATE, 1)
+        self.assertIn(hashlib.sha256(previous).hexdigest(), patch["previous"])
+        source.write_bytes(previous)
+        self.assertTrue(patcher.patch_macos_runtime(self.root))
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), patch["patched"])
+        self.assertFalse(patcher.patch_macos_runtime(self.root))
+
     def test_modified_previous_patch_is_rejected(self):
         previous = self.original.replace(patcher.INITIALIZER, patcher.INITIALIZER + patcher.OVERLAY_LINE, 1)
         changed = previous + b"// local change\r\n"

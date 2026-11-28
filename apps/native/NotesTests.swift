@@ -180,6 +180,19 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 15), .completed,
                        "The theme switch must be off and the light background stable before capture")
     }
+
+    private func waitForLightNavigationInk() {
+        let search = control("nav-search")
+        let ink = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard search.exists, !search.frame.isEmpty,
+                  let contrast = self.wordmarkContrast(search.screenshot()) else { return false }
+            // On a light button, the pale stale template has almost no contrast;
+            // the correctly re-tinted magnifier has dark ink well above this threshold.
+            return contrast.contains { $0 >= 96 }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ink], timeout: 15), .completed,
+                       "The existing navigation icon must repaint with contrasting ink after dark-to-light")
+    }
 #endif
 
     private func documentField(_ label: String = "Текст заметки") -> XCUIElement {
@@ -508,20 +521,29 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(composerViewport.waitForExistence(timeout: 10))
         let initialHeight = composerViewport.frame.height
         enterText(multiline)
+        let exactText = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (composer.value as? String) == multiline
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [exactText], timeout: 10), .completed,
+                       "The native composer must preserve all eight lines exactly")
         let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            (composer.value as? String) == multiline &&
             composerViewport.frame.height > initialHeight + 20 && composerViewport.frame.height <= 142
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 10), .completed,
-                       "The native composer must preserve all eight lines and cap its visible height")
+                       "The native composer viewport must grow and cap its visible height")
         capture("daily-composer-multiline-light")
         app.typeKey("a", modifierFlags: .command)
         app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
         let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            (composer.value as? String) == "" && composerViewport.frame.height <= initialHeight + 1
+            (composer.value as? String) == ""
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 10), .completed,
-                       "Clearing a multiline draft must empty and shrink the native composer")
+                       "Clearing a multiline draft must empty the native composer")
+        let shrunk = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            composerViewport.frame.height <= initialHeight + 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [shrunk], timeout: 10), .completed,
+                       "Clearing a multiline draft must shrink the native composer viewport")
         capture("daily-composer-cleared-light")
 #endif
         let thought = "Быстрая мысль для дневной заметки"
@@ -657,6 +679,7 @@ final class NotesTests: XCTestCase {
         themeToggle.tap()
 #if os(macOS)
         waitForLightAppearance(themeToggle)
+        waitForLightNavigationInk()
 #endif
         capture("profile-settings-light")
     }

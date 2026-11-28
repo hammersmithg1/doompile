@@ -10,6 +10,9 @@ drafts without leaving the empty input's bright gutter behind.
 Fabric also addresses the multiline wrapper as its accessibility element. Route
 metadata to the real text responder, retaining its native role, value and caret.
 Synchronize actual editability and AX enabled state after backing-view changes.
+Report measured glyph bounds when text changes, including padding and the final
+empty line, so a height-controlled composer can grow and shrink. Refresh native
+image tint layers when tintColor changes without replacing the source image.
 Remove this compatibility patch when the pinned runtime supports the behavior.
 """
 
@@ -69,6 +72,185 @@ RESPONDER_COPY = b"""  // Copy metadata to the editable controls, not the multil
   if (toTextInput != toAccessibility) {
     toTextInput.accessibilityElement = NO;
   }"""
+TEXT_INPUT_INTERFACE = b"""@interface RCTTextInputComponentView () <RCTBackedTextInputDelegate, RCTTextInputViewProtocol>
+@end"""
+TEXT_INPUT_MEASUREMENT_INTERFACE = b"""@interface RCTTextInputComponentView () <RCTBackedTextInputDelegate, RCTTextInputViewProtocol>
+- (void)_updateContentSizeIfNeeded;
+@end"""
+LAYOUT_SIZE_EVENT = b"""  if (!CGSizeEqualToSize(_previousContentSize, _backedTextInputView.contentSize) && _eventEmitter) {
+    _previousContentSize = _backedTextInputView.contentSize;
+    static_cast<const TextInputEventEmitter &>(*_eventEmitter).onContentSizeChange([self _textInputMetrics]);
+  }"""
+MEASURED_LAYOUT_SIZE_EVENT = b"""#if TARGET_OS_OSX
+  [self _updateContentSizeIfNeeded];
+#else
+  if (!CGSizeEqualToSize(_previousContentSize, _backedTextInputView.contentSize) && _eventEmitter) {
+    _previousContentSize = _backedTextInputView.contentSize;
+    static_cast<const TextInputEventEmitter &>(*_eventEmitter).onContentSizeChange([self _textInputMetrics]);
+  }
+#endif"""
+MEASUREMENT_HELPER = b"""#if TARGET_OS_OSX
+- (void)_updateContentSizeIfNeeded
+{
+  if (!_eventEmitter) {
+    return;
+  }
+  CGSize contentSize = _backedTextInputView.contentSize;
+  if (CGSizeEqualToSize(_previousContentSize, contentSize)) {
+    return;
+  }
+  // Store before emitting: the host can synchronously schedule another layout.
+  _previousContentSize = contentSize;
+  auto metrics = [self _textInputMetrics];
+  metrics.contentSize = RCTSizeFromCGSize(contentSize);
+  static_cast<const TextInputEventEmitter &>(*_eventEmitter).onContentSizeChange(metrics);
+}
+#endif
+
+- (void)prepareForRecycle"""
+TEXT_CHANGE_EVENT = b"""    textInputEventEmitter.onChange([self _textInputMetrics]);
+  }
+}"""
+MEASURED_TEXT_CHANGE_EVENT = b"""    textInputEventEmitter.onChange([self _textInputMetrics]);
+  }
+#if TARGET_OS_OSX
+  [self _updateContentSizeIfNeeded];
+#endif
+}"""
+PROGRAMMATIC_CHANGE_END = b"""  }
+#endif // macOS]
+}
+
+// Ensure that newly typed text will inherit any custom attributes."""
+MEASURED_PROGRAMMATIC_CHANGE_END = b"""  }
+  [self _updateContentSizeIfNeeded];
+#endif // macOS]
+}
+
+// Ensure that newly typed text will inherit any custom attributes."""
+DEFAULT_ATTRIBUTES_END = b"""    _comingFromJS = NO;
+  }
+}
+// macOS]"""
+MEASURED_DEFAULT_ATTRIBUTES_END = b"""    _comingFromJS = NO;
+  }
+#if TARGET_OS_OSX
+  [self _updateContentSizeIfNeeded];
+#endif
+}
+// macOS]"""
+INTRINSIC_CONTENT_SIZE = b"  CGSize contentSize = super.intrinsicContentSize;"
+MEASURED_CONTENT_SIZE = b"  CGSize contentSize = [self sizeThatFits:CGSizeMake(self.bounds.size.width, CGFLOAT_MAX)];"
+GLYPH_SIZE = b"""  [self.layoutManager glyphRangeForTextContainer:self.textContainer];
+  NSRect rect = [self.layoutManager usedRectForTextContainer:self.textContainer];
+  CGSize textSize = CGSizeMake(MIN(rect.size.width, size.width), rect.size.height);"""
+PADDED_GLYPH_SIZE = b"""  NSTextContainer *container = self.textContainer;
+  NSLayoutManager *manager = self.layoutManager;
+  // AppKit may defer width tracking until layout; measure the current viewport.
+  if (container.widthTracksTextView && self.bounds.size.width > 0) {
+    NSSize containerSize = container.containerSize;
+    CGFloat width = MAX(0, self.bounds.size.width - 2 * self.textContainerInset.width);
+    if (containerSize.width != width) {
+      containerSize.width = width;
+      container.containerSize = containerSize;
+    }
+  }
+  [manager ensureLayoutForTextContainer:container];
+  NSRect used = [manager usedRectForTextContainer:container];
+  CGFloat width = NSMaxX(used);
+  CGFloat height = NSMaxY(used);
+  if (manager.extraLineFragmentTextContainer == container) {
+    NSRect extra = manager.extraLineFragmentUsedRect;
+    width = MAX(width, NSMaxX(extra));
+    height = MAX(height, NSMaxY(extra));
+  }
+  UIEdgeInsets insets = self.textContainerInsets;
+  CGSize textSize = CGSizeMake(
+      MIN(RCTCeilPixelValue(width + insets.left + insets.right), size.width),
+      RCTCeilPixelValue(height + insets.top + insets.bottom));"""
+IMAGE_IMPLEMENTATION = b"""@implementation RCTUIImageView {
+  CALayer *_tintingLayer;
+}"""
+TINT_IMPLEMENTATION = b"""@interface RCTUIImageView ()
+- (void)_updateTintColor;
+@end
+
+@implementation RCTUIImageView {
+  CALayer *_tintingLayer;
+}
+@synthesize tintColor = _tintColor;"""
+IMAGE_SETTER = b"""- (void)setImage:(RCTPlatformImage *)image
+{
+  CALayer *layer = [self layer];
+\x20\x20
+  if ([layer contents] != image || [layer backgroundColor] != nil) {
+    if (_tintColor) {
+      if (!_tintingLayer) {
+        _tintingLayer = [CALayer new];
+        [_tintingLayer setFrame:self.bounds];
+        [_tintingLayer setAutoresizingMask:kCALayerWidthSizable | kCALayerHeightSizable];
+        [_tintingLayer setZPosition:1.0];
+        CIFilter *sourceInCompositingFilter = [CIFilter filterWithName:@"CISourceInCompositing"];
+        [sourceInCompositingFilter setDefaults];
+        [_tintingLayer setCompositingFilter:sourceInCompositingFilter];
+        [layer addSublayer:_tintingLayer];
+      }
+      [_tintingLayer setBackgroundColor:_tintColor.CGColor];
+    } else {
+      [_tintingLayer removeFromSuperlayer];
+      _tintingLayer = nil;
+    }
+\x20\x20\x20\x20
+    if (image != nil && [image resizingMode] == NSImageResizingModeTile) {
+      [layer setContents:nil];
+      [layer setBackgroundColor:[NSColor colorWithPatternImage:image].CGColor];
+    } else {
+      [layer setContents:image];
+      [layer setBackgroundColor:nil];
+    }
+  }
+}"""
+REFRESHING_IMAGE_SETTER = b"""- (void)setTintColor:(RCTPlatformColor *)tintColor
+{
+  _tintColor = tintColor;
+  [self _updateTintColor];
+}
+
+- (void)_updateTintColor
+{
+  CALayer *layer = [self layer];
+  if (_tintColor) {
+    if (!_tintingLayer) {
+      _tintingLayer = [CALayer new];
+      [_tintingLayer setFrame:self.bounds];
+      [_tintingLayer setAutoresizingMask:kCALayerWidthSizable | kCALayerHeightSizable];
+      [_tintingLayer setZPosition:1.0];
+      CIFilter *sourceInCompositingFilter = [CIFilter filterWithName:@"CISourceInCompositing"];
+      [sourceInCompositingFilter setDefaults];
+      [_tintingLayer setCompositingFilter:sourceInCompositingFilter];
+      [layer addSublayer:_tintingLayer];
+    }
+    [_tintingLayer setBackgroundColor:_tintColor.CGColor];
+  } else {
+    [_tintingLayer removeFromSuperlayer];
+    _tintingLayer = nil;
+  }
+}
+
+- (void)setImage:(RCTPlatformImage *)image
+{
+  CALayer *layer = [self layer];
+  [self _updateTintColor];
+  if ([layer contents] != image || [layer backgroundColor] != nil) {
+    if (image != nil && [image resizingMode] == NSImageResizingModeTile) {
+      [layer setContents:nil];
+      [layer setBackgroundColor:[NSColor colorWithPatternImage:image].CGColor];
+    } else {
+      [layer setContents:image];
+      [layer setBackgroundColor:nil];
+    }
+  }
+}"""
 PATCHES = (
     {
         "path": SOURCE_PATH,
@@ -82,14 +264,24 @@ PATCHES = (
     {
         "path": Path("React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputComponentView.mm"),
         "upstream": "527967ac0c3b2ef44e493b859db83595208a8171eed696db46d2f4de21711506",
-        "patched": "8f15c2037adf3de4234c5132b22e0704921395e6a77c41a9a5aeff19f0f577e3",
+        "patched": "e7913e64113008a0c595a3852606eafdaf8567907673637a31b62dcc82a4ae11",
         "previous": {
             "c5a5c183e9b913838a2c7a642d8d6f010a40e285fff4856b9421e066a0376a77":
                 ((RESPONDER_GETTER, ACCESSIBILITY_GETTER),),
+            "8f15c2037adf3de4234c5132b22e0704921395e6a77c41a9a5aeff19f0f577e3": (
+                (RESPONDER_GETTER, ACCESSIBILITY_GETTER),
+                (EDITABLE_UPDATE, PROPS_UPDATE),
+            ),
         },
         "replacements": (
             (ACCESSIBILITY_GETTER, RESPONDER_GETTER),
             (PROPS_UPDATE, EDITABLE_UPDATE),
+            (TEXT_INPUT_INTERFACE, TEXT_INPUT_MEASUREMENT_INTERFACE),
+            (LAYOUT_SIZE_EVENT, MEASURED_LAYOUT_SIZE_EVENT),
+            (b"- (void)prepareForRecycle", MEASUREMENT_HELPER),
+            (TEXT_CHANGE_EVENT, MEASURED_TEXT_CHANGE_EVENT),
+            (PROGRAMMATIC_CHANGE_END, MEASURED_PROGRAMMATIC_CHANGE_END),
+            (DEFAULT_ATTRIBUTES_END, MEASURED_DEFAULT_ATTRIBUTES_END),
         ),
     },
     {
@@ -97,6 +289,24 @@ PATCHES = (
         "upstream": "4003d9359875975ea47ceaed0385ecdf1364b510a740301afe365e923cee230b",
         "patched": "4570871c902f38ce7ebb83e4203c23c3902a54df3262b844fa040f3c48cb660d",
         "replacements": ((ACCESSIBILITY_COPY, RESPONDER_COPY),),
+    },
+    {
+        "path": Path("Libraries/Text/TextInput/Multiline/RCTUITextView.mm"),
+        "upstream": "8243c1293891f66d26341da397af6707b367769a80ad47ea556200172375b393",
+        "patched": "0d5daab502e1d6985fd7f5e3f8ca60a31a97a17d701183642769b44c1490e829",
+        "replacements": (
+            (INTRINSIC_CONTENT_SIZE, MEASURED_CONTENT_SIZE),
+            (GLYPH_SIZE, PADDED_GLYPH_SIZE),
+        ),
+    },
+    {
+        "path": Path("ReactApple/Libraries/RCTUIKit/RCTUIImageView.m"),
+        "upstream": "fa28fbb2b3e6211ea40368e20a9438cc2fd7369ec4397d0fe65921a4cdeda7e9",
+        "patched": "68dd587c6a69ec98dcc71688e8bd01b668c6943736de375ead978bf6e5ce9bec",
+        "replacements": (
+            (IMAGE_IMPLEMENTATION, TINT_IMPLEMENTATION),
+            (IMAGE_SETTER, REFRESHING_IMAGE_SETTER),
+        ),
     },
 )
 
