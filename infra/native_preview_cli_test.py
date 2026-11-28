@@ -40,6 +40,8 @@ class PreviewCLITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.assertTrue(cli.collect(123, Path(directory)))
             self.assertIn('started_at', (Path(directory) / 'workflow.json').read_text())
+            self.assertIn('--pattern', command.call_args.args[0])
+            self.assertNotIn('native-preview-shell-*', command.call_args.args[0])
 
 
 if __name__ == '__main__':

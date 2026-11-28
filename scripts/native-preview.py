@@ -23,7 +23,7 @@ def gh_json(*arguments):
     return json.loads(output(['gh', *arguments]))
 
 
-def dispatch(ref, platform, scenario):
+def dispatch(ref, platform, scenario, *, seed_run=None, export_shell=False):
     if output(['git', 'status', '--porcelain', '--untracked-files=no']):
         raise ValueError('Commit tracked changes before previewing; the runner tests the pushed commit.')
     repository = gh_json('repo', 'view', '--json', 'nameWithOwner')['nameWithOwner']
@@ -32,9 +32,14 @@ def dispatch(ref, platform, scenario):
     if remote != local:
         raise ValueError('The selected remote ref differs from local HEAD. Push this candidate or check out the intended commit.')
     request = uuid.uuid4().hex[:12]
-    subprocess.run(['gh', 'workflow', 'run', 'native-preview.yml', '--ref', ref,
+    arguments = ['gh', 'workflow', 'run', 'native-preview.yml', '--ref', ref,
                     '-f', f'platform={platform}', '-f', f'scenario={scenario}',
-                    '-f', f'request_id={request}'], cwd=ROOT, check=True)
+                    '-f', f'request_id={request}']
+    if seed_run:
+        arguments.extend(['-f', f'seed_run={seed_run}'])
+    if export_shell:
+        arguments.extend(['-f', 'export_shell=true'])
+    subprocess.run(arguments, cwd=ROOT, check=True)
     for _ in range(30):
         runs = gh_json('run', 'list', '--workflow', 'native-preview.yml', '--branch', ref,
                        '--event', 'workflow_dispatch', '--limit', '30',
@@ -69,7 +74,10 @@ def collect(run_id, directory):
     run['timedJobs'] = gh_json('api', f'repos/{repository}/actions/runs/{run_id}/jobs?per_page=100')['jobs']
     directory.mkdir(parents=True, exist_ok=True)
     (directory / 'workflow.json').write_text(json.dumps(run, indent=2) + '\n')
-    downloaded = subprocess.run(['gh', 'run', 'download', str(run_id), '--dir', str(directory)], cwd=ROOT)
+    downloaded = subprocess.run([
+        'gh', 'run', 'download', str(run_id), '--dir', str(directory),
+        '--pattern', 'native-preview-ios', '--pattern', 'native-preview-macos',
+    ], cwd=ROOT)
     for job in run['timedJobs']:
         total = elapsed(job.get('started_at'), job.get('completed_at'))
         print(f"{job['name']}: {job['conclusion']}, {total}s", flush=True)
@@ -89,12 +97,19 @@ def main():
     parser.add_argument('--run', type=int, help='Collect an existing run instead of dispatching')
     parser.add_argument('--no-wait', action='store_true', help='Print the run URL and return after dispatch')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--export-shell', action='store_true', help='Export this successful shell for explicit cross-branch reuse')
+    parser.add_argument('--seed-run', type=int, help='Seed an empty cache from an explicitly selected successful exported preview')
     args = parser.parse_args()
     try:
+        if args.seed_run is not None and args.seed_run <= 0:
+            raise ValueError('--seed-run must be a positive run ID.')
+        if args.run and (args.seed_run or args.export_shell):
+            raise ValueError('--seed-run and --export-shell apply to a new dispatch, not --run.')
         ref = args.ref or output(['git', 'branch', '--show-current'])
         if not ref and not args.run:
             raise ValueError('Detached checkout: pass --ref for a pushed branch.')
-        run_id = args.run or dispatch(ref, args.platform, args.scenario)
+        run_id = args.run or dispatch(ref, args.platform, args.scenario,
+                                     seed_run=args.seed_run, export_shell=args.export_shell)
         require_preview_run(run_id)
         run = gh_json('run', 'view', str(run_id), '--json', 'url,status')
         print(run['url'], flush=True)
