@@ -502,7 +502,12 @@ export function DesktopShell({
           accessible
           accessibilityRole="adjustable"
           accessibilityLabel="Ширина боковой панели"
-          accessibilityValue={{ min: 224, max: 360, now: sidebarWidth }}
+          accessibilityValue={{
+            min: 224,
+            max: 360,
+            now: sidebarWidth,
+            ...(Platform.OS === "macos" ? { text: String(Math.round(sidebarWidth)) } : {}),
+          }}
           accessibilityActions={[
             { name: "increment", label: "Шире" },
             { name: "decrement", label: "Уже" },

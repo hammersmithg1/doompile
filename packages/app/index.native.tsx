@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, KeyboardAvoidingView, Linking, NativeModules, Platform, SafeAreaView, StatusBar, View, useColorScheme, requireNativeComponent, type ViewProps, type NativeSyntheticEvent } from 'react-native';
+import { AppState, KeyboardAvoidingView, Linking, NativeModules, Platform, SafeAreaView, StatusBar, TurboModuleRegistry, View, useColorScheme, requireNativeComponent, type ViewProps, type NativeSyntheticEvent, type TurboModule } from 'react-native';
 import type { JSONContent } from '@tiptap/core';
 import { Workspace, type EditorProps, type EditorCaret } from './src/Workspace';
 import { NotesRepository } from './src/repository';
@@ -53,6 +53,12 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
   const [noteId, setNoteId] = useState<string | undefined>();
   const generation = useRef(0);
   const active = useRef(true);
+  useEffect(() => {
+    if (!reviewMode || !ready) return;
+    // Bundled previews do not connect to Metro. Hide its separate Debug
+    // loading window after the review screen has mounted.
+    TurboModuleRegistry.get<TurboModule & { hide(): void }>('DevLoadingView')?.hide();
+  }, [reviewMode, ready]);
   useEffect(() => {
     active.current = true;
     void (async () => {

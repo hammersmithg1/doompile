@@ -299,9 +299,11 @@ final class PreviewTests: XCTestCase {
         executionTimeAllowance = 180
         launch(dark: false, reset: true)
 #if os(macOS)
-        XCTAssertTrue(control("desktop-shell").waitForExistence(timeout: 15),
-                      "The macOS preview must use the desktop workspace")
         require(control("create-note"), "the sidebar Create note button")
+        require(control("desktop-toggle-sidebar"), "the desktop sidebar toggle")
+        require(control("desktop-new-tab"), "the desktop document tab bar")
+        XCTAssertLessThan(control("create-note").frame.midX, control("desktop-new-tab").frame.midX,
+                          "The desktop sidebar must be beside the document workspace")
         capture("preview-desktop-daily-light")
 
         let firstTitle = "Первая заметка"
@@ -344,7 +346,7 @@ final class PreviewTests: XCTestCase {
         capture("preview-desktop-two-tabs-light")
 
         control("desktop-toggle-sidebar").tap()
-        assertHidden("desktop-note-tree")
+        assertHidden("create-note")
         assertDocument(firstText + firstEdit)
         capture("preview-desktop-sidebar-collapsed-light")
         control("desktop-toggle-sidebar").tap()
