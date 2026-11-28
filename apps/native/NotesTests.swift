@@ -21,9 +21,6 @@ final class NotesTests: XCTestCase {
 
     private func launch(dark: Bool = false, reset: Bool = false, notes: Bool = true) {
         app.launchArguments = ["--doompile-review", dark ? "--doompile-dark" : "--doompile-light"]
-#if os(iOS)
-        app.launchArguments.append("--doompile-input-trace")
-#endif
         if reset { app.launchArguments.append("--doompile-reset") }
         app.launch()
         waitForInteraction(control("nav-daily"))
@@ -479,6 +476,21 @@ final class NotesTests: XCTestCase {
         capture("daily-task-input-typed-light")
         XCTAssertEqual(taskField.value as? String, taskText,
                        "Rapid typing must preserve the exact task text before saving")
+        taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: taskText.count))
+        let clearedTask = taskField.value as? String
+        XCTAssertTrue(clearedTask == nil || clearedTask == "" || clearedTask == taskField.placeholderValue,
+                      "Deleting a native draft must clear it")
+        let emojiDraft = "🧩 Идея для интерфейса"
+        taskField.typeText(emojiDraft)
+        XCTAssertEqual(taskField.value as? String, emojiDraft,
+                       "Rapid native input must preserve emoji and Cyrillic together")
+        capture("daily-task-input-emoji-light")
+        taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: emojiDraft.count))
+        let clearedEmoji = taskField.value as? String
+        XCTAssertTrue(clearedEmoji == nil || clearedEmoji == "" || clearedEmoji == taskField.placeholderValue,
+                      "Deleting an emoji draft must clear it")
+        taskField.typeText(taskText)
+        XCTAssertEqual(taskField.value as? String, taskText)
 #endif
         app.buttons["save-daily-task"].tap()
         let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", taskText)).firstMatch
