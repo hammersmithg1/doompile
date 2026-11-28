@@ -121,7 +121,12 @@ final class NotesTests: XCTestCase {
     }
 
     private func normalized(_ text: String) -> String {
-        text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        // WKWebView includes a checkbox's accessible label in the TextView AX
+        // value as well as its actual task text. Compare document text once.
+        let document = text.components(separatedBy: .newlines).filter {
+            !$0.replacingOccurrences(of: "\u{FFFC}", with: "").hasPrefix("Выполнено: ")
+        }.joined(separator: "\n")
+        return document.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     private func assertBodyEquals(_ expected: String, label: String = "Текст заметки", file: StaticString = #filePath, line: UInt = #line) {
@@ -292,7 +297,7 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(app.buttons["undo-delete"].waitForExistence(timeout: 10))
         capture("note-delete-undo")
         app.buttons["undo-delete"].tap()
-        openCreatedNote()
+        assertBodyEquals(originalDocument)
         let longDocument = "С чистого листа — очень длинная первая строка заметки, которая занимает несколько строк и прокручивается вместе со всем документом\n" + expectedBodyText + "\nПродолжаем писать с открытой клавиатурой."
         replaceDocument(longDocument, previous: originalDocument)
         capture("long-first-block-keyboard-dark")
