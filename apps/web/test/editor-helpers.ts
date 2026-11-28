@@ -23,3 +23,15 @@ export async function selectText(page: Page, text: string) {
     throw new Error(`Text not found: ${text}`);
   }, text);
 }
+
+export async function enterParagraph(page: Page) {
+  const editor = noteEditor(page);
+  await editor.press('Enter');
+  // iOS WebKit reconciles Return through a native DOM edit before it updates
+  // the document selection. Type only once the actual caret reaches the new block.
+  await expect.poll(() => editor.evaluate(() => {
+    const node = window.getSelection()?.focusNode;
+    const element = node?.nodeType === Node.TEXT_NODE ? node.parentElement : node as Element | null;
+    return element?.closest('p,h1,h2,h3,pre')?.tagName;
+  })).toBe('P');
+}

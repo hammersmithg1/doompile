@@ -76,12 +76,14 @@ export class EditorControls {
         this.linkInput.setAttribute('aria-invalid', 'true');
         return;
       }
-      if (this.selectedRange) this.editor.chain().focus().setTextSelection(this.selectedRange).setLink({ href }).run();
+      if (this.selectedRange) this.editor.chain().setTextSelection(this.selectedRange).setLink({ href }).run();
+      this.editor.view.focus();
       this.linkForm.hidden = true;
       this.update();
     });
     element('unlink').addEventListener('click', () => {
-      if (this.selectedRange) this.editor.chain().focus().setTextSelection(this.selectedRange).unsetLink().run();
+      if (this.selectedRange) this.editor.chain().setTextSelection(this.selectedRange).unsetLink().run();
+      this.editor.view.focus();
       this.linkForm.hidden = true;
       this.update();
     });
@@ -90,7 +92,7 @@ export class EditorControls {
       if (event.key === 'Escape') {
         event.preventDefault();
         this.linkForm.hidden = true;
-        this.editor.commands.focus();
+        this.editor.view.focus();
         this.update();
       }
     });
@@ -176,12 +178,13 @@ export class EditorControls {
       if (!this.linkForm.hidden) this.linkInput.focus();
       return;
     }
-    const chain = this.editor.chain().focus();
+    const chain = this.editor.chain();
     if (command === 'bold') chain.toggleBold().run();
     if (command === 'italic') chain.toggleItalic().run();
     if (command === 'underline') chain.toggleUnderline().run();
     if (command === 'strike') chain.toggleStrike().run();
     if (command === 'code') chain.toggleCode().run();
+    this.editor.view.focus();
     this.update();
   }
 
@@ -277,7 +280,7 @@ export class EditorControls {
     if (this.mode === 'block') selectBlock(this.editor, this.blockPos);
     this.closeMenu();
     this.tools.hidden = true;
-    const chain = this.editor.chain().focus();
+    const chain = this.editor.chain();
     if (slash) chain.deleteRange({ from: slash.from, to: slash.to });
     if (id === 'indent' || id === 'outdent') { indentBlocks(this.editor, id === 'indent' ? 1 : -1); return; }
     if (id === 'duplicate' || id === 'delete') {
@@ -285,6 +288,7 @@ export class EditorControls {
       if (selection instanceof NodeSelection) {
         if (id === 'duplicate') chain.insertContentAt(selection.to, selection.node.toJSON()).run();
         else chain.deleteSelection().run();
+        this.editor.view.focus();
         return;
       }
       const { $from } = this.editor.state.selection;
@@ -298,6 +302,7 @@ export class EditorControls {
       const node = $from.node(depth);
       if (id === 'duplicate') chain.insertContentAt(pos + node.nodeSize, node.toJSON()).run();
       else chain.deleteRange({ from: pos, to: pos + node.nodeSize }).run();
+      this.editor.view.focus();
       return;
     }
     const selection = this.editor.state.selection;
@@ -314,6 +319,7 @@ export class EditorControls {
     else if (id === 'codeBlock') chain.setCodeBlock();
     else if (id === 'horizontalRule') chain.setHorizontalRule();
     chain.run();
+    this.editor.view.focus();
     this.update();
   }
 
@@ -367,7 +373,7 @@ export class EditorControls {
     this.blockPos = pos;
     this.mode = 'block'; this.slash = null; this.signature = '';
     this.renderMenu();
-    this.editor.commands.focus();
+    this.editor.view.focus();
     this.update();
   }
 

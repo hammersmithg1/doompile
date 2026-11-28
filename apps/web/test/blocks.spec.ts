@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { editFirstLine, editorFrame, noteEditor, selectText } from './editor-helpers';
+import { editFirstLine, editorFrame, noteEditor, selectText, enterParagraph } from './editor-helpers';
 
 test('slash blocks, Markdown, removable H1, swipe indentation and undo retain one document', async ({ page }, info) => {
   await page.request.post('/api/auth/development'); await page.goto('/doompile');
@@ -13,9 +13,9 @@ test('slash blocks, Markdown, removable H1, swipe indentation and undo retain on
   await expect(menu).toBeVisible();
   await expect(menu.getByRole('menuitem')).toHaveCount(1);
   await capture('slash-filter-h2-light');
-  await editor.press('Enter'); await page.keyboard.insertText('Планы на неделю');
+  await editor.press('Enter'); await expect(editor.locator('h2')).toHaveText(''); await page.keyboard.insertText('Планы на неделю');
   await expect(editor.locator('h2')).toHaveText('Планы на неделю');
-  await editor.press('Enter'); await editor.pressSequentially('/');
+  await enterParagraph(page); await editor.pressSequentially('/');
   await capture('slash-all-light');
   await editor.press('Escape');
   await expect(menu).toBeHidden();
@@ -34,7 +34,7 @@ test('slash blocks, Markdown, removable H1, swipe indentation and undo retain on
   await editor.press('Enter'); await editor.press('Enter');
   await editor.pressSequentially('## '); await page.keyboard.insertText('Из Markdown');
   await expect(editor.locator('h2').last()).toHaveText('Из Markdown');
-  await editor.press('Enter'); await page.keyboard.insertText('Строка с отступом');
+  await enterParagraph(page); await page.keyboard.insertText('Строка с отступом');
   const paragraph = editor.locator('p').filter({ hasText: 'Строка с отступом' });
   const handle = frame.getByRole('button', { name: 'Блок: Строка с отступом', exact: true });
   await expect(handle).toBeVisible();
@@ -68,7 +68,7 @@ test('slash blocks, Markdown, removable H1, swipe indentation and undo retain on
     await editor.press('Escape');
   }
   // H1 is a regular block: Backspace at its start converts it into a paragraph.
-  await editor.focus(); await editor.press('ControlOrMeta+Home'); await editor.press('Backspace');
+  await selectText(page, 'Документ из блоков'); await editor.press('ArrowLeft'); await editor.press('Backspace');
   await expect(editor.locator('h1')).toHaveCount(0);
   await expect(editor.locator('p').first()).toHaveText('Документ из блоков');
   await expect(page.getByText('Синхронизировано', { exact: true })).toBeVisible();

@@ -32,6 +32,7 @@ export function selectBlock(editor: Editor, pos: number) {
 
 export const BlockDocument = Extension.create({
   name: 'blockDocument',
+  priority: 1100,
   addGlobalAttributes() {
     return [
       { types: ['doc'], attributes: { editorVersion: { default: 2, rendered: false } } },
@@ -49,6 +50,10 @@ export const BlockDocument = Extension.create({
   },
   addKeyboardShortcuts() {
     return {
+      Backspace: () => {
+        const { empty, $from } = this.editor.state.selection;
+        return empty && $from.parentOffset === 0 && $from.parent.type.name === 'heading' ? this.editor.commands.setParagraph() : false;
+      },
       Tab: () => this.editor.isActive('codeBlock') ? this.editor.commands.insertContent('\t') : indentBlocks(this.editor, 1),
       'Shift-Tab': () => indentBlocks(this.editor, -1),
       'Mod-]': () => indentBlocks(this.editor, 1),
