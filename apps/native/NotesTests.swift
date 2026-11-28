@@ -239,6 +239,61 @@ final class NotesTests: XCTestCase {
     }
 
 #if os(iOS)
+    private func dailyPoint(_ feed: XCUIElement, _ element: XCUIElement? = nil) -> XCUICoordinate {
+        let viewport = feed.frame.intersection(app.frame)
+        let target = element.map { $0.frame.intersection(viewport) } ?? viewport
+        XCTAssertGreaterThanOrEqual(target.width, 24)
+        XCTAssertGreaterThanOrEqual(target.height, 24)
+        return app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: target.midX - app.frame.minX,
+                                 dy: target.midY - app.frame.minY))
+    }
+
+    private func waitForDailyRest(_ element: XCUIElement) {
+        var previousY = element.frame.minY
+        var stableSince = Date()
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let y = element.frame.minY
+            if abs(y - previousY) >= 1 {
+                previousY = y
+                stableSince = Date()
+                return false
+            }
+            return Date().timeIntervalSince(stableSince) >= 0.3
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 8), .completed,
+                       "The native daily feed must settle before the next gesture")
+    }
+
+    private func revealDaily(_ target: XCUIElement, in feed: XCUIElement) {
+        XCTAssertTrue(target.waitForExistence(timeout: 15))
+        for _ in 0..<40 {
+            let viewport = feed.frame.intersection(app.frame)
+            if !target.frame.isEmpty && viewport.insetBy(dx: -1, dy: -1).contains(target.frame) { return }
+            let start = dailyPoint(feed)
+            let direction: CGFloat = target.frame.midY > viewport.midY ? -32 : 32
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: direction)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTFail("The actual daily control must be fully visible inside the native feed")
+    }
+
+    private func settleDailyBottom(_ feed: XCUIElement, boundary: XCUIElement, previousDay: String) {
+        var stableProbes = 0
+        for _ in 0..<30 {
+            let before = boundary.frame.minY
+            let start = dailyPoint(feed)
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -32)), withVelocity: .slow, thenHoldForDuration: 0.2)
+            waitForDailyRest(boundary)
+            XCTAssertFalse(control("daily-open-note-\(previousDay)").exists,
+                           "Small end-of-feed probes must not append another day")
+            let viewport = feed.frame.intersection(app.frame)
+            let fullyVisible = !boundary.frame.isEmpty && !viewport.isEmpty && viewport.insetBy(dx: -1, dy: -1).contains(boundary.frame)
+            stableProbes = abs(boundary.frame.minY - before) < 2 && fullyVisible ? stableProbes + 1 : 0
+            if stableProbes >= 2 { return }
+        }
+        XCTFail("The feed must reach its true, settled scroll end before testing a day pull")
+    }
+
     private func dismissKeyboardIntroduction() {
         // A fresh Simulator can show QuickPath onboarding instead of keys.
         // It accepts part of XCTest's typeText stream, so dismiss that system
@@ -621,10 +676,17 @@ final class NotesTests: XCTestCase {
 #if os(macOS)
         let capturedThought = app.buttons.matching(NSPredicate(format: "label == %@", thought)).firstMatch
 #else
-        let capturedThought = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", thought)).firstMatch
+        let capturedThought = app.buttons.matching(NSPredicate(format: "label == %@", thought)).firstMatch
 #endif
         XCTAssertTrue(capturedThought.waitForExistence(timeout: 15))
+#if os(iOS)
+        revealDaily(capturedThought, in: dailyFeed)
+        capture("daily-sent-capture-light")
+#endif
         control("nav-daily").tap()
+#if os(iOS)
+        revealDaily(app.buttons["daily-open-note-\(day)"], in: dailyFeed)
+#endif
         capture("daily-populated-light")
         app.buttons["daily-open-note-\(day)"].tap()
         assertBodyContains([taskText, bodyText, thought])
@@ -635,6 +697,11 @@ final class NotesTests: XCTestCase {
         app.terminate()
         launch(dark: true, notes: false)
         XCTAssertTrue(capturedThought.waitForExistence(timeout: 15))
+#if os(iOS)
+        revealDaily(capturedThought, in: dailyFeed)
+        capture("daily-restored-capture-dark")
+        revealDaily(app.buttons["daily-open-note-\(day)"], in: dailyFeed)
+#endif
         XCTAssertTrue(task.waitForExistence(timeout: 15))
         assertBodyEquals(bodyText)
         capture("daily-populated-dark")
@@ -653,28 +720,14 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(feed.waitForExistence(timeout: 10))
         XCTAssertTrue(boundary.waitForExistence(timeout: 10))
 #endif
-        for _ in 0..<5 {
 #if os(macOS)
+        for _ in 0..<5 {
             if boundary.exists && boundary.isHittable { break }
             feed.scroll(byDeltaX: 0, deltaY: -180)
-#else
-            let visibleFeed = feed.frame.intersection(app.frame)
-            let footer = boundary.frame
-            let visibleTarget = footer.intersection(visibleFeed)
-            if visibleTarget.width >= 44 && visibleTarget.height >= 44 { break }
-            XCTAssertFalse(visibleFeed.isEmpty)
-            // A 10-point drag can remain below the native scroll threshold.
-            // Reveal a usable target from above the footer without day pulling.
-            let missing = max(0, footer.minY + 44 - visibleFeed.maxY) + 8
-            let distance = min(max(48, missing), visibleFeed.height * 0.35)
-            let startY = max(visibleFeed.minY + distance + 8,
-                             min(visibleFeed.maxY - 16, footer.minY - 8))
-            let start = app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: visibleFeed.midX - app.frame.minX,
-                                     dy: startY - app.frame.minY))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)), withVelocity: .slow, thenHoldForDuration: 0.2)
-#endif
         }
+#else
+        settleDailyBottom(feed, boundary: boundary, previousDay: previousDay)
+#endif
         waitForInteraction(boundary)
         XCTAssertFalse(control("daily-open-note-\(previousDay)").exists)
 #if os(macOS)
@@ -684,11 +737,10 @@ final class NotesTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(visibleTarget.width, 44)
         XCTAssertGreaterThanOrEqual(visibleTarget.height, 44,
                                     "The day-pull target must be visible above the composer before dragging")
-        let pull = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: visibleTarget.midX - app.frame.minX,
-                                 dy: visibleTarget.midY - app.frame.minY))
         let baselineY = boundary.frame.minY
-        pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 0, dy: -65)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        let shortPull = dailyPoint(feed, boundary)
+        shortPull.press(forDuration: 0.1, thenDragTo: shortPull.withOffset(CGVector(dx: 0, dy: -32)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        waitForDailyRest(boundary)
         XCTAssertFalse(control("daily-open-note-\(previousDay)").exists,
                        "A short pull must not append yesterday")
         let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -696,6 +748,7 @@ final class NotesTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 10), .completed,
                        "The short pull must settle before testing the committed gesture")
+        let pull = dailyPoint(feed, boundary)
 #endif
         pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 0, dy: -145)), withVelocity: .slow, thenHoldForDuration: 0.7)
         XCTAssertTrue(control("daily-open-note-\(previousDay)").waitForExistence(timeout: 15), "The committed pull must append yesterday's actual daily note")
