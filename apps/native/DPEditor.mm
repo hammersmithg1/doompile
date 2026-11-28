@@ -6,6 +6,186 @@
 #import <AppKit/AppKit.h>
 #else
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <string.h>
+#endif
+
+#if !TARGET_OS_OSX
+// Opt-in diagnostics for the two native draft inputs. Nothing is installed in
+// ordinary launches, and logs contain lengths/ranges only, never note text.
+static UIView *DPInputTraceHost(UIView *view)
+{
+  for (UIView *candidate = view; candidate; candidate = candidate.superview) {
+    // Fabric forwards testID to its accessibilityElement, which is the backed
+    // UITextField/UITextView. Keep the component as host for its event counters.
+    Ivar backing = class_getInstanceVariable(candidate.class, "_backedTextInputView");
+    if (!backing) continue;
+    UIView *input = object_getIvar(candidate, backing);
+    NSString *identifier = input.accessibilityIdentifier ?: candidate.accessibilityIdentifier;
+    if ([identifier isEqualToString:@"daily-task-input"] || [identifier isEqualToString:@"daily-composer"]) {
+      return candidate;
+    }
+  }
+  return nil;
+}
+
+static UIView<UITextInput> *DPInputTraceBacking(UIView *view)
+{
+  if ([view isKindOfClass:UITextField.class] || [view isKindOfClass:UITextView.class]) {
+    return (UIView<UITextInput> *)view;
+  }
+  Ivar backing = class_getInstanceVariable(view.class, "_backedTextInputView");
+  return backing ? object_getIvar(view, backing) : nil;
+}
+
+static NSUInteger DPInputTraceCount(UIView *host)
+{
+  NSUInteger count = NSNotFound;
+  Ivar variable = class_getInstanceVariable(host.class, "_mostRecentEventCount");
+  if (variable && strcmp(ivar_getTypeEncoding(variable), @encode(NSUInteger)) == 0) {
+    memcpy(&count, (const uint8_t *)(__bridge const void *)host + ivar_getOffset(variable), sizeof(count));
+  }
+  return count;
+}
+
+static BOOL DPInputTraceFromJS(UIView *host)
+{
+  BOOL fromJS = NO;
+  Ivar variable = class_getInstanceVariable(host.class, "_comingFromJS");
+  if (variable && strcmp(ivar_getTypeEncoding(variable), @encode(BOOL)) == 0) {
+    memcpy(&fromJS, (const uint8_t *)(__bridge const void *)host + ivar_getOffset(variable), sizeof(fromJS));
+  }
+  return fromJS;
+}
+
+static NSInteger DPInputTraceOffset(id<UITextInput> input, UITextPosition *position)
+{
+  return position ? [input offsetFromPosition:input.beginningOfDocument toPosition:position] : -1;
+}
+
+static void DPLogInputTrace(UIView *view, NSString *source, NSInteger incomingLength, UITextRange *incomingRange)
+{
+  UIView *host = DPInputTraceHost(view);
+  if (!host) return;
+  UIView<UITextInput> *input = DPInputTraceBacking(view) ?: DPInputTraceBacking(host);
+  if (!input) return;
+  NSUInteger length = [input isKindOfClass:UITextField.class]
+      ? ((UITextField *)input).text.length : ((UITextView *)input).text.length;
+  UITextRange *selection = input.selectedTextRange;
+  UITextRange *marked = input.markedTextRange;
+  NSString *identifier = input.accessibilityIdentifier ?: host.accessibilityIdentifier;
+  static NSUInteger sequence = 0;
+  NSLog(@"[DPInputTrace] seq=%lu t=%.6f source=%@ id=%@ input=%p host=%p count=%lu fromJS=%d length=%lu selection=%ld:%ld marked=%ld:%ld incomingLength=%ld incomingRange=%ld:%ld",
+        (unsigned long)++sequence, NSProcessInfo.processInfo.systemUptime, source, identifier,
+        input, host, (unsigned long)DPInputTraceCount(host), DPInputTraceFromJS(host), (unsigned long)length,
+        (long)DPInputTraceOffset(input, selection.start), (long)DPInputTraceOffset(input, selection.end),
+        (long)DPInputTraceOffset(input, marked.start), (long)DPInputTraceOffset(input, marked.end),
+        (long)incomingLength, (long)DPInputTraceOffset(input, incomingRange.start), (long)DPInputTraceOffset(input, incomingRange.end));
+}
+
+static void DPTraceInputObjectMethod(Class cls, SEL selector, NSString *source, NSInteger kind)
+{
+  Method method = class_getInstanceMethod(cls, selector);
+  if (!method) return;
+  IMP original = method_getImplementation(method);
+  IMP traced = imp_implementationWithBlock(^(UIView *view, id value) {
+    NSInteger length = kind == 2 ? -1 : (NSInteger)[value length];
+    UITextRange *range = kind == 2 ? value : nil;
+    DPLogInputTrace(view, [source stringByAppendingString:@".before"], length, range);
+    ((void (*)(id, SEL, id))original)(view, selector, value);
+    DPLogInputTrace(view, [source stringByAppendingString:@".after"], length, range);
+  });
+  class_replaceMethod(cls, selector, traced, method_getTypeEncoding(method));
+}
+
+static void DPTraceInputVoidMethod(Class cls, SEL selector, NSString *source)
+{
+  Method method = class_getInstanceMethod(cls, selector);
+  if (!method) return;
+  IMP original = method_getImplementation(method);
+  IMP traced = imp_implementationWithBlock(^(UIView *view) {
+    DPLogInputTrace(view, [source stringByAppendingString:@".before"], -1, nil);
+    ((void (*)(id, SEL))original)(view, selector);
+    DPLogInputTrace(view, [source stringByAppendingString:@".after"], -1, nil);
+  });
+  class_replaceMethod(cls, selector, traced, method_getTypeEncoding(method));
+}
+
+static void DPTraceInputReplacement(Class cls)
+{
+  SEL selector = @selector(replaceRange:withText:);
+  Method method = class_getInstanceMethod(cls, selector);
+  if (!method) return;
+  IMP original = method_getImplementation(method);
+  IMP traced = imp_implementationWithBlock(^(UIView *view, UITextRange *range, NSString *text) {
+    DPLogInputTrace(view, @"uikit.replace.before", (NSInteger)text.length, range);
+    ((void (*)(id, SEL, UITextRange *, NSString *))original)(view, selector, range, text);
+    DPLogInputTrace(view, @"uikit.replace.after", (NSInteger)text.length, nil);
+  });
+  class_replaceMethod(cls, selector, traced, method_getTypeEncoding(method));
+}
+
+static void DPTraceInputChangeRequest(Class cls)
+{
+  SEL selector = NSSelectorFromString(@"textInputShouldChangeText:inRange:");
+  Method method = class_getInstanceMethod(cls, selector);
+  if (!method) return;
+  IMP original = method_getImplementation(method);
+  IMP traced = imp_implementationWithBlock(^NSString *(UIView *view, NSString *text, NSRange range) {
+    NSString *source = [NSString stringWithFormat:@"fabric.shouldChange[%lu:%lu]", (unsigned long)range.location, (unsigned long)range.length];
+    DPLogInputTrace(view, [source stringByAppendingString:@".before"], (NSInteger)text.length, nil);
+    NSString *result = ((NSString *(*)(id, SEL, NSString *, NSRange))original)(view, selector, text, range);
+    DPLogInputTrace(view, [source stringByAppendingString:@".after"], result ? (NSInteger)result.length : -1, nil);
+    return result;
+  });
+  class_replaceMethod(cls, selector, traced, method_getTypeEncoding(method));
+}
+
+static void DPTraceInputCommand(Class cls)
+{
+  SEL selector = NSSelectorFromString(@"setTextAndSelection:value:start:end:");
+  Method method = class_getInstanceMethod(cls, selector);
+  if (!method) return;
+  IMP original = method_getImplementation(method);
+  IMP traced = imp_implementationWithBlock(^(UIView *view, NSInteger count, NSString *value, NSInteger start, NSInteger end) {
+    NSString *source = [NSString stringWithFormat:@"fabric.command[count=%ld selection=%ld:%ld]", (long)count, (long)start, (long)end];
+    DPLogInputTrace(view, [source stringByAppendingString:@".before"], value ? (NSInteger)value.length : -1, nil);
+    ((void (*)(id, SEL, NSInteger, NSString *, NSInteger, NSInteger))original)(view, selector, count, value, start, end);
+    DPLogInputTrace(view, [source stringByAppendingString:@".after"], value ? (NSInteger)value.length : -1, nil);
+  });
+  class_replaceMethod(cls, selector, traced, method_getTypeEncoding(method));
+}
+
+@interface DPInputTraceInstaller : NSObject
+@end
+
+@implementation DPInputTraceInstaller
++ (void)load
+{
+  if (![NSProcessInfo.processInfo.arguments containsObject:@"--doompile-input-trace"]) return;
+  for (NSString *name in @[@"RCTUITextField", @"RCTUITextView"]) {
+    Class cls = NSClassFromString(name);
+    if (!cls) continue;
+    DPTraceInputObjectMethod(cls, @selector(insertText:), @"uikit.insert", 0);
+    DPTraceInputObjectMethod(cls, @selector(setText:), @"uikit.setText", 0);
+    DPTraceInputObjectMethod(cls, @selector(setAttributedText:), @"uikit.setAttributedText", 1);
+    DPTraceInputObjectMethod(cls, @selector(setSelectedTextRange:), @"uikit.selection", 2);
+    DPTraceInputVoidMethod(cls, @selector(deleteBackward), @"uikit.delete");
+    DPTraceInputReplacement(cls);
+  }
+  Class component = NSClassFromString(@"RCTTextInputComponentView");
+  if (component) {
+    DPTraceInputObjectMethod(component, NSSelectorFromString(@"_setAttributedString:"), @"fabric.attributedWrite", 1);
+    DPTraceInputVoidMethod(component, NSSelectorFromString(@"textInputDidChange"), @"fabric.change");
+    DPTraceInputVoidMethod(component, NSSelectorFromString(@"textInputDidChangeSelection"), @"fabric.selectionChange");
+    DPTraceInputVoidMethod(component, NSSelectorFromString(@"_updateState"), @"fabric.updateState");
+    DPTraceInputChangeRequest(component);
+    DPTraceInputCommand(component);
+  }
+  NSLog(@"[DPInputTrace] installed field=%d view=%d component=%d; payloads are lengths and ranges only",
+        NSClassFromString(@"RCTUITextField") != Nil, NSClassFromString(@"RCTUITextView") != Nil, component != Nil);
+}
+@end
 #endif
 
 @class DPEditorView;

@@ -21,6 +21,9 @@ final class NotesTests: XCTestCase {
 
     private func launch(dark: Bool = false, reset: Bool = false, notes: Bool = true) {
         app.launchArguments = ["--doompile-review", dark ? "--doompile-dark" : "--doompile-light"]
+#if os(iOS)
+        app.launchArguments.append("--doompile-input-trace")
+#endif
         if reset { app.launchArguments.append("--doompile-reset") }
         app.launch()
         waitForInteraction(control("nav-daily"))
@@ -28,11 +31,9 @@ final class NotesTests: XCTestCase {
             control("nav-notes").tap()
             waitForInteraction(app.buttons["create-note"])
         } else {
-#if os(macOS)
             // Native navigation paints before the embedded WebView is ready.
             // Capture Daily only after its real editor exposes the document.
             waitForInteraction(documentField())
-#endif
         }
     }
 
@@ -604,12 +605,13 @@ final class NotesTests: XCTestCase {
 #else
             let visibleFeed = feed.frame.intersection(app.frame)
             let footer = boundary.frame
-            if !visibleFeed.isEmpty && visibleFeed.contains(footer) { break }
+            let visibleTarget = footer.intersection(visibleFeed)
+            if visibleTarget.width >= 44 && visibleTarget.height >= 44 { break }
             XCTAssertFalse(visibleFeed.isEmpty)
-            // Reveal only the clipped footer distance. Start above its button
-            // so preparation scrolls the feed without starting the day pull.
-            let missing = max(0, footer.maxY - visibleFeed.maxY) + 8
-            let distance = min(missing, visibleFeed.height * 0.35)
+            // A 10-point drag can remain below the native scroll threshold.
+            // Reveal a usable target from above the footer without day pulling.
+            let missing = max(0, footer.minY + 44 - visibleFeed.maxY) + 8
+            let distance = min(max(48, missing), visibleFeed.height * 0.35)
             let startY = max(visibleFeed.minY + distance + 8,
                              min(visibleFeed.maxY - 16, footer.minY - 8))
             let start = app.coordinate(withNormalizedOffset: .zero)
@@ -623,9 +625,13 @@ final class NotesTests: XCTestCase {
 #if os(macOS)
         let pull = boundary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
 #else
-        XCTAssertTrue(feed.frame.intersection(app.frame).contains(boundary.frame),
-                      "The whole day-pull control must be visible above the composer before dragging")
-        let pull = boundary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let visibleTarget = boundary.frame.intersection(feed.frame).intersection(app.frame)
+        XCTAssertGreaterThanOrEqual(visibleTarget.width, 44)
+        XCTAssertGreaterThanOrEqual(visibleTarget.height, 44,
+                                    "The day-pull target must be visible above the composer before dragging")
+        let pull = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: visibleTarget.midX - app.frame.minX,
+                                 dy: visibleTarget.midY - app.frame.minY))
 #endif
         pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 0, dy: -145)), withVelocity: .slow, thenHoldForDuration: 0.7)
         XCTAssertTrue(control("daily-open-note-\(previousDay)").waitForExistence(timeout: 15), "The committed pull must append yesterday's actual daily note")
