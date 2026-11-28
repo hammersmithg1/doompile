@@ -453,8 +453,19 @@ final class NotesTests: XCTestCase {
         app.buttons["add-task-\(day)"].tap()
         let taskField = control("daily-task-input")
         waitForInteraction(taskField)
+#if os(macOS)
         taskField.tap()
         enterText(taskText)
+#else
+        // The task input autofocuses. Tapping it again opens UIKit's Autofill
+        // edit menu, which can consume the beginning of a rapid input stream.
+        dismissKeyboardIntroduction()
+        capture("daily-task-input-ready-light")
+        taskField.typeText(taskText)
+        capture("daily-task-input-typed-light")
+        XCTAssertEqual(taskField.value as? String, taskText,
+                       "Rapid typing must preserve the exact task text before saving")
+#endif
         app.buttons["save-daily-task"].tap()
         let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", taskText)).firstMatch
         XCTAssertTrue(task.waitForExistence(timeout: 15))
@@ -514,7 +525,12 @@ final class NotesTests: XCTestCase {
         capture("daily-composer-cleared-light")
 #endif
         let thought = "Быстрая мысль для дневной заметки"
+#if os(macOS)
         enterText(thought)
+#else
+        dismissKeyboardIntroduction()
+        composer.typeText(thought)
+#endif
         waitForInteraction(app.buttons["send-capture"])
         capture("daily-composer-keyboard-light")
         app.buttons["send-capture"].tap()
@@ -556,19 +572,39 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(feed.waitForExistence(timeout: 10))
 #else
         let feed = control("daily-scroll")
+        XCTAssertTrue(feed.waitForExistence(timeout: 10))
+        XCTAssertTrue(boundary.waitForExistence(timeout: 10))
 #endif
         for _ in 0..<5 {
-            if boundary.exists && boundary.isHittable { break }
 #if os(macOS)
+            if boundary.exists && boundary.isHittable { break }
             feed.scroll(byDeltaX: 0, deltaY: -180)
 #else
-            let start = feed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
-            start.press(forDuration: 0.05, thenDragTo: feed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)), withVelocity: .slow, thenHoldForDuration: 0.2)
+            let visibleFeed = feed.frame.intersection(app.frame)
+            let footer = boundary.frame
+            if !visibleFeed.isEmpty && visibleFeed.contains(footer) { break }
+            XCTAssertFalse(visibleFeed.isEmpty)
+            // Reveal only the clipped footer distance. Start above its button
+            // so preparation scrolls the feed without starting the day pull.
+            let missing = max(0, footer.maxY - visibleFeed.maxY) + 8
+            let distance = min(missing, visibleFeed.height * 0.35)
+            let startY = max(visibleFeed.minY + distance + 8,
+                             min(visibleFeed.maxY - 16, footer.minY - 8))
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: visibleFeed.midX - app.frame.minX,
+                                     dy: startY - app.frame.minY))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)), withVelocity: .slow, thenHoldForDuration: 0.2)
 #endif
         }
         waitForInteraction(boundary)
         XCTAssertFalse(control("daily-open-note-\(previousDay)").exists)
+#if os(macOS)
         let pull = boundary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+#else
+        XCTAssertTrue(feed.frame.intersection(app.frame).contains(boundary.frame),
+                      "The whole day-pull control must be visible above the composer before dragging")
+        let pull = boundary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+#endif
         pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 0, dy: -145)), withVelocity: .slow, thenHoldForDuration: 0.7)
         XCTAssertTrue(control("daily-open-note-\(previousDay)").waitForExistence(timeout: 15), "The committed pull must append yesterday's actual daily note")
         capture("daily-boundary-pull-ended-dark")
