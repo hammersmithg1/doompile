@@ -18,14 +18,223 @@ on:
         description: Optional dispatch identifier for the server CLI
         type: string
         default: ''
+      export_shell:
+        description: Export the validated shell for an explicit cross-branch seed
+        type: boolean
+        default: false
+      seed_run:
+        description: Optional successful Native preview run containing exported shells
+        type: string
+        default: ''
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: native-preview-${{ github.ref }}-${{ inputs.platform }}
+  cancel-in-progress: false
 
 jobs:
-  select-preview-branch:
-    runs-on: ubuntu-latest
+  preview:
+    name: Preview ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platform == 'both' && '["ios","macos"]' || format('["{0}"]', inputs.platform)) }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      DOOMPILE_PUBLIC_URL: ${{ vars.DOOMPILE_PUBLIC_URL }}
+      DOOMPILE_PREVIOUS_PUBLIC_URL: ${{ vars.DOOMPILE_PREVIOUS_PUBLIC_URL }}
+      DOOMPILE_NATIVE_PLATFORM: ${{ matrix.platform }}
+      DOOMPILE_PREVIEW_UI_TESTS: '1'
+      DOOMPILE_BUILD_COMMIT: native-preview-shell
+      DOOMPILE_MACOS_BUILD_NUMBER: '1'
+      PREVIEW_CACHE: ${{ github.workspace }}/.agents/local/preview-cache
+      PREVIEW_OUTPUT: ${{ github.workspace }}/.agents/local/preview-output
+      PREVIEW_BUNDLE: ${{ github.workspace }}/.agents/local/preview-bundle
+      PREVIEW_PRODUCTS: ${{ github.workspace }}/.agents/local/preview-products
+      PREVIEW_DERIVED: ${{ github.workspace }}/.agents/local/preview-derived
+      PREVIEW_SEED: ${{ github.workspace }}/.agents/local/preview-seed
+      PREVIEW_PLATFORM: ${{ matrix.platform }}
+      PREVIEW_SCENARIO: ${{ inputs.scenario }}
+      PREVIEW_SEED_RUN: ${{ inputs.seed_run }}
     steps:
-      - run: |
-          echo 'Select the codex/fast-native-preview branch while preview integration is being verified.'
-          exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_26.2.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer
+          elif [ -d /Applications/Xcode_26.1.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.1.app/Contents/Developer
+          fi
+          xcodebuild -version
+          mkdir -p "$PREVIEW_OUTPUT"
+      - name: Identify native inputs
+        id: fingerprint
+        run: python3 .agents/ci/native_preview.py fingerprint "$PREVIEW_PLATFORM" --github-output
+      - name: Start preview destination
+        run: |
+          if [ "$PREVIEW_PLATFORM" = ios ]; then
+            simulator_id=$(python3 .agents/ci/select_ios_simulator.py)
+            xcrun simctl boot "$simulator_id" || true
+            echo "PREVIEW_SIMULATOR=$simulator_id" >> "$GITHUB_ENV"
+            echo "PREVIEW_DESTINATION=platform=iOS Simulator,id=$simulator_id,arch=${{ steps.fingerprint.outputs.arch }}" >> "$GITHUB_ENV"
+          else
+            echo "PREVIEW_DESTINATION=platform=macOS,arch=${{ steps.fingerprint.outputs.arch }}" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/cache/restore@v4
+        id: shell
+        with:
+          path: ${{ env.PREVIEW_CACHE }}
+          key: ${{ steps.fingerprint.outputs.key }}
+      - name: Verify explicitly selected shell seed
+        id: seed
+        if: steps.shell.outputs.cache-hit != 'true' && inputs.seed_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$PREVIEW_SEED_RUN" in ''|*[!0-9]*) exit 1 ;; esac
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PREVIEW_SEED_RUN" > "$PREVIEW_OUTPUT/seed-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PREVIEW_SEED_RUN/artifacts?per_page=100" > "$PREVIEW_OUTPUT/seed-artifacts.json"
+          python3 .agents/ci/preview_seed.py select "$PREVIEW_OUTPUT/seed-run.json" \
+            "$PREVIEW_OUTPUT/seed-artifacts.json" "$PREVIEW_PLATFORM" "$GITHUB_REPOSITORY_ID" "$PREVIEW_OUTPUT/seed.json"
+          artifact_id=$(python3 -c 'import json,os; print(json.load(open(os.environ["PREVIEW_OUTPUT"]+"/seed.json"))["artifact_id"])')
+          echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+          rm "$PREVIEW_OUTPUT/seed-run.json" "$PREVIEW_OUTPUT/seed-artifacts.json"
+      - name: Download and verify the selected archive
+        if: steps.seed.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED_ARTIFACT_ID: ${{ steps.seed.outputs.artifact_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SEED_ARTIFACT_ID/zip" > "$PREVIEW_OUTPUT/seed.zip"
+          python3 .agents/ci/preview_seed.py extract "$PREVIEW_OUTPUT/seed.zip" "$PREVIEW_OUTPUT/seed.json" "$PREVIEW_SEED"
+          rm "$PREVIEW_OUTPUT/seed.zip"
+      - name: Unpack the selected native shell
+        if: steps.seed.outcome == 'success'
+        run: python3 .agents/ci/preview_archive.py unpack "$PREVIEW_SEED/native-shell.tar.gz" "$PREVIEW_CACHE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+          cache: npm
+      - run: npm ci
+      - run: npm run shared:check
+      - uses: actions/cache@v4
+        if: steps.shell.outputs.cache-hit != 'true' && inputs.seed_run == ''
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods
+          key: ${{ runner.os }}-pods-${{ matrix.platform }}-${{ hashFiles(format('apps/{0}/Podfile', matrix.platform), format('apps/{0}/Podfile.lock', matrix.platform)) }}
+      - name: Build native shell and preview driver on cache miss
+        id: cold
+        if: steps.shell.outputs.cache-hit != 'true' && inputs.seed_run == ''
+        run: |
+          python3 apps/native/prepare.py "$PREVIEW_PLATFORM"
+          python3 apps/native/verify_ui_driver.py "$PREVIEW_PLATFORM"
+          echo 'started=true' >> "$GITHUB_OUTPUT"
+          xcodebuild -workspace "apps/$PREVIEW_PLATFORM/Doompile.xcworkspace" -scheme Doompile \
+            -configuration Debug ONLY_ACTIVE_ARCH=YES "ARCHS=${{ steps.fingerprint.outputs.arch }}" \
+            -destination "$PREVIEW_DESTINATION" -derivedDataPath "$PREVIEW_DERIVED" \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= build-for-testing \
+            > "$PREVIEW_OUTPUT/build.log" 2>&1
+          python3 .agents/ci/native_preview.py seal "$PREVIEW_PLATFORM" \
+            --products "$PREVIEW_DERIVED/Build/Products" --cache-dir "$PREVIEW_CACHE"
+      - name: Bundle current interface and editor
+        run: python3 .agents/ci/native_preview.py bundle "$PREVIEW_PLATFORM" --bundle-dir "$PREVIEW_BUNDLE"
+      - name: Prepare current interface in a copy of the cached shell
+        id: hydrate
+        run: |
+          python3 .agents/ci/native_preview.py hydrate "$PREVIEW_PLATFORM" \
+            --cache-dir "$PREVIEW_CACHE" --bundle-dir "$PREVIEW_BUNDLE" \
+            --output-dir "$PREVIEW_PRODUCTS" --github-output
+          cp "$PREVIEW_PRODUCTS/preview-provenance.json" "$PREVIEW_OUTPUT/provenance.json"
+      - uses: actions/cache/save@v4
+        if: steps.shell.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.PREVIEW_CACHE }}
+          key: ${{ steps.fingerprint.outputs.key }}
+      - name: Wait for preview destination
+        if: matrix.platform == 'ios'
+        run: xcrun simctl bootstatus "$PREVIEW_SIMULATOR" -b
+      - name: Exercise selected native UI without compiling
+        timeout-minutes: 8
+        run: |
+          filters=()
+          if [ "$PREVIEW_SCENARIO" != editor ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testDailyPreview")
+          fi
+          if [ "$PREVIEW_SCENARIO" != daily ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testEditorPreview")
+          fi
+          if [ "$PREVIEW_PLATFORM" = ios ]; then
+            xcrun simctl io "$PREVIEW_SIMULATOR" recordVideo --codec=h264 \
+              "$PREVIEW_OUTPUT/preview.mp4" > "$PREVIEW_OUTPUT/recording.log" 2>&1 &
+            recorder=$!
+            trap 'kill -INT "$recorder" 2>/dev/null || true; wait "$recorder" || true' EXIT
+          fi
+          xcodebuild test-without-building -xctestrun '${{ steps.hydrate.outputs.xctestrun }}' \
+            -destination "$PREVIEW_DESTINATION" -resultBundlePath "$PREVIEW_OUTPUT/Preview.xcresult" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -maximum-test-execution-time-allowance 180 \
+            -parallel-testing-enabled NO "${filters[@]}" > "$PREVIEW_OUTPUT/test.log" 2>&1
+          xcrun xcresulttool get test-results summary --path "$PREVIEW_OUTPUT/Preview.xcresult" \
+            > "$PREVIEW_OUTPUT/tests.json"
+          python3 - "$PREVIEW_OUTPUT/tests.json" "$PREVIEW_SCENARIO" <<'PY'
+          import json, sys
+          summary = json.load(open(sys.argv[1]))
+          expected = 2 if sys.argv[2] == 'both' else 1
+          if summary.get('passedTests') != expected or summary.get('totalTestCount') != expected:
+              raise SystemExit(f'Expected {expected} passed preview tests; got {summary}')
+          PY
+      - name: Export the validated shell
+        if: inputs.export_shell
+        run: python3 .agents/ci/preview_archive.py pack "$PREVIEW_CACHE" "$PREVIEW_OUTPUT/native-shell.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: inputs.export_shell
+        with:
+          name: native-preview-shell-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: ${{ env.PREVIEW_OUTPUT }}/native-shell.tar.gz
+          compression-level: 0
+          retention-days: 7
+      - name: Export captures and run evidence
+        if: always()
+        env:
+          CACHE_HIT: ${{ steps.shell.outputs.cache-hit }}
+          NATIVE_BUILD_STARTED: ${{ steps.cold.outputs.started }}
+          NATIVE_BUILD_OUTCOME: ${{ steps.cold.outcome }}
+        run: |
+          if [ -d "$PREVIEW_OUTPUT/Preview.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$PREVIEW_OUTPUT/Preview.xcresult" \
+              --output-path "$PREVIEW_OUTPUT/captures"
+          fi
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          output = Path(os.environ['PREVIEW_OUTPUT'])
+          output.mkdir(exist_ok=True)
+          evidence = {key: os.environ.get(key, '') for key in (
+              'GITHUB_SHA', 'GITHUB_RUN_ID', 'PREVIEW_PLATFORM', 'PREVIEW_SCENARIO', 'CACHE_HIT')}
+          evidence['native_build_performed'] = os.environ.get('NATIVE_BUILD_STARTED') == 'true'
+          evidence['native_build_outcome'] = os.environ.get('NATIVE_BUILD_OUTCOME', '')
+          (output / 'run.json').write_text(json.dumps(evidence, indent=2) + '\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write(f"### {evidence['PREVIEW_PLATFORM']} preview\n")
+              summary.write(f"Native cache hit: **{evidence['CACHE_HIT'] == 'true'}**. ")
+              summary.write(f"Source: `{evidence['GITHUB_SHA']}`. Scenario: `{evidence['PREVIEW_SCENARIO']}`.\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-preview-${{ matrix.platform }}
+          path: |
+            ${{ env.PREVIEW_OUTPUT }}/captures
+            ${{ env.PREVIEW_OUTPUT }}/*.json
+            ${{ env.PREVIEW_OUTPUT }}/*.mp4
+            ${{ env.PREVIEW_OUTPUT }}/*.log
+          if-no-files-found: warn
+          retention-days: 7
