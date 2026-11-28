@@ -1,5 +1,6 @@
 import { Extension, type Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
+import { closeHistory } from '@tiptap/pm/history';
 
 export const maxIndent = 6;
 export const blockTypes = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'bulletList', 'orderedList', 'taskList'];
@@ -11,14 +12,14 @@ export function indentBlocks(editor: Editor, direction: 1 | -1): boolean {
   const { state, view } = editor;
   const tr = state.tr;
   state.doc.nodesBetween(state.selection.from, state.selection.to, (node, pos) => {
-    if (!node.isTextblock) return;
+    if (!blockTypes.includes(node.type.name)) return;
     const current = Number(node.attrs.indent) || 0;
     const indent = Math.max(0, Math.min(maxIndent, current + direction));
     if (indent !== current) tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent });
     return false;
   });
   if (!tr.docChanged) return false;
-  view.dispatch(tr.scrollIntoView());
+  view.dispatch(closeHistory(tr).scrollIntoView());
   return true;
 }
 

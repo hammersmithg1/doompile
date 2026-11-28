@@ -38,6 +38,7 @@ export class EditorControls {
   private feedback = element<HTMLDivElement>('indent-feedback');
   private feedbackTimer?: ReturnType<typeof setTimeout>;
   private scheduled = false;
+  private movingUntil = 0;
   private mode: 'slash' | 'block' | null = null;
   private slash: Slash | null = null;
   private dismissed = '';
@@ -109,6 +110,9 @@ export class EditorControls {
       const position = this.editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
       if (position) this.highlightHandle(this.editor.state.doc.resolve(position.pos).start() - 1);
     });
+    this.editor.view.dom.addEventListener('transitionrun', event => {
+      if (event.propertyName === 'margin-left') { this.movingUntil = performance.now() + 200; this.update(); }
+    });
     this.update();
   }
 
@@ -120,6 +124,7 @@ export class EditorControls {
       this.renderHandles();
       this.renderMenu();
       this.renderSelection();
+      if (performance.now() < this.movingUntil) this.update();
     });
   }
 
@@ -276,7 +281,12 @@ export class EditorControls {
     if (id === 'indent' || id === 'outdent') { indentBlocks(this.editor, id === 'indent' ? 1 : -1); return; }
     if (id === 'duplicate' || id === 'delete') {
       const { $from } = this.editor.state.selection;
-      const depth = $from.depth;
+      let depth = $from.depth;
+      for (let parent = depth - 1; parent > 0; parent--) {
+        const node = $from.node(parent);
+        if (node.type.name === 'listItem' || node.type.name === 'taskItem') { depth = parent; break; }
+        if (node.type.name === 'blockquote' && node.childCount === 1) depth = parent;
+      }
       const pos = $from.before(depth);
       const node = $from.node(depth);
       if (id === 'duplicate') chain.insertContentAt(pos + node.nodeSize, node.toJSON()).run();
@@ -328,7 +338,9 @@ export class EditorControls {
         this.handles.append(handle);
       }
       handle.setAttribute('aria-label', `Блок: ${node.textContent.slice(0, 45) || (node.type.name === 'horizontalRule' ? 'разделитель' : 'пустая строка')}`);
-      handle.style.left = `${Math.max(0, rect.left - stageRect.left - 36)}px`;
+      const item = dom.closest('li');
+      const left = item ? item.getBoundingClientRect().left - 24 : rect.left;
+      handle.style.left = `${Math.max(0, left - stageRect.left - 36)}px`;
       handle.style.top = `${rect.top - stageRect.top - 5}px`;
       handle.dataset.active = String(pos === selected);
       return false;
