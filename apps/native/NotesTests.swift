@@ -139,6 +139,49 @@ final class NotesTests: XCTestCase {
 #endif
     }
 
+#if os(macOS)
+    private func lightBackgroundSample(_ screenshot: XCUIScreenshot) -> [UInt8]? {
+        guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let sample = image.cropping(to: CGRect(x: CGFloat(image.width) / 25, y: CGFloat(image.height) / 2, width: 1, height: 1)) else { return nil }
+        var pixels = [UInt8](repeating: 0, count: 4)
+        let rendered = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: 1, height: 1,
+                                          bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        guard rendered, (77 * Int(pixels[0]) + 150 * Int(pixels[1]) + 29 * Int(pixels[2])) / 256 >= 200 else { return nil }
+        return Array(pixels.prefix(3))
+    }
+
+    private func waitForLightAppearance(_ toggle: XCUIElement) {
+        var previousSample: [UInt8]?
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard toggle.exists else { return false }
+            let isOff: Bool
+            if let number = toggle.value as? NSNumber {
+                isOff = !number.boolValue
+            } else if let text = toggle.value as? String {
+                isOff = ["0", "false", "off", "unchecked"].contains(text.lowercased())
+            } else {
+                isOff = false
+            }
+            guard isOff, let sample = self.lightBackgroundSample(self.app.screenshot()) else {
+                previousSample = nil
+                return false
+            }
+            if let previousSample, previousSample == sample { return true }
+            previousSample = sample
+            return false
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 15), .completed,
+                       "The theme switch must be off and the light background stable before capture")
+    }
+#endif
+
     private func documentField(_ label: String = "Текст заметки") -> XCUIElement {
         app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
@@ -536,8 +579,23 @@ final class NotesTests: XCTestCase {
         waitForInteraction(app.buttons["next-month"])
         capture("daily-month-expanded-dark")
         app.buttons["next-month"].tap()
+#if os(macOS)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        let calendar = Calendar(identifier: .gregorian)
+        formatter.calendar = calendar
+        formatter.dateFormat = "yyyy-MM-dd"
+        var middle = calendar.dateComponents([.year, .month], from: formatter.date(from: day)!)
+        middle.day = 15
+        let currentMonthMiddle = calendar.date(from: middle)!
+        let nextMonthMiddle = calendar.date(byAdding: .month, value: 1, to: currentMonthMiddle)!
+        waitForInteraction(app.buttons["date-\(formatter.string(from: nextMonthMiddle))"])
+#endif
         capture("daily-next-month-dark")
         app.buttons["previous-month"].tap()
+#if os(macOS)
+        waitForInteraction(app.buttons["date-\(formatter.string(from: currentMonthMiddle))"])
+#endif
         waitForInteraction(app.buttons["date-\(day)"])
         app.buttons["date-\(day)"].tap()
         waitForInteraction(app.buttons["daily-open-note-\(day)"])
@@ -557,9 +615,13 @@ final class NotesTests: XCTestCase {
         waitForInteraction(control("nav-profile"))
         capture("profile-pull-revealed-dark")
         control("nav-profile").tap()
-        waitForInteraction(app.descendants(matching: .any).matching(identifier: "theme-toggle").firstMatch)
+        let themeToggle = control("theme-toggle")
+        waitForInteraction(themeToggle)
         capture("profile-settings-dark")
-        control("theme-toggle").tap()
+        themeToggle.tap()
+#if os(macOS)
+        waitForLightAppearance(themeToggle)
+#endif
         capture("profile-settings-light")
     }
 

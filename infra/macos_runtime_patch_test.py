@@ -34,6 +34,9 @@ class MacOSRuntimePatchTests(unittest.TestCase):
                     installed = installed.replace(after, before, 1)
             elif patch["path"] == patcher.SOURCE_PATH and digest == patcher.PREVIOUS_PATCHED_SHA256:
                 installed = installed.replace(patcher.OVERLAY_LINE, b"", 1)
+            elif digest in patch.get("previous", {}):
+                for before, after in patch["previous"][digest]:
+                    installed = installed.replace(before, after, 1)
             self.assertEqual(hashlib.sha256(installed).hexdigest(), patch["upstream"])
             self.originals[source] = installed
             source.write_bytes(installed)
@@ -70,6 +73,16 @@ class MacOSRuntimePatchTests(unittest.TestCase):
         self.source.write_bytes(previous)
         self.assertTrue(patcher.patch_macos_runtime(self.root))
         self.assertEqual(hashlib.sha256(self.source.read_bytes()).hexdigest(), patcher.PATCHED_SHA256)
+        self.assertFalse(patcher.patch_macos_runtime(self.root))
+
+    def test_previous_responder_patch_is_upgraded_once(self):
+        patch = patcher.PATCHES[1]
+        source = self.root / "node_modules/react-native-macos" / patch["path"]
+        previous = self.originals[source].replace(patcher.ACCESSIBILITY_GETTER, patcher.RESPONDER_GETTER, 1)
+        self.assertIn(hashlib.sha256(previous).hexdigest(), patch["previous"])
+        source.write_bytes(previous)
+        self.assertTrue(patcher.patch_macos_runtime(self.root))
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), patch["patched"])
         self.assertFalse(patcher.patch_macos_runtime(self.root))
 
     def test_modified_previous_patch_is_rejected(self):

@@ -9,6 +9,7 @@ drafts without leaving the empty input's bright gutter behind.
 
 Fabric also addresses the multiline wrapper as its accessibility element. Route
 metadata to the real text responder, retaining its native role, value and caret.
+Synchronize actual editability and AX enabled state after backing-view changes.
 Remove this compatibility patch when the pinned runtime supports the behavior.
 """
 
@@ -39,6 +40,19 @@ RESPONDER_GETTER = b"""- (NSObject *)accessibilityElement
   return _backedTextInputView;
 #endif
 }"""
+PROPS_UPDATE = b"  [super updateProps:props oldProps:oldProps];\n"
+EDITABLE_UPDATE = PROPS_UPDATE + b"""
+#if TARGET_OS_OSX
+  // Replacing the backing control can bypass the editable prop diff.
+  // Keep actual editability and the exposed native AX state in agreement.
+  if (_backedTextInputView.editable != newTextInputProps.traits.editable) {
+    _backedTextInputView.editable = newTextInputProps.traits.editable;
+  }
+  const auto accessibilityState = newTextInputProps.accessibilityState.value_or(AccessibilityState{});
+  ((NSView *)_backedTextInputView.responder).accessibilityEnabled =
+      _backedTextInputView.editable && !accessibilityState.disabled;
+#endif
+"""
 ACCESSIBILITY_COPY = b"""  toTextInput.accessibilityElement = fromTextInput.accessibilityElement;
   toTextInput.accessibilityHelp = fromTextInput.accessibilityHelp;
   toTextInput.accessibilityIdentifier = fromTextInput.accessibilityIdentifier;
@@ -68,8 +82,15 @@ PATCHES = (
     {
         "path": Path("React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputComponentView.mm"),
         "upstream": "527967ac0c3b2ef44e493b859db83595208a8171eed696db46d2f4de21711506",
-        "patched": "c5a5c183e9b913838a2c7a642d8d6f010a40e285fff4856b9421e066a0376a77",
-        "replacements": ((ACCESSIBILITY_GETTER, RESPONDER_GETTER),),
+        "patched": "8f15c2037adf3de4234c5132b22e0704921395e6a77c41a9a5aeff19f0f577e3",
+        "previous": {
+            "c5a5c183e9b913838a2c7a642d8d6f010a40e285fff4856b9421e066a0376a77":
+                ((RESPONDER_GETTER, ACCESSIBILITY_GETTER),),
+        },
+        "replacements": (
+            (ACCESSIBILITY_GETTER, RESPONDER_GETTER),
+            (PROPS_UPDATE, EDITABLE_UPDATE),
+        ),
     },
     {
         "path": Path("React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputUtils.mm"),
@@ -99,6 +120,8 @@ def patch_macos_runtime(root: Path) -> bool:
             continue
         if patch["path"] == SOURCE_PATH and digest == PREVIOUS_PATCHED_SHA256:
             original = original.replace(OVERLAY_LINE, b"", 1)
+        for before, after in patch.get("previous", {}).get(digest, ()):
+            original = original.replace(before, after, 1)
         if hashlib.sha256(original).hexdigest() != patch["upstream"]:
             raise RuntimeError(
                 f"{source.name} differs from the pinned source; review the "
