@@ -146,10 +146,11 @@ GLYPH_SIZE = b"""  [self.layoutManager glyphRangeForTextContainer:self.textConta
   CGSize textSize = CGSizeMake(MIN(rect.size.width, size.width), rect.size.height);"""
 PADDED_GLYPH_SIZE = b"""  NSTextContainer *container = self.textContainer;
   NSLayoutManager *manager = self.layoutManager;
+  UIEdgeInsets insets = self.textContainerInsets;
   // AppKit may defer width tracking until layout; measure the current viewport.
   if (container.widthTracksTextView && self.bounds.size.width > 0) {
     NSSize containerSize = container.containerSize;
-    CGFloat width = MAX(0, self.bounds.size.width - 2 * self.textContainerInset.width);
+    CGFloat width = MAX(0, self.bounds.size.width - insets.left - insets.right);
     if (containerSize.width != width) {
       containerSize.width = width;
       container.containerSize = containerSize;
@@ -164,10 +165,20 @@ PADDED_GLYPH_SIZE = b"""  NSTextContainer *container = self.textContainer;
     width = MAX(width, NSMaxX(extra));
     height = MAX(height, NSMaxY(extra));
   }
-  UIEdgeInsets insets = self.textContainerInsets;
   CGSize textSize = CGSizeMake(
       MIN(RCTCeilPixelValue(width + insets.left + insets.right), size.width),
       RCTCeilPixelValue(height + insets.top + insets.bottom));"""
+PREVIOUS_PADDED_GLYPH_SIZE = PADDED_GLYPH_SIZE.replace(
+    b"  UIEdgeInsets insets = self.textContainerInsets;\n", b"", 1
+).replace(
+    b"self.bounds.size.width - insets.left - insets.right",
+    b"self.bounds.size.width - 2 * self.textContainerInset.width",
+    1,
+).replace(
+    b"  CGSize textSize = CGSizeMake(",
+    b"  UIEdgeInsets insets = self.textContainerInsets;\n  CGSize textSize = CGSizeMake(",
+    1,
+)
 IMAGE_IMPLEMENTATION = b"""@implementation RCTUIImageView {
   CALayer *_tintingLayer;
 }"""
@@ -293,7 +304,13 @@ PATCHES = (
     {
         "path": Path("Libraries/Text/TextInput/Multiline/RCTUITextView.mm"),
         "upstream": "8243c1293891f66d26341da397af6707b367769a80ad47ea556200172375b393",
-        "patched": "0d5daab502e1d6985fd7f5e3f8ca60a31a97a17d701183642769b44c1490e829",
+        "patched": "9f8183c364ec0ffa252f2c9fe6f35aa5b43159910291d1cfe1aacfbae15109ce",
+        "previous": {
+            "0d5daab502e1d6985fd7f5e3f8ca60a31a97a17d701183642769b44c1490e829": (
+                (MEASURED_CONTENT_SIZE, INTRINSIC_CONTENT_SIZE),
+                (PREVIOUS_PADDED_GLYPH_SIZE, GLYPH_SIZE),
+            ),
+        },
         "replacements": (
             (INTRINSIC_CONTENT_SIZE, MEASURED_CONTENT_SIZE),
             (GLYPH_SIZE, PADDED_GLYPH_SIZE),
