@@ -22,8 +22,9 @@ test('slash blocks, Markdown, removable H1, swipe indentation and undo retain on
   await expect(editor.locator('p').filter({ hasText: /^\/$/ })).toHaveCount(1);
   await editor.press('Backspace'); await editor.pressSequentially('/задачи');
   await menu.getByRole('menuitem', { name: 'Чек-лист', exact: true }).click();
-  await page.keyboard.insertText('Собрать идеи'); await editor.press('Enter'); await page.keyboard.insertText('Выбрать главное');
+  await page.keyboard.insertText('Собрать идеи'); await enterParagraph(page); await page.keyboard.insertText('Выбрать главное');
   await expect(editor.locator('ul[data-type="taskList"] li')).toHaveCount(2);
+  await expect(editor.locator('ul[data-type="taskList"] > li > div > p')).toHaveText(['Собрать идеи', 'Выбрать главное']);
   await editor.press('Tab');
   await expect(editor.locator('ul[data-type="taskList"] ul[data-type="taskList"]')).toHaveCount(1);
   await editor.press('Shift+Tab');
@@ -39,9 +40,12 @@ test('slash blocks, Markdown, removable H1, swipe indentation and undo retain on
   const handle = frame.getByRole('button', { name: 'Блок: Строка с отступом', exact: true });
   await expect(handle).toBeVisible();
   const original = await editor.innerText();
+  const textBounds = (await paragraph.boundingBox())!;
   const bounds = (await handle.boundingBox())!;
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.down(); await page.mouse.move(bounds.x + bounds.width / 2 + 24, bounds.y + bounds.height / 2, { steps: 5 });
+  await expect.poll(async () => (await paragraph.boundingBox())!.x).toBeGreaterThan(textBounds.x + 8);
+  expect((await handle.boundingBox())!.x + bounds.width).toBeLessThanOrEqual((await paragraph.boundingBox())!.x);
   await capture('swipe-right-intermediate');
   await page.mouse.move(bounds.x + bounds.width / 2 + 60, bounds.y + bounds.height / 2, { steps: 5 });
   await capture('swipe-right-ready'); await page.mouse.up();

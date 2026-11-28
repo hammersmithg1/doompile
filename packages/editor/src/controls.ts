@@ -1,6 +1,6 @@
 import type { Editor } from '@tiptap/core';
 import { NodeSelection } from '@tiptap/pm/state';
-import { indentBlocks, selectBlock } from './blocks';
+import { indentBlocks, selectBlock, previewBlock } from './blocks';
 
 type Range = { from: number; to: number };
 type Slash = Range & { query: string };
@@ -48,7 +48,7 @@ export class EditorControls {
   private signature = '';
   private blockPos = 0;
   private selectedRange: Range | null = null;
-  private gesture: { pointerId: number; x: number; y: number; dx: number; dy: number; pos: number; node: HTMLElement; handle: HTMLButtonElement } | null = null;
+  private gesture: { pointerId: number; x: number; y: number; dx: number; dy: number; pos: number; handle: HTMLButtonElement } | null = null;
 
   constructor(private editor: Editor) {
     this.tools.addEventListener('pointerdown', event => {
@@ -114,7 +114,7 @@ export class EditorControls {
       if (position) this.highlightHandle(this.editor.state.doc.resolve(position.pos).start() - 1);
     });
     this.editor.view.dom.addEventListener('transitionrun', event => {
-      if (event.propertyName === 'margin-left') { this.movingUntil = performance.now() + 200; this.update(); }
+      if (event.propertyName === 'margin-left' || event.propertyName === 'transform') { this.movingUntil = performance.now() + 200; this.update(); }
     });
     this.update();
   }
@@ -386,8 +386,9 @@ export class EditorControls {
     if (!(node instanceof HTMLElement)) return;
     selectBlock(this.editor, pos);
     handle.setPointerCapture(event.pointerId);
-    this.gesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0, pos, node, handle };
-    node.classList.add('swiping'); handle.dataset.dragging = 'true';
+    this.gesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0, pos, handle };
+    previewBlock(this.editor, { pos, offset: 0 });
+    handle.dataset.dragging = 'true';
   }
 
   private moveGesture(event: PointerEvent) {
@@ -396,7 +397,7 @@ export class EditorControls {
     gesture.dx = event.clientX - gesture.x; gesture.dy = event.clientY - gesture.y;
     if (Math.abs(gesture.dx) < Math.abs(gesture.dy) * 1.25) return;
     const dx = clamp(gesture.dx * 0.6, -42, 42);
-    gesture.node.style.transform = `translateX(${dx}px)`;
+    previewBlock(this.editor, { pos: gesture.pos, offset: dx });
     gesture.handle.style.transform = `translateX(${dx}px)`;
     if (Math.abs(gesture.dx) >= 16) {
       this.feedback.hidden = false;
@@ -408,9 +409,10 @@ export class EditorControls {
   private cancelGesture() {
     const gesture = this.gesture;
     if (!gesture) return;
-    gesture.node.style.transform = ''; gesture.node.classList.remove('swiping');
+    previewBlock(this.editor, null);
     gesture.handle.style.transform = ''; delete gesture.handle.dataset.dragging;
     this.gesture = null; this.feedback.hidden = true;
+    this.renderHandles();
     this.update();
   }
 

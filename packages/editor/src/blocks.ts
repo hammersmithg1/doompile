@@ -1,9 +1,16 @@
 import { Extension, type Editor } from '@tiptap/core';
-import { NodeSelection, TextSelection } from '@tiptap/pm/state';
+import { NodeSelection, TextSelection, Plugin, PluginKey } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
 export const maxIndent = 6;
 export const blockTypes = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'bulletList', 'orderedList', 'taskList'];
+type Preview = { pos: number; offset: number } | null;
+const previewKey = new PluginKey<Preview>('blockSwipePreview');
+
+export function previewBlock(editor: Editor, preview: Preview) {
+  editor.view.dispatch(editor.state.tr.setMeta(previewKey, preview).setMeta('addToHistory', false));
+}
 
 /** List indentation changes the tree; ordinary blocks retain a bounded visual indent. */
 export function indentBlocks(editor: Editor, direction: 1 | -1): boolean {
@@ -33,6 +40,33 @@ export function selectBlock(editor: Editor, pos: number) {
 export const BlockDocument = Extension.create({
   name: 'blockDocument',
   priority: 1100,
+  addProseMirrorPlugins() {
+    return [new Plugin<Preview>({
+      key: previewKey,
+      state: {
+        init: () => null,
+        apply: (transaction, current) => {
+          const preview = transaction.getMeta(previewKey) as Preview | undefined;
+          if (preview !== undefined) return preview;
+          if (!current) return null;
+          const mapped = transaction.mapping.mapResult(current.pos);
+          return mapped.deleted ? null : { ...current, pos: mapped.pos };
+        },
+      },
+      props: {
+        decorations: state => {
+          const preview = previewKey.getState(state);
+          const node = preview && state.doc.nodeAt(preview.pos);
+          if (!preview || !node) return DecorationSet.empty;
+          // Managed decorations survive DOM reconciliation and never enter the
+          // saved document. Direct styles on editable nodes would be reset.
+          return DecorationSet.create(state.doc, [Decoration.node(preview.pos, preview.pos + node.nodeSize, {
+            class: 'swiping', style: `transform:translateX(${preview.offset}px)`,
+          })]);
+        },
+      },
+    })];
+  },
   addGlobalAttributes() {
     return [
       { types: ['doc'], attributes: { editorVersion: { default: 2, rendered: false } } },

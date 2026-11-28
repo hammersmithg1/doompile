@@ -39,6 +39,7 @@ export async function enterParagraph(page: Page) {
   await expect.poll(() => editor.evaluate(() => {
     const node = window.getSelection()?.focusNode;
     const element = node?.nodeType === Node.TEXT_NODE ? node.parentElement : node as Element | null;
-    return element?.closest('p,h1,h2,h3,pre')?.tagName;
-  })).toBe('P');
+    const block = element?.closest('p,h1,h2,h3,pre');
+    return { tag: block?.tagName, empty: block?.textContent === '' };
+  })).toEqual({ tag: 'P', empty: true });
 }
