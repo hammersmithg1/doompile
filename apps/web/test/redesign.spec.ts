@@ -48,7 +48,8 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(page.getByTestId('doompile-app')).toBeVisible({ timeout: 45000 });
   await expect(page.getByTestId('nav-daily')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId(`daily-capture-${captureId}`)).toBeVisible({ timeout: 30000 });
-  await expect(page.getByTestId('nav-profile')).toBeHidden();
+  await expect(page.getByRole('tab', { name: 'Профиль', exact: true })).toHaveCount(0);
+  await expect(page.getByTestId('nav-profile')).not.toBeInViewport();
   const composer = page.getByTestId('daily-composer');
   await expect(composer).toBeVisible();
   await expect(page.getByTestId('send-capture')).toBeHidden();
