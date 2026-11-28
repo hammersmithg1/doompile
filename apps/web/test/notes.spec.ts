@@ -132,7 +132,7 @@ test('an authenticated tab reloads and edits its document offline', async ({ pag
     const capture = info.outputPath('offline-editor.png'); await page.screenshot({ path: capture }); await info.attach('offline-editor', { path: capture, contentType: 'image/png' });
     await page.reload(); await openNotes(page);
     await expect(page.getByTestId('doompile-app')).toBeVisible();
-    await expect(page.getByText('Ожидает синхронизации', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Сохранено на устройстве · ожидает отправки');
     for (const theme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: theme });
       const path = info.outputPath(`offline-list-${theme}.png`); await page.screenshot({ path }); await info.attach(`offline-list-${theme}`, { path, contentType: 'image/png' });

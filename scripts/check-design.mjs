@@ -58,6 +58,7 @@ async function files(folder) {
 // Brand phrases belong in the registry. Technical names and shortcuts are not prose.
 const technical = new Set([
   "Doompile",
+  "Daily Inbox",
   "Safari",
   "Google",
   "YouTube",

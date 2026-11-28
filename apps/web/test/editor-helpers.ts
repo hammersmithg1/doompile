@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import designTokens from '../../../packages/design/tokens.json';
 
-export const editorFrame = (page: Page) => page.frameLocator('iframe[title="Редактор заметки"]');
+export const editorFrame = (page: Page) => page.frameLocator('iframe[title="Редактор заметки"]:visible');
 export const noteEditor = (page: Page) => editorFrame(page).getByRole('textbox', { name: 'Текст заметки' });
 export async function editFirstLine(page: Page, title: string) {
   const editor = noteEditor(page);

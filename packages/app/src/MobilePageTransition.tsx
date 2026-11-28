@@ -6,6 +6,15 @@ import { useReducedMotion } from "./useReducedMotion";
 
 const order: AppPage[] = ["profile", "notes", "daily", "tasks"];
 type Scene = { page: AppPage; position: Animated.Value };
+type Transition = {
+  token: number;
+  page: AppPage;
+  scenes: Scene[];
+  incoming: Scene;
+  direction: number;
+  width: number;
+  animate: boolean;
+};
 
 export interface MobilePageTransitionProps {
   page: AppPage;
@@ -26,10 +35,14 @@ export function MobilePageTransition({
   ]);
   const scenesRef = useRef(scenes);
   const previous = useRef(page);
+  const latestPage = useRef(page);
+  latestPage.current = page;
   const generation = useRef(0);
   const animations = useRef<Animated.CompositeAnimation[]>([]);
+  const pending = useRef<Transition | null>(null);
 
   useEffect(() => {
+    const interrupted = pending.current?.animate === true;
     const token = ++generation.current;
     animations.current.forEach((animation) => animation.stop());
     scenesRef.current.forEach((scene) => scene.position.stopAnimation());
@@ -41,37 +54,72 @@ export function MobilePageTransition({
     const outgoing = scenesRef.current.find(
       (scene) => scene.page === oldPage && scene.page !== page,
     );
-    const next = outgoing ? [outgoing, incoming] : [incoming];
+    const animate = !interrupted && !reduced && width > 0 && Boolean(outgoing);
+    // Retargeting a partly visible incoming page can leave both retained
+    // pages offscreen. A rapid sequence settles directly on its last choice.
+    if (!animate) incoming.position.setValue(0);
+    const next = animate && outgoing ? [outgoing, incoming] : [incoming];
     scenesRef.current = next;
-    setScenes(next);
     previous.current = page;
-
-    const complete = () => {
-      if (generation.current !== token) return;
-      incoming.position.setValue(0);
-      scenesRef.current = [incoming];
-      setScenes([incoming]);
+    pending.current = {
+      token,
+      page,
+      scenes: next,
+      incoming,
+      direction,
+      width,
+      animate,
     };
-    if (reduced || width <= 0 || !outgoing) {
+    setScenes(next);
+    return () => {
+      ++generation.current;
+    };
+  }, [page, reduced, width]);
+
+  useEffect(() => {
+    const transition = pending.current;
+    if (!transition || transition.scenes !== scenes) return;
+    const current = () =>
+      pending.current === transition &&
+      generation.current === transition.token &&
+      latestPage.current === transition.page;
+    const complete = () => {
+      if (!current()) return;
+      pending.current = null;
+      transition.incoming.position.setValue(0);
+      scenesRef.current = [transition.incoming];
+      setScenes([transition.incoming]);
+    };
+    if (!transition.animate) {
       complete();
       return;
     }
-    animations.current = next.map((scene) =>
-      Animated.timing(scene.position, {
-        toValue: scene.page === page ? 0 : -direction * width,
-        duration: 240,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: Platform.OS !== "web",
-      }),
-    );
-    Animated.parallel(animations.current).start(({ finished }) => {
-      if (finished) complete();
+    let started: Animated.CompositeAnimation[] = [];
+    // The incoming Animated.View must attach before playback. Its development
+    // StrictMode mount cleanup detaches values and cancels an earlier start.
+    const frame = requestAnimationFrame(() => {
+      if (!current()) return;
+      started = transition.scenes.map((scene) =>
+        Animated.timing(scene.position, {
+          toValue:
+            scene.page === transition.page
+              ? 0
+              : -transition.direction * transition.width,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: Platform.OS !== "web",
+        }),
+      );
+      animations.current = started;
+      // A cancellation within the same generation must still leave the
+      // requested page visible. Superseded transitions fail current().
+      Animated.parallel(started).start(complete);
     });
     return () => {
-      ++generation.current;
-      animations.current.forEach((animation) => animation.stop());
+      cancelAnimationFrame(frame);
+      started.forEach((animation) => animation.stop());
     };
-  }, [page, reduced, width]);
+  }, [scenes]);
 
   return (
     <View

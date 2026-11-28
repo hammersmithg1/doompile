@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
   Keyboard,
   PanResponder,
@@ -239,6 +239,7 @@ export function DesktopShell({
   const widthRef = useRef(sidebarWidth);
   widthRef.current = sidebarWidth;
   const dragStart = useRef(272);
+  const pointerResize = useRef<{ id: number; x: number; width: number } | null>(null);
   const search = useRef<TextInput>(null);
   const tabScroll = useRef<ScrollView>(null);
   const tabPositions = useRef<Record<string, number>>({});
@@ -246,6 +247,9 @@ export function DesktopShell({
   useEffect(() => {
     if (!compact) setOverlayOpen(false);
   }, [compact]);
+  useEffect(() => {
+    if (!shown || compact) pointerResize.current = null;
+  }, [shown, compact]);
   useEffect(() => {
     if (searchOpen && shown) search.current?.focus();
   }, [searchOpen, shown]);
@@ -268,6 +272,30 @@ export function DesktopShell({
       }),
     [],
   );
+  const webResizing = Platform.OS === "web" ? {
+    onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      event.preventDefault();
+      pointerResize.current = { id: event.pointerId, x: event.clientX, width: widthRef.current };
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    onPointerMove: (event: PointerEvent<HTMLElement>) => {
+      const start = pointerResize.current;
+      if (!start || start.id !== event.pointerId || !(event.buttons & 1)) return;
+      setSidebarWidth(clampWidth(start.width + event.clientX - start.x));
+    },
+    onPointerUp: (event: PointerEvent<HTMLElement>) => {
+      if (pointerResize.current?.id !== event.pointerId) return;
+      pointerResize.current = null;
+      if (event.currentTarget.hasPointerCapture(event.pointerId))
+        event.currentTarget.releasePointerCapture(event.pointerId);
+    },
+    onPointerCancel: (event: PointerEvent<HTMLElement>) => {
+      if (pointerResize.current?.id === event.pointerId) pointerResize.current = null;
+      if (event.currentTarget.hasPointerCapture(event.pointerId))
+        event.currentTarget.releasePointerCapture(event.pointerId);
+    },
+  } : resizing.panHandlers;
   const selectPage = (page: AppPage) => {
     search.current?.blur();
     Keyboard.dismiss();
@@ -333,7 +361,11 @@ export function DesktopShell({
             value={searchQuery}
             onFocus={onSearchOpen}
             onChangeText={onSearchChange}
-            style={[styles.searchInput, { color: colors.text }]}
+            style={[
+              styles.searchInput,
+              { color: colors.text },
+              Platform.OS === "web" ? { outlineStyle: "none" } as unknown as ViewStyle : {},
+            ]}
           />
           {searchOpen && (
             <IconButton
@@ -484,7 +516,7 @@ export function DesktopShell({
             )
           }
           {...resizeKeyboard}
-          {...resizing.panHandlers}
+          {...webResizing}
           style={[
             styles.resizer,
             Platform.OS === "web"

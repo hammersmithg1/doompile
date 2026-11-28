@@ -49,7 +49,7 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
   };
   const body = (target: typeof page) =>
     target
-      .frameLocator('iframe[title="Редактор заметки"]')
+      .frameLocator('iframe[title="Редактор заметки"]:visible')
       .getByRole("textbox", { name: "Текст заметки" });
   const focus = (target: typeof page) =>
     target.evaluate(() => window.dispatchEvent(new Event("focus")));

@@ -2,6 +2,7 @@ import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { addDays, dailyNoteId, quickCaptureNode } from '../../../packages/app/src/daily';
 import { editFirstLine, noteAction, noteEditor, openNotes, setAppTheme, expectAppTheme } from './editor-helpers';
+import { setBrowserDate } from './browser-date';
 
 async function capture(page: Page, info: TestInfo, name: string) {
   const path = info.outputPath(`${name}.png`);
@@ -26,7 +27,7 @@ async function revealProfile(page: Page, info: TestInfo) {
 test('daily notes share tasks, body and quick captures; calendar and hidden profile stay usable', async ({ page }, info) => {
   const day = info.project.name === 'iphone' ? '2030-06-15' : '2030-05-15';
   const date = new Date(`${day}T12:00:00`);
-  await page.clock.setSystemTime(date);
+  await setBrowserDate(page, date);
   await page.request.post('/api/auth/development');
   const id = dailyNoteId(day), captureId = randomUUID();
   const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
@@ -48,26 +49,36 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(page.getByTestId('doompile-app')).toBeVisible({ timeout: 45000 });
   await expect(page.getByTestId('nav-daily')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId(`daily-capture-${captureId}`)).toBeVisible({ timeout: 30000 });
-  await expect(page.getByRole('tab', { name: 'Профиль', exact: true })).toHaveCount(0);
-  await expect(page.getByTestId('nav-profile')).not.toBeInViewport();
-  // Hidden controls must not intercept keyboard navigation.
-  await page.getByTestId('nav-search').focus();
-  await page.keyboard.press('Shift+Tab');
-  await expect(page.getByTestId('nav-profile')).not.toBeFocused();
-  const weekEnd = addDays(day, 6 - ((date.getDay() + 6) % 7));
-  await page.getByTestId(`date-${weekEnd}`).focus();
-  let reachedDocument = false;
-  for (let index = 0; index < 3; index++) {
-    await page.keyboard.press('Tab');
-    const focus = await page.evaluate(() => ({
-      id: document.activeElement?.getAttribute('data-testid'),
-      hidden: Boolean(document.activeElement?.closest('[aria-hidden="true"]')),
-    }));
-    expect(focus.hidden).toBe(false);
-    expect(['previous-month', 'next-month']).not.toContain(focus.id);
-    if (focus.id === `daily-open-note-${day}`) { reachedDocument = true; break; }
+  const mobile = await page.getByTestId('nav-bar').count() > 0;
+  if (mobile) {
+    await expect(page.getByRole('tab', { name: 'Профиль', exact: true })).toHaveCount(0);
+    await expect(page.getByTestId('nav-profile')).not.toBeInViewport();
+    // Hidden controls must not intercept keyboard navigation.
+    await page.getByTestId('nav-search').focus();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByTestId('nav-profile')).not.toBeFocused();
   }
-  expect(reachedDocument).toBe(true);
+  if (mobile) {
+    const weekEnd = addDays(day, 6 - ((date.getDay() + 6) % 7));
+    await page.getByTestId(`date-${weekEnd}`).focus();
+    let reachedDocument = false;
+    for (let index = 0; index < 3; index++) {
+      await page.keyboard.press('Tab');
+      const focus = await page.evaluate(() => ({
+        id: document.activeElement?.getAttribute('data-testid'),
+        hidden: Boolean(document.activeElement?.closest('[aria-hidden="true"]')),
+      }));
+      expect(focus.hidden).toBe(false);
+      expect(['previous-month', 'next-month']).not.toContain(focus.id);
+      if (focus.id === `daily-open-note-${day}`) { reachedDocument = true; break; }
+    }
+    expect(reachedDocument).toBe(true);
+  } else {
+    await page.getByTestId('calendar-toggle').focus();
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('previous-month')).not.toBeFocused();
+    await expect(page.getByTestId('next-month')).not.toBeFocused();
+  }
   const composer = page.getByTestId('daily-composer');
   await expect(composer).toBeVisible();
   await expect(page.getByTestId('send-capture')).toBeHidden();
@@ -125,14 +136,14 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await page.getByTestId('nav-notes').click();
   await page.getByTestId('nav-daily').click();
   await expect(composer).toHaveValue('Черновик сегодняшней мысли');
-  await page.getByTestId(`date-${addDays(day, -1)}`).click();
+  await page.getByTestId(mobile ? `date-${addDays(day, -1)}` : 'calendar-previous-day').click();
   await expect(composer).toHaveValue('');
   await composer.fill('Черновик другого дня');
-  await page.getByTestId(`date-${day}`).click();
+  await page.getByTestId(mobile ? `date-${day}` : 'calendar-today').click();
   await expect(composer).toHaveValue('Черновик сегодняшней мысли');
   await page.getByTestId('calendar-toggle').click();
   await capture(page, info, 'calendar-expanding');
-  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', '294px');
+  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', mobile ? '294px' : '342px');
   await capture(page, info, 'calendar-expanded-dark');
   const month = await page.getByTestId('calendar-month').innerText();
   await page.getByTestId('next-month').click();
@@ -140,8 +151,8 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await page.getByTestId('calendar-today').click();
   await expect(page.getByTestId('calendar-month')).toHaveText(month);
   await page.getByTestId(`date-${day}`).click();
-  await page.getByTestId('calendar-toggle').click();
-  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', '42px');
+  if (mobile) await page.getByTestId('calendar-toggle').click();
+  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', mobile ? '42px' : '0px');
   const feed = page.getByTestId('daily-scroll');
   const boundary = page.getByTestId('previous-day');
   // RN Web's host replaces scrollTo with the native {x,y} API. Scroll the
@@ -176,19 +187,19 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
     const y = Math.max(editorBox.y + 8, feedBox.y + 8);
     expect(y).toBeLessThan(Math.min(editorBox.y + editorBox.height, feedBox.y + feedBox.height));
     await page.mouse.move(editorBox.x + editorBox.width / 2, y);
-    // The driver can stall under load; control elapsed gesture time while
-    // retaining real wheel events and the application's normal event bridge.
-    const gestureStart = await page.evaluate(() => Date.now() + 1000);
-    await page.clock.pauseAt(gestureStart);
-    try {
+    // Keep the real wheel input above. Send the continuous bridge burst from
+    // the browser so a slow protocol roundtrip cannot turn it into seven
+    // separate gestures; rAF and all application clocks remain unmodified.
+    const gaps = await bodyEditor.evaluate(async () => {
+      const times: number[] = [];
       for (let attempt = 0; attempt < 7; attempt++) {
-        await page.mouse.wheel(0, 80);
-        await page.clock.runFor(60);
+        times.push(performance.now());
+        window.dispatchEvent(new WheelEvent('wheel', { deltaY: 80, bubbles: true, cancelable: true }));
+        if (attempt < 6) await new Promise(resolve => setTimeout(resolve, 55));
       }
-      await page.clock.runFor(400);
-    } finally {
-      await page.clock.resume();
-    }
+      return times.slice(1).map((time, index) => time - times[index]);
+    });
+    expect(Math.max(...gaps)).toBeLessThan(220);
   }
   await expect(page.getByTestId(`daily-open-note-${addDays(day, -1)}`)).toBeInViewport();
   await capture(page, info, 'day-boundary-previous-day');
@@ -196,12 +207,12 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await page.getByTestId(`daily-open-note-${day}`).click();
   await expect(noteEditor(page)).toContainText('Сохранить мысль без переключения экрана.');
   await expect(noteEditor(page).locator('li[data-checked="true"]')).toHaveCount(2);
-  const toolbar = page.frameLocator('iframe[title="Редактор заметки"]').getByRole('toolbar', { name: 'Инструменты редактора' });
+  const toolbar = page.frameLocator('iframe[title="Редактор заметки"]:visible').getByRole('toolbar', { name: 'Инструменты редактора' });
   await expect(toolbar).toBeInViewport();
   await capture(page, info, 'daily-full-editor-toolbar');
-  await page.getByTestId('back-to-notes').click();
+  await page.getByTestId(mobile ? 'back-to-notes' : 'nav-daily').click();
   await expect(composer).toHaveValue('Черновик сегодняшней мысли');
-  await revealProfile(page, info);
+  if (mobile) await revealProfile(page, info);
   await page.getByTestId('nav-profile').click();
   await expect(page.getByTestId('theme-toggle')).toBeVisible();
   await capture(page, info, 'profile-settings-dark');
@@ -210,10 +221,92 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await capture(page, info, 'profile-settings-light');
 });
 
+async function expectSettledMobilePage(page: Page, name: 'notes' | 'daily' | 'tasks' | 'profile') {
+  const panes = page.locator('[data-testid^="mobile-page-"]');
+  const active = page.getByTestId(`mobile-page-${name}`);
+  await expect(panes).toHaveCount(1);
+  await expect(active).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => active.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    return Math.max(Math.abs(rect.left), Math.abs(rect.right - window.innerWidth));
+  })).toBeLessThan(1);
+}
+
+test('mobile navigation settles slides, retains drafts and restores pages after search', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setBrowserDate(page, new Date(info.project.name === 'iphone' ? '2032-04-15T12:00:00' : '2032-03-15T12:00:00'));
+  await page.request.post('/api/auth/development');
+  await page.goto('/doompile');
+  await expect(page.getByTestId('daily-composer')).toBeVisible({ timeout: 45000 });
+  await expectSettledMobilePage(page, 'daily');
+  const composer = page.getByTestId('daily-composer');
+  const draft = 'Черновик перед поиском и переключением вкладок';
+  await composer.fill(draft);
+  await page.getByTestId('nav-notes').click();
+  await capture(page, info, 'mobile-slide-to-notes');
+  await expectSettledMobilePage(page, 'notes');
+  const myNotes = page.getByRole('button', { name: 'Мои заметки', exact: true });
+  if (await myNotes.getAttribute('aria-expanded') !== 'false') await myNotes.click();
+  await expect(myNotes).toHaveAttribute('aria-expanded', 'false');
+  await page.getByTestId('mobile-page-notes').evaluate(element => element.setAttribute('data-test-instance', 'retained-search-page'));
+  await page.getByTestId('nav-search').click();
+  const input = page.getByTestId('search-input');
+  await expect(input).toBeFocused();
+  await input.fill('Идея');
+  await expect(page.getByTestId('mobile-page-notes')).toHaveAttribute('inert', '');
+  await expect.poll(async () => {
+    const bar = (await page.getByTestId('nav-bar').boundingBox())!;
+    const field = (await input.locator('..').locator('..').boundingBox())!;
+    return Math.max(Math.abs(field.x - bar.x - 16), Math.abs(field.width - (bar.width - 32)));
+  }).toBeLessThan(1);
+  await capture(page, info, 'mobile-search-full-width');
+  await page.getByTestId('search-close').click();
+  await expectSettledMobilePage(page, 'notes');
+  await expect(page.getByTestId('mobile-page-notes')).toHaveAttribute('data-test-instance', 'retained-search-page');
+  await expect(myNotes).toHaveAttribute('aria-expanded', 'false');
+  await page.getByTestId('nav-daily').click();
+  await expectSettledMobilePage(page, 'daily');
+  await expect(composer).toHaveValue(draft);
+
+  // Pointer input during an in-flight transition must end on the last route.
+  await page.getByTestId('nav-notes').click();
+  await page.getByTestId('nav-tasks').click({ force: true });
+  await page.getByTestId('nav-daily').click({ force: true });
+  await expectSettledMobilePage(page, 'daily');
+  await expect(composer).toHaveValue(draft);
+  await revealProfile(page, info);
+  await page.getByTestId('nav-daily').click();
+  await expect(page.getByTestId('nav-profile')).toBeDisabled();
+  await expect(page.getByTestId('nav-profile')).not.toBeInViewport();
+  await expect(composer).toHaveValue(draft);
+  await revealProfile(page, info);
+  await page.getByTestId('nav-notes').click();
+  await expectSettledMobilePage(page, 'notes');
+  await expect(page.getByTestId('nav-profile')).not.toBeInViewport();
+  await expect(myNotes).toHaveAttribute('aria-expanded', 'false');
+  await page.getByTestId('nav-daily').click();
+  await expectSettledMobilePage(page, 'daily');
+  await expect(composer).toHaveValue(draft);
+  await page.setViewportSize({ width: 320, height: 740 });
+  await expectSettledMobilePage(page, 'daily');
+  for (const theme of ['dark', 'light'] as const) {
+    await setAppTheme(page, theme);
+    await capture(page, info, `mobile-narrow-${theme}`);
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.getByTestId('nav-search').click();
+  await expect(input).toBeFocused();
+  await capture(page, info, 'mobile-narrow-search-reduced-motion');
+  await page.keyboard.press('Escape');
+  await expectSettledMobilePage(page, 'daily');
+  await expect(composer).toHaveValue(draft);
+});
+
 test('notes tree creates a child and retains its favorite and parent after reload', async ({ page }, info) => {
   await page.request.post('/api/auth/development');
   await page.goto('/doompile');
   await openNotes(page);
+  const mobile = await page.getByTestId('nav-bar').count() > 0;
   const parentTitle = `Проект ${info.project.name} ${Date.now()}`;
   await page.getByTestId('create-note').click();
   await editFirstLine(page, parentTitle);
@@ -224,7 +317,7 @@ test('notes tree creates a child and retains its favorite and parent after reloa
   const childTitle = `${parentTitle} — идеи`;
   await editFirstLine(page, childTitle);
   await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
-  await page.getByTestId('back-to-notes').click();
+  await page.getByTestId(mobile ? 'back-to-notes' : 'nav-notes').click();
   await page.reload();
   await openNotes(page);
   await expect(page.getByRole('button', { name: new RegExp(`^${childTitle}`) }).first()).toBeVisible();
