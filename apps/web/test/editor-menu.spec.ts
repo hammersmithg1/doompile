@@ -60,14 +60,20 @@ test('a stale slash command cannot change the document after its context is gone
     outside.focus();
   });
   await expect(menu).toBeHidden();
-  await heading!.evaluate(element => element.click());
+  await heading!.evaluate(element => {
+    if (!(element instanceof HTMLButtonElement)) throw new Error('Expected a block command button');
+    element.click();
+  });
   await expect(editor.locator('p')).toHaveText('/');
   await expect(editor.locator('h2')).toHaveCount(0);
   await editor.press('Backspace');
   await page.keyboard.insertText('Сохранить эту строку');
   await expect(menu).toBeHidden();
   // A queued accessibility activation must not format an unrelated selection.
-  await heading!.evaluate(element => element.click());
+  await heading!.evaluate(element => {
+    if (!(element instanceof HTMLButtonElement)) throw new Error('Expected a block command button');
+    element.click();
+  });
   await expect(editor.locator('p')).toHaveText('Сохранить эту строку');
   await expect(editor.locator('h2')).toHaveCount(0);
 });
