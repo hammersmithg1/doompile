@@ -162,6 +162,7 @@ jobs:
         if: matrix.platform == 'ios'
         run: xcrun simctl bootstatus "$PREVIEW_SIMULATOR" -b
       - name: Exercise selected native UI without compiling
+        timeout-minutes: 8
         run: |
           filters=()
           if [ "$PREVIEW_SCENARIO" != editor ]; then
@@ -178,6 +179,8 @@ jobs:
           fi
           xcodebuild test-without-building -xctestrun '${{ steps.hydrate.outputs.xctestrun }}' \
             -destination "$PREVIEW_DESTINATION" -resultBundlePath "$PREVIEW_OUTPUT/Preview.xcresult" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -maximum-test-execution-time-allowance 180 \
             -parallel-testing-enabled NO "${filters[@]}" > "$PREVIEW_OUTPUT/test.log" 2>&1
           xcrun xcresulttool get test-results summary --path "$PREVIEW_OUTPUT/Preview.xcresult" \
             > "$PREVIEW_OUTPUT/tests.json"
