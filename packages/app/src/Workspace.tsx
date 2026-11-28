@@ -9,6 +9,9 @@ import type { ImageSourcePropType } from "react-native";
 import { DoompileApp } from "./DoompileApp";
 import { NotesRepository } from "./repository";
 import type { Note } from "./model";
+import { DailyInbox, initialDailySession } from "./DailyInbox";
+import { appColors } from "./theme";
+import { dailyNoteDate, noteParentId, noteIsFavorite } from "./daily";
 import { HistoryPanel } from "./HistoryPanel";
 
 export type EditorProps = {
@@ -16,6 +19,8 @@ export type EditorProps = {
   dark: boolean;
   autoFocus: boolean;
   readOnly?: boolean;
+  embedded?: boolean;
+  placeholder?: string;
   onChange: (content: JSONContent) => void;
 };
 export function Workspace({
@@ -39,6 +44,7 @@ export function Workspace({
   const [selectedId, setSelectedId] = useState<string | null>(
     initialNoteId ?? null,
   );
+  const [dailySession, setDailySession] = useState(initialDailySession);
   const [deletedId, setDeletedId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const selected = state.notes.find((n) => n.id === selectedId) ?? null;
@@ -46,6 +52,10 @@ export function Workspace({
     if (initialNoteId) setSelectedId(initialNoteId);
   }, [initialNoteId]);
   useEffect(() => setHistoryOpen(false), [selectedId]);
+  useEffect(() => {
+    if (deletedId && state.notes.some((note) => note.id === deletedId))
+      setDeletedId(null);
+  }, [deletedId, state.notes]);
   useEffect(() => {
     void repository.load();
   }, [repository]);
@@ -57,8 +67,22 @@ export function Workspace({
   }, [repository]);
   return (
     <DoompileApp
-      notes={state.notes}
-      selectedNote={selected}
+      notes={state.notes.map((note) => ({
+        ...note,
+        parentId: noteParentId(note),
+        favorite: noteIsFavorite(note),
+        dailyDate: dailyNoteDate(note),
+      }))}
+      selectedNote={
+        selected
+          ? {
+              ...selected,
+              parentId: noteParentId(selected),
+              favorite: noteIsFavorite(selected),
+              dailyDate: dailyNoteDate(selected),
+            }
+          : null
+      }
       loading={!state.ready}
       error={state.error}
       saveStatus={state.status}
@@ -66,7 +90,21 @@ export function Workspace({
         state.status === "saved" && synced ? "Синхронизировано" : undefined
       }
       onSelect={setSelectedId}
-      onCreate={() => setSelectedId(repository.create())}
+      onCreate={(parentId) => setSelectedId(repository.create(parentId))}
+      onMetadata={(id, metadata) => repository.updateNoteMetadata(id, metadata)}
+      renderDaily={({ dark, onOpen }) => (
+        <DailyInbox
+          session={dailySession}
+          setSession={setDailySession}
+          notes={state.notes}
+          repository={repository}
+          renderEditor={renderEditor}
+          colors={appColors(dark)}
+          dark={dark}
+          onOpen={onOpen}
+          loading={!state.ready}
+        />
+      )}
       onHistory={() => setHistoryOpen(true)}
       renderHistory={
         historyOpen && selected

@@ -10,7 +10,10 @@ export const createBlockDocument = (): JSONContent => ({
 export function noteDocument(note: { title: string; content: JSONContent }): JSONContent {
   if (isBlockDocument(note.content)) return note.content;
   const content = note.content.content ?? [];
-  if (!note.title && (!content.length || (content.length === 1 && content[0].type === 'paragraph' && !content[0].content?.length))) return createBlockDocument();
+  if (!note.title && (!content.length || (content.length === 1 && content[0].type === 'paragraph' && !content[0].content?.length))) {
+    const empty = createBlockDocument();
+    return { ...empty, attrs: { ...note.content.attrs, ...empty.attrs } };
+  }
   const title: JSONContent[] = note.title ? [{ type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: note.title }] }] : [];
   return {
     ...note.content, attrs: { ...note.content.attrs, editorVersion: 2 },

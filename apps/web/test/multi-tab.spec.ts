@@ -1,9 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
-import { editFirstLine, noteEditor } from './editor-helpers';
+import { openNotes, editFirstLine, noteEditor } from './editor-helpers';
 
 const localStatus = 'Сохранено на устройстве · ожидает отправки';
 async function openNotebook(page: Page) {
-  await page.goto('/doompile');
+  await page.goto('/doompile'); await openNotes(page);
   await expect(page.getByTestId('doompile-app')).toBeVisible();
 }
 async function waitForOfflineShell(page: Page) {
@@ -19,7 +19,7 @@ async function waitForOfflineShell(page: Page) {
 async function editTitle(page: Page, title: string, keepSelection = true) {
   await editFirstLine(page, title);
   if (keepSelection) await expect(noteEditor(page).locator('h1').first()).toHaveText(title);
-  await expect(page.getByText(localStatus, { exact: true })).toBeVisible();
+  await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', localStatus);
 }
 async function eraseFixtures(page: Page, prefix: string) {
   const response = await page.request.get('/api/v2/notes');
@@ -46,9 +46,9 @@ test('two offline tabs retain independent drafts through reload and reconnection
     await editTitle(other, titleB);
     await Promise.all([page.reload(), other.reload()]);
     for (const tab of [page, other]) {
-      await expect(tab.getByTestId('doompile-app')).toBeVisible();
-      await expect(tab.getByRole('button', { name: new RegExp(`^${titleA}`) })).toBeVisible();
-      await expect(tab.getByRole('button', { name: new RegExp(`^${titleB}`) })).toBeVisible();
+      await expect(tab.getByTestId('doompile-app')).toBeVisible(); await openNotes(tab);
+      await expect(tab.getByRole('button', { name: new RegExp(`^${titleA}`) }).first()).toBeVisible();
+      await expect(tab.getByRole('button', { name: new RegExp(`^${titleB}`) }).first()).toBeVisible();
     }
     await context.setOffline(false);
     await expect.poll(async () => {
@@ -76,7 +76,7 @@ test('offline edits from stale tabs use one note and retain the earlier title in
   expect(created.ok()).toBeTruthy();
   const other = await context.newPage();
   await Promise.all([openNotebook(page), openNotebook(other)]);
-  await Promise.all([page.getByRole('button', { name: new RegExp(`^${prefix}`) }).click(), other.getByRole('button', { name: new RegExp(`^${prefix}`) }).click()]);
+  await Promise.all([page.getByRole('button', { name: new RegExp(`^${prefix}`) }).first().click(), other.getByRole('button', { name: new RegExp(`^${prefix}`) }).first().click()]);
   try {
     await Promise.all([waitForOfflineShell(page), waitForOfflineShell(other)]);
     await context.setOffline(true);
@@ -87,10 +87,10 @@ test('offline edits from stale tabs use one note and retain the earlier title in
     await info.attach('concurrent-offline-merged', { path: capture, contentType: 'image/png' });
     await Promise.all([page.reload(), other.reload()]);
     for (const tab of [page, other]) {
-      await expect(tab.getByTestId('doompile-app')).toBeVisible();
-      await expect(tab.getByRole('button', { name: new RegExp(`^${titleB}`) })).toBeVisible();
+      await expect(tab.getByTestId('doompile-app')).toBeVisible(); await openNotes(tab);
+      await expect(tab.getByRole('button', { name: new RegExp(`^${titleB}`) }).first()).toBeVisible();
       await expect(tab.getByRole('button', { name: new RegExp(`^${titleA}`) })).toHaveCount(0);
-      await expect(tab.getByTestId(`note-${note.id}`)).toHaveCount(1);
+      await expect(tab.getByTestId(`note-${note.id}`).first()).toBeVisible();
     }
     await context.setOffline(false);
     await expect.poll(async () => {

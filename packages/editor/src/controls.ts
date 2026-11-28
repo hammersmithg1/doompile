@@ -37,10 +37,12 @@ export class EditorControls {
   private linkForm = element<HTMLDivElement>('link-form');
   private linkInput = element<HTMLInputElement>('link-url');
   private feedback = element<HTMLDivElement>('indent-feedback');
+  private toolbar = element<HTMLDivElement>('editor-toolbar');
   private feedbackTimer?: ReturnType<typeof setTimeout>;
   private scheduled = false;
   private movingUntil = 0;
-  private mode: 'slash' | 'block' | null = null;
+  private mode: 'slash' | 'block' | 'insert' | null = null;
+  private formatOpen = false;
   private slash: Slash | null = null;
   private dismissed = '';
   private selected = 0;
@@ -51,6 +53,11 @@ export class EditorControls {
   private gesture: { pointerId: number; x: number; y: number; dx: number; dy: number; pos: number; handle: HTMLButtonElement } | null = null;
 
   constructor(private editor: Editor) {
+    this.toolbar.addEventListener('pointerdown', event => event.preventDefault());
+    this.toolbar.addEventListener('click', event => {
+      const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-editor-action]');
+      if (button) this.toolbarAction(button.dataset.editorAction!);
+    });
     this.tools.addEventListener('pointerdown', event => {
       if ((event.target as HTMLElement).closest('button')) event.preventDefault();
     });
@@ -99,14 +106,15 @@ export class EditorControls {
     document.addEventListener('pointerdown', event => {
       const target = event.target as HTMLElement;
       if (!this.tools.contains(target)) this.linkForm.hidden = true;
-      if (!this.menu.contains(target) && !target.closest('.block-handle')) this.closeMenu();
-      if (!target.closest('.tiptap, .selection-tools, .block-handle, .block-menu')) this.tools.hidden = true;
+      if (!this.menu.contains(target) && !target.closest('.block-handle, #editor-toolbar')) this.closeMenu();
+      if (!target.closest('.selection-tools, #editor-toolbar')) this.formatOpen = false;
+      if (!target.closest('.tiptap, .selection-tools, .block-handle, .block-menu, #editor-toolbar')) this.tools.hidden = true;
     });
     this.scroll.addEventListener('scroll', () => this.update(), { passive: true });
     window.addEventListener('resize', () => this.update());
     window.visualViewport?.addEventListener('resize', () => this.update());
     window.visualViewport?.addEventListener('scroll', () => this.update());
-    window.addEventListener('blur', () => { this.tools.hidden = true; this.closeMenu(); });
+    window.addEventListener('blur', () => { this.tools.hidden = true; this.formatOpen = false; this.closeMenu(); });
     document.addEventListener('selectionchange', () => this.update());
     this.editor.view.dom.addEventListener('pointermove', event => {
       if (event.pointerType !== 'mouse' || this.gesture) return;
@@ -127,6 +135,7 @@ export class EditorControls {
       this.renderHandles();
       this.renderMenu();
       this.renderSelection();
+      this.renderToolbar();
       if (performance.now() < this.movingUntil) this.update();
     });
   }
@@ -154,18 +163,58 @@ export class EditorControls {
   private renderSelection() {
     const editingLink = !this.linkForm.hidden && this.tools.contains(document.activeElement);
     const { selection } = this.editor.state;
-    const visible = (this.editor.isFocused || editingLink) && !selection.empty && Boolean(this.editor.state.doc.textBetween(selection.from, selection.to).trim()) && this.mode === null && !this.gesture;
+    const visible = (this.formatOpen || (this.editor.isFocused || editingLink) && !selection.empty && Boolean(this.editor.state.doc.textBetween(selection.from, selection.to).trim())) && this.mode === null && !this.gesture;
     this.tools.hidden = !visible;
     if (!visible) { this.linkForm.hidden = true; return; }
     this.selectedRange = { from: selection.from, to: selection.to };
     for (const button of this.tools.querySelectorAll<HTMLButtonElement>('[data-command]')) {
       button.setAttribute('aria-pressed', String(this.editor.isActive(button.dataset.command!)));
     }
+    if (this.formatOpen) {
+      this.place(this.tools, this.toolbar.getBoundingClientRect(), true);
+      return;
+    }
     const start = this.editor.view.coordsAtPos(selection.from);
     const end = this.editor.view.coordsAtPos(selection.to);
     const viewport = this.viewport();
     if (end.bottom < viewport.top || start.top > viewport.top + viewport.height) { this.tools.hidden = true; return; }
     this.place(this.tools, { left: start.left, right: end.right, top: Math.max(viewport.top, start.top), bottom: Math.min(viewport.top + viewport.height, end.bottom) }, true);
+  }
+
+  private renderToolbar() {
+    const undo = this.toolbar.querySelector<HTMLButtonElement>('[data-editor-action=undo]')!;
+    const redo = this.toolbar.querySelector<HTMLButtonElement>('[data-editor-action=redo]')!;
+    undo.disabled = !this.editor.can().undo();
+    redo.disabled = !this.editor.can().redo();
+    this.toolbar.querySelector('[data-editor-action=format]')!.setAttribute('aria-pressed', String(this.formatOpen));
+    this.toolbar.querySelector('[data-editor-action=task]')!.setAttribute('aria-pressed', String(this.editor.isActive('taskList')));
+    this.toolbar.querySelector('[data-editor-action=insert]')!.setAttribute('aria-expanded', String(this.mode === 'insert'));
+  }
+
+  private toolbarAction(action: string) {
+    if (action === 'keyboard') {
+      this.formatOpen = false;
+      this.closeMenu();
+      this.editor.commands.blur();
+      (document.activeElement as HTMLElement | null)?.blur();
+    } else if (action === 'insert') {
+      const close = this.mode === 'insert';
+      this.formatOpen = false;
+      this.closeMenu();
+      if (!close) { this.mode = 'insert'; this.signature = ''; this.renderMenu(); }
+    } else if (action === 'format') {
+      this.closeMenu();
+      this.formatOpen = !this.formatOpen;
+      this.renderSelection();
+    } else {
+      this.closeMenu();
+      this.formatOpen = false;
+      const chain = this.editor.chain().focus();
+      if (action === 'task') chain.toggleTaskList().run();
+      if (action === 'undo') chain.undo().run();
+      if (action === 'redo') chain.redo().run();
+    }
+    this.update();
   }
 
   private format(command: string) {
@@ -208,7 +257,7 @@ export class EditorControls {
 
   private renderMenu() {
     const slash = this.currentSlash();
-    if (this.mode !== 'block') {
+    if (this.mode !== 'block' && this.mode !== 'insert') {
       const key = slash ? `${slash.from}:${slash.query}` : '';
       if (!slash) this.dismissed = '';
       this.slash = slash && key !== this.dismissed ? slash : null;
@@ -220,7 +269,7 @@ export class EditorControls {
     if (signature !== this.signature) {
       this.signature = signature;
       this.selected = 0;
-      this.filtered = this.mode === 'slash' ? commands.filter(command => `${command.label} ${command.aliases}`.toLocaleLowerCase().includes(query)) : [...commands, ...blockActions];
+      this.filtered = this.mode === 'slash' ? commands.filter(command => `${command.label} ${command.aliases}`.toLocaleLowerCase().includes(query)) : this.mode === 'insert' ? commands : [...commands, ...blockActions];
       this.options.replaceChildren();
       for (const command of this.filtered) {
         const button = document.createElement('button');
@@ -245,7 +294,12 @@ export class EditorControls {
       this.options.scrollTop = 0;
     }
     this.menu.hidden = false;
+    this.menu.querySelector('.menu-heading')!.firstChild!.textContent = this.mode === 'insert' ? 'Добавить блок ' : 'Тип блока ';
     this.editor.view.dom.setAttribute('aria-controls', 'block-menu');
+    if (this.mode === 'insert') {
+      this.place(this.menu, this.toolbar.getBoundingClientRect(), true);
+      return;
+    }
     const pos = this.mode === 'slash' ? this.slash!.to : Math.min(this.blockPos + 1, this.editor.state.doc.content.size);
     this.place(this.menu, this.editor.view.coordsAtPos(pos));
   }
@@ -260,7 +314,8 @@ export class EditorControls {
   keyDown(event: KeyboardEvent): boolean {
     if (event.isComposing) return false;
     // Read the live selection: key events can arrive before a scheduled paint.
-    if (this.mode !== 'block') this.renderMenu();
+    if (this.mode !== 'block' && this.mode !== 'insert') this.renderMenu();
+    if (event.key === 'Escape' && this.formatOpen) { this.formatOpen = false; this.update(); return true; }
     if (!this.mode) return false;
     if (event.key === 'Escape') { this.closeMenu(); return true; }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -277,9 +332,18 @@ export class EditorControls {
 
   private apply(id: string) {
     const slash = this.mode === 'slash' ? this.slash : null;
+    const insert = this.mode === 'insert';
     if (this.mode === 'block') selectBlock(this.editor, this.blockPos);
     this.closeMenu();
     this.tools.hidden = true;
+    if (insert) {
+      const { $from } = this.editor.state.selection;
+      // Reuse an empty paragraph; otherwise create a sibling at the top level.
+      if (!$from.parent.isTextblock || $from.parent.content.size) {
+        const pos = $from.depth ? $from.after(1) : this.editor.state.doc.content.size;
+        this.editor.chain().insertContentAt(pos, { type: 'paragraph' }).setTextSelection(pos + 1).run();
+      }
+    }
     const chain = this.editor.chain();
     if (slash) chain.deleteRange({ from: slash.from, to: slash.to });
     if (id === 'indent' || id === 'outdent') { indentBlocks(this.editor, id === 'indent' ? 1 : -1); return; }

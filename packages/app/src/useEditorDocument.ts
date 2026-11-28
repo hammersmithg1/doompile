@@ -1,20 +1,36 @@
 import { useRef } from 'react';
 import type { JSONContent } from '@tiptap/core';
-import { editorDocument } from '../../editor/src/document';
+import { editorDocument, type EditorOptions } from '../../editor/src/document';
 import { noteDocument } from '../../editor/src/content';
 import type { Note } from './model';
 
-// Server validation can reorder object keys without changing a document.
-export const documentKey = (content: JSONContent): string => JSON.stringify(content, (_key, value) => value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+// Tiptap emits default attributes that older documents omit; acknowledgements
+// with those equivalent forms must not recreate the editor under the caret.
+export function documentKey(content: JSONContent): string {
+  const canonical = (node: JSONContent): JSONContent => {
+    const result = { ...node };
+    const attrs = Object.fromEntries(Object.entries(node.attrs ?? {}).filter(([key, value]) => {
+      if (['dailyDate', 'parentId', 'captureId', 'capturedAt'].includes(key) && value === null) return false;
+      if (['favorite', 'dailyTasks'].includes(key) && value === false || key === 'indent' && value === 0) return false;
+      return true;
+    }));
+    if (Object.keys(attrs).length) result.attrs = attrs;
+    else delete result.attrs;
+    if (result.content) result.content = result.content.map(canonical);
+    return result;
+  };
+  return JSON.stringify(canonical(content), (_key, value) => value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+}
 
-export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean, onChange: (content: JSONContent) => void, readOnly = false) {
-  const state = useRef({ id: '', dark: false, readOnly: false, content: '', html: '' });
+export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean, onChange: (content: JSONContent) => void, readOnly = false, options: EditorOptions = {}) {
+  const state = useRef({ id: '', dark: false, readOnly: false, options: '', content: '', html: '' });
   const receive = useRef(onChange);
   receive.current = onChange;
   const document = noteDocument(note);
   const content = documentKey(document);
-  if (state.current.id !== note.id || state.current.dark !== dark || state.current.readOnly !== readOnly || state.current.content !== content) {
-    state.current = { id: note.id, dark, readOnly, content, html: editorDocument(document, dark, autoFocus, readOnly) };
+  const optionsKey = JSON.stringify(options);
+  if (state.current.id !== note.id || state.current.dark !== dark || state.current.readOnly !== readOnly || state.current.options !== optionsKey || state.current.content !== content) {
+    state.current = { id: note.id, dark, readOnly, options: optionsKey, content, html: editorDocument(document, dark, autoFocus, readOnly, options) };
   }
   return {
     html: state.current.html,

@@ -78,7 +78,9 @@ def generate(platform):
 
     app_source = file('Doompile/' + ('DoompileApp.swift' if mac else 'AppDelegate.swift'), 'sourcecode.swift')
     sources = [app_source, file('../native/DPEditor.mm', 'sourcecode.cpp.objcpp'), file('../native/NotesStorage.mm', 'sourcecode.cpp.objcpp')]
-    resources = [file('Doompile/Assets.xcassets', 'folder.assetcatalog'), file('Doompile/Bundle', 'folder')]
+    resources = [file('Doompile/Assets.xcassets', 'folder.assetcatalog'),
+                 file('../../packages/design/BrandAssets.xcassets', 'folder.assetcatalog'),
+                 file('Doompile/Bundle', 'folder')]
     file('Doompile/Info.plist', 'text.plist.xml')
     file('Doompile/App.entitlements', 'text.plist.entitlements')
     ui_source = file('../native/NotesTests.swift', 'sourcecode.swift')

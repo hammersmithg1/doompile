@@ -7,6 +7,11 @@ import {
   type SaveStatus,
 } from "./model";
 import { RemoteError } from "./network";
+import {
+  dailyNoteDate, dailyNoteId, dailyTasks, emptyDailyDocument, isCaptureNode, isDailyTaskList,
+  noteParentId, quickCaptureNode, type NoteMetadata,
+} from "./daily";
+import type { JSONContent } from "@tiptap/core";
 import { documentTitle, documentPreview, isBlockDocument } from "../../editor/src/content";
 import {
   emptyCache,
@@ -282,24 +287,125 @@ export class NotesRepository {
         if (generation === this.generation) this.emit("error", writeError);
       });
   }
-  create() {
+  create(parentId?: string | null) {
     if (!this.writable) {
       this.emit("error", readError);
       return "";
     }
     const note = newNote();
+    const parent = parentId ? this.notes.get(parentId) : null;
+    if (parent && !parent.deletedAt && !dailyNoteDate(parent))
+      note.content.attrs = { ...note.content.attrs, parentId: parent.id };
     this.mutate(note);
     return note.id;
+  }
+  ensureDaily(date: string): string {
+    if (!this.writable) { this.emit("error", readError); return ""; }
+    const existing = [...this.notes.values()].find(note => !note.deletedAt && dailyNoteDate(note) === date);
+    if (existing) return existing.id;
+    const id = dailyNoteId(date);
+    const previous = this.notes.get(id);
+    if (previous) {
+      // Opening a deleted day starts a new empty document. Only an explicit
+      // undo restores the deleted body; its archived versions remain intact.
+      this.mutate({
+        ...previous,
+        title: "",
+        preview: "",
+        content: emptyDailyDocument(date),
+        deletedAt: null,
+        updatedAt: new Date().toISOString(),
+      });
+      return id;
+    }
+    const note = { ...newNote(), id, content: emptyDailyDocument(date) };
+    this.mutate(note);
+    return id;
+  }
+  appendDailyCapture(date: string, text: string): string {
+    const value = text.trim();
+    if (!value) return "";
+    const id = this.ensureDaily(date);
+    const note = this.notes.get(id);
+    if (!note) return "";
+    const captureId = uuid();
+    this.update(id, { content: { ...note.content, content: [
+      ...(note.content.content ?? []), quickCaptureNode(captureId, value, new Date().toISOString()),
+    ] } });
+    return captureId;
+  }
+  updateDailyBody(date: string, body: JSONContent) {
+    const id = this.ensureDaily(date);
+    const note = this.notes.get(id);
+    if (!note || body.type !== "doc") return;
+    const tasks = (note.content.content ?? []).filter(isDailyTaskList);
+    const captures = (note.content.content ?? []).filter(isCaptureNode);
+    this.update(id, { content: { ...note.content, content: [
+      ...tasks, ...(body.content ?? []).filter(node => !isCaptureNode(node) && !isDailyTaskList(node)), ...captures,
+    ] } });
+  }
+  addDailyTask(date: string, text: string) {
+    if (!text.trim()) return;
+    const id = this.ensureDaily(date);
+    const note = this.notes.get(id);
+    if (!note) return;
+    const content = [...(note.content.content ?? [])];
+    const task: JSONContent = { type: "taskItem", attrs: { checked: false }, content: [{ type: "paragraph", content: [{ type: "text", text: text.trim() }] }] };
+    const index = content.findIndex(isDailyTaskList);
+    if (index < 0) content.unshift({ type: "taskList", attrs: { dailyTasks: true }, content: [task] });
+    else content[index] = { ...content[index], content: [...(content[index].content ?? []), task] };
+    this.update(id, { content: { ...note.content, content } });
+  }
+  toggleDailyTask(date: string, taskId: string | number) {
+    const id = this.ensureDaily(date);
+    const note = this.notes.get(id);
+    if (!note) return;
+    const tasks = dailyTasks(note);
+    const task = typeof taskId === "number" ? tasks[taskId] : tasks.find(task => task.id === taskId);
+    if (!task) return;
+    const path = task.id.split(".").map(Number);
+    const change = (node: JSONContent, depth: number): JSONContent => depth === path.length
+      ? { ...node, attrs: { ...node.attrs, checked: !task.checked } }
+      : { ...node, content: node.content?.map((child, index) => index === path[depth] ? change(child, depth + 1) : child) };
+    this.update(id, { content: change(note.content, 0) });
+  }
+  updateNoteMetadata(id: string, metadata: NoteMetadata) {
+    const note = this.notes.get(id);
+    if (!note || note.deletedAt) return;
+    const attrs = { ...note.content.attrs };
+    if (metadata.parentId !== undefined) {
+      const parentId = metadata.parentId;
+      if (parentId) {
+        const parent = this.notes.get(parentId);
+        if (!parent || parent.deletedAt || parentId === id || dailyNoteDate(parent)) return;
+        const visited = new Set([id]);
+        let ancestor: Note | undefined = parent;
+        while (ancestor) {
+          if (visited.has(ancestor.id)) return;
+          visited.add(ancestor.id);
+          const nextId = noteParentId(ancestor);
+          ancestor = nextId ? this.notes.get(nextId) : undefined;
+        }
+      }
+      attrs.parentId = parentId;
+    }
+    if (metadata.favorite !== undefined) attrs.favorite = metadata.favorite;
+    this.update(id, { content: { ...note.content, attrs } });
   }
   update(id: string, change: Partial<Pick<Note, "title" | "content">>) {
     const note = this.notes.get(id);
     if (!note || note.deletedAt) return;
+    const attrs = { ...note.content.attrs, ...change.content?.attrs };
+    const content = change.content ? {
+      ...change.content, ...(Object.keys(attrs).length ? { attrs } : {}),
+    } : note.content;
     this.mutate({
       ...note,
       ...change,
-      ...(change.content && isBlockDocument(change.content) ? { title: documentTitle(change.content) } : {}),
+      content,
+      ...(change.content && isBlockDocument(content) ? { title: documentTitle(content) } : {}),
       preview: change.content
-        ? isBlockDocument(change.content) ? documentPreview(change.content) : documentText(change.content).slice(0, 280)
+        ? isBlockDocument(content) ? documentPreview(content) : documentText(content).slice(0, 280)
         : note.preview,
       updatedAt: new Date().toISOString(),
     });
@@ -320,7 +426,8 @@ export class NotesRepository {
     const note = this.notes.get(id);
     const original =
       this.undoOriginal?.id === id ? this.undoOriginal.note : null;
-    if (note) {
+    // A stale undo action must never replace newer live content for this ID.
+    if (note?.deletedAt) {
       this.mutate({
         ...note,
         ...(original

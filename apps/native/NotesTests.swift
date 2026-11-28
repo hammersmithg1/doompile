@@ -19,12 +19,29 @@ final class NotesTests: XCTestCase {
         app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] = "doompile:v2:https://review.invalid:\(UUID().uuidString.lowercased())"
     }
 
-    private func launch(dark: Bool = false, reset: Bool = false) {
+    private func launch(dark: Bool = false, reset: Bool = false, notes: Bool = true) {
         app.launchArguments = ["--doompile-review", dark ? "--doompile-dark" : "--doompile-light"]
         if reset { app.launchArguments.append("--doompile-reset") }
         app.launch()
-        waitForInteraction(app.buttons["create-note"])
-        waitForBrandImage()
+        waitForInteraction(control("nav-daily"))
+        if notes {
+            control("nav-notes").tap()
+            waitForInteraction(app.buttons["create-note"])
+        }
+    }
+
+    private func control(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    private func noteAction(_ identifier: String) {
+        let action = app.buttons[identifier]
+        if !action.exists || !action.isHittable {
+            waitForInteraction(app.buttons["note-more"])
+            app.buttons["note-more"].tap()
+        }
+        waitForInteraction(action)
+        action.tap()
     }
 
     private func waitForInteraction(_ element: XCUIElement) {
@@ -179,8 +196,7 @@ final class NotesTests: XCTestCase {
     private func reviewHistory(_ theme: String) {
         let changed = "С чистого листа — правка\n" + expectedBodyText
         replaceDocument(changed, previous: originalDocument)
-        waitForInteraction(app.buttons["note-history"])
-        app.buttons["note-history"].tap()
+        noteAction("note-history")
         let previous = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label ENDSWITH %@", "history-version-", ". С чистого листа")).firstMatch
         waitForInteraction(previous)
         capture("history-list-\(theme)")
@@ -217,8 +233,7 @@ final class NotesTests: XCTestCase {
         for dark in [false, true] {
             launch(dark: dark, reset: true)
             app.buttons["create-note"].tap()
-            waitForInteraction(app.buttons["note-history"])
-            app.buttons["note-history"].tap()
+            noteAction("note-history")
             let message = "Предыдущих версий пока нет. Здесь появятся сохранённые изменения."
             let empty = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR value == %@", message, message)).firstMatch
             XCTAssertTrue(empty.waitForExistence(timeout: 15))
@@ -293,7 +308,7 @@ final class NotesTests: XCTestCase {
         openCreatedNote()
         capture("note-editor-dark")
         reviewHistory("dark")
-        app.buttons["delete-note"].tap()
+        noteAction("delete-note")
         XCTAssertTrue(app.buttons["undo-delete"].waitForExistence(timeout: 10))
         capture("note-delete-undo")
         app.buttons["undo-delete"].tap()
@@ -304,6 +319,73 @@ final class NotesTests: XCTestCase {
         app.terminate()
         launch(dark: true, reset: true)
         capture("notes-empty-dark")
+    }
+
+    func testDailyInboxCalendarAndHiddenProfile() {
+        launch(reset: true, notes: false)
+        capture("daily-empty-light")
+        app.buttons["calendar-toggle"].tap()
+        waitForInteraction(app.buttons["next-month"])
+        capture("daily-month-expanded-light")
+        app.buttons["calendar-toggle"].tap()
+        let composer = app.descendants(matching: .any).matching(identifier: "daily-composer").firstMatch
+        waitForInteraction(composer)
+        XCTAssertFalse(app.buttons["send-capture"].exists)
+        composer.tap()
+        let thought = "Быстрая мысль для дневной заметки"
+        enterText(thought)
+        waitForInteraction(app.buttons["send-capture"])
+        capture("daily-composer-keyboard-light")
+        app.buttons["send-capture"].tap()
+        let capturedThought = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", thought)).firstMatch
+        XCTAssertTrue(capturedThought.waitForExistence(timeout: 15))
+        capture("daily-captured-light")
+        app.terminate()
+        launch(dark: true, notes: false)
+        XCTAssertTrue(capturedThought.waitForExistence(timeout: 15))
+        capture("daily-captured-dark")
+        let boundary = app.buttons["previous-day"]
+        let feed = control("daily-scroll")
+        for _ in 0..<5 {
+            if boundary.exists && boundary.isHittable { break }
+            let start = feed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            start.press(forDuration: 0.05, thenDragTo: feed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        waitForInteraction(boundary)
+        let pull = boundary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+        pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 0, dy: -145)), withVelocity: .slow, thenHoldForDuration: 0.7)
+        capture("daily-boundary-pull-ended-dark")
+        app.buttons["calendar-today"].tap()
+        waitForInteraction(app.buttons["calendar-toggle"])
+        app.buttons["calendar-toggle"].tap()
+        waitForInteraction(app.buttons["next-month"])
+        capture("daily-month-expanded-dark")
+        app.buttons["next-month"].tap()
+        capture("daily-next-month-dark")
+        app.buttons["previous-month"].tap()
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let day = formatter.string(from: Date())
+        waitForInteraction(app.buttons["date-\(day)"])
+        app.buttons["date-\(day)"].tap()
+        waitForInteraction(app.buttons["daily-open-note-\(day)"])
+        app.buttons["daily-open-note-\(day)"].tap()
+        assertBodyEquals(thought)
+        waitForInteraction(command("Добавить блок"))
+        capture("daily-full-note-toolbar-dark")
+        app.buttons["back-to-notes"].tap()
+        let navigation = control("nav-search")
+        waitForInteraction(navigation)
+        let start = navigation.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 150, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.7)
+        waitForInteraction(control("nav-profile"))
+        capture("profile-pull-revealed-dark")
+        control("nav-profile").tap()
+        waitForInteraction(app.descendants(matching: .any).matching(identifier: "theme-toggle").firstMatch)
+        capture("profile-settings-dark")
+        control("theme-toggle").tap()
+        capture("profile-settings-light")
     }
 
     private func command(_ label: String) -> XCUIElement {

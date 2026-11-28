@@ -18,12 +18,17 @@ function validSession(value: unknown): value is Session {
 }
 type NativeProps = { apiOrigin: string; reviewMode?: boolean; reviewReset?: boolean; reviewStorageKey?: string };
 const EditorView = requireNativeComponent<ViewProps & {
-  html: string; dark: boolean;
+  html: string; dark: boolean; embedded: boolean;
   onDocumentChange: (event: NativeSyntheticEvent<{ content: string; text: string }>) => void;
+  onHeightChange: (event: NativeSyntheticEvent<{ height: number }>) => void;
 }>('DPEditor');
-function RichEditor({ note, dark, autoFocus, onChange, readOnly = false }: EditorProps) {
-  const document = useEditorDocument(note, dark, autoFocus, onChange, readOnly);
-  return <EditorView style={{ flex: 1, minHeight: 0 }} html={document.html} dark={dark} onDocumentChange={event => {
+function RichEditor({ note, dark, autoFocus, onChange, readOnly = false, embedded = false, placeholder }: EditorProps) {
+  const [height, setHeight] = useState(120);
+  const document = useEditorDocument(note, dark, autoFocus, onChange, readOnly, { embedded, placeholder });
+  return <EditorView style={embedded ? { height, minHeight: 100 } : { flex: 1, minHeight: 0 }} html={document.html} dark={dark} embedded={embedded} onHeightChange={event => {
+    const next = event.nativeEvent.height;
+    if (Number.isFinite(next)) setHeight(Math.max(100, Math.min(100000, next)));
+  }} onDocumentChange={event => {
     try { const content = JSON.parse(event.nativeEvent.content) as JSONContent; if (content.type === 'doc') document.change(content); } catch { /* Ignore malformed bridge events. */ }
   }} />;
 }

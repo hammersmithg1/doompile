@@ -1,6 +1,7 @@
 import { diffArrays } from "diff";
 import type { JSONContent } from "@tiptap/core";
 import { documentText, type Note } from "./model";
+import { dailyNoteDate, emptyDailyDocument, isCaptureNode } from "./daily";
 import { documentTitle, documentPreview, isBlockDocument, noteDocument } from "../../editor/src/content";
 
 export const canonical = (value: unknown): string =>
@@ -174,6 +175,7 @@ function mergeDocument(
   a: JSONContent,
   b: JSONContent,
   preferA: boolean,
+  separateCaptures = true,
 ): JSONContent {
   if (equal(a, b) || equal(b, base)) return a;
   if (equal(a, base)) return b;
@@ -185,6 +187,26 @@ function mergeDocument(
         : preferA
           ? av
           : bv;
+  // Captures are independent messages. Concurrent appends must survive even
+  // when both devices insert at the same document offset.
+  if (separateCaptures && base.type === "doc" && a.type === "doc" && b.type === "doc" &&
+      typeof a.attrs?.dailyDate === "string" && a.attrs.dailyDate === b.attrs?.dailyDate) {
+    const split = (document: JSONContent) => ({
+      body: { ...document, content: (document.content ?? []).filter(node => !isCaptureNode(node)) },
+      captures: new Map((document.content ?? []).filter(isCaptureNode).map(node => [String(node.attrs!.captureId), node])),
+    });
+    const original = split(base), left = split(a), right = split(b);
+    const body = mergeDocument(original.body, left.body, right.body, preferA, false);
+    const captures: JSONContent[] = [];
+    for (const id of new Set([...original.captures.keys(), ...left.captures.keys(), ...right.captures.keys()])) {
+      const before = original.captures.get(id), av = left.captures.get(id), bv = right.captures.get(id);
+      const node = before && av && bv ? mergeDocument(before, av, bv, preferA) : pick(before, av, bv);
+      if (node) captures.push(node);
+    }
+    captures.sort((av, bv) => String(av.attrs?.capturedAt ?? "").localeCompare(String(bv.attrs?.capturedAt ?? "")) ||
+      String(av.attrs?.captureId).localeCompare(String(bv.attrs?.captureId)));
+    return { ...body, content: [...(body.content ?? []), ...captures] };
+  }
   const textBlock = (node: JSONContent) =>
     ["paragraph", "heading", "codeBlock"].includes(node.type ?? "");
   const compatible =
@@ -237,7 +259,12 @@ export function mergeNotes(base: Note | null, a: Note, b: Note): Note {
     (Date.parse(a.updatedAt) === Date.parse(b.updatedAt) &&
       versionKey(a) > versionKey(b));
   const winner = preferA ? a : b;
-  if (!base) return { ...winner, revision: Math.max(a.revision, b.revision) };
+  if (!base) {
+    const date = dailyNoteDate(a);
+    if (!date || date !== dailyNoteDate(b)) return { ...winner, revision: Math.max(a.revision, b.revision) };
+    // First edits can arrive concurrently before either device knows revision 1.
+    base = { ...winner, title: "", preview: "", content: emptyDailyDocument(date), revision: 0, deletedAt: null };
+  }
   const pick = <T>(original: T, av: T, bv: T): T =>
     equal(av, bv) || equal(bv, original)
       ? av

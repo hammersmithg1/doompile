@@ -43,3 +43,14 @@ export async function enterParagraph(page: Page) {
     return { tag: block?.tagName, empty: block?.textContent === '' };
   })).toEqual({ tag: 'P', empty: true });
 }
+
+/** Open a note action through the shared overflow menu on every surface. */
+export async function noteAction(page: Page, action: 'note-history' | 'delete-note') {
+  const target = page.getByTestId(action);
+  if (!(await target.isVisible())) await page.getByTestId('note-more').click();
+  await target.click();
+}
+export async function openNotes(page: Page) {
+  await page.getByTestId('nav-notes').click();
+  await expect(page.getByTestId('create-note')).toBeVisible();
+}

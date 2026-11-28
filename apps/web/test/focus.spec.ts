@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { editFirstLine, noteEditor } from './editor-helpers';
+import { noteAction, openNotes, editFirstLine, noteEditor } from './editor-helpers';
 
 test('loading disables creation; document focus and selection survive save acknowledgements', async ({ page, context }, info) => {
   await context.addInitScript(() => {
@@ -19,7 +19,7 @@ test('loading disables creation; document focus and selection survive save ackno
     });
   });
   await page.request.post('/api/auth/development');
-  await page.goto('/doompile');
+  await page.goto('/doompile'); await openNotes(page);
   await expect(page.getByTestId('doompile-app')).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as unknown as { deferredStorageReads: () => number }).deferredStorageReads())).toBeGreaterThan(0);
   await expect(page.getByText('Загружаем заметки…', { exact: true })).toBeVisible();
@@ -35,12 +35,12 @@ test('loading disables creation; document focus and selection survive save ackno
   await editFirstLine(page, title);
   await editor.press('End'); await editor.press('Enter');
   await page.keyboard.insertText('Строка без потери фокуса');
-  await expect(page.getByText('Синхронизировано', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
   await expect(editor).toBeFocused();
   await editor.press('ArrowLeft'); await editor.press('ArrowLeft');
   await page.keyboard.insertText('!');
   await expect(editor.locator('p').first()).toHaveText('Строка без потери фоку!са');
   await expect(editor.locator('h1').first()).toHaveText(title);
   await capture('document-selection-after-save');
-  await page.getByTestId('delete-note').click();
+  await noteAction(page, 'delete-note');
 });

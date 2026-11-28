@@ -16,7 +16,9 @@
 @interface DPEditorView : RCTView <WKNavigationDelegate>
 @property (nonatomic, copy) NSString *html;
 @property (nonatomic, assign) BOOL dark;
+@property (nonatomic, assign) BOOL embedded;
 @property (nonatomic, copy) RCTDirectEventBlock onDocumentChange;
+@property (nonatomic, copy) RCTDirectEventBlock onHeightChange;
 @property (nonatomic, copy) RCTDirectEventBlock onReady;
 @property (nonatomic, strong) WKWebView *webView;
 - (void)receiveMessage:(WKScriptMessage *)message;
@@ -62,6 +64,14 @@
   _html = [html copy];
   [_webView loadHTMLString:_html ?: @"" baseURL:nil];
 }
+- (void)setEmbedded:(BOOL)embedded
+{
+  _embedded = embedded;
+#if !TARGET_OS_OSX
+  _webView.scrollView.scrollEnabled = !embedded;
+  _webView.scrollView.bounces = !embedded;
+#endif
+}
 - (void)receiveMessage:(WKScriptMessage *)message
 {
   if (!message.frameInfo.isMainFrame || ![message.body isKindOfClass:NSString.class]) return;
@@ -70,6 +80,10 @@
   if (![payload isKindOfClass:NSDictionary.class]) return;
   if ([payload[@"type"] isEqual:@"ready"]) {
     if (self.onReady) self.onReady(@{});
+    return;
+  }
+  if ([payload[@"type"] isEqual:@"height"] && [payload[@"height"] isKindOfClass:NSNumber.class]) {
+    if (self.onHeightChange) self.onHeightChange(@{@"height": payload[@"height"]});
     return;
   }
   id content = payload[@"content"];
@@ -107,6 +121,19 @@ RCT_EXPORT_MODULE(DPEditor)
 - (RCTView *)view { return [DPEditorView new]; }
 RCT_EXPORT_VIEW_PROPERTY(html, NSString)
 RCT_EXPORT_VIEW_PROPERTY(dark, BOOL)
+RCT_EXPORT_VIEW_PROPERTY(embedded, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(onDocumentChange, RCTDirectEventBlock)
+RCT_EXPORT_VIEW_PROPERTY(onHeightChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onReady, RCTDirectEventBlock)
+RCT_EXPORT_METHOD(selectionHaptic)
+{
+  dispatch_async(dispatch_get_main_queue(), ^{
+#if TARGET_OS_OSX
+    [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment performanceTime:NSHapticFeedbackPerformanceTimeNow];
+#else
+    UISelectionFeedbackGenerator *feedback = [UISelectionFeedbackGenerator new];
+    [feedback selectionChanged];
+#endif
+  });
+}
 @end

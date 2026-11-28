@@ -1,0 +1,945 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  AccessibilityInfo,
+  Animated,
+  Keyboard,
+  PanResponder,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
+import type { EditorProps } from "./Workspace";
+import type { Note } from "./model";
+import {
+  addDays,
+  dailyBodyDocument,
+  dailyCaptures,
+  dailyNoteDate,
+  dailyNoteId,
+  dailyTasks,
+  dateFromKey,
+  emptyDailyDocument,
+  localDateKey,
+} from "./daily";
+import type { NotesRepository } from "./repository";
+import type { AppColors } from "./theme";
+import { haptic, Icon, IconButton, Rule, webA11y } from "./Ui";
+
+const weekDays = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
+const monthFormat = new Intl.DateTimeFormat("ru", {
+  month: "long",
+  year: "numeric",
+});
+const dayFormat = new Intl.DateTimeFormat("ru", {
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+});
+function weekStart(date: string) {
+  const day = dateFromKey(date).getDay();
+  return addDays(date, -(day || 7) + 1);
+}
+const titleCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+function DateHeader({
+  date,
+  onSelect,
+  colors,
+  marked,
+}: {
+  date: string;
+  onSelect: (day: string) => void;
+  colors: AppColors;
+  marked: Set<string>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [month, setMonth] = useState(date.slice(0, 7));
+  const height = useRef(new Animated.Value(0)).current;
+  const [reduce, setReduce] = useState(false);
+  const monthDrag = useRef(0);
+  const monthOffset = useRef(new Animated.Value(0)).current;
+  const reduced = useRef(reduce); reduced.current = reduce;
+  useEffect(() => {
+    void AccessibilityInfo.isReduceMotionEnabled().then(setReduce);
+    const sub = AccessibilityInfo.addEventListener(
+      "reduceMotionChanged",
+      setReduce,
+    );
+    return () => sub.remove();
+  }, []);
+  useEffect(() => {
+    setMonth(date.slice(0, 7));
+  }, [date]);
+  useEffect(() => {
+    Animated.timing(height, {
+      toValue: expanded ? 1 : 0,
+      duration: reduce ? 0 : 240,
+      useNativeDriver: false,
+    }).start();
+  }, [expanded, height, reduce]);
+  const shiftMonth = (amount: number) => {
+    const value = dateFromKey(`${month}-01`);
+    value.setMonth(value.getMonth() + amount);
+    setMonth(localDateKey(value).slice(0, 7));
+    monthOffset.setValue(reduce ? 0 : amount * 36);
+    Animated.timing(monthOffset, { toValue: 0, duration: reduce ? 0 : 220, useNativeDriver: false }).start();
+    haptic();
+  };
+  const shiftRef = useRef(shiftMonth);
+  shiftRef.current = shiftMonth;
+  const pan = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_, g) =>
+        Math.abs(g.dx) > 16 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
+      onPanResponderGrant: () => {
+        monthDrag.current = 0;
+      },
+      onPanResponderMove: (_, g) => {
+        monthDrag.current = g.dx;
+        if (!reduced.current) monthOffset.setValue(Math.max(-48, Math.min(48, g.dx * .4)));
+      },
+      onPanResponderTerminate: () => { monthOffset.setValue(0); },
+      onPanResponderRelease: () => {
+        if (Math.abs(monthDrag.current) > 55)
+          shiftRef.current(monthDrag.current < 0 ? 1 : -1);
+        else Animated.spring(monthOffset, { toValue: 0, useNativeDriver: false }).start();
+      },
+    }),
+  ).current;
+  const first = weekStart(`${month}-01`);
+  const row = (start: string, count: number) =>
+    Array.from({ length: count }, (_, index) => {
+      const day = addDays(start, index);
+      const selected = date === day;
+      const today = localDateKey() === day;
+      return (
+        <Pressable
+          key={day}
+          accessibilityRole="button"
+          accessibilityLabel={dayFormat.format(dateFromKey(day))}
+          accessibilityState={{ selected }}
+          {...webA11y({ selected })}
+          testID={!expanded && count === 42 ? undefined : `date-${day}`}
+          onPress={() => {
+            haptic();
+            onSelect(day);
+          }}
+          style={s.dateCell}
+        >
+          <View
+            style={[
+              s.dateNumber,
+              {
+                backgroundColor: selected ? colors.tool : "transparent",
+                borderColor: today && !selected ? colors.line : "transparent",
+              },
+            ]}
+          >
+            <Text
+              style={{
+                color:
+                  expanded && day.slice(0, 7) !== month
+                    ? colors.muted
+                    : colors.text,
+                fontSize: 17,
+                fontWeight: selected ? "700" : "400",
+              }}
+            >
+              {dateFromKey(day).getDate()}
+            </Text>
+          </View>
+          <View
+            style={[
+              s.dateDot,
+              {
+                backgroundColor: marked.has(day)
+                  ? selected
+                    ? colors.text
+                    : colors.muted
+                  : "transparent",
+              },
+            ]}
+          />
+        </Pressable>
+      );
+    });
+  return (
+    <View style={[s.calendar, { backgroundColor: colors.background }]}>
+      <View style={s.calendarTitle}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            expanded ? "Свернуть календарь" : "Развернуть календарь"
+          }
+          accessibilityState={{ expanded }}
+          {...webA11y({ expanded })}
+          testID="calendar-toggle"
+          onPress={() => setExpanded((v) => !v)}
+          style={s.monthButton}
+        >
+          <Icon name="calendar" color={colors.text} />
+          <Text
+            testID="calendar-month"
+            style={[s.monthLabel, { color: colors.text }]}
+          >
+            {titleCase(
+              monthFormat
+                .format(
+                  dateFromKey(`${expanded ? month : date.slice(0, 7)}-01`),
+                )
+                .replace(" г.", ""),
+            )}
+          </Text>
+          <Icon
+            name="chevron-right"
+            color={colors.muted}
+            size={17}
+            rotate={expanded ? -90 : 90}
+          />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          testID="calendar-today"
+          onPress={() => onSelect(localDateKey())}
+          style={s.today}
+        >
+          <Text style={{ color: colors.text, fontSize: 15 }}>Сегодня</Text>
+        </Pressable>
+      </View>
+      <View style={s.weekLabels}>
+        {weekDays.map((day) => (
+          <Text key={day} style={[s.weekLabel, { color: colors.muted }]}>
+            {day}
+          </Text>
+        ))}
+      </View>
+      {!expanded && <View style={s.weekRow}>{row(weekStart(date), 7)}</View>}
+      <Animated.View
+        style={{
+          height: height.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, 294],
+          }),
+          overflow: "hidden",
+          opacity: height,
+        }}
+        pointerEvents={expanded ? "auto" : "none"}
+        accessibilityElementsHidden={!expanded}
+        {...webA11y({ hidden: !expanded })}
+        importantForAccessibility={expanded ? "auto" : "no-hide-descendants"}
+      >
+        <View {...pan.panHandlers}>
+          <View style={s.monthArrows}>
+            <IconButton
+              colors={colors}
+              name="chevron-right"
+              label="Предыдущий месяц"
+              testID="previous-month"
+              onPress={() => shiftMonth(-1)}
+              style={{ transform: [{ rotate: "180deg" }] }}
+            />
+            <IconButton
+              colors={colors}
+              name="chevron-right"
+              label="Следующий месяц"
+              testID="next-month"
+              onPress={() => shiftMonth(1)}
+            />
+          </View>
+          <Animated.View style={[s.monthGrid, { transform: [{ translateX: monthOffset }] }]}>{row(first, 42)}</Animated.View>
+        </View>
+      </Animated.View>
+      <Rule colors={colors} />
+    </View>
+  );
+}
+
+function Day({
+  date,
+  note,
+  colors,
+  dark,
+  repository,
+  renderEditor,
+  onOpen,
+  task,
+  onTask,
+  taskInput,
+  onTaskInput,
+}: {
+  date: string;
+  note?: Note;
+  colors: AppColors;
+  dark: boolean;
+  repository: NotesRepository;
+  renderEditor: (props: EditorProps) => ReactNode;
+  onOpen: (id: string) => void;
+  task: string;
+  onTask: (value: string) => void;
+  taskInput: boolean;
+  onTaskInput: (value: boolean) => void;
+}) {
+  const tasks = dailyTasks(note);
+  const captures = dailyCaptures(note);
+  const bodyNote: Note = {
+    id: note?.id ?? dailyNoteId(date),
+    title: "",
+    content: dailyBodyDocument(note ?? { content: emptyDailyDocument(date) }),
+    preview: "",
+    createdAt: note?.createdAt ?? `${date}T12:00:00.000Z`,
+    updatedAt: note?.updatedAt ?? `${date}T12:00:00.000Z`,
+    revision: note?.revision ?? 0,
+    deletedAt: null,
+  };
+  function addTask() {
+    if (!task.trim()) return;
+    repository.addDailyTask(date, task.trim());
+    onTask("");
+    onTaskInput(false);
+  }
+  return (
+    <View style={s.day}>
+      <View style={s.dayHeading}>
+        <Text testID="daily-date" style={[s.dayLabel, { color: colors.muted }]}>
+          {titleCase(dayFormat.format(dateFromKey(date)))}
+        </Text>
+        <IconButton
+          colors={colors}
+          name="arrow-up-right"
+          label="Открыть заметку дня"
+          testID={`daily-open-note-${date}`}
+          onPress={() => onOpen(repository.ensureDaily(date))}
+        />
+      </View>
+      <View style={s.sectionHeading}>
+        <Text style={[s.sectionTitle, { color: colors.text }]}>
+          Задачи на день
+        </Text>
+        <View style={s.taskTools}>
+          {tasks.length > 0 && (
+            <Text style={{ color: colors.muted, fontSize: 13 }}>
+              {tasks.filter((t) => t.checked).length} из {tasks.length}
+            </Text>
+          )}
+          <IconButton
+            colors={colors}
+            name="plus"
+            label="Добавить задачу"
+            testID={`add-task-${date}`}
+            onPress={() => onTaskInput(!taskInput)}
+          />
+        </View>
+      </View>
+      {tasks.map((task) => (
+        <Pressable
+          key={task.id}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: task.checked }}
+          {...webA11y({ checked: task.checked })}
+          accessibilityLabel={task.text}
+          onPress={() => {
+            haptic();
+            repository.toggleDailyTask(date, task.id);
+          }}
+          style={s.taskRow}
+        >
+          <View
+            style={[
+              s.checkbox,
+              {
+                borderColor: task.checked ? colors.lime : colors.muted,
+                backgroundColor: task.checked ? colors.lime : "transparent",
+              },
+            ]}
+          >
+            {task.checked && (
+              <Icon name="check" size={16} color={colors.onLime} />
+            )}
+          </View>
+          <Text
+            style={[
+              s.taskText,
+              {
+                color: task.checked ? colors.muted : colors.text,
+                textDecorationLine: task.checked ? "line-through" : "none",
+              },
+            ]}
+          >
+            {task.text}
+          </Text>
+        </Pressable>
+      ))}
+      {!tasks.length && !taskInput && (
+        <Text style={[s.emptyText, { color: colors.muted }]}>
+          Что важно сделать сегодня?
+        </Text>
+      )}
+      {taskInput && (
+        <View style={s.taskEntry}>
+          <TextInput
+            autoFocus
+            testID="daily-task-input"
+            accessibilityLabel="Новая задача"
+            placeholder="Что нужно сделать?"
+            placeholderTextColor={colors.muted}
+            value={task}
+            onChangeText={onTask}
+            onSubmitEditing={addTask}
+            style={[
+              s.taskField,
+              { color: colors.text, borderColor: colors.line },
+            ]}
+          />
+          <IconButton
+            name="check"
+            label="Сохранить задачу"
+            testID="save-daily-task"
+            colors={colors}
+            onPress={addTask}
+          />
+        </View>
+      )}
+      <View style={s.sectionRule}>
+        <Rule colors={colors} />
+      </View>
+      <Text style={[s.sectionTitle, { color: colors.text, marginBottom: 8 }]}>
+        Заметка дня
+      </Text>
+      {renderEditor({
+        note: bodyNote,
+        dark,
+        autoFocus: false,
+        embedded: true,
+        placeholder: "Продолжить мысль…",
+        onChange: (content) => repository.updateDailyBody(date, content),
+      })}
+      <View style={s.sectionRule}>
+        <Rule colors={colors} />
+      </View>
+      <View style={s.sectionHeading}>
+        <View style={s.inboxTitle}>
+          <Text style={[s.sectionTitle, { color: colors.text }]}>Инбокс</Text>
+          {captures.length > 0 && (
+            <View style={[s.badge, { backgroundColor: colors.tool }]}>
+              <Text style={{ color: colors.text, fontSize: 13 }}>
+                {captures.length}
+              </Text>
+            </View>
+          )}
+        </View>
+        <Text style={{ color: colors.muted, fontSize: 13 }}>За день</Text>
+      </View>
+      {!captures.length && (
+        <Text style={[s.emptyText, { color: colors.muted }]}>
+          Быстрые мысли останутся здесь.
+        </Text>
+      )}
+      {[...captures].reverse().map((capture) => (
+        <Pressable
+          key={capture.id}
+          testID={`daily-capture-${capture.id}`}
+          accessibilityRole="button"
+          accessibilityLabel={capture.text}
+          onPress={() => onOpen(repository.ensureDaily(date))}
+          style={[s.capture, { borderBottomColor: colors.line }]}
+        >
+          <Icon name="file" color={colors.text} size={23} />
+          <View style={s.captureContent}>
+            <Text style={{ color: colors.text, fontSize: 16, lineHeight: 23 }}>
+              {capture.text}
+            </Text>
+          </View>
+          <Text style={[s.captureTime, { color: colors.muted }]}>
+            {capture.capturedAt
+              ? new Intl.DateTimeFormat("ru", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                }).format(new Date(capture.capturedAt))
+              : ""}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+export type DailySession = {
+  date: string;
+  days: string[];
+  drafts: Record<string, string>;
+  taskDrafts: Record<string, string>;
+  taskInputs: Record<string, boolean>;
+  scrollOffset: number;
+};
+export const initialDailySession = (): DailySession => ({
+  date: localDateKey(),
+  days: [localDateKey()],
+  drafts: {},
+  taskDrafts: {},
+  taskInputs: {},
+  scrollOffset: 0,
+});
+export function DailyInbox({
+  notes,
+  repository,
+  renderEditor,
+  colors,
+  dark,
+  onOpen,
+  loading,
+  session,
+  setSession,
+}: {
+  notes: Note[];
+  repository: NotesRepository;
+  renderEditor: (props: EditorProps) => ReactNode;
+  colors: AppColors;
+  dark: boolean;
+  onOpen: (id: string) => void;
+  loading?: boolean;
+  session: DailySession;
+  setSession: React.Dispatch<React.SetStateAction<DailySession>>;
+}) {
+  const { date, days } = session;
+  const draft = session.drafts[date] ?? "";
+  const [inputHeight, setInputHeight] = useState(44);
+  const setDate = (value: string) =>
+    setSession((old) => ({ ...old, date: value }));
+  const setDraft = (value: string) =>
+    setSession((old) => ({ ...old, drafts: { ...old.drafts, [date]: value } }));
+  const scroll = useRef<ScrollView>(null);
+  const viewportHeight = useRef(0);
+  const contentHeight = useRef(0);
+  const positions = useRef<Record<string, number>>({});
+  const offset = useRef(session.scrollOffset);
+  const restoreOffset = useRef(session.scrollOffset);
+  const restoreTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const atBottom = useRef(false);
+  const busy = useRef(false);
+  const wheelEffort = useRef(0);
+  const wheelAt = useRef(0);
+  const drag = useRef(new Animated.Value(0)).current;
+  const [ready, setReady] = useState(false);
+  const latest = useRef({ days, date });
+  latest.current = { days, date };
+  const [reduce, setReduce] = useState(false);
+  useEffect(() => {
+    void AccessibilityInfo.isReduceMotionEnabled().then(setReduce);
+    const sub = AccessibilityInfo.addEventListener(
+      "reduceMotionChanged",
+      setReduce,
+    );
+    return () => sub.remove();
+  }, []);
+  useEffect(
+    () => () => {
+      if (restoreTimer.current) clearTimeout(restoreTimer.current);
+      setSession((old) => ({ ...old, scrollOffset: offset.current }));
+    },
+    [setSession],
+  );
+  const select = (day: string) => {
+    restoreOffset.current = 0;
+    offset.current = 0;
+    setSession((old) => ({ ...old, date: day, days: [day], scrollOffset: 0 }));
+    positions.current = {};
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  };
+  const append = useCallback(() => {
+    if (busy.current) return;
+    busy.current = true;
+    haptic();
+    const previous = addDays(latest.current.days.at(-1)!, -1);
+    const oldOffset = offset.current;
+    setSession((old) => ({
+      ...old,
+      days: [...old.days, previous],
+      date: previous,
+    }));
+    setReady(false);
+    drag.setValue(0);
+    wheelEffort.current = 0;
+    setTimeout(() => {
+      scroll.current?.scrollTo({
+        y: Math.max(oldOffset, (positions.current[previous] ?? oldOffset) - 12),
+        animated: !reduce,
+      });
+      busy.current = false;
+    }, 90);
+  }, [drag, reduce, setSession]);
+  const appendRef = useRef(append);
+  appendRef.current = append;
+  const pan = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_, g) =>
+        g.dy < -10 && Math.abs(g.dy) > Math.abs(g.dx),
+      onPanResponderMove: (_, g) => {
+        const effort = Math.min(90, Math.max(0, -g.dy * 0.5));
+        drag.setValue(effort);
+        setReady(effort >= 54);
+      },
+      onPanResponderRelease: (_, g) => {
+        if (g.dy < -108) appendRef.current();
+        else {
+          setReady(false);
+          Animated.spring(drag, { toValue: 0, useNativeDriver: false }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        setReady(false);
+        drag.setValue(0);
+      },
+    }),
+  ).current;
+  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
+    if (restoreOffset.current > 0) return;
+    offset.current = contentOffset.y;
+    const max = Math.max(0, contentSize.height - layoutMeasurement.height);
+    atBottom.current = contentOffset.y >= max - 8;
+    if (contentOffset.y > max + 70) appendRef.current();
+    const visible = [...latest.current.days]
+      .reverse()
+      .find(
+        (day) => (positions.current[day] ?? Infinity) <= contentOffset.y + 60,
+      );
+    if (visible && visible !== latest.current.date) setDate(visible);
+  };
+  const wheelProps =
+    Platform.OS === "web"
+      ? {
+          onWheel: (event: { deltaY: number }) => {
+            if (!atBottom.current || event.deltaY <= 0 || busy.current) {
+              wheelEffort.current = 0;
+              return;
+            }
+            const now = Date.now();
+            if (now - wheelAt.current > 250) wheelEffort.current = 0;
+            wheelAt.current = now;
+            wheelEffort.current += Math.min(50, event.deltaY);
+            drag.setValue(Math.min(70, wheelEffort.current / 3));
+            setReady(wheelEffort.current >= 140);
+            if (wheelEffort.current > 220) appendRef.current();
+          },
+        }
+      : {};
+  function send() {
+    const value = draft.trim();
+    if (!value || loading) return;
+    repository.appendDailyCapture(date, value);
+    setDraft("");
+    setInputHeight(44);
+    haptic();
+  }
+  const marked = new Set(
+    notes.map(dailyNoteDate).filter((v): v is string => Boolean(v)),
+  );
+  return (
+    <View style={s.root}>
+      <DateHeader
+        date={date}
+        onSelect={select}
+        colors={colors}
+        marked={marked}
+      />
+      <ScrollView
+        ref={scroll}
+        testID="daily-scroll"
+        onLayout={(e) => {
+          viewportHeight.current = e.nativeEvent.layout.height;
+          atBottom.current =
+            contentHeight.current <=
+            viewportHeight.current + offset.current + 8;
+        }}
+        onContentSizeChange={(_, height) => {
+          contentHeight.current = height;
+          if (restoreOffset.current > 0) {
+            scroll.current?.scrollTo({
+              y: restoreOffset.current,
+              animated: false,
+            });
+            if (restoreTimer.current) clearTimeout(restoreTimer.current);
+            restoreTimer.current = setTimeout(() => {
+              restoreOffset.current = 0;
+            }, 200);
+          }
+          atBottom.current =
+            height <= viewportHeight.current + offset.current + 8;
+        }}
+        onScroll={handleScroll}
+        scrollEventThrottle={16}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        contentContainerStyle={s.feed}
+        {...wheelProps}
+      >
+        {days.map((day) => (
+          <View
+            key={day}
+            testID={`daily-day-${day}`}
+            onLayout={(e) => {
+              positions.current[day] = e.nativeEvent.layout.y;
+            }}
+          >
+            <Day
+              date={day}
+              note={notes.find((n) => dailyNoteDate(n) === day)}
+              colors={colors}
+              dark={dark}
+              repository={repository}
+              renderEditor={renderEditor}
+              onOpen={onOpen}
+              task={session.taskDrafts[day] ?? ""}
+              taskInput={session.taskInputs[day] ?? false}
+              onTask={(value) =>
+                setSession((old) => ({
+                  ...old,
+                  taskDrafts: { ...old.taskDrafts, [day]: value },
+                }))
+              }
+              onTaskInput={(value) =>
+                setSession((old) => ({
+                  ...old,
+                  taskInputs: { ...old.taskInputs, [day]: value },
+                }))
+              }
+            />
+          </View>
+        ))}
+        <View {...pan.panHandlers}>
+          <Animated.View
+            style={[
+              s.boundary,
+              { transform: [{ translateY: Animated.multiply(drag, -0.3) }] },
+            ]}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Показать предыдущий день"
+              testID="previous-day"
+              onPress={append}
+              style={s.boundaryButton}
+            >
+              <Icon
+                name="chevron-right"
+                color={ready ? colors.text : colors.muted}
+                size={19}
+                rotate={-90}
+              />
+              <Text
+                style={{
+                  color: ready ? colors.text : colors.muted,
+                  fontSize: 13,
+                }}
+              >
+                {ready
+                  ? "Отпустите, чтобы перейти"
+                  : "Потяните вверх · " +
+                    dayFormat.format(dateFromKey(addDays(days.at(-1)!, -1)))}
+              </Text>
+            </Pressable>
+          </Animated.View>
+        </View>
+      </ScrollView>
+      <View style={[s.composer, { backgroundColor: colors.background }]}>
+        <IconButton
+          name="paperclip"
+          label="Вложение — скоро"
+          testID="attach-placeholder"
+          colors={colors}
+          disabled
+          style={{ backgroundColor: colors.tool, width: 44, height: 44 }}
+        />
+        <TextInput
+          testID="daily-composer"
+          accessibilityLabel="Быстрая заметка"
+          placeholder="Добавить в Doompile…"
+          placeholderTextColor={colors.muted}
+          multiline
+          numberOfLines={1}
+          onContentSizeChange={(event) =>
+            setInputHeight(
+              Math.max(44, Math.min(140, event.nativeEvent.contentSize.height)),
+            )
+          }
+          value={draft}
+          editable={!loading}
+          onChangeText={setDraft}
+          onKeyPress={(event) => {
+            const native = event.nativeEvent as unknown as {
+              key: string;
+              metaKey?: boolean;
+              ctrlKey?: boolean;
+            };
+            if (native.key === "Enter" && (native.metaKey || native.ctrlKey))
+              send();
+          }}
+          style={[
+            s.composerInput,
+            { height: inputHeight },
+            {
+              color: colors.text,
+              backgroundColor: colors.tool,
+              borderColor: colors.line,
+            },
+          ]}
+        />
+        <IconButton
+          name={draft.trim() ? "arrow-up" : "mic"}
+          label={
+            draft.trim() ? "Отправить заметку" : "Голосовое сообщение — скоро"
+          }
+          testID={draft.trim() ? "send-capture" : "voice-placeholder"}
+          colors={colors}
+          iconColor={colors.onLime}
+          disabled={!draft.trim() || loading}
+          onPress={send}
+          style={{ backgroundColor: colors.lime, width: 44, height: 44, opacity: 1 }}
+        />
+      </View>
+    </View>
+  );
+}
+const s = StyleSheet.create({
+  root: {
+    flex: 1,
+    minHeight: 0,
+    width: "100%",
+    maxWidth: 800,
+    alignSelf: "center",
+  },
+  calendar: { paddingHorizontal: 20, paddingTop: 5 },
+  calendarTitle: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 7,
+  },
+  monthButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 44,
+    gap: 10,
+  },
+  monthLabel: { fontSize: 16, fontWeight: "600" },
+  today: { minHeight: 44, paddingLeft: 10, justifyContent: "center" },
+  weekLabels: { flexDirection: "row" },
+  weekLabel: {
+    width: "14.2857%",
+    textAlign: "center",
+    fontSize: 11,
+    lineHeight: 23,
+  },
+  weekRow: { flexDirection: "row", paddingBottom: 12 },
+  dateCell: { width: "14.2857%", alignItems: "center", height: 42 },
+  dateNumber: {
+    width: 36,
+    height: 34,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+  },
+  dateDot: { width: 3, height: 3, borderRadius: 2, marginTop: 2 },
+  monthGrid: { flexDirection: "row", flexWrap: "wrap" },
+  monthArrows: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    height: 38,
+  },
+  feed: { paddingHorizontal: 20, paddingBottom: 8 },
+  day: { paddingBottom: 22, minHeight: 340 },
+  dayHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingTop: 7,
+  },
+  dayLabel: { fontSize: 12, letterSpacing: 0.2 },
+  sectionHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 46,
+  },
+  sectionTitle: { fontSize: 19, fontWeight: "700", letterSpacing: -0.25 },
+  taskTools: { flexDirection: "row", alignItems: "center", gap: 3 },
+  taskRow: {
+    flexDirection: "row",
+    gap: 12,
+    minHeight: 39,
+    alignItems: "center",
+    paddingVertical: 5,
+  },
+  checkbox: {
+    width: 22,
+    height: 22,
+    borderWidth: 1.5,
+    borderRadius: 5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  taskText: { flex: 1, fontSize: 16, lineHeight: 23 },
+  emptyText: { fontSize: 15, lineHeight: 23, paddingVertical: 6 },
+  sectionRule: { marginTop: 18, marginBottom: 15 },
+  inboxTitle: { flexDirection: "row", alignItems: "center", gap: 9 },
+  badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 20 },
+  capture: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 13,
+    paddingVertical: 16,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  captureContent: { flex: 1, minWidth: 0 },
+  captureTime: { fontSize: 12, marginTop: 4 },
+  taskEntry: { flexDirection: "row", alignItems: "center" },
+  taskField: {
+    flex: 1,
+    minHeight: 44,
+    paddingHorizontal: 10,
+    borderBottomWidth: 1,
+    fontSize: 16,
+  },
+  boundary: { minHeight: 112, alignItems: "center", justifyContent: "center" },
+  boundaryButton: {
+    minHeight: 68,
+    alignItems: "center",
+    gap: 8,
+    justifyContent: "center",
+  },
+  composer: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 14,
+  },
+  composerInput: {
+    flex: 1,
+    minHeight: 44,
+    maxHeight: 140,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 24,
+    paddingHorizontal: 17,
+    paddingTop: 11,
+    paddingBottom: 10,
+    fontSize: 16,
+    lineHeight: 22,
+  },
+});

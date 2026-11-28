@@ -12,6 +12,7 @@ declare global {
     __DOOMPILE_DARK__?: boolean;
     __DOOMPILE_AUTOFOCUS__?: boolean;
     __DOOMPILE_READONLY__?: boolean;
+    __DOOMPILE_OPTIONS__?: { embedded?: boolean; placeholder?: string };
     ReactNativeWebView?: { postMessage: (value: string) => void };
   }
 }
@@ -24,6 +25,16 @@ function send(message: unknown) {
 document.documentElement.dataset.theme = window.__DOOMPILE_DARK__ ? 'dark' : 'light';
 const readOnly = Boolean(window.__DOOMPILE_READONLY__);
 document.documentElement.dataset.readonly = String(readOnly);
+const options = window.__DOOMPILE_OPTIONS__ ?? {};
+document.documentElement.dataset.embedded = String(Boolean(options.embedded));
+let lastHeight = 0;
+function reportHeight() {
+  if (!options.embedded) return;
+  const menuOpen = !document.getElementById('block-menu')!.hidden;
+  const toolsOpen = !document.getElementById('selection-tools')!.hidden;
+  const height = Math.max(Math.ceil(document.querySelector('.editor-stage')!.getBoundingClientRect().height), menuOpen ? 440 : toolsOpen ? 180 : 100);
+  if (height !== lastHeight) { lastHeight = height; send({ type: 'height', height }); }
+}
 let controls: EditorControls | undefined;
 const editor = new Editor({
   element: document.getElementById('editor')!,
@@ -33,7 +44,7 @@ const editor = new Editor({
     TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }), BlockDocument,
     Placeholder.configure({
       includeChildren: true,
-      placeholder: ({ node, pos }) => node.type.name === 'heading' && node.attrs.level === 1 && pos === 0 ? 'Начни с мысли…' : 'Текст или / для команд',
+      placeholder: ({ node, pos }) => options.placeholder ?? (node.type.name === 'heading' && node.attrs.level === 1 && pos === 0 ? 'Начни с мысли…' : 'Текст или / для команд'),
     }),
   ],
   autofocus: false,
@@ -58,3 +69,12 @@ if (!readOnly && window.__DOOMPILE_AUTOFOCUS__) requestAnimationFrame(() => {
   if (document.activeElement === document.body) editor.view.focus();
 });
 send({ type: 'ready' });
+if (options.embedded) {
+  new ResizeObserver(reportHeight).observe(document.querySelector('.editor-stage')!);
+  // A host WebView clips its DOM. Reserve enough space for the active menu,
+  // then return to document height when the user completes the command.
+  const overlays = new MutationObserver(reportHeight);
+  overlays.observe(document.getElementById('block-menu')!, { attributes: true, attributeFilter: ['hidden'] });
+  overlays.observe(document.getElementById('selection-tools')!, { attributes: true, attributeFilter: ['hidden'] });
+  requestAnimationFrame(reportHeight);
+}

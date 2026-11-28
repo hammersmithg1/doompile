@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { noteAction } from "./editor-helpers";
 
 test("offline devices merge lines, retain a late-arriving earlier conflict and restore history", async ({
   page,
@@ -40,7 +41,7 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
     const path = info.outputPath(`${name}.png`);
     const action =
       name === "history-restored"
-        ? page.getByTestId("note-history")
+        ? page.getByTestId("note-more")
         : page.getByTestId("history-close");
     await expect(action).toBeInViewport();
     await page.screenshot({ path });
@@ -53,7 +54,7 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
   const focus = (target: typeof page) =>
     target.evaluate(() => window.dispatchEvent(new Event("focus")));
   const synced = (target: typeof page) =>
-    expect(target.getByText("Синхронизировано", { exact: true })).toBeVisible();
+    expect(target.getByTestId('save-status').first()).toHaveAttribute('aria-label', "Синхронизировано");
   const editLine = async (target: typeof page, index: number, text: string) => {
     // A paragraph inherits contenteditable but cannot itself receive focus.
     // Focus the real editor before replacing the selected paragraph text.
@@ -69,7 +70,7 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
       await synced(target);
     }
     await context.setOffline(true);
-    await page.getByTestId("note-history").click();
+    await noteAction(page, "note-history");
     await expect(page.getByTestId("history-retry")).toBeVisible();
     await expect(
       page.getByText(
@@ -84,7 +85,7 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
     await synced(page);
     for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme });
-      await page.getByTestId("note-history").click();
+      await noteAction(page, "note-history");
       await expect(
         page.getByText(
           "Предыдущих версий пока нет. Здесь появятся сохранённые изменения.",
@@ -115,16 +116,12 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
     await other.setOffline(true);
     await editLine(page, 0, "Правка первого устройства");
     await expect(
-      page.getByText("Сохранено на устройстве · ожидает отправки", {
-        exact: true,
-      }),
-    ).toBeVisible();
+      page.getByTestId('save-status').first(),
+    ).toHaveAttribute('aria-label', 'Сохранено на устройстве · ожидает отправки');
     await editLine(second, 1, "Правка второго устройства");
     await expect(
-      second.getByText("Сохранено на устройстве · ожидает отправки", {
-        exact: true,
-      }),
-    ).toBeVisible();
+      second.getByTestId('save-status').first(),
+    ).toHaveAttribute('aria-label', 'Сохранено на устройстве · ожидает отправки');
     await context.setOffline(false);
     await focus(page);
     await synced(page);
@@ -139,16 +136,12 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
     await other.setOffline(true);
     await editLine(page, 0, "Ранняя спорная правка");
     await expect(
-      page.getByText("Сохранено на устройстве · ожидает отправки", {
-        exact: true,
-      }),
-    ).toBeVisible();
+      page.getByTestId('save-status').first(),
+    ).toHaveAttribute('aria-label', 'Сохранено на устройстве · ожидает отправки');
     await editLine(second, 0, "Поздняя спорная правка");
     await expect(
-      second.getByText("Сохранено на устройстве · ожидает отправки", {
-        exact: true,
-      }),
-    ).toBeVisible();
+      second.getByTestId('save-status').first(),
+    ).toHaveAttribute('aria-label', 'Сохранено на устройстве · ожидает отправки');
     // Deliberately upload the later edit first. Arrival order must not win.
     await other.setOffline(false);
     await focus(second);
@@ -188,7 +181,7 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
     expect(earlier).toBeTruthy();
     for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme });
-      await page.getByTestId("note-history").click();
+      await noteAction(page, "note-history");
       await expect(page.getByTestId("note-history-panel")).toBeVisible();
       await expect(
         page.getByTestId(`history-version-${earlier.id}`),
@@ -212,7 +205,7 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
       await capture(`history-diff-${theme}`);
       await page.getByTestId("history-close").click();
     }
-    await page.getByTestId("note-history").click();
+    await noteAction(page, "note-history");
     await page.getByTestId(`history-version-${earlier.id}`).click();
     await expect(page.getByTestId("history-restore")).toBeVisible();
     await page.getByTestId("history-restore").click();
@@ -223,11 +216,11 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
       await page.request.get(`/api/v2/notes/${id}/history`)
     ).json();
     expect(after.versions.length).toBeGreaterThan(histories.versions.length);
-    await page.getByTestId("note-history").click();
+    await noteAction(page, "note-history");
     await expect(page.getByTestId("history-current")).toBeVisible();
     await context.setOffline(true);
     await page.getByTestId("history-close").click();
-    await page.getByTestId("note-history").click();
+    await noteAction(page, "note-history");
     await expect(page.getByTestId("history-retry")).toBeVisible();
     await capture("history-offline");
     await page.getByTestId(`history-version-${earlier.id}`).click();

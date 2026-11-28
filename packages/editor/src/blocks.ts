@@ -79,7 +79,19 @@ export const BlockDocument = Extension.create({
   },
   addGlobalAttributes() {
     return [
-      { types: ['doc'], attributes: { editorVersion: { default: 2, rendered: false } } },
+      { types: ['doc'], attributes: {
+        editorVersion: { default: 2, rendered: false },
+        dailyDate: { default: null, rendered: false },
+        parentId: { default: null, rendered: false },
+        favorite: { default: false, rendered: false },
+      } },
+      { types: ['paragraph'], attributes: {
+        captureId: { default: null, rendered: false, keepOnSplit: false },
+        capturedAt: { default: null, rendered: false, keepOnSplit: false },
+      } },
+      { types: ['taskList'], attributes: {
+        dailyTasks: { default: false, rendered: false, keepOnSplit: false },
+      } },
       {
         types: blockTypes,
         attributes: {

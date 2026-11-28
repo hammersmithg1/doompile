@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createBlockDocument, documentTitle, documentPreview, noteDocument } from '../../editor/src/content';
 import { mergeNotes } from '../src/merge';
 import { newNote } from '../src/model';
+import { documentKey } from '../src/useEditorDocument';
 
 test('legacy titles join the document once, without modifying archived input', () => {
   const old = { title: 'Старая заметка', content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Прежний текст' }] }] } };
@@ -20,6 +21,20 @@ test('the initial H1 is ordinary content: removal and conversion do not resurrec
   assert.equal(documentTitle(content), 'Теперь просто текст');
   assert.equal(noteDocument({ title: 'Прежнее название', content }).content!.length, 1);
   assert.equal(documentTitle({ ...content, content: [{ type: 'paragraph' }] }), '');
+});
+
+test('opening an empty child note preserves its relationship and favorite', () => {
+  const content = noteDocument({ title: '', content: { type: 'doc', attrs: { parentId: 'parent-note', favorite: true }, content: [{ type: 'paragraph' }] } });
+  assert.equal(content.attrs?.editorVersion, 2);
+  assert.equal(content.attrs?.parentId, 'parent-note');
+  assert.equal(content.attrs?.favorite, true);
+});
+
+test('equivalent editor defaults do not replace the live editor on acknowledgement', () => {
+  const content = { type: 'doc', attrs: { editorVersion: 2, dailyDate: '2026-11-28' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Мысль' }] }] };
+  const emitted = { ...content, attrs: { ...content.attrs, parentId: null, favorite: false }, content: [{ ...content.content[0], attrs: { indent: 0, captureId: null, capturedAt: null } }] };
+  assert.equal(documentKey(content), documentKey(emitted));
+  assert.notEqual(documentKey(content), documentKey({ ...content, attrs: { ...content.attrs, favorite: true } }));
 });
 
 test('migration and an old client edit merge against the same block positions', () => {

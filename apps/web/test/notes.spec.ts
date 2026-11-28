@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import designTokens from '../../../packages/design/tokens.json';
-import { editFirstLine, editorFrame, noteEditor, selectText } from './editor-helpers';
+import { noteAction, openNotes, editFirstLine, editorFrame, noteEditor, selectText } from './editor-helpers';
 
 async function setTheme(page: Page, theme: 'light' | 'dark', selectedEditor = false) {
   await page.emulateMedia({ colorScheme: theme });
@@ -14,7 +14,7 @@ test('one document: selection formatting, persistence, long first line, deletion
   const title = `Мысли ${info.project.name}`;
   const originalViewport = page.viewportSize()!;
   await page.request.post('/api/auth/development');
-  await page.goto('/doompile');
+  await page.goto('/doompile'); await openNotes(page);
   await expect(page.getByTestId('doompile-app')).toBeVisible();
   const capture = async (name: string) => { const path = info.outputPath(`${name}.png`); await page.screenshot({ path, fullPage: true }); await info.attach(name, { path, contentType: 'image/png' }); };
   await capture('list-light');
@@ -37,10 +37,10 @@ test('one document: selection formatting, persistence, long first line, deletion
   await capture('selection-formatting-light');
   await editor.press('ArrowRight');
   await expect(toolbar).toBeHidden();
-  await expect(page.getByText('Синхронизировано', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
   await capture('editor-light');
-  await page.reload();
-  await page.getByRole('button', { name: new RegExp(`^${title}`) }).click();
+  await page.reload(); await openNotes(page);
+  await page.getByRole('button', { name: new RegExp(`^${title}`) }).first().click();
   await expect(editor.locator('h1').first()).toHaveText(title);
   await expect(editor.locator('strong')).toHaveText('Важная мысль.');
   await setTheme(page, 'dark', true);
@@ -52,7 +52,7 @@ test('one document: selection formatting, persistence, long first line, deletion
   if (info.project.name === 'iphone') {
     await page.getByTestId('back-to-notes').click();
     await capture('list-dark');
-    await page.getByRole('button', { name: new RegExp(`^${title}`) }).click();
+    await page.getByRole('button', { name: new RegExp(`^${title}`) }).first().click();
   }
   const longTitle = 'Длинная первая строка. '.repeat(20) + 'Последние слова.';
   await editFirstLine(page, longTitle);
@@ -87,14 +87,14 @@ test('one document: selection formatting, persistence, long first line, deletion
   }
   await page.setViewportSize(originalViewport);
   await editFirstLine(page, title);
-  await expect(page.getByText('Синхронизировано', { exact: true })).toBeVisible();
-  await page.getByTestId('delete-note').click();
+  await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
+  await noteAction(page, 'delete-note');
   await expect(page.getByTestId('undo-delete')).toBeVisible();
   for (const theme of ['light', 'dark'] as const) { await setTheme(page, theme); await capture(`delete-undo-${theme}`); }
   await page.getByTestId('undo-delete').click();
   await expect(editor.locator('h1').first()).toHaveText(title);
   await expect(editor.locator('strong')).toHaveText('Важная мысль.');
-  await page.getByTestId('delete-note').click();
+  await noteAction(page, 'delete-note');
 });
 
 test('sign-in uses the same brand and no previous product UI', async ({ page }, info) => {
@@ -106,7 +106,7 @@ test('sign-in uses the same brand and no previous product UI', async ({ page }, 
 
 test('an authenticated tab reloads and edits its document offline', async ({ page, context }, info) => {
   await page.request.post('/api/auth/development');
-  await page.goto('/doompile');
+  await page.goto('/doompile'); await openNotes(page);
   await expect(page.getByTestId('doompile-app')).toBeVisible();
   await page.getByTestId('create-note').click();
   const title = `Офлайн ${info.project.name} ${Date.now()}`;
@@ -114,7 +114,7 @@ test('an authenticated tab reloads and edits its document offline', async ({ pag
   const editor = noteEditor(page);
   await editor.press('End'); await editor.press('Enter');
   await page.keyboard.insertText('Этот текст остаётся на устройстве.');
-  await expect(page.getByText('Синхронизировано', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
   await expect.poll(() => page.evaluate(async () => {
     if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return false;
     const cache = await caches.open('doompile-v2.2-notebook-shell');
@@ -123,23 +123,23 @@ test('an authenticated tab reloads and edits its document offline', async ({ pag
   }), { timeout: 30000 }).toBe(true);
   expect(await page.evaluate(async () => (await caches.open('doompile-v2.2-notebook-shell')).keys().then(keys => keys.map(key => new URL(key.url).pathname).filter(path => path.startsWith('/api/') || path === '/connect' || path === '/admin')))).toEqual([]);
   try {
-    await context.setOffline(true); await page.reload();
+    await context.setOffline(true); await page.reload(); await openNotes(page);
     await expect(page.getByTestId('doompile-app')).toBeVisible();
-    await page.getByRole('button', { name: new RegExp(`^${title}`) }).click();
+    await page.getByRole('button', { name: new RegExp(`^${title}`) }).first().click();
     await expect(editor).toContainText('Этот текст остаётся на устройстве.');
     await editFirstLine(page, `${title} без сети`);
-    await expect(page.getByText('Сохранено на устройстве · ожидает отправки', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Сохранено на устройстве · ожидает отправки');
     const capture = info.outputPath('offline-editor.png'); await page.screenshot({ path: capture }); await info.attach('offline-editor', { path: capture, contentType: 'image/png' });
-    await page.reload();
+    await page.reload(); await openNotes(page);
     await expect(page.getByTestId('doompile-app')).toBeVisible();
     await expect(page.getByText('Ожидает синхронизации', { exact: true })).toBeVisible();
     for (const theme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: theme });
       const path = info.outputPath(`offline-list-${theme}.png`); await page.screenshot({ path }); await info.attach(`offline-list-${theme}`, { path, contentType: 'image/png' });
     }
-    await page.getByRole('button', { name: new RegExp(`^${title} без сети`) }).click();
+    await page.getByRole('button', { name: new RegExp(`^${title} без сети`) }).first().click();
     await expect(editor.locator('h1').first()).toHaveText(`${title} без сети`);
   } finally { await context.setOffline(false); }
-  await expect(page.getByText('Синхронизировано', { exact: true })).toBeVisible();
-  await page.getByTestId('delete-note').click();
+  await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
+  await noteAction(page, 'delete-note');
 });

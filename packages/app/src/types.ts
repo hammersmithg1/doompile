@@ -7,6 +7,9 @@ export interface NoteSummary {
   title: string;
   preview?: string;
   updatedAt: string;
+  parentId?: string | null;
+  favorite?: boolean;
+  dailyDate?: string | null;
 }
 
 export type SaveStatus = "saved" | "saving" | "offline" | "error";
@@ -28,7 +31,15 @@ export interface DoompileAppProps {
   dark?: boolean;
   onThemeChange?: (dark: boolean) => void;
   onSelect: (id: string | null) => void;
-  onCreate: () => void;
+  onCreate: (parentId?: string) => void;
+  onMetadata?: (
+    id: string,
+    metadata: { parentId?: string | null; favorite?: boolean },
+  ) => void;
+  renderDaily?: (props: {
+    dark: boolean;
+    onOpen: (id: string) => void;
+  }) => ReactNode;
   onDelete: (id: string) => void;
   onHistory?: () => void;
   renderHistory?: (props: { dark: boolean }) => ReactNode;

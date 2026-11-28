@@ -1,8 +1,8 @@
 import { test, expect } from '@playwright/test';
-import { editFirstLine, editorFrame, noteEditor, selectText, enterParagraph } from './editor-helpers';
+import { noteAction, openNotes, editFirstLine, editorFrame, noteEditor, selectText, enterParagraph } from './editor-helpers';
 
 test('slash blocks, Markdown, removable H1, swipe indentation and undo retain one document', async ({ page }, info) => {
-  await page.request.post('/api/auth/development'); await page.goto('/doompile');
+  await page.request.post('/api/auth/development'); await page.goto('/doompile'); await openNotes(page);
   await page.getByTestId('create-note').click();
   const editor = noteEditor(page), frame = editorFrame(page);
   const menu = frame.getByRole('menu', { name: 'Команды блока' });
@@ -87,16 +87,16 @@ test('slash blocks, Markdown, removable H1, swipe indentation and undo retain on
   await selectText(page, 'Документ из блоков'); await editor.press('ArrowLeft'); await editor.press('Backspace');
   await expect(editor.locator('h1')).toHaveCount(0);
   await expect(editor.locator('p').first()).toHaveText('Документ из блоков');
-  await expect(page.getByText('Синхронизировано', { exact: true })).toBeVisible();
-  await page.reload(); await page.getByRole('button', { name: /^Документ из блоков/ }).click();
+  await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
+  await page.reload(); await openNotes(page); await page.getByRole('button', { name: /^Документ из блоков/ }).first().click();
   await expect(editor.locator('h1')).toHaveCount(0);
   await expect(editor.locator('li[data-checked="true"]')).toHaveCount(1);
   await expect(editor.locator('blockquote')).toHaveText('Строка с отступом');
-  await page.getByTestId('delete-note').click();
+  await noteAction(page, 'delete-note');
 });
 
 test('selection links edit the selected fragment and preserve the rest of the block', async ({ page }, info) => {
-  await page.request.post('/api/auth/development'); await page.goto('/doompile'); await page.getByTestId('create-note').click();
+  await page.request.post('/api/auth/development'); await page.goto('/doompile'); await openNotes(page); await page.getByTestId('create-note').click();
   const editor = noteEditor(page), frame = editorFrame(page);
   await editFirstLine(page, 'Ссылки и фрагменты'); await editor.press('End'); await editor.press('Enter');
   await page.keyboard.insertText('До ссылки и после.'); await selectText(page, 'ссылки');
@@ -109,5 +109,5 @@ test('selection links edit the selected fragment and preserve the rest of the bl
   await frame.getByRole('button', { name: 'Применить ссылку' }).click();
   await expect(editor.locator('a')).toHaveText('ссылки'); await expect(editor.locator('a')).toHaveAttribute('href', 'https://example.com/');
   await expect(editor.locator('p').first()).toHaveText('До ссылки и после.');
-  await page.getByTestId('delete-note').click();
+  await noteAction(page, 'delete-note');
 });
