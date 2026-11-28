@@ -65,6 +65,16 @@ jobs:
       - name: Identify native inputs
         id: fingerprint
         run: python3 .agents/ci/native_preview.py fingerprint "$PREVIEW_PLATFORM" --github-output
+      - name: Start preview destination
+        run: |
+          if [ "$PREVIEW_PLATFORM" = ios ]; then
+            simulator_id=$(python3 .agents/ci/select_ios_simulator.py)
+            xcrun simctl boot "$simulator_id" || true
+            echo "PREVIEW_SIMULATOR=$simulator_id" >> "$GITHUB_ENV"
+            echo "PREVIEW_DESTINATION=platform=iOS Simulator,id=$simulator_id" >> "$GITHUB_ENV"
+          else
+            echo "PREVIEW_DESTINATION=platform=macOS,arch=${{ steps.fingerprint.outputs.arch }}" >> "$GITHUB_ENV"
+          fi
       - uses: actions/cache/restore@v4
         id: shell
         with:
@@ -76,17 +86,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run shared:check
-      - name: Select preview destination
-        run: |
-          if [ "$PREVIEW_PLATFORM" = ios ]; then
-            simulator_id=$(python3 .agents/ci/select_ios_simulator.py)
-            xcrun simctl boot "$simulator_id" || true
-            xcrun simctl bootstatus "$simulator_id" -b
-            echo "PREVIEW_SIMULATOR=$simulator_id" >> "$GITHUB_ENV"
-            echo "PREVIEW_DESTINATION=platform=iOS Simulator,id=$simulator_id" >> "$GITHUB_ENV"
-          else
-            echo "PREVIEW_DESTINATION=platform=macOS,arch=${{ steps.fingerprint.outputs.arch }}" >> "$GITHUB_ENV"
-          fi
       - uses: actions/cache@v4
         if: steps.shell.outputs.cache-hit != 'true'
         with:
@@ -122,6 +121,9 @@ jobs:
             --cache-dir "$PREVIEW_CACHE" --bundle-dir "$PREVIEW_BUNDLE" \
             --output-dir "$PREVIEW_PRODUCTS" --github-output
           cp "$PREVIEW_PRODUCTS/preview-provenance.json" "$PREVIEW_OUTPUT/provenance.json"
+      - name: Wait for preview destination
+        if: matrix.platform == 'ios'
+        run: xcrun simctl bootstatus "$PREVIEW_SIMULATOR" -b
       - name: Exercise selected native UI without compiling
         run: |
           filters=()

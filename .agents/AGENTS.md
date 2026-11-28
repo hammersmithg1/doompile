@@ -25,4 +25,6 @@ Do not run the full suite, rebuild every native target, deploy staging, or cance
 
 Full candidate CI is explicit: dispatch the Doompile workflow for the ready branch, or mark a pull request ready for review. A normal push to a feature branch does not start it. After a correction batch, dispatch one new review run if its results are needed. Main keeps its release validation gate; do not add another local copy of those checks. The Mac packaging job reuses its successful validation job from the same main run.
 
+For focused Apple UI iterations from a Linux server, use `scripts/native-preview.py` with the affected platform and scenario; see [native preview](../docs/native-preview.md). It reuses a compiled Debug shell and collects current-source UI captures. Prefer this short loop while editing; its checks do not replace final candidate or release validation.
+
 Instruction/documentation-only changes do not build or release the application. For workflow changes, run actionlint and relevant infrastructure tests. Changes limited to workflow triggers or validation reuse can be committed with [skip ci] after those checks; changes to app inputs, compilation, signing or delivery still require their affected build/integration checks.
