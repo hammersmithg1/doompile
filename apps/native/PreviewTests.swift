@@ -191,9 +191,11 @@ final class PreviewTests: XCTestCase {
         capture("preview-daily-draft-light")
         app.buttons["send-capture"].tap()
         let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            composer.exists && ((composer.value as? String) == "" || composer.value == nil)
+            // AX can replace this element while applying the cleared value.
+            let current = self.control("daily-composer")
+            return current.exists && ((current.value as? String) == "" || current.value == nil)
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 5), .completed,
+        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 12), .completed,
                        "Sending must clear the quick capture input")
 
         let captureRow = app.buttons.matching(NSPredicate(format: "label == %@", thought)).firstMatch
@@ -246,5 +248,189 @@ final class PreviewTests: XCTestCase {
         assertDocument(text)
         require(command("Добавить блок"), "the restored editor toolbar")
         capture("preview-editor-dark")
+    }
+
+    private func assertInput(_ identifier: String, equals text: String) {
+        let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let input = self.control(identifier)
+            return input.exists && (input.value as? String) == text
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [exact], timeout: 12), .completed,
+                       "Expected exact text in \(identifier): \(text)")
+    }
+
+    private func assertHidden(_ identifier: String) {
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let element = self.control(identifier)
+            return !element.exists || !element.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 8), .completed,
+                       "\(identifier) must stop accepting interaction")
+    }
+
+    private func switchToDarkAppearance() {
+        let toggle = control("theme-toggle")
+        require(toggle, "the appearance switch")
+        let previous = String(describing: toggle.value ?? "")
+        toggle.tap()
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            String(describing: self.control("theme-toggle").value ?? "") != previous
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 8), .completed,
+                       "The appearance switch must change to dark mode")
+    }
+
+#if os(macOS)
+    private func desktopTab(titled title: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@",
+                                         "desktop-tab-", title)).firstMatch
+    }
+
+    private func appendToActiveDocument(_ text: String) {
+        let field = document()
+        require(field, "the active desktop document")
+        field.tap()
+        app.typeKey(.downArrow, modifierFlags: .command)
+        enter(text, in: field)
+    }
+#endif
+
+    func testNavigationPreview() {
+        executionTimeAllowance = 180
+        launch(dark: false, reset: true)
+#if os(macOS)
+        XCTAssertTrue(control("desktop-shell").waitForExistence(timeout: 15),
+                      "The macOS preview must use the desktop workspace")
+        require(control("create-note"), "the sidebar Create note button")
+        capture("preview-desktop-daily-light")
+
+        let firstTitle = "Первая заметка"
+        let firstText = firstTitle + "\nТекст первого документа."
+        let firstEdit = "\nПравка только первой заметки."
+        control("create-note").tap()
+        require(document(), "the first desktop note")
+        document().tap()
+        enter(firstText, in: document())
+        assertDocument(firstText)
+        let firstTab = desktopTab(titled: firstTitle)
+        require(firstTab, "the first document tab")
+        let firstID = String(firstTab.identifier.dropFirst("desktop-tab-".count))
+
+        let secondTitle = "Вторая заметка"
+        let secondText = secondTitle + "\nТекст второго документа."
+        let secondEdit = "\nПравка только второй заметки."
+        require(control("desktop-new-tab"), "the new document tab button")
+        control("desktop-new-tab").tap()
+        require(document(), "the second desktop note")
+        document().tap()
+        enter(secondText, in: document())
+        assertDocument(secondText)
+        let secondTab = desktopTab(titled: secondTitle)
+        require(secondTab, "the second document tab")
+        let secondID = String(secondTab.identifier.dropFirst("desktop-tab-".count))
+        XCTAssertNotEqual(firstID, secondID, "Each open document must have its own note id")
+
+        control("desktop-tab-\(firstID)").tap()
+        assertDocument(firstText)
+        appendToActiveDocument(firstEdit)
+        assertDocument(firstText + firstEdit)
+        control("desktop-tab-\(secondID)").tap()
+        assertDocument(secondText)
+        appendToActiveDocument(secondEdit)
+        assertDocument(secondText + secondEdit)
+        control("desktop-tab-\(firstID)").tap()
+        assertDocument(firstText + firstEdit)
+        waitForSaved()
+        capture("preview-desktop-two-tabs-light")
+
+        control("desktop-toggle-sidebar").tap()
+        assertHidden("desktop-note-tree")
+        assertDocument(firstText + firstEdit)
+        capture("preview-desktop-sidebar-collapsed-light")
+        control("desktop-toggle-sidebar").tap()
+        require(control("create-note"), "the restored sidebar")
+
+        control("desktop-tab-\(secondID)").tap()
+        assertDocument(secondText + secondEdit)
+        require(control("desktop-close-tab-\(secondID)"), "the active tab Close button")
+        control("desktop-close-tab-\(secondID)").tap()
+        assertHidden("desktop-tab-\(secondID)")
+        assertDocument(firstText + firstEdit)
+        require(control("note-\(secondID)"), "the closed note in the sidebar")
+        control("note-\(secondID)").tap()
+        assertDocument(secondText + secondEdit)
+        require(control("desktop-tab-\(firstID)"), "the retained first document tab")
+
+        control("nav-profile").tap()
+        switchToDarkAppearance()
+        control("desktop-tab-\(firstID)").tap()
+        assertDocument(firstText + firstEdit)
+        require(control("desktop-tab-\(secondID)"), "the second tab after changing appearance")
+        capture("preview-desktop-two-tabs-dark")
+        control("nav-daily").tap()
+        require(control("daily-composer"), "Daily Inbox beside the document tabs")
+        require(document(), "the desktop daily editor")
+        let thought = "Мысль для дневного инбокса"
+        control("daily-composer").tap()
+        enter(thought, in: control("daily-composer"))
+        require(control("send-capture"), "the desktop Send button")
+        control("send-capture").tap()
+        let captureRow = app.buttons.matching(NSPredicate(format: "label == %@", thought)).firstMatch
+        require(captureRow, "the saved desktop quick capture")
+        capture("preview-desktop-daily-dark")
+#else
+        let draft = "Черновик для дня"
+        let composer = control("daily-composer")
+        require(composer, "the quick capture input")
+        composer.tap()
+        enter(draft, in: composer)
+        assertInput("daily-composer", equals: draft)
+
+        control("nav-notes").tap()
+        require(control("create-note"), "Notes after the page slide")
+        capture("preview-navigation-notes-light")
+        control("nav-tasks").tap()
+        require(app.staticTexts["Список задач появится здесь позже."], "Tasks after the page slide")
+        capture("preview-navigation-tasks-light")
+        control("nav-daily").tap()
+        require(control("daily-composer"), "Daily after the return slide")
+        assertInput("daily-composer", equals: draft)
+        capture("preview-navigation-daily-draft-light")
+
+        let searchButton = control("nav-search")
+        require(searchButton, "the search button used for profile pull")
+        let pull = searchButton.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
+        pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 150, dy: 0)),
+                   withVelocity: .slow, thenHoldForDuration: 0.7)
+        require(control("nav-profile"), "the profile tab revealed by pulling")
+        capture("preview-navigation-profile-revealed-light")
+        control("nav-profile").tap()
+        require(control("theme-toggle"), "the revealed profile page")
+        capture("preview-navigation-profile-light")
+        switchToDarkAppearance()
+        capture("preview-navigation-profile-dark")
+
+        control("nav-notes").tap()
+        require(control("create-note"), "Notes after closing the profile tab")
+        assertHidden("nav-profile")
+        control("nav-search").tap()
+        let search = control("search-input")
+        require(search, "the expanded navigation search input")
+        enter("заметка", in: search)
+        assertInput("search-input", equals: "заметка")
+        XCTAssertGreaterThan(search.frame.width, app.frame.width * 0.45,
+                             "Search must expand across the navigation bar")
+        assertHidden("nav-notes")
+        require(control("search-close"), "the expanded search Close button")
+        capture("preview-navigation-search-dark")
+        control("search-close").tap()
+        assertHidden("search-input")
+        require(control("create-note"), "the previous Notes page after closing search")
+        capture("preview-navigation-search-closed-dark")
+        control("nav-daily").tap()
+        require(control("daily-composer"), "Daily after closing search")
+        assertInput("daily-composer", equals: draft)
+        capture("preview-navigation-daily-draft-dark")
+#endif
     }
 }

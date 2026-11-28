@@ -81,11 +81,13 @@ function DateHeader({
   onSelect,
   colors,
   marked,
+  desktop = false,
 }: {
   date: string;
   onSelect: (day: string) => void;
   colors: AppColors;
   marked: Set<string>;
+  desktop?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [month, setMonth] = useState(date.slice(0, 7));
@@ -175,6 +177,7 @@ function DateHeader({
           onPress={() => {
             haptic();
             onSelect(day);
+            if (desktop) setExpanded(false);
           }}
           style={s.dateCell}
         >
@@ -215,6 +218,160 @@ function DateHeader({
         </Pressable>
       );
     });
+  if (desktop) {
+    const selected = dateFromKey(date);
+    const dateLabel = new Intl.DateTimeFormat("ru", {
+      day: "numeric",
+      month: "long",
+    }).format(selected);
+    const weekday = new Intl.DateTimeFormat("ru", { weekday: "long" }).format(
+      selected,
+    );
+    return (
+      <View
+        style={[
+          s.desktopCalendar,
+          {
+            backgroundColor: colors.background,
+            borderBottomColor: colors.line,
+          },
+        ]}
+      >
+        <View style={s.desktopDateHeading}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${dateLabel}, ${weekday}. ${expanded ? "Свернуть" : "Развернуть"} календарь`}
+            accessibilityState={{ expanded }}
+            {...webA11y({ expanded })}
+            testID="calendar-toggle"
+            onPress={() => setExpanded((value) => !value)}
+            style={s.desktopDateTitleButton}
+          >
+            <Text
+              numberOfLines={1}
+              style={[s.desktopDateTitle, { color: colors.text }]}
+            >
+              {dateLabel}, {weekday}
+            </Text>
+            <Icon
+              name="chevron-right"
+              size={17}
+              color={colors.muted}
+              rotate={expanded ? -90 : 90}
+            />
+          </Pressable>
+          <View style={s.desktopDayControls}>
+            <IconButton
+              colors={colors}
+              name="chevron-right"
+              label="Предыдущий день"
+              testID="calendar-previous-day"
+              onPress={() => onSelect(addDays(date, -1))}
+              style={{
+                ...s.desktopCalendarArrow,
+                transform: [{ rotate: "180deg" }],
+              }}
+            />
+            <Pressable
+              accessibilityRole="button"
+              testID="calendar-today"
+              onPress={() => {
+                const today = localDateKey();
+                setMonth(today.slice(0, 7));
+                onSelect(today);
+              }}
+              style={[
+                s.desktopToday,
+                { backgroundColor: colors.surface, borderColor: colors.line },
+              ]}
+            >
+              <Text style={{ color: colors.text, fontSize: 13 }}>Сегодня</Text>
+            </Pressable>
+            <IconButton
+              colors={colors}
+              name="chevron-right"
+              label="Следующий день"
+              testID="calendar-next-day"
+              onPress={() => onSelect(addDays(date, 1))}
+              style={s.desktopCalendarArrow}
+            />
+          </View>
+        </View>
+        <Animated.View
+          testID="calendar-panel"
+          pointerEvents={expanded ? "auto" : "none"}
+          accessibilityElementsHidden={!expanded}
+          importantForAccessibility={expanded ? "auto" : "no-hide-descendants"}
+          {...webA11y({ hidden: !expanded })}
+          style={[
+            s.desktopCalendarPopover,
+            {
+              backgroundColor: colors.surface,
+              borderColor: expanded ? colors.line : "transparent",
+              borderWidth: expanded ? StyleSheet.hairlineWidth : 0,
+              height: height.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0, 342],
+              }),
+              opacity: height,
+            },
+          ]}
+        >
+          <View {...pan.panHandlers}>
+            <View style={s.desktopMonthHeading}>
+              <IconButton
+                colors={colors}
+                name="chevron-right"
+                label="Предыдущий месяц"
+                testID="previous-month"
+                disabled={!expanded}
+                onPress={() => shiftMonth(-1)}
+                style={{
+                  ...s.desktopCalendarArrow,
+                  transform: [{ rotate: "180deg" }],
+                }}
+              />
+              <Text
+                testID="calendar-month"
+                style={[s.monthLabel, { color: colors.text }]}
+              >
+                {titleCase(
+                  monthFormat
+                    .format(dateFromKey(`${month}-01`))
+                    .replace(" г.", ""),
+                )}
+              </Text>
+              <IconButton
+                colors={colors}
+                name="chevron-right"
+                label="Следующий месяц"
+                testID="next-month"
+                disabled={!expanded}
+                onPress={() => shiftMonth(1)}
+                style={s.desktopCalendarArrow}
+              />
+            </View>
+            <View style={s.weekLabels}>
+              {weekDays.map((day) => (
+                <Text key={day} style={[s.weekLabel, { color: colors.muted }]}>
+                  {day}
+                </Text>
+              ))}
+            </View>
+            <Animated.View
+              testID="calendar-month-view"
+              style={[
+                s.monthGrid,
+                { transform: [{ translateX: monthOffset }] },
+              ]}
+            >
+              {row(first, 42)}
+            </Animated.View>
+          </View>
+        </Animated.View>
+      </View>
+    );
+  }
   return (
     <View style={[s.calendar, { backgroundColor: colors.background }]}>
       <View style={s.calendarTitle}>
@@ -367,6 +524,9 @@ function Day({
   onCaret,
   visibleViewport,
   disabled,
+  desktop = false,
+  active = true,
+  showDateHeading = true,
 }: {
   date: string;
   note?: Note;
@@ -383,8 +543,16 @@ function Day({
   onCaret: (date: string, anchor: View, caret: EditorCaret) => void;
   visibleViewport?: EditorViewport;
   disabled: boolean;
+  desktop?: boolean;
+  active?: boolean;
+  showDateHeading?: boolean;
 }) {
   const bodyAnchor = useRef<View>(null);
+  const taskField = useRef<TextInput>(null);
+  useEffect(() => {
+    if (!active) taskField.current?.blur();
+  }, [active]);
+  const interactionDisabled = disabled || !active;
   const tasks = dailyTasks(note);
   const captures = dailyCaptures(note);
   const bodyNote: Note = {
@@ -398,31 +566,33 @@ function Day({
     deletedAt: null,
   };
   function addTask() {
-    if (disabled || !task.trim()) return;
+    if (interactionDisabled || !task.trim()) return;
     repository.addDailyTask(date, task.trim());
     onTask("");
     onTaskInput(false);
   }
+  const openNoteAction = <IconButton
+    colors={colors}
+    name="arrow-up-right"
+    label="Открыть заметку дня"
+    testID={`daily-open-note-${date}`}
+    disabled={interactionDisabled}
+    onPress={() => onOpen(repository.ensureDaily(date))}
+  />;
   return (
-    <View style={s.day}>
-      <View style={s.dayHeading}>
+    <View style={[s.day, desktop && s.desktopDay]}>
+      {showDateHeading && <View style={s.dayHeading}>
         <Text testID="daily-date" style={[s.dayLabel, { color: colors.muted }]}>
           {titleCase(dayFormat.format(dateFromKey(date)))}
         </Text>
-        <IconButton
-          colors={colors}
-          name="arrow-up-right"
-          label="Открыть заметку дня"
-          testID={`daily-open-note-${date}`}
-          disabled={disabled}
-          onPress={() => onOpen(repository.ensureDaily(date))}
-        />
-      </View>
+        {openNoteAction}
+      </View>}
       <View style={s.sectionHeading}>
         <Text style={[s.sectionTitle, { color: colors.text }]}>
           Задачи на день
         </Text>
         <View style={s.taskTools}>
+          {!showDateHeading && openNoteAction}
           {tasks.length > 0 && (
             <Text style={{ color: colors.muted, fontSize: 13 }}>
               {tasks.filter((t) => t.checked).length} из {tasks.length}
@@ -433,7 +603,7 @@ function Day({
             name="plus"
             label="Добавить задачу"
             testID={`add-task-${date}`}
-            disabled={disabled}
+            disabled={interactionDisabled}
             onPress={() => onTaskInput(!taskInput)}
           />
         </View>
@@ -445,9 +615,9 @@ function Day({
             // Fabric on macOS leaves checkbox-only views disabled; use its button trait.
             Platform.OS === "macos" ? "button" : "checkbox"
           }
-          disabled={disabled}
-          accessibilityState={{ checked: task.checked, disabled }}
-          {...webA11y({ checked: task.checked, disabled })}
+          disabled={interactionDisabled}
+          accessibilityState={{ checked: task.checked, disabled: interactionDisabled }}
+          {...webA11y({ checked: task.checked, disabled: interactionDisabled })}
           accessibilityLabel={task.text}
           onPress={() => {
             haptic();
@@ -491,9 +661,10 @@ function Day({
       {taskInput && (
         <View style={s.taskEntry}>
           <DraftInput
-            autoFocus
+            ref={taskField}
+            autoFocus={active}
             testID="daily-task-input"
-            editable={!disabled}
+            editable={!interactionDisabled}
             accessibilityLabel="Новая задача"
             placeholder="Что нужно сделать?"
             placeholderTextColor={colors.muted}
@@ -509,7 +680,7 @@ function Day({
             name="check"
             label="Сохранить задачу"
             testID="save-daily-task"
-            disabled={disabled}
+            disabled={interactionDisabled}
             colors={colors}
             onPress={addTask}
           />
@@ -526,6 +697,7 @@ function Day({
         note: bodyNote,
         dark,
         autoFocus: false,
+        active,
         embedded: true,
         readOnly: disabled,
         onScrollAttempt,
@@ -562,7 +734,7 @@ function Day({
         <Pressable
           key={capture.id}
           testID={`daily-capture-${capture.id}`}
-          disabled={disabled}
+          disabled={interactionDisabled}
           accessibilityRole="button"
           accessibilityLabel={capture.text}
           onPress={() => onOpen(repository.ensureDaily(date))}
@@ -614,6 +786,8 @@ export function DailyInbox({
   loading,
   session,
   setSession,
+  desktop = false,
+  active = true,
 }: {
   notes: Note[];
   repository: NotesRepository;
@@ -624,15 +798,20 @@ export function DailyInbox({
   loading?: boolean;
   session: DailySession;
   setSession: React.Dispatch<React.SetStateAction<DailySession>>;
+  desktop?: boolean;
+  active?: boolean;
 }) {
   const { date, days } = session;
   const draft = session.drafts[date] ?? "";
   const [inputHeight, setInputHeight] = useState(44);
   const [composerFocused, setComposerFocused] = useState(false);
+  const [composerWidth, setComposerWidth] = useState(0);
   const composerRef = useRef<TextInput>(null);
+  const isActive = useRef(active);
+  isActive.current = active;
   const { width: viewportWidth } = useWindowDimensions();
   useLayoutEffect(() => {
-    if (Platform.OS !== "web") return;
+    if (Platform.OS !== "web" || !active) return;
     const input = composerRef.current as unknown as HTMLTextAreaElement | null;
     if (!input) return;
     const previousScroll = input.scrollTop;
@@ -645,7 +824,7 @@ export function DailyInbox({
     input.style.height = `${height}px`;
     input.scrollTop = caretAtEnd ? input.scrollHeight : previousScroll;
     setInputHeight(height);
-  }, [draft, viewportWidth]);
+  }, [draft, viewportWidth, composerWidth, active]);
   const setDate = (value: string) =>
     setSession((old) => ({ ...old, date: value }));
   const setDraft = (value: string) =>
@@ -673,7 +852,7 @@ export function DailyInbox({
   const nativeDragging = useRef(false);
   const requestCaretLayoutRef = useRef<(reveal: boolean) => void>(() => {});
   const requestCaretLayout = useCallback((reveal: boolean) => {
-    if (Platform.OS !== "ios") return;
+    if (Platform.OS !== "ios" || !isActive.current) return;
     if (reveal && !manualCaretScroll.current && !nativeDragging.current) {
       pendingCaretReveal.current = true;
       caretIntent.current += 1;
@@ -685,7 +864,7 @@ export function DailyInbox({
       const intent = caretIntent.current;
       const feed = scroll.current?.getNativeScrollRef();
       if (!active || !feed) return;
-      const current = () => activeCaret.current === active && active.caret.focused && latest.current.days.includes(active.date);
+      const current = () => isActive.current && activeCaret.current === active && active.caret.focused && latest.current.days.includes(active.date);
       active.anchor.measureInWindow((_x, bodyY, _width, bodyHeight) => {
         feed.measureInWindow((_feedX: number, feedY: number, _feedWidth: number, feedHeight: number) => {
           if (!current() || feedHeight <= 0) return;
@@ -722,7 +901,7 @@ export function DailyInbox({
   }, []);
   requestCaretLayoutRef.current = requestCaretLayout;
   const onCaret = useCallback((day: string, anchor: View, caret: EditorCaret) => {
-    if (Platform.OS !== "ios" || !latest.current.days.includes(day) || !Number.isFinite(caret.top) || !Number.isFinite(caret.bottom)) return;
+    if (Platform.OS !== "ios" || !isActive.current || !latest.current.days.includes(day) || !Number.isFinite(caret.top) || !Number.isFinite(caret.bottom)) return;
     if (!caret.focused) {
       if (activeCaret.current?.anchor === anchor) {
         activeCaret.current = null;
@@ -756,6 +935,26 @@ export function DailyInbox({
   const [ready, setReady] = useState(false);
   const [reduce, setReduce] = useState(false);
   useEffect(() => {
+    if (active) return;
+    // Only resign this page's input; a newer page may already own the keyboard.
+    composerRef.current?.blur();
+    setComposerFocused(false);
+    if (caretFrame.current !== null) cancelAnimationFrame(caretFrame.current);
+    caretFrame.current = null;
+    activeCaret.current = null;
+    pendingCaretReveal.current = false;
+    caretIntent.current += 1;
+    manualCaretScroll.current = false;
+    nativeDragging.current = false;
+    nativePull.current.active = false;
+    wheelEffort.current = 0;
+    if (wheelResetTimer.current) clearTimeout(wheelResetTimer.current);
+    drag.stopAnimation();
+    drag.setValue(0);
+    setReady(false);
+    setEditorViewport(null);
+  }, [active, drag]);
+  useEffect(() => {
     void AccessibilityInfo.isReduceMotionEnabled().then(setReduce);
     const sub = AccessibilityInfo.addEventListener(
       "reduceMotionChanged",
@@ -772,6 +971,7 @@ export function DailyInbox({
     [setSession],
   );
   const select = (day: string) => {
+    if (!isActive.current) return;
     activeCaret.current = null;
     pendingCaretReveal.current = false;
     manualCaretScroll.current = false;
@@ -787,7 +987,7 @@ export function DailyInbox({
     scroll.current?.scrollTo({ y: 0, animated: false });
   };
   const append = useCallback(() => {
-    if (busy.current) return;
+    if (busy.current || !isActive.current) return;
     activeCaret.current = null;
     pendingCaretReveal.current = false;
     manualCaretScroll.current = false;
@@ -823,8 +1023,9 @@ export function DailyInbox({
         wheelEffort.current = 0;
       },
       onMoveShouldSetPanResponder: (_, g) =>
-        g.dy < -10 && Math.abs(g.dy) > Math.abs(g.dx),
+        isActive.current && g.dy < -10 && Math.abs(g.dy) > Math.abs(g.dx),
       onPanResponderMove: (_, g) => {
+        if (!isActive.current) return;
         const effort = Math.min(90, Math.max(0, -g.dy * 0.5));
         drag.setValue(effort);
         setReady(effort >= 54);
@@ -843,6 +1044,7 @@ export function DailyInbox({
     }),
   ).current;
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!isActive.current) return;
     const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
     if (restoreOffset.current > 0) return;
     offset.current = contentOffset.y;
@@ -883,6 +1085,7 @@ export function DailyInbox({
     Animated.spring(drag, { toValue: 0, useNativeDriver: false }).start();
   };
   const scrollAttempt = (deltaY: number) => {
+    if (!isActive.current) return;
     if (
       !Number.isFinite(deltaY) ||
       !atBottom.current ||
@@ -908,7 +1111,7 @@ export function DailyInbox({
       : {};
   function send() {
     const value = draft.trim();
-    if (!value || loading) return;
+    if (!value || loading || !isActive.current) return;
     repository.appendDailyCapture(date, value);
     if (Platform.OS !== "web") composerRef.current?.clear();
     setDraft("");
@@ -918,18 +1121,52 @@ export function DailyInbox({
   const marked = new Set(
     notes.map(dailyNoteDate).filter((v): v is string => Boolean(v)),
   );
+  const attachmentButton = (
+    <IconButton
+      name="paperclip"
+      label="Вложение — скоро"
+      testID="attach-placeholder"
+      colors={colors}
+      disabled
+      style={
+        desktop
+          ? s.desktopComposerButton
+          : { backgroundColor: colors.tool, width: 44, height: 44 }
+      }
+    />
+  );
+  const sendButton = (
+    <IconButton
+      name={draft.trim() ? "arrow-up" : "mic"}
+      label={draft.trim() ? "Отправить заметку" : "Голосовое сообщение — скоро"}
+      testID={draft.trim() ? "send-capture" : "voice-placeholder"}
+      colors={colors}
+      iconColor={colors.onLime}
+      disabled={!draft.trim() || loading || !active}
+      onPress={send}
+      style={{
+        backgroundColor: colors.lime,
+        width: desktop ? 36 : 44,
+        height: desktop ? 36 : 44,
+        borderRadius: desktop ? 8 : 22,
+        opacity: 1,
+      }}
+    />
+  );
   return (
-    <View style={s.root}>
+    <View style={[s.root, desktop && s.desktopRoot]} pointerEvents={active ? "auto" : "none"} accessibilityElementsHidden={!active} importantForAccessibility={active ? "auto" : "no-hide-descendants"} {...webA11y({ hidden: !active })}>
       <DateHeader
         date={date}
         onSelect={select}
         colors={colors}
         marked={marked}
+        desktop={desktop}
       />
       <ScrollView
         ref={scroll}
         testID="daily-scroll"
         onLayout={(e) => {
+          if (!isActive.current) return;
           viewportHeight.current = e.nativeEvent.layout.height;
           atBottom.current =
             contentHeight.current <=
@@ -939,6 +1176,7 @@ export function DailyInbox({
         onContentSizeChange={(_, height) => {
           const changed = Math.abs(contentHeight.current - height) > 0.5;
           contentHeight.current = height;
+          if (!isActive.current) return;
           if (restoreOffset.current > 0) {
             scroll.current?.scrollTo({
               y: restoreOffset.current,
@@ -957,6 +1195,7 @@ export function DailyInbox({
         {...(Platform.OS === "ios" ? {
           alwaysBounceVertical: true,
           onScrollBeginDrag: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+            if (!isActive.current) return;
             nativeDragging.current = true;
             manualCaretScroll.current = true;
             pendingCaretReveal.current = false;
@@ -967,6 +1206,7 @@ export function DailyInbox({
             drag.setValue(0);
           },
           onScrollEndDrag: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+            if (!isActive.current) return;
             nativeDragging.current = false;
             const pull = nativePull.current;
             const { contentOffset, layoutMeasurement, contentSize, contentInset } = event.nativeEvent;
@@ -981,7 +1221,7 @@ export function DailyInbox({
         scrollEventThrottle={16}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
-        contentContainerStyle={s.feed}
+        contentContainerStyle={[s.feed, desktop && s.desktopFeed]}
         {...wheelProps}
       >
         {days.map((day) => (
@@ -1004,6 +1244,9 @@ export function DailyInbox({
               onCaret={onCaret}
               visibleViewport={editorViewport?.date === day ? editorViewport.viewport : undefined}
               disabled={Boolean(loading)}
+              desktop={desktop}
+              active={active}
+              showDateHeading={!desktop || day !== days[0]}
               task={session.taskDrafts[day] ?? ""}
               taskInput={session.taskInputs[day] ?? false}
               onTask={(value) =>
@@ -1056,18 +1299,23 @@ export function DailyInbox({
           </Animated.View>
         </View>
       </ScrollView>
-      <View style={[s.composer, { backgroundColor: colors.background }]}>
-        <IconButton
-          name="paperclip"
-          label="Вложение — скоро"
-          testID="attach-placeholder"
-          colors={colors}
-          disabled
-          style={{ backgroundColor: colors.tool, width: 44, height: 44 }}
-        />
+      <View
+        style={[
+          s.composer,
+          desktop && s.desktopComposer,
+          { backgroundColor: colors.background },
+        ]}
+      >
+        {!desktop && attachmentButton}
         <View
+          onLayout={
+            desktop
+              ? (event) => setComposerWidth(event.nativeEvent.layout.width)
+              : undefined
+          }
           style={[
             s.composerShell,
+            desktop && s.desktopComposerShell,
             {
               backgroundColor: colors.tool,
               borderColor: composerFocused ? colors.accent : colors.line,
@@ -1078,10 +1326,10 @@ export function DailyInbox({
             key={Platform.OS === "web" ? "composer" : date}
             ref={composerRef}
             testID="daily-composer"
-            onFocus={() => setComposerFocused(true)}
+            onFocus={() => { if (isActive.current) setComposerFocused(true); else composerRef.current?.blur(); }}
             onBlur={() => setComposerFocused(false)}
             accessibilityLabel="Быстрая заметка"
-            placeholder="Добавить в Doompile…"
+            placeholder={desktop ? "Записать мысль…" : "Добавить в Doompile…"}
             placeholderTextColor={colors.muted}
             multiline
             numberOfLines={1}
@@ -1095,7 +1343,7 @@ export function DailyInbox({
                 );
             }}
             value={draft}
-            editable={!loading}
+            editable={!loading && active}
             onChangeText={setDraft}
             onKeyPress={(event) => {
               const native = event.nativeEvent as unknown as {
@@ -1108,6 +1356,7 @@ export function DailyInbox({
             }}
             style={[
               s.composerInput,
+              desktop && s.desktopComposerInput,
               { height: inputHeight },
               {
                 color: colors.text,
@@ -1115,24 +1364,10 @@ export function DailyInbox({
               },
             ]}
           />
+          {desktop && attachmentButton}
+          {desktop && sendButton}
         </View>
-        <IconButton
-          name={draft.trim() ? "arrow-up" : "mic"}
-          label={
-            draft.trim() ? "Отправить заметку" : "Голосовое сообщение — скоро"
-          }
-          testID={draft.trim() ? "send-capture" : "voice-placeholder"}
-          colors={colors}
-          iconColor={colors.onLime}
-          disabled={!draft.trim() || loading}
-          onPress={send}
-          style={{
-            backgroundColor: colors.lime,
-            width: 44,
-            height: 44,
-            opacity: 1,
-          }}
-        />
+        {!desktop && sendButton}
       </View>
     </View>
   );
@@ -1145,6 +1380,76 @@ const s = StyleSheet.create({
     maxWidth: 800,
     alignSelf: "center",
   },
+  desktopRoot: { maxWidth: 948, paddingTop: 20 },
+  desktopCalendar: {
+    zIndex: 20,
+    position: "relative",
+    marginHorizontal: 28,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  desktopDateHeading: {
+    minHeight: 72,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 16,
+    paddingBottom: 12,
+  },
+  desktopDateTitleButton: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    minHeight: 44,
+  },
+  desktopDateTitle: {
+    flexShrink: 1,
+    fontSize: 27,
+    fontWeight: "700",
+    letterSpacing: -0.55,
+  },
+  desktopDayControls: { flexDirection: "row", alignItems: "center", gap: 7 },
+  desktopCalendarArrow: { width: 32, height: 34, borderRadius: 7 },
+  desktopToday: {
+    minHeight: 34,
+    paddingHorizontal: 13,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 7,
+    justifyContent: "center",
+  },
+  desktopCalendarPopover: {
+    position: "absolute",
+    right: 0,
+    top: 66,
+    width: 336,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    overflow: "hidden",
+    shadowColor: "#000",
+    shadowOpacity: 0.18,
+    shadowRadius: 16,
+    elevation: 12,
+  },
+  desktopMonthHeading: {
+    height: 53,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  desktopFeed: { paddingHorizontal: 28, paddingBottom: 8 },
+  desktopDay: { paddingBottom: 30, minHeight: 370 },
+  desktopComposer: { paddingHorizontal: 28, paddingTop: 14, paddingBottom: 24 },
+  desktopComposerShell: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    borderRadius: 10,
+    maxHeight: 150,
+    paddingRight: 5,
+    paddingVertical: 4,
+    gap: 3,
+  },
+  desktopComposerInput: { flex: 1, width: 0, paddingLeft: 15, paddingRight: 8 },
+  desktopComposerButton: { width: 36, height: 36, borderRadius: 8 },
   calendar: { paddingHorizontal: 20, paddingTop: 5 },
   calendarTitle: {
     flexDirection: "row",

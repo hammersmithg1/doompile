@@ -35,7 +35,9 @@ export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean,
   return {
     html: state.current.html,
     change(value: JSONContent) {
-      if (readOnly) return;
+      // A delayed callback from a replaced document must not write through the
+      // next document's receiver if a host ever reuses this component.
+      if (readOnly || state.current.id !== note.id) return;
       // A local transaction already lives in the editor. Its disk/network
       // acknowledgement must not recreate that editor or reset its selection.
       state.current.content = documentKey(value);

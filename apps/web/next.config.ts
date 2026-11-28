@@ -15,7 +15,10 @@ const config: NextConfig = {
   env: { NEXT_PUBLIC_DOOMPILE_RELEASE: process.env.DOOMPILE_RELEASE || process.env.DOOMPILE_BUILD_COMMIT || process.env.GITHUB_SHA || 'development' },
   distDir: process.env.DOOMPILE_BUILD_DIR || (process.env.DOOMPILE_MOBILE_TEST ? '.next-mobile-tests' : process.env.DOOMPILE_EDITOR_TEST ? '.next-editor-tests' : '.next'),
   outputFileTracingRoot: path.join(import.meta.dirname, '../..'),
-  turbopack: { root: path.join(import.meta.dirname, '../..') },
+  turbopack: {
+    root: path.join(import.meta.dirname, '../..'),
+    resolveAlias: { 'react-native': 'react-native-web' },
+  },
   serverExternalPackages: ['node:sqlite', '@aws-sdk/client-s3', '@aws-sdk/lib-storage', 'jose'],
 };
 export default config;

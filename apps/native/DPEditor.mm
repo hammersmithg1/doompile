@@ -17,6 +17,7 @@
 @property (nonatomic, copy) NSString *html;
 @property (nonatomic, assign) BOOL dark;
 @property (nonatomic, assign) BOOL embedded;
+@property (nonatomic, assign) BOOL active;
 @property (nonatomic, copy) NSString *visibleViewport;
 @property (nonatomic, copy) RCTDirectEventBlock onDocumentChange;
 @property (nonatomic, copy) RCTDirectEventBlock onHeightChange;
@@ -37,6 +38,7 @@
 - (void)armReadyWatchdog;
 - (void)markBridgeReady;
 - (void)applyVisibleViewport;
+- (void)applyActivity;
 - (void)recoverBeforeEditingForEvent:(NSString *)event;
 - (void)handleNavigationFailure:(WKNavigation *)navigation webView:(WKWebView *)webView error:(NSError *)error;
 - (void)receiveMessage:(WKScriptMessage *)message;
@@ -53,6 +55,7 @@
 - (instancetype)initWithFrame:(CGRect)frame
 {
   if ((self = [super initWithFrame:frame])) {
+    _active = YES;
     [self createWebViewWithIsolatedStore:NO];
   }
   return self;
@@ -85,6 +88,7 @@
 #endif
   [self setEmbedded:_embedded];
   [self addSubview:_webView];
+  [self applyActivity];
 }
 - (void)removeWebView
 {
@@ -118,7 +122,7 @@
 {
   // Tag messages at document start: late messages from a previous HTML load
   // must not make a replacement document look ready or edited.
-  NSString *bridge = [NSString stringWithFormat:@"window.ReactNativeWebView={postMessage:function(value){window.webkit.messageHandlers.doompile.postMessage({generation:%lu,payload:value})}};", (unsigned long)_loadGeneration];
+  NSString *bridge = [NSString stringWithFormat:@"window.__DOOMPILE_ACTIVE__=%@;window.ReactNativeWebView={postMessage:function(value){window.webkit.messageHandlers.doompile.postMessage({generation:%lu,payload:value})}};", _active ? @"true" : @"false", (unsigned long)_loadGeneration];
   WKUserContentController *controller = _webView.configuration.userContentController;
   [controller removeAllUserScripts];
   [controller addUserScript:[[WKUserScript alloc] initWithSource:bridge injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
@@ -150,9 +154,35 @@
   [self invalidateReadyWatchdog];
   if (!wasReady) {
     NSLog(@"[DPEditor] bridge-ready");
+    [self applyActivity];
     [self applyVisibleViewport];
     if (self.onReady) self.onReady(@{});
   }
+}
+- (void)setActive:(BOOL)active
+{
+  if (_active == active) return;
+  _active = active;
+  [self applyActivity];
+}
+- (void)applyActivity
+{
+  if (!_webView) return;
+#if TARGET_OS_OSX
+  [_webView setAccessibilityHidden:!_active];
+  NSResponder *responder = self.window.firstResponder;
+  if (!_active && [responder isKindOfClass:NSView.class] &&
+      (responder == _webView || [(NSView *)responder isDescendantOf:_webView])) {
+    [self.window makeFirstResponder:nil];
+  }
+#else
+  _webView.accessibilityElementsHidden = !_active;
+  _webView.userInteractionEnabled = _active;
+  if (!_active) [_webView endEditing:YES];
+#endif
+  if (!_bridgeReady) return;
+  NSString *script = [NSString stringWithFormat:@"window.__DOOMPILE_ACTIVE__=%@;window.dispatchEvent(new Event('doompile-active'));", _active ? @"true" : @"false"];
+  [_webView evaluateJavaScript:script completionHandler:nil];
 }
 - (void)setVisibleViewport:(NSString *)visibleViewport
 {
@@ -319,6 +349,7 @@ RCT_EXPORT_MODULE(DPEditor)
 RCT_EXPORT_VIEW_PROPERTY(html, NSString)
 RCT_EXPORT_VIEW_PROPERTY(dark, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(embedded, BOOL)
+RCT_EXPORT_VIEW_PROPERTY(active, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(visibleViewport, NSString)
 RCT_EXPORT_VIEW_PROPERTY(onDocumentChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onHeightChange, RCTDirectEventBlock)

@@ -7,6 +7,7 @@ export function RichEditor({
   note,
   dark,
   autoFocus,
+  active = true,
   onChange,
   readOnly = false,
   embedded = false,
@@ -18,7 +19,7 @@ export function RichEditor({
   const document = useEditorDocument(
     note,
     dark,
-    autoFocus,
+    autoFocus && active,
     onChange,
     readOnly,
     { embedded, placeholder },
@@ -27,10 +28,20 @@ export function RichEditor({
   current.current = document.change;
   const scrollAttempt = useRef(onScrollAttempt);
   scrollAttempt.current = onScrollAttempt;
+  const currentActive = useRef(active);
+  currentActive.current = active;
+  const updateActivity = () => {
+    frame.current?.contentWindow?.postMessage(
+      { type: "editor-activity", active: currentActive.current },
+      "*",
+    );
+  };
+  useEffect(updateActivity, [active, document.html]);
   useEffect(() => {
     const receive = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow) return;
-      if (
+      if (event.data?.type === "ready") updateActivity();
+      else if (
         event.data?.type === "scrollAttempt" &&
         typeof event.data.deltaY === "number" &&
         Number.isFinite(event.data.deltaY)
@@ -54,6 +65,10 @@ export function RichEditor({
   return (
     <iframe
       ref={frame}
+      data-note-id={note.id}
+      aria-hidden={!active}
+      tabIndex={active ? undefined : -1}
+      onLoad={updateActivity}
       title={
         embedded
           ? "Заметка дня"
@@ -64,7 +79,10 @@ export function RichEditor({
       srcDoc={document.html}
       sandbox="allow-scripts"
       className="rich-editor"
-      style={embedded ? { height, minHeight: 100, flex: "none" } : undefined}
+      style={{
+        ...(embedded ? { height, minHeight: 100, flex: "none" } : {}),
+        ...(!active ? { pointerEvents: "none" } : {}),
+      }}
     />
   );
 }

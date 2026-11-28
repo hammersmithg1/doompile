@@ -12,7 +12,7 @@ on:
       scenario:
         description: Short isolated UI scenario
         type: choice
-        options: [both, daily, editor]
+        options: [both, daily, editor, navigation]
         default: both
       request_id:
         description: Optional dispatch identifier for the server CLI
@@ -165,11 +165,14 @@ jobs:
         timeout-minutes: 8
         run: |
           filters=()
-          if [ "$PREVIEW_SCENARIO" != editor ]; then
+          if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = daily ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testDailyPreview")
           fi
-          if [ "$PREVIEW_SCENARIO" != daily ]; then
+          if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = editor ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testEditorPreview")
+          fi
+          if [ "$PREVIEW_SCENARIO" = navigation ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testNavigationPreview")
           fi
           if [ "$PREVIEW_PLATFORM" = ios ]; then
             xcrun simctl io "$PREVIEW_SIMULATOR" recordVideo --codec=h264 \

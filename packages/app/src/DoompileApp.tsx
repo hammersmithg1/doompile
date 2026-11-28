@@ -1,11 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import {
-  AccessibilityInfo,
   Appearance,
   ActivityIndicator,
-  Animated,
   Keyboard,
-  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -17,20 +14,13 @@ import {
 } from "react-native";
 import { appColors, useAppColorScheme, type AppColors } from "./theme";
 import { brandCopy } from "../../design/copy";
-import { Icon, IconButton, haptic, webA11y } from "./Ui";
+import { Icon, IconButton, webA11y } from "./Ui";
 import type { DoompileAppProps, NoteSummary, SaveStatus } from "./types";
+import type { AppPage } from "./navigation";
+import { DesktopShell } from "./DesktopShell";
+import { MobileNavigation } from "./MobileNavigation";
+import { MobilePageTransition } from "./MobilePageTransition";
 
-type Tab = "notes" | "daily" | "tasks" | "search" | "profile";
-const tabs: {
-  id: Tab;
-  label: string;
-  icon: "file" | "inbox" | "circle-check" | "search" | "user";
-}[] = [
-  { id: "search", label: "Поиск", icon: "search" },
-  { id: "notes", label: "Заметки", icon: "file" },
-  { id: "daily", label: "Daily Inbox", icon: "inbox" },
-  { id: "tasks", label: "Задачи", icon: "circle-check" },
-];
 const title = (note: NoteSummary) => note.title.trim() || "Без названия";
 function statusText(status?: SaveStatus, label?: string) {
   return (
@@ -51,16 +41,18 @@ function Status({
   label,
   colors,
   compact = false,
+  testID = "save-status",
 }: {
   status?: SaveStatus;
   label?: string;
   colors: AppColors;
   compact?: boolean;
+  testID?: string;
 }) {
   const text = statusText(status, label);
   return (
     <View
-      testID="save-status"
+      testID={testID}
       accessible
       accessibilityLabel={text}
       accessibilityLiveRegion="polite"
@@ -90,194 +82,21 @@ function Status({
     </View>
   );
 }
-function Navigation({
-  tab,
-  onChange,
-  colors,
-}: {
-  tab: Tab;
-  onChange: (tab: Tab) => void;
-  colors: AppColors;
-}) {
-  const [revealed, setRevealed] = useState(false);
-  const [reduced, setReduced] = useState(false);
-  const pull = useRef(new Animated.Value(0)).current;
-  const crossed = useRef(false);
-  const selected = useRef(tab);
-  selected.current = tab;
-  const revealRef = useRef(revealed);
-  revealRef.current = revealed;
-  useEffect(() => {
-    void AccessibilityInfo.isReduceMotionEnabled().then(setReduced);
-    const sub = AccessibilityInfo.addEventListener(
-      "reduceMotionChanged",
-      setReduced,
-    );
-    return () => sub.remove();
-  }, []);
-  const reveal = () => {
-    haptic();
-    setRevealed(true);
-    Animated.spring(pull, {
-      toValue: 56,
-      useNativeDriver: false,
-      tension: 75,
-      friction: 11,
-    }).start();
-  };
-  const pan = useMemo(
-    () =>
-      PanResponder.create({
-        onMoveShouldSetPanResponderCapture: (_, g) =>
-          Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
-        onPanResponderGrant: () => {
-          crossed.current = false;
-        },
-        onPanResponderMove: (_, g) => {
-          const value = Math.max(
-            0,
-            Math.min(70, (revealRef.current ? 56 : 0) + g.dx * 0.55),
-          );
-          pull.setValue(value);
-          if (value >= 48 && !crossed.current) {
-            haptic();
-            crossed.current = true;
-          }
-        },
-        onPanResponderRelease: (_, g) => {
-          const open = revealRef.current ? g.dx > -55 : g.dx > 87;
-          setRevealed(open);
-          Animated.spring(pull, {
-            toValue: open ? 56 : 0,
-            useNativeDriver: false,
-            tension: 75,
-            friction: 11,
-          }).start();
-        },
-        onPanResponderTerminate: () => {
-          Animated.spring(pull, {
-            toValue: revealRef.current ? 56 : 0,
-            useNativeDriver: false,
-          }).start();
-        },
-      }),
-    [pull],
-  );
-  useEffect(() => {
-    if (reduced) pull.setValue(revealed ? 56 : 0);
-  }, [reduced, revealed, pull]);
-  return (
-    <View
-      testID="nav-bar"
-      accessible={false}
-      accessibilityLabel="Навигация. Потяните вправо, чтобы открыть профиль"
-      accessibilityActions={[{ name: "profile", label: "Открыть профиль" }]}
-      onAccessibilityAction={(event) => {
-        if (event.nativeEvent.actionName === "profile") {
-          reveal();
-          onChange("profile");
-        }
-      }}
-      {...pan.panHandlers}
-      style={s.navigation}
-    >
-      <Animated.View
-        style={{
-          width: pull,
-          overflow: "hidden",
-          opacity: pull.interpolate({
-            inputRange: [0, 40],
-            outputRange: [0, 1],
-            extrapolate: "clamp",
-          }),
-        }}
-        pointerEvents={revealed ? "auto" : "none"}
-        accessibilityElementsHidden={!revealed}
-        {...webA11y({ hidden: !revealed })}
-        importantForAccessibility={revealed ? "auto" : "no-hide-descendants"}
-      >
-        <Pressable
-          disabled={!revealed}
-          testID="nav-profile"
-          accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
-          accessibilityLabel="Профиль"
-          accessibilityState={{
-            selected: tab === "profile",
-            disabled: !revealed,
-          }}
-          {...webA11y({ selected: tab === "profile" })}
-          onPress={() => onChange("profile")}
-          style={[
-            s.navItem,
-            s.navCircle,
-            {
-              backgroundColor: tab === "profile" ? colors.tool : colors.surface,
-            },
-          ]}
-        >
-          <Icon name="user" color={colors.text} />
-        </Pressable>
-      </Animated.View>
-      {tabs.map((item) => {
-        const active = tab === item.id;
-        return (
-          <Pressable
-            key={item.id}
-            testID={`nav-${item.id}`}
-            accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
-            accessibilityLabel={item.label}
-            accessibilityHint={
-              item.id === "search"
-                ? "Удерживайте, чтобы открыть профиль"
-                : undefined
-            }
-            accessibilityState={{ selected: active, disabled: false }}
-            {...webA11y({ selected: active })}
-            onLongPress={
-              item.id === "search"
-                ? () => {
-                    reveal();
-                    onChange("profile");
-                  }
-                : undefined
-            }
-            onPress={() => {
-              Keyboard.dismiss();
-              onChange(item.id);
-            }}
-            style={({ pressed }) => [
-              s.navItem,
-              active && item.id !== "search" && s.navSelected,
-              {
-                backgroundColor: active ? colors.tool : colors.surface,
-                opacity: pressed ? 0.65 : 1,
-              },
-            ]}
-          >
-            <Icon name={item.icon} color={colors.text} size={23} />
-            {active && item.id !== "search" && (
-              <Text
-                numberOfLines={1}
-                style={[s.navLabel, { color: colors.text }]}
-              >
-                {item.label}
-              </Text>
-            )}
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
 function Notes({
   props,
   colors,
+  closed,
+  setClosed,
+  collapsed,
+  setCollapsed,
 }: {
   props: DoompileAppProps;
   colors: AppColors;
+  closed: Set<string>;
+  setClosed: Dispatch<SetStateAction<Set<string>>>;
+  collapsed: Set<string>;
+  setCollapsed: Dispatch<SetStateAction<Set<string>>>;
 }) {
-  const [closed, setClosed] = useState<Set<string>>(new Set());
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const toggle = (key: string, setter: typeof setClosed) =>
     setter((old) => {
       const value = new Set(old);
@@ -463,349 +282,239 @@ export function DoompileApp(props: DoompileAppProps) {
   const [override, setOverride] = useState<boolean | null>(null);
   const dark = props.dark ?? override ?? system === "dark";
   const colors = appColors(dark);
-  const changeTheme = (value: boolean | null) => {
-    setOverride(value);
-    if (Platform.OS !== "web")
-      Appearance.setColorScheme(
-        value === null ? "unspecified" : value ? "dark" : "light",
-      );
-    if (value !== null) props.onThemeChange?.(value);
-  };
-  const [tab, setTab] = useState<Tab>("daily");
+  const { width } = useWindowDimensions();
+  const desktop = Platform.OS === "macos" || (Platform.OS === "web" && width >= 900);
+  const [page, setPage] = useState<AppPage>("daily");
   const [menu, setMenu] = useState(false);
   const [move, setMove] = useState(false);
   const [fresh, setFresh] = useState(false);
-  const { width } = useWindowDimensions();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [openIds, setOpenIds] = useState<string[]>([]);
+  const [closedSections, setClosedSections] = useState<Set<string>>(new Set());
+  const [collapsedNotes, setCollapsedNotes] = useState<Set<string>>(new Set());
+  const selected = props.selectedNote;
+
   useEffect(() => {
     setMenu(false);
     setMove(false);
-  }, [props.selectedNote?.id]);
-  const selected = props.selectedNote;
-  const changeTab = (next: Tab) => {
+  }, [selected?.id]);
+  useEffect(() => {
+    const known = new Set(props.notes.map((note) => note.id));
+    setOpenIds((before) => {
+      const next = before.filter((id) => known.has(id));
+      if (selected && !next.includes(selected.id)) next.push(selected.id);
+      return next.length === before.length && next.every((id, index) => id === before[index]) ? before : next;
+    });
+  }, [props.notes, selected?.id]);
+
+  const changeTheme = (value: boolean | null) => {
+    setOverride(value);
+    if (Platform.OS !== "web") {
+      Appearance.setColorScheme(value === null ? "unspecified" : value ? "dark" : "light");
+    }
+    if (value !== null) props.onThemeChange?.(value);
+  };
+  const changePage = (next: AppPage) => {
+    Keyboard.dismiss();
     props.onSelect(null);
-    setTab(next);
+    setPage(next);
     setMenu(false);
+    setMove(false);
     setFresh(false);
+    setSearchOpen(false);
   };
   const select = (id: string | null) => {
+    Keyboard.dismiss();
     setFresh(false);
+    setMenu(false);
+    setSearchOpen(false);
     props.onSelect(id);
   };
   const create = (parentId?: string) => {
     setFresh(true);
-    props.onCreate(parentId);
+    setSearchOpen(false);
     setMenu(false);
+    props.onCreate(parentId);
+  };
+  const visibleIds = [...new Set([...openIds, ...(selected ? [selected.id] : [])])];
+  const openNotes = visibleIds.flatMap((id) => {
+    const note = props.notes.find((item) => item.id === id) ?? (selected?.id === id ? selected : null);
+    return note ? [note] : [];
+  });
+  const closeDocument = (id: string) => {
+    const index = visibleIds.indexOf(id);
+    const remaining = visibleIds.filter((value) => value !== id);
+    setOpenIds(remaining);
+    if (selected?.id === id) {
+      const next = remaining[Math.min(Math.max(0, index), remaining.length - 1)];
+      if (next) select(next);
+      else changePage("daily");
+    }
+  };
+  const deleteNote = (id: string) => {
+    const index = visibleIds.indexOf(id);
+    const remaining = visibleIds.filter((value) => value !== id);
+    props.onDelete(id);
+    setOpenIds(remaining);
+    setMenu(false);
+    if (desktop && selected?.id === id) {
+      const next = remaining[Math.min(Math.max(0, index), remaining.length - 1)];
+      if (next) select(next);
+      else changePage("daily");
+    }
+  };
+  const openSearch = () => {
+    setMenu(false);
+    setSearchOpen(true);
+  };
+  const closeSearch = () => {
+    Keyboard.dismiss();
+    setSearchOpen(false);
   };
   const pageProps = { ...props, onSelect: select, onCreate: create };
+  const placeholder = (heading: string, text: string, icon: "search" | "circle-check" | "file") => (
+    <View style={s.placeholder}>
+      <Icon name={icon} color={colors.muted} size={34} />
+      <Text style={[s.emptyTitle, { color: colors.text }]}>{heading}</Text>
+      <Text style={[s.emptyBody, { color: colors.muted }]}>{text}</Text>
+    </View>
+  );
+  const searchPlaceholder = placeholder("Поиск", "Поиск по заметкам появится здесь позже.", "search");
+  const renderPage = (which: AppPage, active = true) => {
+    if (which === "notes") {
+      return desktop
+        ? placeholder("Ваши заметки", "Выберите заметку слева или создайте новую.", "file")
+        : <Notes props={pageProps} colors={colors} closed={closedSections} setClosed={setClosedSections} collapsed={collapsedNotes} setCollapsed={setCollapsedNotes} />;
+    }
+    if (which === "daily") return props.renderDaily?.({ dark, onOpen: select, desktop, active: active && !searchOpen });
+    if (which === "tasks") return placeholder("Задачи", "Список задач появится здесь позже.", "circle-check");
+    return (
+      <ScrollView contentContainerStyle={s.profile}>
+        <Text style={[s.pageTitle, { color: colors.text }]}>Профиль</Text>
+        <Text style={[s.profileLabel, { color: colors.muted }]}>Оформление</Text>
+        <View style={s.setting}>
+          <View style={s.settingName}>
+            <Icon name={dark ? "moon" : "sun"} color={colors.text} />
+            <Text style={{ color: colors.text, fontSize: 17 }}>Тёмная тема</Text>
+          </View>
+          <Switch testID="theme-toggle" accessibilityLabel="Тёмная тема" value={dark}
+            onValueChange={changeTheme} trackColor={{ false: colors.line, true: colors.accent }} thumbColor={colors.text}
+            {...(Platform.OS === "web" ? { activeThumbColor: colors.text } : {})} />
+        </View>
+        <Pressable accessibilityRole="button" onPress={() => changeTheme(null)} style={s.systemTheme}>
+          <Text style={{ color: colors.muted, fontSize: 14 }}>Как в системе</Text>
+        </Pressable>
+        <Text style={[s.profileLabel, { color: colors.muted }]}>Хранение заметок</Text>
+        <Status status={props.saveStatus} label={props.statusLabel} colors={colors} testID="profile-save-status" />
+        {props.onRetry && <MenuItem colors={colors} icon="refresh-cw" label="Синхронизировать" onPress={props.onRetry} />}
+        <Text style={[s.profileLabel, { color: colors.muted, marginTop: 42 }]}>Doompile</Text>
+        <Text style={{ color: colors.muted, fontSize: 13 }}>{brandCopy.motto}</Text>
+      </ScrollView>
+    );
+  };
   function parents() {
-    const excluded = new Set([selected!.id]);
+    if (!selected) return [];
+    const excluded = new Set([selected.id]);
     let before = 0;
     do {
       before = excluded.size;
-      for (const note of props.notes)
-        if (note.parentId && excluded.has(note.parentId)) excluded.add(note.id);
+      for (const note of props.notes) if (note.parentId && excluded.has(note.parentId)) excluded.add(note.id);
     } while (before !== excluded.size);
-    return props.notes.filter((n) => !excluded.has(n.id) && !n.dailyDate);
+    return props.notes.filter((note) => !excluded.has(note.id) && !note.dailyDate);
   }
+  const noteActions = selected ? (
+    <>
+      <Status colors={colors} status={props.saveStatus} label={props.statusLabel} compact testID={desktop ? "document-save-status" : "save-status"} />
+      <IconButton colors={colors} name="more-horizontal" label="Действия с заметкой" testID="note-more" active={menu}
+        onPress={() => { Keyboard.dismiss(); setMenu((value) => !value); }} />
+    </>
+  ) : null;
+  const noteMenu = selected && menu ? (
+    <View style={[s.menu, desktop && { top: 52 }, { backgroundColor: colors.surface, borderColor: colors.line }]}>
+      <ScrollView style={{ maxHeight: 400 }}>
+        {move ? <>
+          <MenuItem colors={colors} icon="arrow-left" label="Назад" onPress={() => setMove(false)} />
+          <MenuItem colors={colors} icon="file" label="В корень заметок" onPress={() => { props.onMetadata?.(selected.id, { parentId: null }); setMenu(false); }} />
+          {parents().map((note) => <MenuItem key={note.id} colors={colors} icon="folder" label={title(note)} onPress={() => { props.onMetadata?.(selected.id, { parentId: note.id }); setMenu(false); }} />)}
+        </> : <>
+          <Status colors={colors} status={props.saveStatus} label={props.statusLabel} testID="menu-save-status" />
+          <View style={{ height: 10 }} />
+          {!selected.dailyDate && <>
+            <MenuItem colors={colors} icon="pin" label={selected.favorite ? "Убрать из избранного" : "В избранное"} testID="favorite-note"
+              onPress={() => { props.onMetadata?.(selected.id, { favorite: !selected.favorite }); setMenu(false); }} />
+            <MenuItem colors={colors} icon="plus" label="Дочерняя заметка" testID="add-child" onPress={() => create(selected.id)} />
+            <MenuItem colors={colors} icon="folder" label="Переместить" testID="move-note" onPress={() => setMove(true)} />
+          </>}
+          {props.onHistory && <MenuItem colors={colors} icon="history" label="История версий" testID="note-history"
+            onPress={() => { setMenu(false); setFresh(false); props.onHistory?.(); }} />}
+          <MenuItem colors={colors} icon="trash2" label="Удалить заметку" testID="delete-note" danger
+            onPress={() => deleteNote(selected.id)} />
+        </>}
+      </ScrollView>
+    </View>
+  ) : null;
+  const mobileEditor = !desktop && selected ? (
+    props.renderHistory ? props.renderHistory({ dark }) : (
+      <View style={s.editorPage}>
+        <View style={[s.editorBar, { paddingHorizontal: width < 600 ? 14 : 28 }]}>
+          <IconButton colors={colors} name="arrow-left" label="К списку заметок" testID="back-to-notes"
+            onPress={() => changePage(selected.dailyDate ? "daily" : "notes")} />
+          <View style={s.editorStatus}>{noteActions}</View>
+        </View>
+        <View style={s.document}>{props.renderEditor({ noteId: selected.id, dark, autoFocus: fresh, active: !searchOpen, desktop: false })}</View>
+      </View>
+    )
+  ) : null;
   return (
-    <View
-      testID="doompile-app"
-      style={[s.root, { backgroundColor: colors.background }]}
-    >
-      {selected ? (
-        props.renderHistory ? (
-          props.renderHistory({ dark })
-        ) : (
-          <View style={s.editorPage}>
-            <View
-              style={[
-                s.editorBar,
-                { paddingHorizontal: width < 600 ? 14 : 28 },
-              ]}
-            >
-              <IconButton
-                colors={colors}
-                name="arrow-left"
-                label="К списку заметок"
-                testID="back-to-notes"
-                onPress={() => {
-                  Keyboard.dismiss();
-                  props.onSelect(null);
-                  setTab(selected.dailyDate ? "daily" : "notes");
-                  setMenu(false);
-                  setFresh(false);
-                }}
-              />
-              <View style={s.editorStatus}>
-                <Status
-                  colors={colors}
-                  status={props.saveStatus}
-                  label={props.statusLabel}
-                  compact
-                />
-              </View>
-              <IconButton
-                colors={colors}
-                name="more-horizontal"
-                label="Действия с заметкой"
-                testID="note-more"
-                active={menu}
-                onPress={() => {
-                  Keyboard.dismiss();
-                  setMenu((v) => !v);
-                }}
-              />
-            </View>
-            <View style={s.document}>
-              {props.renderEditor({
-                noteId: selected.id,
-                dark,
-                autoFocus: fresh,
-              })}
-            </View>
-            {menu && (
-              <View
-                style={[
-                  s.menu,
-                  { backgroundColor: colors.surface, borderColor: colors.line },
-                ]}
-              >
-                <ScrollView style={{ maxHeight: 400 }}>
-                  {move ? (
-                    <>
-                      <MenuItem
-                        colors={colors}
-                        icon="arrow-left"
-                        label="Назад"
-                        onPress={() => setMove(false)}
-                      />
-                      <MenuItem
-                        colors={colors}
-                        icon="file"
-                        label="В корень заметок"
-                        onPress={() => {
-                          props.onMetadata?.(selected.id, { parentId: null });
-                          setMenu(false);
-                        }}
-                      />
-                      {parents().map((n) => (
-                        <MenuItem
-                          key={n.id}
-                          colors={colors}
-                          icon="folder"
-                          label={title(n)}
-                          onPress={() => {
-                            props.onMetadata?.(selected.id, { parentId: n.id });
-                            setMenu(false);
-                          }}
-                        />
-                      ))}
-                    </>
-                  ) : (
-                    <>
-                      <Status
-                        colors={colors}
-                        status={props.saveStatus}
-                        label={props.statusLabel}
-                      />
-                      <View style={{ height: 10 }} />
-                      {!selected.dailyDate && (
-                        <>
-                          <MenuItem
-                            colors={colors}
-                            icon="pin"
-                            label={
-                              selected.favorite
-                                ? "Убрать из избранного"
-                                : "В избранное"
-                            }
-                            testID="favorite-note"
-                            onPress={() => {
-                              props.onMetadata?.(selected.id, {
-                                favorite: !selected.favorite,
-                              });
-                              setMenu(false);
-                            }}
-                          />
-                          <MenuItem
-                            colors={colors}
-                            icon="plus"
-                            label="Дочерняя заметка"
-                            testID="add-child"
-                            onPress={() => create(selected.id)}
-                          />
-                          <MenuItem
-                            colors={colors}
-                            icon="folder"
-                            label="Переместить"
-                            testID="move-note"
-                            onPress={() => setMove(true)}
-                          />
-                        </>
-                      )}
-                      {props.onHistory && (
-                        <MenuItem
-                          colors={colors}
-                          icon="history"
-                          label="История версий"
-                          testID="note-history"
-                          onPress={() => {
-                            setMenu(false);
-                            setFresh(false);
-                            props.onHistory?.();
-                          }}
-                        />
-                      )}
-                      <MenuItem
-                        colors={colors}
-                        icon="trash2"
-                        label="Удалить заметку"
-                        testID="delete-note"
-                        danger
-                        onPress={() => {
-                          props.onDelete(selected.id);
-                          setMenu(false);
-                        }}
-                      />
-                    </>
-                  )}
-                </ScrollView>
-              </View>
-            )}
+    <View testID="doompile-app" style={[s.root, { backgroundColor: colors.background }]}>
+      {desktop ? (
+        <DesktopShell colors={colors} dark={dark} notes={props.notes} activePage={selected ? (selected.dailyDate ? "daily" : "notes") : page} selectedNoteId={selected?.id ?? null}
+          documents={openNotes.map((note) => ({ noteId: note.id, title: title(note) }))}
+          onSelectPage={changePage} onSelectNote={select} onCloseNote={closeDocument} onCreateNote={create}
+          searchOpen={searchOpen} searchQuery={searchQuery} onSearchOpen={openSearch} onSearchClose={closeSearch} onSearchChange={setSearchQuery}
+          headerActions={noteActions} footerStatus={<Status colors={colors} status={props.saveStatus} label={props.statusLabel} />}
+          searchOverlay={searchPlaceholder} loading={props.loading}>
+          <View style={s.document}>
+            {openNotes.map((note) => {
+              const active = selected?.id === note.id;
+              const history = active && props.renderHistory;
+              return <View key={note.id} testID={`document-pane-${note.id}`} style={[s.documentPane, !active && s.hiddenPane]}
+                pointerEvents={active && !searchOpen ? "auto" : "none"}
+                accessibilityElementsHidden={!active || searchOpen} importantForAccessibility={active && !searchOpen ? "auto" : "no-hide-descendants"}
+                {...webA11y({ hidden: !active || searchOpen })}>
+                <View style={[s.document, history && s.hiddenPane]}>
+                  {props.renderEditor({ noteId: note.id, dark, autoFocus: fresh && active, active: active && !history && !searchOpen, desktop: true })}
+                </View>
+                {history ? props.renderHistory!({ dark }) : null}
+              </View>;
+            })}
+            {!selected && renderPage(page)}
           </View>
-        )
-      ) : (
+        </DesktopShell>
+      ) : selected ? mobileEditor : (
         <View style={s.page}>
           <View style={s.headerWidth}>
-            <Navigation tab={tab} onChange={changeTab} colors={colors} />
+            <MobileNavigation page={page} onChange={changePage} colors={colors} searchOpen={searchOpen} searchQuery={searchQuery}
+              onSearchOpen={openSearch} onSearchClose={closeSearch} onSearchChange={setSearchQuery} />
           </View>
-          {tab === "notes" ? (
-            <Notes props={pageProps} colors={colors} />
-          ) : tab === "daily" ? (
-            props.renderDaily?.({ dark, onOpen: select })
-          ) : tab === "profile" ? (
-            <ScrollView contentContainerStyle={s.profile}>
-              <Text style={[s.pageTitle, { color: colors.text }]}>Профиль</Text>
-              <Text style={[s.profileLabel, { color: colors.muted }]}>
-                Оформление
-              </Text>
-              <View style={s.setting}>
-                <View style={s.settingName}>
-                  <Icon name={dark ? "moon" : "sun"} color={colors.text} />
-                  <Text style={{ color: colors.text, fontSize: 17 }}>
-                    Тёмная тема
-                  </Text>
-                </View>
-                <Switch
-                  testID="theme-toggle"
-                  accessibilityLabel="Тёмная тема"
-                  value={dark}
-                  onValueChange={(value) => {
-                    changeTheme(value);
-                  }}
-                  trackColor={{ false: colors.line, true: colors.accent }}
-                  thumbColor={colors.text}
-                  {...(Platform.OS === "web"
-                    ? { activeThumbColor: colors.text }
-                    : {})}
-                />
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => changeTheme(null)}
-                style={s.systemTheme}
-              >
-                <Text style={{ color: colors.muted, fontSize: 14 }}>
-                  Как в системе
-                </Text>
-              </Pressable>
-              <Text style={[s.profileLabel, { color: colors.muted }]}>
-                Хранение заметок
-              </Text>
-              <Status
-                status={props.saveStatus}
-                label={props.statusLabel}
-                colors={colors}
-              />
-              {props.onRetry && (
-                <MenuItem
-                  colors={colors}
-                  icon="refresh-cw"
-                  label="Синхронизировать"
-                  onPress={props.onRetry}
-                />
-              )}
-              <Text
-                style={[s.profileLabel, { color: colors.muted, marginTop: 42 }]}
-              >
-                Doompile
-              </Text>
-              <Text style={{ color: colors.muted, fontSize: 13 }}>
-                {brandCopy.motto}
-              </Text>
-            </ScrollView>
-          ) : (
-            <View style={s.placeholder}>
-              <Icon
-                name={tab === "tasks" ? "circle-check" : "search"}
-                color={colors.muted}
-                size={34}
-              />
-              <Text style={[s.emptyTitle, { color: colors.text }]}>
-                {tab === "tasks" ? "Задачи" : "Поиск"}
-              </Text>
-              <Text style={[s.emptyBody, { color: colors.muted }]}>
-                {tab === "tasks"
-                  ? "Список задач появится здесь позже."
-                  : "Поиск по заметкам появится здесь позже."}
-              </Text>
-            </View>
-          )}
+          <View style={s.document}>
+            <MobilePageTransition page={page} renderPage={renderPage} interactive={!searchOpen} />
+            {searchOpen && <View testID="search-page" style={[s.searchOverlay, { backgroundColor: colors.background }]}>{searchPlaceholder}</View>}
+          </View>
         </View>
       )}
-      {props.error && (
-        <View
-          accessibilityRole="alert"
-          style={[
-            s.banner,
-            { backgroundColor: colors.urgent, borderColor: colors.danger },
-          ]}
-        >
-          <Text style={{ color: colors.text, flex: 1, fontSize: 13 }}>
-            {props.error}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={props.onRetry}
-            style={s.bannerAction}
-          >
-            <Text style={{ color: colors.danger }}>Повторить</Text>
-          </Pressable>
-        </View>
-      )}
-      {props.canUndo && (
-        <View
-          style={[
-            s.banner,
-            { backgroundColor: colors.text, borderColor: colors.text },
-          ]}
-        >
-          <Text style={{ color: colors.background, flex: 1 }}>
-            Заметка удалена
-          </Text>
-          <Pressable
-            testID="undo-delete"
-            accessibilityRole="button"
-            accessibilityLabel="Отменить удаление"
-            onPress={props.onUndo}
-            style={s.bannerAction}
-          >
-            <Text style={{ color: colors.background, fontWeight: "600" }}>
-              Отменить
-            </Text>
-          </Pressable>
-        </View>
-      )}
+      {noteMenu}
+      {props.error && <View accessibilityRole="alert" style={[s.banner, { backgroundColor: colors.urgent, borderColor: colors.danger }]}>
+        <Text style={{ color: colors.text, flex: 1, fontSize: 13 }}>{props.error}</Text>
+        <Pressable accessibilityRole="button" onPress={props.onRetry} style={s.bannerAction}><Text style={{ color: colors.danger }}>Повторить</Text></Pressable>
+      </View>}
+      {props.canUndo && <View style={[s.banner, { backgroundColor: colors.text, borderColor: colors.text }]}>
+        <Text style={{ color: colors.background, flex: 1 }}>Заметка удалена</Text>
+        <Pressable testID="undo-delete" accessibilityRole="button" accessibilityLabel="Отменить удаление" onPress={props.onUndo} style={s.bannerAction}>
+          <Text style={{ color: colors.background, fontWeight: "600" }}>Отменить</Text>
+        </Pressable>
+      </View>}
     </View>
   );
 }
@@ -852,40 +561,7 @@ function MenuItem({
 const s = StyleSheet.create({
   root: { flex: 1, minHeight: 0 },
   page: { flex: 1, minHeight: 0 },
-  headerWidth: { width: "100%", maxWidth: 800, alignSelf: "center" },
-  navigation: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 17,
-    gap: 10,
-  },
-  navItem: {
-    height: 48,
-    width: 48,
-    minWidth: 48,
-    flexGrow: 0,
-    flexShrink: 0,
-    flexBasis: 48,
-    paddingHorizontal: 0,
-    borderRadius: 26,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-    overflow: "hidden",
-  },
-  navCircle: { marginRight: 0 },
-  navSelected: {
-    flexGrow: 1,
-    flexShrink: 1,
-    flexBasis: 0,
-    width: 0,
-    paddingHorizontal: 14,
-    justifyContent: "flex-start",
-  },
-  navLabel: { fontSize: 16, fontWeight: "600", flexShrink: 1 },
+  headerWidth: { width: "100%", alignSelf: "center" },
   notesPage: {
     flex: 1,
     minHeight: 0,
@@ -954,9 +630,12 @@ const s = StyleSheet.create({
   offline: { fontSize: 13, paddingVertical: 14 },
   editorPage: { flex: 1, minHeight: 0 },
   editorBar: { height: 64, flexDirection: "row", alignItems: "center", gap: 8 },
-  editorStatus: { marginLeft: "auto", marginRight: 6 },
+  editorStatus: { marginLeft: "auto", marginRight: 6, flexDirection: "row", alignItems: "center", gap: 8 },
   status: { flexDirection: "row", alignItems: "center", gap: 7, flexShrink: 1 },
   document: { flex: 1, minHeight: 0 },
+  documentPane: { flex: 1, minHeight: 0 },
+  hiddenPane: { display: "none" },
+  searchOverlay: { ...StyleSheet.absoluteFillObject },
   menu: {
     position: "absolute",
     top: 62,

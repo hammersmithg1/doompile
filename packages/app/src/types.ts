@@ -18,6 +18,8 @@ export interface EditorRenderProps {
   noteId: string;
   dark: boolean;
   autoFocus: boolean;
+  active?: boolean;
+  desktop?: boolean;
 }
 
 export interface DoompileAppProps {
@@ -38,6 +40,8 @@ export interface DoompileAppProps {
   ) => void;
   renderDaily?: (props: {
     dark: boolean;
+    desktop?: boolean;
+    active?: boolean;
     onOpen: (id: string) => void;
   }) => ReactNode;
   onDelete: (id: string) => void;

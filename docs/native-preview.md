@@ -14,6 +14,8 @@ python3 ~/.agents/common/scripts/agent_secrets.py -- \
 ```
 
 `--scenario editor` проверяет заметку и редактор; `both` запускает оба сценария.
+`--scenario navigation` проверяет мобильные переходы, поиск и профиль либо
+десктопные вкладки с независимыми документами.
 `--platform ios` или `macos` ограничивает поверхность. Команда ждёт завершения,
 скачивает скриншоты, iOS-видео, логи, provenance и длительности шагов в
 `.agents/local/native-preview/<run-id>/`. `--no-wait` возвращает ссылку сразу;

@@ -11,6 +11,7 @@ declare global {
     __DOOMPILE_DOCUMENT__?: import('@tiptap/core').JSONContent;
     __DOOMPILE_DARK__?: boolean;
     __DOOMPILE_AUTOFOCUS__?: boolean;
+    __DOOMPILE_ACTIVE__?: boolean;
     __DOOMPILE_READONLY__?: boolean;
     __DOOMPILE_OPTIONS__?: { embedded?: boolean; placeholder?: string; trackCaret?: boolean };
     __DOOMPILE_VISIBLE_VIEWPORT__?: { top: number; height: number } | null;
@@ -25,6 +26,7 @@ function send(message: unknown) {
 
 document.documentElement.dataset.theme = window.__DOOMPILE_DARK__ ? 'dark' : 'light';
 const readOnly = Boolean(window.__DOOMPILE_READONLY__);
+let active = window.__DOOMPILE_ACTIVE__ !== false;
 document.documentElement.dataset.readonly = String(readOnly);
 const options = window.__DOOMPILE_OPTIONS__ ?? {};
 document.documentElement.dataset.embedded = String(Boolean(options.embedded));
@@ -76,7 +78,7 @@ const editor = new Editor({
     }),
   ],
   autofocus: false,
-  editable: !readOnly,
+  editable: !readOnly && active,
   editorProps: {
     attributes: { 'aria-label': readOnly && !options.embedded ? 'Текст версии' : 'Текст заметки', role: 'textbox', 'aria-readonly': String(readOnly), 'aria-multiline': 'true', spellcheck: 'true' },
     handleKeyDown: (_view, event) => controls?.keyDown(event) ?? false,
@@ -88,13 +90,32 @@ const editor = new Editor({
   onBlur: () => { controls?.update(); scheduleCaret(); },
 });
 if (!readOnly) controls = new EditorControls(editor);
+function setActive(next: boolean) {
+  active = next;
+  window.__DOOMPILE_ACTIVE__ = active;
+  document.documentElement.dataset.active = String(active);
+  document.body.inert = !active;
+  if (!active) {
+    // Blur only this document. A background pane must never dismiss the
+    // keyboard or steal focus from another editor or the daily composer.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    window.dispatchEvent(new Event('blur'));
+  }
+  // Changing interaction leaves the document, selection and undo history intact.
+  editor.setEditable(!readOnly && active, false);
+}
+window.addEventListener('message', event => {
+  if (event.source === window.parent && event.data?.type === 'editor-activity' && typeof event.data.active === 'boolean') setActive(event.data.active);
+});
+window.addEventListener('doompile-active', () => setActive(window.__DOOMPILE_ACTIVE__ !== false));
+setActive(active);
 document.addEventListener('click', event => {
   const link = (event.target as Element).closest('a');
   if (link && !window.ReactNativeWebView) event.preventDefault();
 });
 // A fresh note focuses the document. Reopening notes and history does not summon the keyboard.
 if (!readOnly && window.__DOOMPILE_AUTOFOCUS__) requestAnimationFrame(() => {
-  if (document.activeElement === document.body) editor.view.focus();
+  if (active && document.activeElement === document.body) editor.view.focus();
 });
 send({ type: 'ready' });
 if (options.embedded) {

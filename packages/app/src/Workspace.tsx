@@ -27,6 +27,8 @@ export type EditorProps = {
   note: Note;
   dark: boolean;
   autoFocus: boolean;
+  active?: boolean;
+  desktop?: boolean;
   readOnly?: boolean;
   embedded?: boolean;
   placeholder?: string;
@@ -104,7 +106,7 @@ export function Workspace({
       onSelect={setSelectedId}
       onCreate={(parentId) => setSelectedId(repository.create(parentId))}
       onMetadata={(id, metadata) => repository.updateNoteMetadata(id, metadata)}
-      renderDaily={({ dark, onOpen }) => (
+      renderDaily={({ dark, desktop, active, onOpen }) => (
         <DailyInbox
           session={dailySession}
           setSession={setDailySession}
@@ -113,6 +115,8 @@ export function Workspace({
           renderEditor={renderEditor}
           colors={appColors(dark)}
           dark={dark}
+          desktop={desktop}
+          active={active}
           onOpen={onOpen}
           loading={!state.ready}
         />
@@ -153,17 +157,21 @@ export function Workspace({
         }
       }}
       brandImageSource={brandImageSource}
-      renderEditor={({ dark, autoFocus }) =>
-        selected
+      renderEditor={({ noteId, dark, autoFocus, active, desktop }) => {
+        // Retained desktop panes can render a note other than the selected tab.
+        // Bind each editor's writes to its requested document for its lifetime.
+        const note = state.notes.find((item) => item.id === noteId);
+        return note
           ? renderEditor({
-              note: selected,
+              note,
               dark,
               autoFocus,
-              onChange: (content) =>
-                repository.update(selected.id, { content }),
+              active,
+              desktop,
+              onChange: (content) => repository.update(noteId, { content }),
             })
-          : null
-      }
+          : null;
+      }}
     />
   );
 }

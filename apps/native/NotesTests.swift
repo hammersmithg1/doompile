@@ -48,6 +48,16 @@ final class NotesTests: XCTestCase {
         action.tap()
     }
 
+    private func returnToPage(_ page: String) {
+#if os(macOS)
+        let destination = control("nav-\(page)")
+        waitForInteraction(destination)
+        destination.tap()
+#else
+        app.buttons["back-to-notes"].tap()
+#endif
+    }
+
     private func waitForInteraction(_ element: XCUIElement) {
         XCTAssertTrue(element.waitForExistence(timeout: 45))
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: element)
@@ -180,12 +190,12 @@ final class NotesTests: XCTestCase {
     }
 
     private func waitForLightNavigationInk() {
-        let search = control("nav-search")
+        let navigationIcon = control("desktop-toggle-sidebar")
         let ink = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard search.exists, !search.frame.isEmpty,
-                  let contrast = self.wordmarkContrast(search.screenshot()) else { return false }
+            guard navigationIcon.exists, !navigationIcon.frame.isEmpty,
+                  let contrast = self.wordmarkContrast(navigationIcon.screenshot()) else { return false }
             // On a light button, the pale stale template has almost no contrast;
-            // the correctly re-tinted magnifier has dark ink well above this threshold.
+            // the correctly re-tinted sidebar icon has contrasting dark ink.
             return contrast.contains { $0 >= 96 }
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [ink], timeout: 15), .completed,
@@ -317,7 +327,11 @@ final class NotesTests: XCTestCase {
 
     private func openCreatedNote() {
         if !documentField().exists {
+#if os(macOS)
+            let note = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "note-", "С чистого листа")).firstMatch
+#else
             let note = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "С чистого листа")).firstMatch
+#endif
             waitForInteraction(note)
             note.tap()
         }
@@ -693,7 +707,7 @@ final class NotesTests: XCTestCase {
         let locallySaved = app.descendants(matching: .any).matching(identifier: "save-status")
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
         XCTAssertTrue(locallySaved.waitForExistence(timeout: 15))
-        app.buttons["back-to-notes"].tap()
+        returnToPage("daily")
         app.terminate()
         launch(dark: true, notes: false)
         XCTAssertTrue(capturedThought.waitForExistence(timeout: 15))
@@ -788,13 +802,19 @@ final class NotesTests: XCTestCase {
         }
         waitForInteraction(command("Добавить блок"))
         capture(fullNoteCapture)
-        app.buttons["back-to-notes"].tap()
+        returnToPage("daily")
+#if os(macOS)
+        // Desktop settings are a persistent sidebar destination.
+        waitForInteraction(control("nav-profile"))
+        capture("profile-sidebar-dark")
+#else
         let navigation = control("nav-search")
         waitForInteraction(navigation)
         let start = navigation.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
         start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 150, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.7)
         waitForInteraction(control("nav-profile"))
         capture("profile-pull-revealed-dark")
+#endif
         control("nav-profile").tap()
         let themeToggle = control("theme-toggle")
         waitForInteraction(themeToggle)
@@ -823,9 +843,16 @@ final class NotesTests: XCTestCase {
         let expected = reviewDailyEditing(day: dates.day)
         // Stay in the displayed Monday–Sunday week while checking that each
         // date keeps its own note and the original content survives a return.
+#if os(macOS)
+        app.buttons["calendar-toggle"].tap()
+#endif
         waitForInteraction(app.buttons["date-\(dates.neighboringDay)"])
         app.buttons["date-\(dates.neighboringDay)"].tap()
         waitForInteraction(app.buttons["daily-open-note-\(dates.neighboringDay)"])
+#if os(macOS)
+        // Selecting a date closes the desktop calendar popover.
+        app.buttons["calendar-toggle"].tap()
+#endif
         waitForInteraction(app.buttons["date-\(dates.day)"])
         app.buttons["date-\(dates.day)"].tap()
         waitForInteraction(app.buttons["daily-open-note-\(dates.day)"])
@@ -854,26 +881,58 @@ final class NotesTests: XCTestCase {
         let locallySaved = app.descendants(matching: .any).matching(identifier: "save-status")
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
         XCTAssertTrue(locallySaved.waitForExistence(timeout: 15))
-        app.buttons["back-to-notes"].tap()
+        returnToPage("notes")
+#if os(macOS)
+        // A desktop note also has a document tab. Restrict tree assertions to
+        // the actual sidebar rows, including the parent's favorite entry.
+        let parents = app.buttons.matching(NSPredicate(
+            format: "(identifier BEGINSWITH %@ OR identifier BEGINSWITH %@) AND label == %@",
+            "note-", "desktop-favorite-", parentTitle))
+        let children = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "note-", childTitle))
+#else
         let parents = app.buttons.matching(NSPredicate(format: "label == %@", parentTitle))
         let children = app.buttons.matching(NSPredicate(format: "label == %@", childTitle))
+#endif
         XCTAssertTrue(parents.firstMatch.waitForExistence(timeout: 15))
+#if os(macOS)
+        XCTAssertEqual(parents.count, 2, "Parent appears in Favorites and the tree")
+        XCTAssertEqual(children.count, 1, "Child appears beneath its parent in the tree")
+#else
         XCTAssertGreaterThanOrEqual(parents.count, 3, "Parent appears in Recent, Favorites and the tree")
         XCTAssertGreaterThanOrEqual(children.count, 2, "Child appears in Recent and nested beneath its parent")
+#endif
         capture("notes-tree-favorite-light")
         app.terminate()
         launch(dark: true)
         XCTAssertTrue(parents.firstMatch.waitForExistence(timeout: 15))
+#if os(macOS)
+        XCTAssertEqual(parents.count, 2)
+        XCTAssertEqual(children.count, 1)
+#else
         XCTAssertGreaterThanOrEqual(parents.count, 3)
         XCTAssertGreaterThanOrEqual(children.count, 2)
+#endif
         capture("notes-tree-favorite-dark")
         let collapse = app.buttons["Свернуть " + parentTitle]
         waitForInteraction(collapse)
         collapse.tap()
-        let collapsed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in children.count == 1 }, object: nil)
+        let collapsed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+#if os(macOS)
+            children.count == 0
+#else
+            children.count == 1
+#endif
+        }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [collapsed], timeout: 10), .completed)
         app.buttons["Развернуть " + parentTitle].tap()
-        let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in children.count >= 2 }, object: nil)
+        let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+#if os(macOS)
+            children.count == 1
+#else
+            children.count >= 2
+#endif
+        }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 10), .completed)
     }
 
