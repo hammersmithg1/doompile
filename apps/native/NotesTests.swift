@@ -312,16 +312,27 @@ final class NotesTests: XCTestCase {
 
     private func swipeAnchor(_ anchor: XCUIElement, dx: CGFloat, captureName: String) {
         let start = anchor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let intermediate = expectation(description: "Capture the actual in-progress anchor drag")
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.35) {
-            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            attachment.name = captureName
-            attachment.lifetime = .keepAlways
-            self.add(attachment)
-            intermediate.fulfill()
-        }
+        // XCTest preserves a screen recording of this real drag. Extract its
+        // intermediate frames for review without concurrent automation calls.
         start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: dx, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.7)
-        wait(for: [intermediate], timeout: 15)
+        capture(captureName.replacingOccurrences(of: "intermediate", with: "gesture-ended"))
+    }
+
+    private func scrollToCommand(_ label: String) -> XCUIElement {
+        let target = command(label)
+        let menu = command("Команды блока")
+        for _ in 0..<8 {
+            if target.exists && target.isHittable { return target }
+#if os(macOS)
+            menu.scroll(byDeltaX: 0, deltaY: -60)
+#else
+            let start = menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            let end = menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+#endif
+        }
+        waitForInteraction(target)
+        return target
     }
 
     func testSlashCommandsAndAnchorIndentation() {
@@ -363,9 +374,9 @@ final class NotesTests: XCTestCase {
             let outdented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in anchor.exists && abs(anchor.frame.minX - initialX) < 4 }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [outdented], timeout: 10), .completed)
             anchor.tap()
-            let quote = command("Цитата")
-            waitForInteraction(quote)
             capture("block-menu-\(theme)")
+            let quote = scrollToCommand("Цитата")
+            capture("block-menu-scrolled-\(theme)")
             quote.tap()
             assertBodyEquals("Документ из блоков\nПланы\nСобрать идеи\nСтрока с отступом")
             capture("blocks-\(theme)")
