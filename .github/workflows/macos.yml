@@ -8,6 +8,10 @@ on:
       signed_release:
         type: boolean
         default: false
+      reuse_validation:
+        description: Reuse the successful Mac validation job for this commit in the parent main workflow
+        type: boolean
+        default: false
       build_number:
         type: string
         default: ''
@@ -55,7 +59,7 @@ jobs:
       CCACHE_BASEDIR: ${{ github.workspace }}
     steps:
       - name: Require a trusted release run
-        if: inputs.publish_release || inputs.signed_release
+        if: inputs.publish_release || inputs.signed_release || inputs.reuse_validation
         run: |
           test "$GITHUB_REF" = refs/heads/main
           case "$GITHUB_EVENT_NAME" in push|workflow_dispatch) ;; *) exit 1 ;; esac
@@ -105,6 +109,7 @@ jobs:
           python3 -m unittest discover -s infra -p 'native_ui_driver_test.py'
           python3 apps/native/verify_ui_driver.py macos
       - name: Test the bundled Mac app and capture review states
+        if: ${{ !inputs.reuse_validation }}
         run: |
           xcodebuild -workspace apps/macos/Doompile.xcworkspace -scheme Doompile \
             -configuration Release ONLY_ACTIVE_ARCH=YES -destination 'platform=macOS' \
@@ -112,13 +117,13 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/MacNotes.xcresult" \
             -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= test
       - name: Export actual Mac review captures
-        if: always()
+        if: always() && !inputs.reuse_validation
         run: |
           if [[ -d "$RUNNER_TEMP/MacNotes.xcresult" ]]; then
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/MacNotes.xcresult" --output-path "$RUNNER_TEMP/MacNotes-attachments"
           fi
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && !inputs.reuse_validation
         with:
           name: macos-notes-review${{ (inputs.publish_release || inputs.signed_release) && '-release' || '' }}
           path: |

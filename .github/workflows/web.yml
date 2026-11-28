@@ -1,7 +1,19 @@
 name: Doompile
 on:
   push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '.agents/AGENTS.md'
+      - 'AGENTS.md'
+      - 'README.md'
   pull_request:
+    types: [opened, reopened, ready_for_review]
+    paths-ignore:
+      - 'docs/**'
+      - '.agents/AGENTS.md'
+      - 'AGENTS.md'
+      - 'README.md'
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,6 +22,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   check:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +44,7 @@ jobs:
           retention-days: 7
 
   ui:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -53,11 +67,13 @@ jobs:
             playwright-report
           retention-days: 7
   ios:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/ios.yml
   macos:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     permissions:
       contents: read
       id-token: write
@@ -86,6 +102,7 @@ jobs:
     uses: ./.github/workflows/macos.yml
     with:
       publish_release: true
+      reuse_validation: true
     secrets:
       DOOMPILE_CI_SETEC_URL: ${{ secrets.DOOMPILE_CI_SETEC_URL }}
       DOOMPILE_TS_CLIENT_ID: ${{ secrets.DOOMPILE_TS_CLIENT_ID }}

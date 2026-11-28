@@ -39,6 +39,12 @@ Release snapshots and manifests live under releases/. Durable data, downloads, d
 
 ## Automatic delivery
 
+Finish the task, review the candidate, collect findings, apply one correction batch and review the changed states before release. Use focused local checks while developing. Do not rebuild/deploy staging or restart the full native workflows for every edit. Successful checks remain valid when their inputs are unchanged; documentation and review-report edits do not require new application builds.
+
+Feature-branch pushes do not start the full Doompile workflow. Start one ready-candidate review with `gh workflow run web.yml --ref BRANCH`, or open a non-draft pull request / mark it ready for review. Subsequent correction pushes do not start another review automatically: dispatch once after the complete batch is ready. Main application pushes retain all four validation jobs before release. iOS and Mac packaging reuse their successful native validation jobs from the same main run. Standalone native workflow dispatches still perform validation.
+
+Changes only to documentation or agent instructions are filtered out of automatic application CI. For CI maintenance limited to triggers or validation reuse, run actionlint and relevant infrastructure tests and use a `[skip ci]` commit to avoid an unrelated application release. Build/signing/delivery changes require the affected integration checks.
+
 Use standard GitHub-hosted runners for validation, builds and signing. The web workflow emits a delivery receipt after all four validation jobs pass. Signed native jobs upload encrypted release files and symbols and emit their own receipts. A server-side timer reads completed GitHub runs for the configured repository and current main commit. It verifies the artifact digest and receipt, deploys the checked source and archives the native release. An unsuccessful native delivery is retried independently of web deployment.
 
 Set DOOMPILE_DEPLOY_ENABLED to true in repository variables to enable web delivery. Configure the native release flags separately. Set DOOMPILE_DELIVERY_RECIPIENT to the public age key matching the receiver identity. Keep the private identity on the receiver, in its secret provider.

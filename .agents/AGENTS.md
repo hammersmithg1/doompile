@@ -4,7 +4,7 @@ Work from the project repository. Use the pinned Node version through mise and i
 
 The product lives in packages/app: one React Native interface for web, iOS and macOS, with one Tiptap editor in packages/editor. Keep platform hosts thin; browser, Safari and Share/Action extensions are retired.
 
-- Run ./infra/ops check before release. It checks the shared React Native app, notes/authentication, infrastructure and the production build. Run npm run verify:ui for browser changes. Native workflows test the iOS and macOS targets.
+- Use the task/review cycle below. Before an application release, ./infra/ops check (or the equivalent hosted npm run verify) must pass for the candidate. Browser changes also require npm run verify:ui; native workflows test the affected iOS and macOS targets. Count successful CI results instead of duplicating them locally.
 - Complete a [design review](../docs/design/system.md#дизайн-ревью) before merging or releasing any visible change, including fixes, copy, gestures and motion. Open and inspect captures of the actual candidate on every affected surface. For motion, inspect the intermediate frames. Fix visual defects, review fresh captures and report the reviewed states and evidence. Passing automated tests does not complete the review.
 - Keep experiments on staging. Use immutable release snapshots and verify the selected image before promoting it. Retain verified backups and roll back application images separately from databases.
 - Read instance settings from environment variables and local operator instructions. Load credentials through the configured secret provider. Keep operator addresses, identities, credentials, runtime data and backups outside tracked files.
@@ -13,3 +13,16 @@ The product lives in packages/app: one React Native interface for web, iOS and m
 - Hosted Actions jobs verify and build releases. The delivery server pulls receipts for its configured main branch. Preserve native symbols and manifests. Publish the immutable Mac ZIP before the signed appcast and verify release availability.
 
 See docs/server-operations.md and docs/apple-signing-setup.md.
+
+## Task, review, release
+
+1. Finish the requested change as one working candidate. During implementation, use focused checks for the behavior being edited. Keep draft commits local or on the feature branch without starting full workflows.
+2. Review the whole candidate and record all findings before fixing them. For visible changes, inspect actual captures on the affected surfaces, including intermediate motion frames. Fix a blocking failure immediately only when it prevents the review from continuing.
+3. Apply the findings as one batch. Recheck the affected behavior and review fresh captures of changed states. Repeat the cycle if concrete findings remain; run wider checks when shared code or a regression justifies them.
+4. Release the reviewed candidate. Use the required CI checks once per candidate, preserve their results, and reuse them during packaging. Build one final staging snapshot, verify it, then promote that image. Report actual web/native availability.
+
+Do not run the full suite, rebuild every native target, deploy staging, or cancel an active CI run after each small fix. Finish the review pass and the correction batch first. An unchanged application remains covered by its successful checks when only instructions, the review report or other documentation change.
+
+Full candidate CI is explicit: dispatch the Doompile workflow for the ready branch, or mark a pull request ready for review. A normal push to a feature branch does not start it. After a correction batch, dispatch one new review run if its results are needed. Main keeps its release validation gate; do not add another local copy of those checks. The Mac packaging job reuses its successful validation job from the same main run.
+
+Instruction/documentation-only changes do not build or release the application. For workflow changes, run actionlint and relevant infrastructure tests. Changes limited to workflow triggers or validation reuse can be committed with [skip ci] after those checks; changes to app inputs, compilation, signing or delivery still require their affected build/integration checks.
