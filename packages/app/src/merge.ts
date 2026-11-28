@@ -1,6 +1,7 @@
 import { diffArrays } from "diff";
 import type { JSONContent } from "@tiptap/core";
 import { documentText, type Note } from "./model";
+import { documentTitle, documentPreview, isBlockDocument, noteDocument } from "../../editor/src/content";
 
 export const canonical = (value: unknown): string =>
   JSON.stringify(value, (_key, item) =>
@@ -256,12 +257,15 @@ export function mergeNotes(base: Note | null, a: Note, b: Note): Note {
       createdAt: base.createdAt,
       revision: Math.max(a.revision, b.revision),
     };
-  const content = mergeDocument(base.content, a.content, b.content, preferA);
+  const unified = [base, a, b].some(note => isBlockDocument(note.content));
+  const content = unified
+    ? mergeDocument(noteDocument(base), noteDocument(a), noteDocument(b), preferA)
+    : mergeDocument(base.content, a.content, b.content, preferA);
   return {
     ...winner,
-    title: pick(base.title, a.title, b.title),
+    title: unified ? documentTitle(content) : pick(base.title, a.title, b.title),
     content,
-    preview: documentText(content).slice(0, 280),
+    preview: unified ? documentPreview(content) : documentText(content).slice(0, 280),
     createdAt: base.createdAt,
     revision: Math.max(a.revision, b.revision),
     deletedAt: pick(base.deletedAt, a.deletedAt, b.deletedAt),
@@ -270,11 +274,7 @@ export function mergeNotes(base: Note | null, a: Note, b: Note): Note {
 
 export type DiffLine = { kind: "same" | "removed" | "added"; text: string };
 export function noteDiff(current: Note, version: Note): DiffLine[] {
-  const values = (note: Note) => [
-    note.title || "Без названия",
-    "",
-    ...documentText(note.content).split("\n"),
-  ];
+  const values = (note: Note) => documentText(noteDocument(note)).split("\n");
   const before = values(current),
     after = values(version);
   const diff = diffArrays(before, after, { maxEditLength: 2048 });

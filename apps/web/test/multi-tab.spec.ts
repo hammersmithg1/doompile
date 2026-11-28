@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { editFirstLine, noteEditor } from './editor-helpers';
 
 const localStatus = 'Сохранено на устройстве · ожидает отправки';
 async function openNotebook(page: Page) {
@@ -16,8 +17,8 @@ async function waitForOfflineShell(page: Page) {
   }), { timeout: 30000 }).toBe(true);
 }
 async function editTitle(page: Page, title: string, keepSelection = true) {
-  await page.getByTestId('note-title').fill(title);
-  if (keepSelection) await expect(page.getByTestId('note-title')).toHaveValue(title);
+  await editFirstLine(page, title);
+  if (keepSelection) await expect(noteEditor(page).locator('h1').first()).toHaveText(title);
   await expect(page.getByText(localStatus, { exact: true })).toBeVisible();
 }
 async function eraseFixtures(page: Page, prefix: string) {

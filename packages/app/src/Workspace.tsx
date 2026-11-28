@@ -67,7 +67,6 @@ export function Workspace({
       }
       onSelect={setSelectedId}
       onCreate={() => setSelectedId(repository.create())}
-      onTitleChange={(id, title) => repository.update(id, { title })}
       onHistory={() => setHistoryOpen(true)}
       renderHistory={
         historyOpen && selected

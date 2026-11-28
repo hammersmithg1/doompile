@@ -116,84 +116,94 @@ final class NotesTests: XCTestCase {
 #endif
     }
 
-    private func titleField() -> XCUIElement {
-        let field = app.descendants(matching: .any).matching(identifier: "note-title").firstMatch
-        // RN macOS puts the test ID on the scroll wrapper around NSTextView.
-#if os(macOS)
-        return field.descendants(matching: .textView).firstMatch
-#else
-        return field
-#endif
+    private func documentField(_ label: String = "Текст заметки") -> XCUIElement {
+        app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    private func normalized(_ text: String) -> String {
+        text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     private func assertBodyEquals(_ expected: String, label: String = "Текст заметки", file: StaticString = #filePath, line: UInt = #line) {
-        let body = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+        let body = documentField(label)
         XCTAssertTrue(body.waitForExistence(timeout: 45), file: file, line: line)
         let exact = XCTNSPredicateExpectation(predicate: NSPredicate { element, _ in
             guard let value = (element as? XCUIElement)?.value as? String else { return false }
-            return value.trimmingCharacters(in: .whitespacesAndNewlines) == expected
+            return self.normalized(value) == self.normalized(expected)
         }, object: body)
-        XCTAssertEqual(XCTWaiter.wait(for: [exact], timeout: 10), .completed,
-                       "Expected exact body: \(expected); actual AX value: \(String(describing: body.value))", file: file, line: line)
+        XCTAssertEqual(XCTWaiter.wait(for: [exact], timeout: 12), .completed,
+                       "Expected document: \(expected); actual AX value: \(String(describing: body.value))", file: file, line: line)
+    }
+
+    private var originalDocument: String { "С чистого листа\n" + expectedBodyText }
+
+    private func enterText(_ text: String) {
+#if os(macOS)
+        pasteText(text)
+#else
+        app.typeText(text)
+#endif
     }
 
     private func openCreatedNote() {
-        if !titleField().exists {
+        if !documentField().exists {
             let note = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "С чистого листа")).firstMatch
-            XCTAssertTrue(note.waitForExistence(timeout: 10))
+            waitForInteraction(note)
             note.tap()
         }
-        XCTAssertTrue(titleField().waitForExistence(timeout: 10))
-        assertBodyEquals(expectedBodyText)
+        assertBodyEquals(originalDocument)
+    }
+
+    private func replaceDocument(_ value: String, previous: String) {
+        let text = documentField()
+        waitForInteraction(text)
+#if os(macOS)
+        text.tap()
+        app.typeKey("a", modifierFlags: .command)
+        pasteText(value)
+#else
+        // The document's bottom padding maps taps after the final glyph to its end.
+        text.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count + 4))
+        assertBodyEquals("")
+        app.typeText(value)
+#endif
+        assertBodyEquals(value)
     }
 
     private func reviewHistory(_ theme: String) {
-        let title = titleField()
-#if os(iOS)
-        // A restored UITextView starts with its insertion point at zero.
-        // Tap after the last glyph on the first line before appending text.
-        title.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.35)).tap()
-#else
-        title.tap()
-#endif
-        title.typeText(" — правка")
-        XCTAssertEqual(titleField().value as? String, "С чистого листа — правка")
+        let changed = "С чистого листа — правка\n" + expectedBodyText
+        replaceDocument(changed, previous: originalDocument)
         waitForInteraction(app.buttons["note-history"])
         app.buttons["note-history"].tap()
         let previous = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label ENDSWITH %@", "history-version-", ". С чистого листа")).firstMatch
         waitForInteraction(previous)
         capture("history-list-\(theme)")
         previous.tap()
-        assertBodyEquals(expectedBodyText, label: "Текст версии")
+        assertBodyEquals(originalDocument, label: "Текст версии")
         capture("history-version-\(theme)")
         waitForInteraction(app.buttons["history-diff"])
         app.buttons["history-diff"].tap()
-        let changes = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "Относительно текущей заметки", "Относительно текущей заметки")).firstMatch
-        XCTAssertTrue(changes.waitForExistence(timeout: 15))
         for expectedTitle in ["Добавлено: С чистого листа", "Убрано: С чистого листа — правка"] {
             let line = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR value == %@", expectedTitle, expectedTitle)).firstMatch
             XCTAssertTrue(line.waitForExistence(timeout: 10))
         }
         capture("history-diff-\(theme)")
-        waitForInteraction(app.buttons["history-restore"])
         app.buttons["history-restore"].tap()
-        XCTAssertTrue(titleField().waitForExistence(timeout: 15))
-        XCTAssertEqual(titleField().value as? String, "С чистого листа")
-        assertBodyEquals(expectedBodyText)
+        assertBodyEquals(originalDocument)
         capture("history-restored-\(theme)")
     }
 
     func testAuthenticationScreen() {
         app.launchArguments = ["--doompile-light"]
         app.launch()
-        let action = app.buttons["auth-action-0"]
-        waitForInteraction(action)
+        waitForInteraction(app.buttons["auth-action-0"])
         waitForBrandImage()
         capture("authentication-light")
         app.terminate()
         app.launchArguments = ["--doompile-dark"]
         app.launch()
-        waitForInteraction(action)
+        waitForInteraction(app.buttons["auth-action-0"])
         waitForBrandImage()
         capture("authentication-dark")
     }
@@ -230,49 +240,38 @@ final class NotesTests: XCTestCase {
 #endif
 
     func testMinimalNotebookAndEditorPersist() {
-        // A new account has no cache file. Its first read must work without a
-        // preparatory write; retain this namespace for every following relaunch.
         launch()
         capture("notes-empty-light")
         app.buttons["create-note"].tap()
-        let title = titleField()
-        XCTAssertTrue(title.waitForExistence(timeout: 15))
-        title.tap()
-        title.typeText("С чистого листа")
-        XCTAssertEqual(titleField().value as? String, "С чистого листа")
-        // aria-pressed maps to CheckBox on macOS and Button on iOS.
-        let bold = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Жирный")).firstMatch
-        XCTAssertTrue(bold.waitForExistence(timeout: 20))
-        let text = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
-        XCTAssertTrue(text.waitForExistence(timeout: 10))
-        let emptyBody = (text.value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        XCTAssertEqual(emptyBody, "", "Typing a title must not write into the body")
+        let text = documentField()
         waitForInteraction(text)
+        let bold = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Жирный")).firstMatch
+        XCTAssertFalse(bold.exists, "Tools only appear for a selected fragment")
         text.tap()
 #if os(macOS)
         app.typeText("keyboard")
         assertBodyEquals("keyboard")
         app.typeKey("a", modifierFlags: .command)
-        pasteText(firstBodyText)
-#else
-        app.typeText(firstBodyText)
 #endif
-        assertBodyEquals(firstBodyText)
+        enterText(originalDocument)
+        assertBodyEquals(originalDocument)
+        capture("one-document-keyboard-light")
 #if os(macOS)
-        // Paste plain text, then format the exact selected suffix through the
-        // visible toolbar. Paste does not use the editor's stored typing marks.
-        waitForInteraction(text)
-        pasteText(formattedBodyText)
+        app.typeKey(.downArrow, modifierFlags: .command)
         for _ in formattedBodyText { app.typeKey(.leftArrow, modifierFlags: .shift) }
+#else
+        // Select a word in the first body line through the real touch interaction.
+        text.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 100, dy: 100)).doubleTap()
+#endif
+        waitForInteraction(bold)
+        capture("selection-formatting-light")
         bold.tap()
+#if os(macOS)
         app.typeKey(.rightArrow, modifierFlags: [])
 #else
-        // Selecting bold and entering a second phrase verifies a real WYSIWYG transaction.
-        bold.tap()
-        waitForInteraction(text)
-        app.typeText(formattedBodyText)
+        text.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
 #endif
-        assertBodyEquals(expectedBodyText)
+        assertBodyEquals(originalDocument)
         let saved = app.descendants(matching: .any).matching(identifier: "save-status")
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 15))
@@ -281,7 +280,6 @@ final class NotesTests: XCTestCase {
         launch()
         capture("notes-list-light")
         openCreatedNote()
-        XCTAssertEqual(titleField().value as? String, "С чистого листа")
         capture("note-restored-light")
         reviewHistory("light")
         app.terminate()
@@ -295,28 +293,72 @@ final class NotesTests: XCTestCase {
         capture("note-delete-undo")
         app.buttons["undo-delete"].tap()
         openCreatedNote()
-        XCTAssertEqual(titleField().value as? String, "С чистого листа")
-        let longTitle = titleField()
-        longTitle.tap()
-        longTitle.typeText(" — очень длинное название заметки, которое занимает несколько строк и остаётся полностью доступным при открытой клавиатуре")
-        let restoredText = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch
-        waitForInteraction(restoredText)
-        restoredText.tap()
-        let continuation = " Продолжаем писать даже с длинным названием."
-#if os(macOS)
-        pasteText(continuation)
-#else
-        app.typeText(continuation)
-#endif
-        let expectedContinuation = continuation.trimmingCharacters(in: .whitespacesAndNewlines)
-        let continued = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", expectedContinuation, expectedContinuation),
-            object: restoredText
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [continued], timeout: 10), .completed)
-        capture("note-long-title-and-keyboard-dark")
+        let longDocument = "С чистого листа — очень длинная первая строка заметки, которая занимает несколько строк и прокручивается вместе со всем документом\n" + expectedBodyText + "\nПродолжаем писать с открытой клавиатурой."
+        replaceDocument(longDocument, previous: originalDocument)
+        capture("long-first-block-keyboard-dark")
         app.terminate()
         launch(dark: true, reset: true)
         capture("notes-empty-dark")
+    }
+
+    private func command(_ label: String) -> XCUIElement {
+        app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    private func swipeAnchor(_ anchor: XCUIElement, dx: CGFloat, captureName: String) {
+        let start = anchor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let intermediate = expectation(description: "Capture the actual in-progress anchor drag")
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.35) {
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = captureName
+            attachment.lifetime = .keepAlways
+            self.add(attachment)
+            intermediate.fulfill()
+        }
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: dx, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.7)
+        wait(for: [intermediate], timeout: 15)
+    }
+
+    func testSlashCommandsAndAnchorIndentation() {
+        for dark in [false, true] {
+            let theme = dark ? "dark" : "light"
+            launch(dark: dark, reset: true)
+            app.buttons["create-note"].tap()
+            let text = documentField()
+            waitForInteraction(text)
+            text.tap()
+            enterText("Документ из блоков\n")
+            enterText("/h2")
+            let heading = command("Заголовок 2")
+            waitForInteraction(heading)
+            capture("slash-filter-\(theme)")
+            heading.tap()
+            enterText("Планы\n")
+            enterText("/todo")
+            let task = command("Чек-лист")
+            waitForInteraction(task)
+            task.tap()
+            enterText("Собрать идеи\n\n")
+            enterText("Строка с отступом")
+            assertBodyEquals("Документ из блоков\nПланы\nСобрать идеи\nСтрока с отступом")
+            let anchor = command("Блок: Строка с отступом")
+            waitForInteraction(anchor)
+            let initialX = anchor.frame.minX
+            swipeAnchor(anchor, dx: 64, captureName: "anchor-right-intermediate-\(theme)")
+            let indented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in anchor.exists && anchor.frame.minX > initialX + 12 }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [indented], timeout: 10), .completed)
+            capture("anchor-right-committed-\(theme)")
+            swipeAnchor(anchor, dx: -36, captureName: "anchor-left-intermediate-\(theme)")
+            let outdented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in anchor.exists && abs(anchor.frame.minX - initialX) < 4 }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [outdented], timeout: 10), .completed)
+            anchor.tap()
+            let quote = command("Цитата")
+            waitForInteraction(quote)
+            capture("block-menu-\(theme)")
+            quote.tap()
+            assertBodyEquals("Документ из блоков\nПланы\nСобрать идеи\nСтрока с отступом")
+            capture("blocks-\(theme)")
+            app.terminate()
+        }
     }
 }

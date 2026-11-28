@@ -1,0 +1,25 @@
+import { expect, type Page } from '@playwright/test';
+
+export const editorFrame = (page: Page) => page.frameLocator('iframe[title="Редактор заметки"]');
+export const noteEditor = (page: Page) => editorFrame(page).getByRole('textbox', { name: 'Текст заметки' });
+export async function editFirstLine(page: Page, title: string) {
+  const editor = noteEditor(page);
+  await editor.focus();
+  await editor.locator('h1').first().fill(title);
+  await expect(editor.locator('h1').first()).toHaveText(title);
+}
+export async function selectText(page: Page, text: string) {
+  await noteEditor(page).evaluate((root, text) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const start = node.textContent!.indexOf(text);
+      if (start < 0) continue;
+      const range = document.createRange(); range.setStart(node, start); range.setEnd(node, start + text.length);
+      const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
+      (root as HTMLElement).focus();
+      document.dispatchEvent(new Event('selectionchange'));
+      return;
+    }
+    throw new Error(`Text not found: ${text}`);
+  }, text);
+}

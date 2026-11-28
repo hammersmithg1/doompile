@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import type { JSONContent } from '@tiptap/core';
 import { editorDocument } from '../../editor/src/document';
+import { noteDocument } from '../../editor/src/content';
 import type { Note } from './model';
 
 // Server validation can reorder object keys without changing a document.
@@ -10,9 +11,10 @@ export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean,
   const state = useRef({ id: '', dark: false, readOnly: false, content: '', html: '' });
   const receive = useRef(onChange);
   receive.current = onChange;
-  const content = documentKey(note.content);
+  const document = noteDocument(note);
+  const content = documentKey(document);
   if (state.current.id !== note.id || state.current.dark !== dark || state.current.readOnly !== readOnly || state.current.content !== content) {
-    state.current = { id: note.id, dark, readOnly, content, html: editorDocument(note.content, dark, autoFocus, readOnly) };
+    state.current = { id: note.id, dark, readOnly, content, html: editorDocument(document, dark, autoFocus, readOnly) };
   }
   return {
     html: state.current.html,

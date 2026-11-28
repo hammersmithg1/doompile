@@ -7,6 +7,7 @@ import type { Note } from "../../../../packages/app/src/model";
 import { summarize, type NoteVersion, type VersionPage } from "../../../../packages/app/src/history";
 import { dataDirectory } from "./identity";
 import { RequestError } from "./http";
+import { documentTitle, documentPreview, isBlockDocument } from "../../../../packages/editor/src/content";
 
 export type DocumentNode = {
   type: string;
@@ -50,7 +51,7 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
   }
   const content = visit(note.content, 0);
   if (content.type !== "doc") throw new RequestError("Документ должен начинаться с doc.");
-  return { id, title: note.title, content, preview: text.join("").replace(/\s+/g, " ").trim().slice(0, 280), createdAt: typeof note.createdAt === "string" ? new Date(note.createdAt).toISOString() : new Date(note.updatedAt).toISOString(), updatedAt: new Date(note.updatedAt).toISOString(), deletedAt: typeof note.deletedAt === "string" ? new Date(note.deletedAt).toISOString() : null };
+  return { id, title: isBlockDocument(content) ? documentTitle(content) : note.title, content, preview: isBlockDocument(content) ? documentPreview(content) : text.join("").replace(/\s+/g, " ").trim().slice(0, 280), createdAt: typeof note.createdAt === "string" ? new Date(note.createdAt).toISOString() : new Date(note.updatedAt).toISOString(), updatedAt: new Date(note.updatedAt).toISOString(), deletedAt: typeof note.deletedAt === "string" ? new Date(note.deletedAt).toISOString() : null };
 }
 
 export class Notes {

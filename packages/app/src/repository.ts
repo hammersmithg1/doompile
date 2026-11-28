@@ -7,6 +7,7 @@ import {
   type SaveStatus,
 } from "./model";
 import { RemoteError } from "./network";
+import { documentTitle, documentPreview, isBlockDocument } from "../../editor/src/content";
 import {
   emptyCache,
   readCache,
@@ -296,8 +297,9 @@ export class NotesRepository {
     this.mutate({
       ...note,
       ...change,
+      ...(change.content && isBlockDocument(change.content) ? { title: documentTitle(change.content) } : {}),
       preview: change.content
-        ? documentText(change.content).slice(0, 280)
+        ? isBlockDocument(change.content) ? documentPreview(change.content) : documentText(change.content).slice(0, 280)
         : note.preview,
       updatedAt: new Date().toISOString(),
     });

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -8,7 +8,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
   useWindowDimensions,
   type ViewStyle,
@@ -275,63 +274,6 @@ function NoteRow({
   );
 }
 
-function NoteTitle({
-  note,
-  colors,
-  touch,
-  onChange,
-  maxHeight,
-}: {
-  note: NoteSummary;
-  colors: AppColors;
-  touch: boolean;
-  onChange: (title: string) => void;
-  maxHeight: number;
-}) {
-  const [contentHeight, setContentHeight] = useState(64);
-  const [measuredWidth, setMeasuredWidth] = useState(0);
-  const input = useRef<TextInput>(null);
-  useLayoutEffect(() => {
-    if (Platform.OS !== "web" || !input.current) return;
-    // A textarea's scrollHeight includes its visible height. Measure at the
-    // natural size so a shorter title can shrink as well as grow.
-    const element = input.current as unknown as HTMLTextAreaElement;
-    const previousHeight = element.style.height;
-    element.style.height = "0px";
-    setContentHeight(element.scrollHeight);
-    element.style.height = previousHeight;
-  }, [note.title, measuredWidth, touch]);
-  return (
-    <TextInput
-      ref={input}
-      value={note.title}
-      onChangeText={onChange}
-      onLayout={({ nativeEvent }) => setMeasuredWidth(nativeEvent.layout.width)}
-      onContentSizeChange={({ nativeEvent }) => {
-        if (Platform.OS !== "web")
-          setContentHeight(nativeEvent.contentSize.height);
-      }}
-      onBlur={() => {
-        if (Platform.OS === "web" && input.current)
-          (input.current as unknown as HTMLTextAreaElement).scrollTop = 0;
-      }}
-      placeholder="Без названия"
-      placeholderTextColor={colors.muted}
-      accessibilityLabel="Название заметки"
-      testID="note-title"
-      maxLength={300}
-      multiline
-      scrollEnabled
-      style={[
-        styles.documentTitle,
-        { color: colors.text },
-        touch && styles.documentTitleMobile,
-        { height: Math.max(64, Math.min(maxHeight, contentHeight)), maxHeight },
-      ]}
-    />
-  );
-}
-
 export function DoompileApp(props: DoompileAppProps) {
   const systemDark = useAppColorScheme() === "dark";
   const dark = props.dark ?? systemDark;
@@ -342,7 +284,6 @@ export function DoompileApp(props: DoompileAppProps) {
     Boolean(props.selectedNote),
   );
   const [freshNote, setFreshNote] = useState(false);
-  const [documentHeight, setDocumentHeight] = useState(0);
   const source = props.brandImageSource ?? defaultBrandSource();
 
   useEffect(() => {
@@ -363,11 +304,6 @@ export function DoompileApp(props: DoompileAppProps) {
   const showList = split || !mobileEditorOpen || !props.selectedNote;
   const showEditor = split || (mobileEditorOpen && props.selectedNote);
   const selected = props.selectedNote;
-  // Leave room for the tools and text when a keyboard shrinks the document.
-  const titleMaxHeight = Math.max(
-    64,
-    Math.min(180, documentHeight ? Math.floor(documentHeight / 3) : 180),
-  );
 
   return (
     <View
@@ -614,25 +550,12 @@ export function DoompileApp(props: DoompileAppProps) {
                     </View>
                   )}
                   <View
-                    onLayout={({ nativeEvent }) =>
-                      setDocumentHeight(nativeEvent.layout.height)
-                    }
                     style={[
                       styles.document,
                       !split && styles.documentMobile,
                       { maxWidth: appLayout.contentWidth },
                     ]}
                   >
-                    <NoteTitle
-                      key={selected.id}
-                      note={selected}
-                      colors={colors}
-                      touch={!split}
-                      maxHeight={titleMaxHeight}
-                      onChange={(title) =>
-                        props.onTitleChange(selected.id, title)
-                      }
-                    />
                     <View style={styles.richEditor} testID="note-editor">
                       {props.renderEditor({
                         noteId: selected.id,
@@ -848,24 +771,11 @@ const styles = StyleSheet.create({
     flex: 1,
     width: "100%",
     alignSelf: "center",
-    paddingTop: 43,
-    paddingHorizontal: 40,
+    paddingTop: 0,
+    paddingHorizontal: 8,
     minHeight: 0,
   },
-  documentMobile: { paddingTop: 27, paddingHorizontal: 24 },
-  documentTitle: {
-    fontSize: 34,
-    fontWeight: "700",
-    letterSpacing: -1.1,
-    lineHeight: 43,
-    paddingHorizontal: 0,
-    paddingTop: 0,
-    paddingBottom: 20,
-    minHeight: 64,
-    maxHeight: 180,
-    textAlignVertical: "top",
-  },
-  documentTitleMobile: { fontSize: 28, lineHeight: 36, letterSpacing: -0.8 },
+  documentMobile: { paddingTop: 0, paddingHorizontal: 0 },
   richEditor: { flex: 1, minHeight: 0, paddingBottom: 12 },
   welcome: {
     flex: 1,
