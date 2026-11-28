@@ -382,14 +382,19 @@ final class NotesTests: XCTestCase {
         }
     }
 
-    func testDailyInboxCalendarAndHiddenProfile() {
+    private func dailyDates() -> (day: String, previousDay: String, neighboringDay: String) {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "yyyy-MM-dd"
         let day = formatter.string(from: Date())
         let previousDay = formatter.string(from: Calendar.current.date(byAdding: .day, value: -1, to: Date())!)
-        launch(reset: true, notes: false)
+        let neighboringOffset = Calendar.current.component(.weekday, from: Date()) == 2 ? 1 : -1
+        let neighboringDay = formatter.string(from: Calendar.current.date(byAdding: .day, value: neighboringOffset, to: Date())!)
+        return (day, previousDay, neighboringDay)
+    }
+
+    private func reviewDailyCalendarIntro() {
         capture("daily-empty-light")
         app.buttons["calendar-toggle"].tap()
         waitForCalendar(true)
@@ -397,6 +402,9 @@ final class NotesTests: XCTestCase {
         capture("daily-month-expanded-light")
         app.buttons["calendar-toggle"].tap()
         waitForCalendar(false)
+    }
+
+    private func reviewDailyEditing(day: String) -> [String] {
         let taskText = "Собрать идеи для интерфейса"
         let bodyText = "Сегодня довести одну хорошую идею до конца."
         app.buttons["add-task-\(day)"].tap()
@@ -438,12 +446,46 @@ final class NotesTests: XCTestCase {
         waitForInteraction(composer)
         XCTAssertFalse(app.buttons["send-capture"].exists)
         composer.tap()
+#if os(macOS)
+        let multiline = (1...8).map { "Строка \($0) длинной быстрой заметки" }.joined(separator: "\n")
+        // The composer is outside the daily feed. This enclosing NSScrollView
+        // measures its clipped viewport, not the NSTextView's document extent.
+        let composerViewport = app.scrollViews.containing(.textView, identifier: "daily-composer").firstMatch
+        XCTAssertTrue(composerViewport.waitForExistence(timeout: 10))
+        let initialHeight = composerViewport.frame.height
+        enterText(multiline)
+        let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (composer.value as? String) == multiline &&
+            composerViewport.frame.height > initialHeight + 20 && composerViewport.frame.height <= 142
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 10), .completed,
+                       "The native composer must preserve all eight lines and cap its visible height")
+        capture("daily-composer-multiline-light")
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
+        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (composer.value as? String) == "" && composerViewport.frame.height <= initialHeight + 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 10), .completed,
+                       "Clearing a multiline draft must empty and shrink the native composer")
+        capture("daily-composer-cleared-light")
+#endif
         let thought = "Быстрая мысль для дневной заметки"
         enterText(thought)
         waitForInteraction(app.buttons["send-capture"])
         capture("daily-composer-keyboard-light")
         app.buttons["send-capture"].tap()
+        let sentDraftCleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard composer.exists else { return false }
+            return composer.value == nil || (composer.value as? String) == ""
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [sentDraftCleared], timeout: 10), .completed,
+                       "Sending a quick capture must keep the native composer visible and clear its text")
+#if os(macOS)
+        let capturedThought = app.buttons.matching(NSPredicate(format: "label == %@", thought)).firstMatch
+#else
         let capturedThought = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", thought)).firstMatch
+#endif
         XCTAssertTrue(capturedThought.waitForExistence(timeout: 15))
         control("nav-daily").tap()
         capture("daily-populated-light")
@@ -459,12 +501,27 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(task.waitForExistence(timeout: 15))
         assertBodyEquals(bodyText)
         capture("daily-populated-dark")
+        return [taskText, bodyText, thought]
+    }
+
+    private func reviewDailyNavigation(day: String, previousDay: String, expected: [String], fullNoteCapture: String) {
         let boundary = app.buttons["previous-day"]
+#if os(macOS)
+        // ScrollView's testID is not exposed by the macOS Fabric host. Select
+        // its real native scroll container through a known descendant.
+        let feed = app.scrollViews.containing(.button, identifier: "daily-open-note-\(day)").firstMatch
+        XCTAssertTrue(feed.waitForExistence(timeout: 10))
+#else
         let feed = control("daily-scroll")
+#endif
         for _ in 0..<5 {
             if boundary.exists && boundary.isHittable { break }
+#if os(macOS)
+            feed.scroll(byDeltaX: 0, deltaY: -180)
+#else
             let start = feed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
             start.press(forDuration: 0.05, thenDragTo: feed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)), withVelocity: .slow, thenHoldForDuration: 0.2)
+#endif
         }
         waitForInteraction(boundary)
         XCTAssertFalse(control("daily-open-note-\(previousDay)").exists)
@@ -485,9 +542,13 @@ final class NotesTests: XCTestCase {
         app.buttons["date-\(day)"].tap()
         waitForInteraction(app.buttons["daily-open-note-\(day)"])
         app.buttons["daily-open-note-\(day)"].tap()
-        assertBodyContains([taskText, bodyText, thought])
+        if expected.isEmpty {
+            assertBodyEquals("")
+        } else {
+            assertBodyContains(expected)
+        }
         waitForInteraction(command("Добавить блок"))
-        capture("daily-full-note-toolbar-dark")
+        capture(fullNoteCapture)
         app.buttons["back-to-notes"].tap()
         let navigation = control("nav-search")
         waitForInteraction(navigation)
@@ -500,6 +561,34 @@ final class NotesTests: XCTestCase {
         capture("profile-settings-dark")
         control("theme-toggle").tap()
         capture("profile-settings-light")
+    }
+
+    func testDailyInboxCalendarAndHiddenProfile() {
+        let dates = dailyDates()
+        launch(reset: true, notes: false)
+        reviewDailyCalendarIntro()
+        // Keep calendar/day/profile coverage independent of native text entry.
+        app.terminate()
+        launch(dark: true, notes: false)
+        reviewDailyNavigation(day: dates.day, previousDay: dates.previousDay, expected: [], fullNoteCapture: "daily-calendar-note-toolbar-dark")
+    }
+
+    func testDailyInboxEditingAndPersistence() {
+        let dates = dailyDates()
+        launch(reset: true, notes: false)
+        let expected = reviewDailyEditing(day: dates.day)
+        // Stay in the displayed Monday–Sunday week while checking that each
+        // date keeps its own note and the original content survives a return.
+        waitForInteraction(app.buttons["date-\(dates.neighboringDay)"])
+        app.buttons["date-\(dates.neighboringDay)"].tap()
+        waitForInteraction(app.buttons["daily-open-note-\(dates.neighboringDay)"])
+        waitForInteraction(app.buttons["date-\(dates.day)"])
+        app.buttons["date-\(dates.day)"].tap()
+        waitForInteraction(app.buttons["daily-open-note-\(dates.day)"])
+        app.buttons["daily-open-note-\(dates.day)"].tap()
+        assertBodyContains(expected)
+        waitForInteraction(command("Добавить блок"))
+        capture("daily-full-note-toolbar-dark")
     }
 
     func testNotesTreeAndFavorites() {

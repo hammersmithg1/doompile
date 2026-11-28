@@ -1,4 +1,5 @@
 import {
+  forwardRef,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -21,6 +22,7 @@ import {
   useWindowDimensions,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type TextInputProps,
 } from "react-native";
 import type { EditorProps } from "./Workspace";
 import type { Note } from "./model";
@@ -38,6 +40,25 @@ import {
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
 import { haptic, Icon, IconButton, Rule, webA11y } from "./Ui";
+
+const DraftInput = forwardRef<TextInput, TextInputProps>(function DraftInput(
+  { value, ...props },
+  ref,
+) {
+  // Native text stays owned by the input while editing. Echoing each draft
+  // render back into UIKit can overwrite keystrokes that are still arriving.
+  const initialValue = useRef(value ?? props.defaultValue);
+  return (
+    <TextInput
+      {...props}
+      ref={ref}
+      value={Platform.OS === "web" ? value : undefined}
+      defaultValue={
+        Platform.OS === "web" ? props.defaultValue : initialValue.current
+      }
+    />
+  );
+});
 
 const weekDays = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
 const monthFormat = new Intl.DateTimeFormat("ru", {
@@ -464,7 +485,7 @@ function Day({
       )}
       {taskInput && (
         <View style={s.taskEntry}>
-          <TextInput
+          <DraftInput
             autoFocus
             testID="daily-task-input"
             editable={!disabled}
@@ -765,6 +786,7 @@ export function DailyInbox({
     const value = draft.trim();
     if (!value || loading) return;
     repository.appendDailyCapture(date, value);
+    if (Platform.OS !== "web") composerRef.current?.clear();
     setDraft("");
     setInputHeight(44);
     haptic();
@@ -899,7 +921,8 @@ export function DailyInbox({
             },
           ]}
         >
-          <TextInput
+          <DraftInput
+            key={Platform.OS === "web" ? "composer" : date}
             ref={composerRef}
             testID="daily-composer"
             onFocus={() => setComposerFocused(true)}

@@ -20,19 +20,25 @@ class MacOSRuntimePatchTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         runtime = self.root / "node_modules/react-native-macos"
-        self.source = runtime / patcher.SOURCE_PATH
-        self.source.parent.mkdir(parents=True)
         self.package = runtime / "package.json"
+        runtime.mkdir(parents=True)
         self.package.write_text(json.dumps({"version": patcher.RUNTIME_VERSION}))
-        installed = (ROOT / "node_modules/react-native-macos" / patcher.SOURCE_PATH).read_bytes()
-        if hashlib.sha256(installed).hexdigest() == patcher.PATCHED_SHA256:
-            installed = installed.replace(patcher.SCROLLER_SETUP, b"", 1)
-            installed = installed.replace(patcher.HIDDEN_INITIAL_SCROLLER, patcher.INITIAL_SCROLLER, 1)
-        elif hashlib.sha256(installed).hexdigest() == patcher.PREVIOUS_PATCHED_SHA256:
-            installed = installed.replace(patcher.OVERLAY_LINE, b"", 1)
-        self.assertEqual(hashlib.sha256(installed).hexdigest(), patcher.UPSTREAM_SHA256)
-        self.original = installed
-        self.source.write_bytes(installed)
+        self.originals = {}
+        for patch in patcher.PATCHES:
+            source = runtime / patch["path"]
+            source.parent.mkdir(parents=True, exist_ok=True)
+            installed = (ROOT / "node_modules/react-native-macos" / patch["path"]).read_bytes()
+            digest = hashlib.sha256(installed).hexdigest()
+            if digest == patch["patched"]:
+                for before, after in reversed(patch["replacements"]):
+                    installed = installed.replace(after, before, 1)
+            elif patch["path"] == patcher.SOURCE_PATH and digest == patcher.PREVIOUS_PATCHED_SHA256:
+                installed = installed.replace(patcher.OVERLAY_LINE, b"", 1)
+            self.assertEqual(hashlib.sha256(installed).hexdigest(), patch["upstream"])
+            self.originals[source] = installed
+            source.write_bytes(installed)
+        self.source = runtime / patcher.SOURCE_PATH
+        self.original = self.originals[self.source]
 
     def test_pinned_source_patch_preserves_line_endings_and_is_idempotent(self):
         self.assertTrue(patcher.patch_macos_runtime(self.root))
@@ -44,6 +50,19 @@ class MacOSRuntimePatchTests(unittest.TestCase):
         self.assertEqual(result.count(b"\r\n"), self.original.count(b"\r\n") + 2)
         self.assertFalse(patcher.patch_macos_runtime(self.root))
         self.assertEqual(self.source.read_bytes(), result)
+        for patch in patcher.PATCHES:
+            source = self.root / "node_modules/react-native-macos" / patch["path"]
+            self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), patch["patched"])
+
+    def test_drift_in_each_source_prevents_all_writes(self):
+        for source, original in self.originals.items():
+            with self.subTest(source=source.name):
+                source.write_bytes(original + b"// upstream change\n")
+                before = {path: path.read_bytes() for path in self.originals}
+                with self.assertRaisesRegex(RuntimeError, "differs from the pinned source"):
+                    patcher.patch_macos_runtime(self.root)
+                self.assertEqual({path: path.read_bytes() for path in self.originals}, before)
+                source.write_bytes(original)
 
     def test_previous_exact_patch_is_upgraded_once(self):
         previous = self.original.replace(patcher.INITIALIZER, patcher.INITIALIZER + patcher.OVERLAY_LINE, 1)
