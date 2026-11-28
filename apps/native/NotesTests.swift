@@ -27,6 +27,12 @@ final class NotesTests: XCTestCase {
         if notes {
             control("nav-notes").tap()
             waitForInteraction(app.buttons["create-note"])
+        } else {
+#if os(macOS)
+            // Native navigation paints before the embedded WebView is ready.
+            // Capture Daily only after its real editor exposes the document.
+            waitForInteraction(documentField())
+#endif
         }
     }
 
@@ -401,10 +407,22 @@ final class NotesTests: XCTestCase {
         app.buttons["save-daily-task"].tap()
         let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", taskText)).firstMatch
         XCTAssertTrue(task.waitForExistence(timeout: 15))
+#if os(macOS)
+        // RN macOS omits the adjacent plain-text count from AX, but exposes
+        // the task button's checked state through its actual AX value.
+        XCTAssertEqual(task.value as? String, "unchecked")
+#else
         XCTAssertTrue(app.staticTexts["0 из 1"].waitForExistence(timeout: 10))
+#endif
         waitForInteraction(task)
         task.tap()
+#if os(macOS)
+        let checked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "checked"), object: task)
+        XCTAssertEqual(XCTWaiter.wait(for: [checked], timeout: 10), .completed,
+                       "Tapping the task must mark the actual daily task complete")
+#else
         XCTAssertTrue(app.staticTexts["1 из 1"].waitForExistence(timeout: 10), "Tapping the task must mark the actual daily task complete")
+#endif
         capture("daily-task-checked-light")
         let body = documentField()
         waitForInteraction(body)
@@ -542,7 +560,12 @@ final class NotesTests: XCTestCase {
         let target = command(label)
         let menu = command("Команды блока")
         func visibleMenu() -> CGRect {
-            menu.frame.intersection(app.webViews.firstMatch.frame).intersection(app.frame)
+#if os(macOS)
+            // XCUIApplication has no AXFrame on macOS. Its main window does.
+            return menu.frame.intersection(app.webViews.firstMatch.frame).intersection(app.windows.firstMatch.frame)
+#else
+            return menu.frame.intersection(app.webViews.firstMatch.frame).intersection(app.frame)
+#endif
         }
         func fullyVisible() -> Bool {
             guard target.exists && target.isHittable && menu.exists else { return false }

@@ -26,6 +26,9 @@ class MacOSRuntimePatchTests(unittest.TestCase):
         self.package.write_text(json.dumps({"version": patcher.RUNTIME_VERSION}))
         installed = (ROOT / "node_modules/react-native-macos" / patcher.SOURCE_PATH).read_bytes()
         if hashlib.sha256(installed).hexdigest() == patcher.PATCHED_SHA256:
+            installed = installed.replace(patcher.SCROLLER_SETUP, b"", 1)
+            installed = installed.replace(patcher.HIDDEN_INITIAL_SCROLLER, patcher.INITIAL_SCROLLER, 1)
+        elif hashlib.sha256(installed).hexdigest() == patcher.PREVIOUS_PATCHED_SHA256:
             installed = installed.replace(patcher.OVERLAY_LINE, b"", 1)
         self.assertEqual(hashlib.sha256(installed).hexdigest(), patcher.UPSTREAM_SHA256)
         self.original = installed
@@ -35,10 +38,28 @@ class MacOSRuntimePatchTests(unittest.TestCase):
         self.assertTrue(patcher.patch_macos_runtime(self.root))
         result = self.source.read_bytes()
         self.assertEqual(hashlib.sha256(result).hexdigest(), patcher.PATCHED_SHA256)
-        self.assertEqual(result.count(patcher.OVERLAY_LINE), 1)
-        self.assertEqual(result.count(b"\r\n"), self.original.count(b"\r\n") + 1)
+        self.assertEqual(result.count(patcher.SCROLLER_SETUP), 1)
+        self.assertEqual(result.count(patcher.HIDDEN_INITIAL_SCROLLER), 1)
+        self.assertEqual(result.count(patcher.INITIAL_SCROLLER), 0)
+        self.assertEqual(result.count(b"\r\n"), self.original.count(b"\r\n") + 2)
         self.assertFalse(patcher.patch_macos_runtime(self.root))
         self.assertEqual(self.source.read_bytes(), result)
+
+    def test_previous_exact_patch_is_upgraded_once(self):
+        previous = self.original.replace(patcher.INITIALIZER, patcher.INITIALIZER + patcher.OVERLAY_LINE, 1)
+        self.assertEqual(hashlib.sha256(previous).hexdigest(), patcher.PREVIOUS_PATCHED_SHA256)
+        self.source.write_bytes(previous)
+        self.assertTrue(patcher.patch_macos_runtime(self.root))
+        self.assertEqual(hashlib.sha256(self.source.read_bytes()).hexdigest(), patcher.PATCHED_SHA256)
+        self.assertFalse(patcher.patch_macos_runtime(self.root))
+
+    def test_modified_previous_patch_is_rejected(self):
+        previous = self.original.replace(patcher.INITIALIZER, patcher.INITIALIZER + patcher.OVERLAY_LINE, 1)
+        changed = previous + b"// local change\r\n"
+        self.source.write_bytes(changed)
+        with self.assertRaisesRegex(RuntimeError, "differs from the pinned source"):
+            patcher.patch_macos_runtime(self.root)
+        self.assertEqual(self.source.read_bytes(), changed)
 
     def test_changed_source_is_rejected_without_writing(self):
         changed = self.original + b"// upstream change\r\n"
