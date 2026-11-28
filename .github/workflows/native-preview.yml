@@ -82,7 +82,7 @@ jobs:
             simulator_id=$(python3 .agents/ci/select_ios_simulator.py)
             xcrun simctl boot "$simulator_id" || true
             echo "PREVIEW_SIMULATOR=$simulator_id" >> "$GITHUB_ENV"
-            echo "PREVIEW_DESTINATION=platform=iOS Simulator,id=$simulator_id" >> "$GITHUB_ENV"
+            echo "PREVIEW_DESTINATION=platform=iOS Simulator,id=$simulator_id,arch=${{ steps.fingerprint.outputs.arch }}" >> "$GITHUB_ENV"
           else
             echo "PREVIEW_DESTINATION=platform=macOS,arch=${{ steps.fingerprint.outputs.arch }}" >> "$GITHUB_ENV"
           fi

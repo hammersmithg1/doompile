@@ -519,7 +519,7 @@ function Day({
         <Rule colors={colors} />
       </View>
       <Text style={[s.sectionTitle, { color: colors.text, marginBottom: 8 }]}>
-        Заметка дня · PREVIEW
+        Заметка дня
       </Text>
       <View ref={bodyAnchor} collapsable={false}>
       {renderEditor({
