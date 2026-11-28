@@ -9,6 +9,16 @@ type Preview = { pos: number; offset: number } | null;
 const previewKey = new PluginKey<Preview>('blockSwipePreview');
 
 export function previewBlock(editor: Editor, preview: Preview) {
+  if (preview) {
+    const parent = editor.state.doc.resolve(preview.pos);
+    let pos = preview.pos;
+    for (let depth = parent.depth; depth > 0; depth--) {
+      const type = parent.node(depth).type.name;
+      if (type === 'listItem' || type === 'taskItem') { pos = parent.before(depth); break; }
+      if (type === 'blockquote') pos = parent.before(depth);
+    }
+    preview = { ...preview, pos };
+  }
   editor.view.dispatch(editor.state.tr.setMeta(previewKey, preview).setMeta('addToHistory', false));
 }
 

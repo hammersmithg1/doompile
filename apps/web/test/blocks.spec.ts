@@ -25,6 +25,18 @@ test('slash blocks, Markdown, removable H1, swipe indentation and undo retain on
   await page.keyboard.insertText('Собрать идеи'); await enterParagraph(page); await page.keyboard.insertText('Выбрать главное');
   await expect(editor.locator('ul[data-type="taskList"] li')).toHaveCount(2);
   await expect(editor.locator('ul[data-type="taskList"] > li > div > p')).toHaveText(['Собрать идеи', 'Выбрать главное']);
+  const taskItem = editor.locator('ul[data-type="taskList"] > li').nth(1);
+  const taskOrigin = (await taskItem.boundingBox())!.x;
+  const taskHandle = frame.getByRole('button', { name: 'Блок: Выбрать главное', exact: true });
+  const taskGrip = (await taskHandle.boundingBox())!;
+  await page.mouse.move(taskGrip.x + taskGrip.width / 2, taskGrip.y + taskGrip.height / 2); await page.mouse.down();
+  await page.mouse.move(taskGrip.x + taskGrip.width / 2 + 24, taskGrip.y + taskGrip.height / 2, { steps: 5 });
+  await expect.poll(async () => (await taskItem.boundingBox())!.x).toBeGreaterThan(taskOrigin + 8);
+  expect((await taskHandle.boundingBox())!.x + taskGrip.width).toBeLessThanOrEqual((await taskItem.locator('input').boundingBox())!.x);
+  await capture('task-swipe-intermediate');
+  await page.mouse.move(taskGrip.x + taskGrip.width / 2 + 64, taskGrip.y + taskGrip.height / 2, { steps: 5 }); await page.mouse.up();
+  await expect(editor.locator('ul[data-type="taskList"] ul[data-type="taskList"]')).toHaveCount(1);
+  await editor.press('Shift+Tab');
   await editor.press('Tab');
   await expect(editor.locator('ul[data-type="taskList"] ul[data-type="taskList"]')).toHaveCount(1);
   await editor.press('Shift+Tab');
