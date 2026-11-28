@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, KeyboardAvoidingView, Linking, NativeModules, Platform, SafeAreaView, StatusBar, View, useColorScheme, requireNativeComponent, type ViewProps, type NativeSyntheticEvent } from 'react-native';
 import type { JSONContent } from '@tiptap/core';
-import { Workspace, type EditorProps } from './src/Workspace';
+import { Workspace, type EditorProps, type EditorCaret } from './src/Workspace';
 import { NotesRepository } from './src/repository';
 import type { Storage } from './src/model';
 import { apiRemote } from './src/remote';
@@ -22,11 +22,14 @@ const EditorView = requireNativeComponent<ViewProps & {
   onDocumentChange: (event: NativeSyntheticEvent<{ content: string; text: string }>) => void;
   onHeightChange: (event: NativeSyntheticEvent<{ height: number }>) => void;
   onScrollAttempt: (event: NativeSyntheticEvent<{ deltaY: number }>) => void;
+  visibleViewport?: string;
+  onCaretChange?: (event: NativeSyntheticEvent<EditorCaret>) => void;
 }>('DPEditor');
-function RichEditor({ note, dark, autoFocus, onChange, readOnly = false, embedded = false, placeholder, onScrollAttempt }: EditorProps) {
+function RichEditor({ note, dark, autoFocus, onChange, readOnly = false, embedded = false, placeholder, onScrollAttempt, onCaretChange, visibleViewport }: EditorProps) {
   const [height, setHeight] = useState(120);
-  const document = useEditorDocument(note, dark, autoFocus, onChange, readOnly, { embedded, placeholder });
-  return <EditorView style={embedded ? { height, minHeight: 100 } : { flex: 1, minHeight: 0 }} html={document.html} dark={dark} embedded={embedded} onScrollAttempt={event => onScrollAttempt?.(event.nativeEvent.deltaY)} onHeightChange={event => {
+  const trackCaret = Platform.OS === 'ios' && embedded;
+  const document = useEditorDocument(note, dark, autoFocus, onChange, readOnly, { embedded, placeholder, ...(trackCaret ? { trackCaret: true } : {}) });
+  return <EditorView style={embedded ? { height, minHeight: 100 } : { flex: 1, minHeight: 0 }} html={document.html} dark={dark} embedded={embedded} visibleViewport={trackCaret ? JSON.stringify(visibleViewport ?? null) : undefined} onCaretChange={trackCaret ? event => onCaretChange?.(event.nativeEvent) : undefined} onScrollAttempt={event => onScrollAttempt?.(event.nativeEvent.deltaY)} onHeightChange={event => {
     const next = event.nativeEvent.height;
     if (Number.isFinite(next)) setHeight(Math.max(100, Math.min(100000, next)));
   }} onDocumentChange={event => {

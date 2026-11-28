@@ -14,6 +14,15 @@ import { appColors } from "./theme";
 import { dailyNoteDate, noteParentId, noteIsFavorite } from "./daily";
 import { HistoryPanel } from "./HistoryPanel";
 
+export type EditorCaret = {
+  focused: boolean;
+  top: number;
+  bottom: number;
+  menuTop?: number;
+  menuBottom?: number;
+  reveal?: boolean;
+};
+export type EditorViewport = { top: number; height: number };
 export type EditorProps = {
   note: Note;
   dark: boolean;
@@ -22,6 +31,8 @@ export type EditorProps = {
   embedded?: boolean;
   placeholder?: string;
   onScrollAttempt?: (deltaY: number) => void;
+  onCaretChange?: (caret: EditorCaret) => void;
+  visibleViewport?: EditorViewport;
   onChange: (content: JSONContent) => void;
 };
 export function Workspace({

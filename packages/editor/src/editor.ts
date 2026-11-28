@@ -12,7 +12,8 @@ declare global {
     __DOOMPILE_DARK__?: boolean;
     __DOOMPILE_AUTOFOCUS__?: boolean;
     __DOOMPILE_READONLY__?: boolean;
-    __DOOMPILE_OPTIONS__?: { embedded?: boolean; placeholder?: string };
+    __DOOMPILE_OPTIONS__?: { embedded?: boolean; placeholder?: string; trackCaret?: boolean };
+    __DOOMPILE_VISIBLE_VIEWPORT__?: { top: number; height: number } | null;
     ReactNativeWebView?: { postMessage: (value: string) => void };
   }
 }
@@ -28,12 +29,39 @@ document.documentElement.dataset.readonly = String(readOnly);
 const options = window.__DOOMPILE_OPTIONS__ ?? {};
 document.documentElement.dataset.embedded = String(Boolean(options.embedded));
 let lastHeight = 0;
+let caretFrame = 0;
+let lastCaret = '';
+let pendingCaretReveal = false;
+function reportCaret() {
+  caretFrame = 0;
+  const reveal = pendingCaretReveal;
+  pendingCaretReveal = false;
+  if (!options.trackCaret) return;
+  const menu = document.getElementById('block-menu')!;
+  const focused = editor.isFocused || !menu.hidden;
+  const rect = editor.view.coordsAtPos(editor.state.selection.from);
+  const focusedCommand = document.activeElement?.closest('[role="menuitem"]');
+  const activeCommand = focusedCommand && menu.contains(focusedCommand) ? focusedCommand : menu.querySelector('[data-selected="true"]') ?? menu.querySelector('[role="menuitem"]');
+  const commandRect = !menu.hidden ? activeCommand?.getBoundingClientRect() : undefined;
+  const geometry = {
+    focused, top: rect.top, bottom: rect.bottom,
+    ...(commandRect ? { menuTop: commandRect.top, menuBottom: commandRect.bottom } : {}),
+  };
+  const key = JSON.stringify(geometry);
+  if (reveal || key !== lastCaret) { lastCaret = key; send({ type: 'caret', ...geometry, reveal }); }
+}
+function scheduleCaret(reveal = true) {
+  if (!options.trackCaret) return;
+  pendingCaretReveal ||= reveal;
+  if (!caretFrame) caretFrame = requestAnimationFrame(reportCaret);
+}
 function reportHeight() {
   if (!options.embedded) return;
   const menuOpen = !document.getElementById('block-menu')!.hidden;
   const toolsOpen = !document.getElementById('selection-tools')!.hidden;
   const height = Math.max(Math.ceil(document.querySelector('.editor-stage')!.getBoundingClientRect().height), menuOpen ? 440 : toolsOpen ? 180 : 100);
   if (height !== lastHeight) { lastHeight = height; send({ type: 'height', height }); }
+  scheduleCaret(false);
 }
 let controls: EditorControls | undefined;
 const editor = new Editor({
@@ -53,11 +81,11 @@ const editor = new Editor({
     attributes: { 'aria-label': readOnly && !options.embedded ? 'Текст версии' : 'Текст заметки', role: 'textbox', 'aria-readonly': String(readOnly), 'aria-multiline': 'true', spellcheck: 'true' },
     handleKeyDown: (_view, event) => controls?.keyDown(event) ?? false,
   },
-  onUpdate: ({ editor }) => { send({ type: 'change', content: editor.getJSON(), text: editor.getText() }); controls?.update(); },
-  onSelectionUpdate: () => controls?.update(),
-  onTransaction: () => controls?.update(),
-  onFocus: () => controls?.update(),
-  onBlur: () => controls?.update(),
+  onUpdate: ({ editor }) => { send({ type: 'change', content: editor.getJSON(), text: editor.getText() }); controls?.update(); scheduleCaret(); },
+  onSelectionUpdate: () => { controls?.update(); scheduleCaret(); },
+  onTransaction: () => { controls?.update(); scheduleCaret(); },
+  onFocus: () => { controls?.update(); scheduleCaret(); },
+  onBlur: () => { controls?.update(); scheduleCaret(); },
 });
 if (!readOnly) controls = new EditorControls(editor);
 document.addEventListener('click', event => {
@@ -79,8 +107,21 @@ if (options.embedded) {
   new ResizeObserver(reportHeight).observe(document.querySelector('.editor-stage')!);
   // A host WebView clips its DOM. Reserve enough space for the active menu,
   // then return to document height when the user completes the command.
-  const overlays = new MutationObserver(reportHeight);
-  overlays.observe(document.getElementById('block-menu')!, { attributes: true, attributeFilter: ['hidden'] });
-  overlays.observe(document.getElementById('selection-tools')!, { attributes: true, attributeFilter: ['hidden'] });
+  const overlays = new MutationObserver((changes) => {
+    reportHeight();
+    if (changes.some(change => change.target === document.getElementById('block-menu') && change.attributeName === 'hidden' && change.oldValue !== (change.target as Element).getAttribute('hidden'))) scheduleCaret();
+  });
+  overlays.observe(document.getElementById('block-menu')!, { attributes: true, attributeFilter: ['hidden'], attributeOldValue: true });
+  overlays.observe(document.getElementById('selection-tools')!, { attributes: true, attributeFilter: ['hidden'], attributeOldValue: true });
   requestAnimationFrame(reportHeight);
+  if (options.trackCaret) {
+    const menuSelection = new MutationObserver((changes) => {
+      if (changes.some(change => change.oldValue !== (change.target as Element).getAttribute('data-selected'))) scheduleCaret();
+    });
+    menuSelection.observe(document.getElementById('block-options')!, { subtree: true, attributes: true, attributeFilter: ['data-selected'], attributeOldValue: true });
+    window.addEventListener('resize', () => scheduleCaret(false));
+    window.addEventListener('doompile-viewport', () => { controls?.update(); scheduleCaret(false); });
+    document.addEventListener('focusin', () => scheduleCaret());
+    document.addEventListener('focusout', () => scheduleCaret());
+  }
 }

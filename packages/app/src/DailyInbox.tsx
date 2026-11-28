@@ -24,7 +24,7 @@ import {
   type NativeSyntheticEvent,
   type TextInputProps,
 } from "react-native";
-import type { EditorProps } from "./Workspace";
+import type { EditorProps, EditorCaret, EditorViewport } from "./Workspace";
 import type { Note } from "./model";
 import {
   addDays,
@@ -364,6 +364,8 @@ function Day({
   taskInput,
   onTaskInput,
   onScrollAttempt,
+  onCaret,
+  visibleViewport,
   disabled,
 }: {
   date: string;
@@ -378,8 +380,11 @@ function Day({
   taskInput: boolean;
   onTaskInput: (value: boolean) => void;
   onScrollAttempt: (deltaY: number) => void;
+  onCaret: (date: string, anchor: View, caret: EditorCaret) => void;
+  visibleViewport?: EditorViewport;
   disabled: boolean;
 }) {
+  const bodyAnchor = useRef<View>(null);
   const tasks = dailyTasks(note);
   const captures = dailyCaptures(note);
   const bodyNote: Note = {
@@ -516,6 +521,7 @@ function Day({
       <Text style={[s.sectionTitle, { color: colors.text, marginBottom: 8 }]}>
         Заметка дня
       </Text>
+      <View ref={bodyAnchor} collapsable={false}>
       {renderEditor({
         note: bodyNote,
         dark,
@@ -523,9 +529,14 @@ function Day({
         embedded: true,
         readOnly: disabled,
         onScrollAttempt,
+        visibleViewport,
+        onCaretChange: Platform.OS === "ios" ? (caret) => {
+          if (bodyAnchor.current) onCaret(date, bodyAnchor.current, caret);
+        } : undefined,
         placeholder: "Продолжить мысль…",
         onChange: (content) => repository.updateDailyBody(date, content),
       })}
+      </View>
       <View style={s.sectionRule}>
         <Rule colors={colors} />
       </View>
@@ -650,6 +661,92 @@ export function DailyInbox({
   );
   const atBottom = useRef(false);
   const busy = useRef(false);
+  const latest = useRef({ days, date });
+  latest.current = { days, date };
+  const nativePull = useRef<{ active: boolean; viewport: number; content: number; inset: number; topInset: number }>({ active: false, viewport: 0, content: 0, inset: 0, topInset: 0 });
+  const activeCaret = useRef<{ date: string; anchor: View; caret: EditorCaret } | null>(null);
+  const [editorViewport, setEditorViewport] = useState<{ date: string; viewport: EditorViewport } | null>(null);
+  const caretFrame = useRef<number | null>(null);
+  const pendingCaretReveal = useRef(false);
+  const caretIntent = useRef(0);
+  const manualCaretScroll = useRef(false);
+  const nativeDragging = useRef(false);
+  const requestCaretLayoutRef = useRef<(reveal: boolean) => void>(() => {});
+  const requestCaretLayout = useCallback((reveal: boolean) => {
+    if (Platform.OS !== "ios") return;
+    if (reveal && !manualCaretScroll.current && !nativeDragging.current) {
+      pendingCaretReveal.current = true;
+      caretIntent.current += 1;
+    }
+    if (caretFrame.current !== null) return;
+    caretFrame.current = requestAnimationFrame(() => {
+      caretFrame.current = null;
+      const active = activeCaret.current;
+      const intent = caretIntent.current;
+      const feed = scroll.current?.getNativeScrollRef();
+      if (!active || !feed) return;
+      const current = () => activeCaret.current === active && active.caret.focused && latest.current.days.includes(active.date);
+      active.anchor.measureInWindow((_x, bodyY, _width, bodyHeight) => {
+        feed.measureInWindow((_feedX: number, feedY: number, _feedWidth: number, feedHeight: number) => {
+          if (!current() || feedHeight <= 0) return;
+          const top = Math.max(0, feedY - bodyY);
+          const bottom = Math.min(bodyHeight, feedY + feedHeight - bodyY);
+          if (bottom > top) {
+            const viewport = { top: Math.round(top * 2) / 2, height: Math.round((bottom - top) * 2) / 2 };
+            setEditorViewport((old) => old?.date === active.date && Math.abs(old.viewport.top - viewport.top) < 0.5 && Math.abs(old.viewport.height - viewport.height) < 0.5 ? old : { date: active.date, viewport });
+          }
+          if (!pendingCaretReveal.current || manualCaretScroll.current || nativeDragging.current) return;
+          const caret = active.caret;
+          // A command menu owns focus while open. Reveal its active row;
+          // the native viewport hint then constrains the whole popover.
+          const targetTop = bodyY + (caret.menuTop ?? caret.top);
+          const targetBottom = bodyY + (caret.menuBottom ?? caret.bottom);
+          const margin = Math.min(10, feedHeight / 8);
+          let delta = 0;
+          if (targetBottom > feedY + feedHeight - margin) delta = targetBottom - (feedY + feedHeight - margin);
+          else if (targetTop < feedY + margin) delta = targetTop - (feedY + margin);
+          const next = Math.max(0, Math.min(Math.max(0, contentHeight.current - feedHeight), offset.current + delta));
+          if (intent === caretIntent.current) pendingCaretReveal.current = false;
+          if (Math.abs(next - offset.current) > 0.5) {
+            offset.current = next;
+            scroll.current?.scrollTo({ y: next, animated: false });
+            // Refresh the clip after our own reveal without creating a new
+            // scroll intent. Every asynchronous pass rechecks the focus token.
+            requestAnimationFrame(() => {
+              if (current()) requestCaretLayoutRef.current(false);
+            });
+          }
+        });
+      });
+    });
+  }, []);
+  requestCaretLayoutRef.current = requestCaretLayout;
+  const onCaret = useCallback((day: string, anchor: View, caret: EditorCaret) => {
+    if (Platform.OS !== "ios" || !latest.current.days.includes(day) || !Number.isFinite(caret.top) || !Number.isFinite(caret.bottom)) return;
+    if (!caret.focused) {
+      if (activeCaret.current?.anchor === anchor) {
+        activeCaret.current = null;
+        pendingCaretReveal.current = false;
+        setEditorViewport(null);
+      }
+      return;
+    }
+    if (caret.reveal === false && (activeCaret.current?.anchor !== anchor || activeCaret.current.date !== day)) return;
+    if (activeCaret.current?.anchor === anchor && activeCaret.current.date === day) activeCaret.current.caret = caret;
+    else activeCaret.current = { date: day, anchor, caret };
+    if (caret.reveal !== false && !nativeDragging.current) manualCaretScroll.current = false;
+    requestCaretLayout(caret.reveal !== false);
+  }, [requestCaretLayout]);
+  useEffect(() => {
+    if (Platform.OS !== "ios") return;
+    const keyboard = Keyboard.addListener("keyboardDidShow", () => requestCaretLayout(true));
+    return () => {
+      keyboard.remove();
+      if (caretFrame.current !== null) cancelAnimationFrame(caretFrame.current);
+      activeCaret.current = null;
+      pendingCaretReveal.current = false;
+    };
+  }, [requestCaretLayout]);
   const wheelEffort = useRef(0);
   const wheelAt = useRef(0);
   const wheelResetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -657,8 +754,6 @@ export function DailyInbox({
   );
   const drag = useRef(new Animated.Value(0)).current;
   const [ready, setReady] = useState(false);
-  const latest = useRef({ days, date });
-  latest.current = { days, date };
   const [reduce, setReduce] = useState(false);
   useEffect(() => {
     void AccessibilityInfo.isReduceMotionEnabled().then(setReduce);
@@ -677,6 +772,14 @@ export function DailyInbox({
     [setSession],
   );
   const select = (day: string) => {
+    activeCaret.current = null;
+    pendingCaretReveal.current = false;
+    manualCaretScroll.current = false;
+    nativeDragging.current = false;
+    setEditorViewport(null);
+    nativePull.current.active = false;
+    setReady(false);
+    drag.setValue(0);
     restoreOffset.current = 0;
     offset.current = 0;
     setSession((old) => ({ ...old, date: day, days: [day], scrollOffset: 0 }));
@@ -685,6 +788,12 @@ export function DailyInbox({
   };
   const append = useCallback(() => {
     if (busy.current) return;
+    activeCaret.current = null;
+    pendingCaretReveal.current = false;
+    manualCaretScroll.current = false;
+    nativeDragging.current = false;
+    setEditorViewport(null);
+    nativePull.current.active = false;
     busy.current = true;
     haptic();
     const previous = addDays(latest.current.days.at(-1)!, -1);
@@ -737,6 +846,7 @@ export function DailyInbox({
     const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
     if (restoreOffset.current > 0) return;
     offset.current = contentOffset.y;
+    if (Platform.OS === "ios" && activeCaret.current) requestCaretLayout(false);
     const max = Math.max(0, contentSize.height - layoutMeasurement.height);
     atBottom.current = contentOffset.y >= max - 8;
     if (!atBottom.current && wheelEffort.current > 0) {
@@ -745,7 +855,21 @@ export function DailyInbox({
       drag.setValue(0);
       if (wheelResetTimer.current) clearTimeout(wheelResetTimer.current);
     }
-    if (contentOffset.y > max + 70) appendRef.current();
+    if (Platform.OS === "ios" && nativePull.current.active) {
+      const { contentInset } = event.nativeEvent;
+      const pull = nativePull.current;
+      if (Math.abs(pull.viewport - layoutMeasurement.height) > 1 || Math.abs(pull.content - contentSize.height) > 1 || Math.abs(pull.inset - contentInset.bottom) > 1 || Math.abs(pull.topInset - contentInset.top) > 1) {
+        pull.active = false;
+        setReady(false);
+        drag.setValue(0);
+      } else {
+        const bottom = Math.max(-contentInset.top, contentSize.height - layoutMeasurement.height + contentInset.bottom);
+        const effort = Math.max(0, contentOffset.y - bottom);
+        drag.setValue(Math.min(90, effort));
+        setReady(effort >= 54);
+      }
+    }
+    if (Platform.OS !== "ios" && contentOffset.y > max + 70) appendRef.current();
     const visible = [...latest.current.days]
       .reverse()
       .find(
@@ -810,8 +934,10 @@ export function DailyInbox({
           atBottom.current =
             contentHeight.current <=
             viewportHeight.current + offset.current + 8;
+          requestCaretLayout(true);
         }}
         onContentSizeChange={(_, height) => {
+          const changed = Math.abs(contentHeight.current - height) > 0.5;
           contentHeight.current = height;
           if (restoreOffset.current > 0) {
             scroll.current?.scrollTo({
@@ -825,8 +951,33 @@ export function DailyInbox({
           }
           atBottom.current =
             height <= viewportHeight.current + offset.current + 8;
+          if (changed) requestCaretLayout(true);
         }}
         onScroll={handleScroll}
+        {...(Platform.OS === "ios" ? {
+          alwaysBounceVertical: true,
+          onScrollBeginDrag: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+            nativeDragging.current = true;
+            manualCaretScroll.current = true;
+            pendingCaretReveal.current = false;
+            caretIntent.current += 1;
+            const { layoutMeasurement, contentSize, contentInset } = event.nativeEvent;
+            nativePull.current = { active: !Keyboard.isVisible(), viewport: layoutMeasurement.height, content: contentSize.height, inset: contentInset.bottom, topInset: contentInset.top };
+            setReady(false);
+            drag.setValue(0);
+          },
+          onScrollEndDrag: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+            nativeDragging.current = false;
+            const pull = nativePull.current;
+            const { contentOffset, layoutMeasurement, contentSize, contentInset } = event.nativeEvent;
+            const unchanged = Math.abs(pull.viewport - layoutMeasurement.height) <= 1 && Math.abs(pull.content - contentSize.height) <= 1 && Math.abs(pull.inset - contentInset.bottom) <= 1 && Math.abs(pull.topInset - contentInset.top) <= 1;
+            const bottom = Math.max(-contentInset.top, contentSize.height - layoutMeasurement.height + contentInset.bottom);
+            const committed = pull.active && unchanged && contentOffset.y - bottom >= 54;
+            pull.active = false;
+            if (committed) appendRef.current();
+            else { setReady(false); drag.setValue(0); }
+          },
+        } : {})}
         scrollEventThrottle={16}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -850,6 +1001,8 @@ export function DailyInbox({
               renderEditor={renderEditor}
               onOpen={onOpen}
               onScrollAttempt={scrollAttempt}
+              onCaret={onCaret}
+              visibleViewport={editorViewport?.date === day ? editorViewport.viewport : undefined}
               disabled={Boolean(loading)}
               task={session.taskDrafts[day] ?? ""}
               taskInput={session.taskInputs[day] ?? false}
@@ -868,7 +1021,7 @@ export function DailyInbox({
             />
           </View>
         ))}
-        <View {...pan.panHandlers}>
+        <View {...(Platform.OS === "ios" ? {} : pan.panHandlers)}>
           <Animated.View
             style={[
               s.boundary,

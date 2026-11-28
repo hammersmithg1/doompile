@@ -17,9 +17,11 @@
 @property (nonatomic, copy) NSString *html;
 @property (nonatomic, assign) BOOL dark;
 @property (nonatomic, assign) BOOL embedded;
+@property (nonatomic, copy) NSString *visibleViewport;
 @property (nonatomic, copy) RCTDirectEventBlock onDocumentChange;
 @property (nonatomic, copy) RCTDirectEventBlock onHeightChange;
 @property (nonatomic, copy) RCTDirectEventBlock onScrollAttempt;
+@property (nonatomic, copy) RCTDirectEventBlock onCaretChange;
 @property (nonatomic, copy) RCTDirectEventBlock onReady;
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, strong) WKNavigation *currentNavigation;
@@ -34,6 +36,7 @@
 - (void)invalidateReadyWatchdog;
 - (void)armReadyWatchdog;
 - (void)markBridgeReady;
+- (void)applyVisibleViewport;
 - (void)recoverBeforeEditingForEvent:(NSString *)event;
 - (void)handleNavigationFailure:(WKNavigation *)navigation webView:(WKWebView *)webView error:(NSError *)error;
 - (void)receiveMessage:(WKScriptMessage *)message;
@@ -147,8 +150,33 @@
   [self invalidateReadyWatchdog];
   if (!wasReady) {
     NSLog(@"[DPEditor] bridge-ready");
+    [self applyVisibleViewport];
     if (self.onReady) self.onReady(@{});
   }
+}
+- (void)setVisibleViewport:(NSString *)visibleViewport
+{
+  if ([_visibleViewport isEqualToString:visibleViewport]) return;
+  _visibleViewport = [visibleViewport copy];
+  if (_bridgeReady) [self applyVisibleViewport];
+}
+- (void)applyVisibleViewport
+{
+#if !TARGET_OS_OSX
+  if (!_embedded || !_webView || !_visibleViewport) return;
+  // The host sends geometry separately so keyboard changes never reload HTML.
+  NSData *data = [_visibleViewport dataUsingEncoding:NSUTF8StringEncoding];
+  id viewport = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingFragmentsAllowed error:nil];
+  if (viewport != NSNull.null) {
+    if (![viewport isKindOfClass:NSDictionary.class] ||
+        ![viewport[@"top"] isKindOfClass:NSNumber.class] ||
+        ![viewport[@"height"] isKindOfClass:NSNumber.class]) return;
+    double top = [viewport[@"top"] doubleValue], height = [viewport[@"height"] doubleValue];
+    if (!(top >= 0 && top < 100000 && height > 0 && height < 100000)) return;
+  }
+  NSString *script = [NSString stringWithFormat:@"window.__DOOMPILE_VISIBLE_VIEWPORT__=%@;window.dispatchEvent(new Event('doompile-viewport'));", _visibleViewport];
+  [_webView evaluateJavaScript:script completionHandler:nil];
+#endif
 }
 - (void)recoverBeforeEditingForEvent:(NSString *)event
 {
@@ -201,6 +229,24 @@
     if (self.onHeightChange) self.onHeightChange(@{@"height": payload[@"height"]});
     return;
   }
+#if !TARGET_OS_OSX
+  if (self.embedded && [payload[@"type"] isEqual:@"caret"] && self.onCaretChange) {
+    if (![payload[@"focused"] isKindOfClass:NSNumber.class] ||
+        ![payload[@"top"] isKindOfClass:NSNumber.class] ||
+        ![payload[@"bottom"] isKindOfClass:NSNumber.class]) return;
+    double top = [payload[@"top"] doubleValue], bottom = [payload[@"bottom"] doubleValue];
+    if (!(top > -100000 && bottom >= top && bottom < 100000)) return;
+    NSMutableDictionary *geometry = [@{@"focused": payload[@"focused"], @"top": @(top), @"bottom": @(bottom), @"reveal": @([payload[@"reveal"] boolValue])} mutableCopy];
+    if ([payload[@"menuTop"] isKindOfClass:NSNumber.class] && [payload[@"menuBottom"] isKindOfClass:NSNumber.class]) {
+      double menuTop = [payload[@"menuTop"] doubleValue], menuBottom = [payload[@"menuBottom"] doubleValue];
+      if (menuTop > -100000 && menuBottom >= menuTop && menuBottom < 100000) {
+        geometry[@"menuTop"] = @(menuTop); geometry[@"menuBottom"] = @(menuBottom);
+      }
+    }
+    self.onCaretChange(geometry);
+    return;
+  }
+#endif
   if (self.embedded && [payload[@"type"] isEqual:@"scrollAttempt"] && [payload[@"deltaY"] isKindOfClass:NSNumber.class]) {
     double deltaY = [payload[@"deltaY"] doubleValue];
     if (deltaY > -100000 && deltaY < 100000 && self.onScrollAttempt) self.onScrollAttempt(@{@"deltaY": @(deltaY)});
@@ -273,9 +319,11 @@ RCT_EXPORT_MODULE(DPEditor)
 RCT_EXPORT_VIEW_PROPERTY(html, NSString)
 RCT_EXPORT_VIEW_PROPERTY(dark, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(embedded, BOOL)
+RCT_EXPORT_VIEW_PROPERTY(visibleViewport, NSString)
 RCT_EXPORT_VIEW_PROPERTY(onDocumentChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onHeightChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onScrollAttempt, RCTDirectEventBlock)
+RCT_EXPORT_VIEW_PROPERTY(onCaretChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onReady, RCTDirectEventBlock)
 RCT_EXPORT_METHOD(selectionHaptic)
 {

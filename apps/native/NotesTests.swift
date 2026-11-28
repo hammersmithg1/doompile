@@ -460,7 +460,11 @@ final class NotesTests: XCTestCase {
 
     private func reviewDailyEditing(day: String) -> [String] {
         let taskText = "Собрать идеи для интерфейса"
+#if os(iOS)
+        let bodyText = (1...8).map { "Строка \($0) заметки дня" }.joined(separator: "\n") + "\nСегодня довести одну хорошую идею до конца."
+#else
         let bodyText = "Сегодня довести одну хорошую идею до конца."
+#endif
         app.buttons["add-task-\(day)"].tap()
         let taskField = control("daily-task-input")
         waitForInteraction(taskField)
@@ -514,14 +518,53 @@ final class NotesTests: XCTestCase {
         capture("daily-task-checked-light")
         let body = documentField()
         waitForInteraction(body)
+#if os(iOS)
+        let dailyFeed = control("daily-scroll")
+        let bodyVisible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let visible = body.frame.intersection(dailyFeed.frame).intersection(self.app.frame)
+            return visible.width >= 44 && visible.height >= 24
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [bodyVisible], timeout: 10), .completed,
+                       "The daily body must be visible before focusing its editor")
+        let bodyTarget = body.frame.intersection(dailyFeed.frame).intersection(app.frame)
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: bodyTarget.midX - app.frame.minX,
+                                 dy: bodyTarget.midY - app.frame.minY)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        let bodyAboveKeyboard = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let visible = body.frame.intersection(dailyFeed.frame).intersection(self.app.frame)
+            return visible.width >= 44 && visible.height >= 24
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [bodyAboveKeyboard], timeout: 10), .completed,
+                       "The focused daily body must remain visible above the keyboard")
+#else
         body.tap()
+#endif
         enterText("/")
         let paragraph = command("Текст")
         waitForInteraction(paragraph)
+#if os(iOS)
+        let commandVisible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let visible = paragraph.frame.intersection(dailyFeed.frame).intersection(self.app.frame)
+            return !visible.isEmpty && visible.insetBy(dx: -1, dy: -1).contains(paragraph.frame)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [commandVisible], timeout: 10), .completed,
+                       "The Text command must be fully visible inside the native daily feed")
+#endif
         capture("daily-body-menu-keyboard-light")
         paragraph.tap()
+#if os(iOS)
+        let menuClosed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !self.command("Команды блока").exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [menuClosed], timeout: 10), .completed)
+        assertBodyEquals("")
+#endif
         enterText(bodyText)
         assertBodyEquals(bodyText)
+#if os(iOS)
+        capture("daily-body-caret-keyboard-light")
+#endif
         let composer = app.descendants(matching: .any).matching(identifier: "daily-composer").firstMatch
         waitForInteraction(composer)
         XCTAssertFalse(app.buttons["send-capture"].exists)
@@ -644,6 +687,15 @@ final class NotesTests: XCTestCase {
         let pull = app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: visibleTarget.midX - app.frame.minX,
                                  dy: visibleTarget.midY - app.frame.minY))
+        let baselineY = boundary.frame.minY
+        pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 0, dy: -65)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertFalse(control("daily-open-note-\(previousDay)").exists,
+                       "A short pull must not append yesterday")
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(boundary.frame.minY - baselineY) < 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 10), .completed,
+                       "The short pull must settle before testing the committed gesture")
 #endif
         pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 0, dy: -145)), withVelocity: .slow, thenHoldForDuration: 0.7)
         XCTAssertTrue(control("daily-open-note-\(previousDay)").waitForExistence(timeout: 15), "The committed pull must append yesterday's actual daily note")

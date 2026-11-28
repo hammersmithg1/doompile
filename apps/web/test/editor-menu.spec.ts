@@ -1,0 +1,145 @@
+import { test, expect, type Page } from '@playwright/test';
+import { editorDocument } from '../../../packages/editor/src/document';
+
+async function slashMenu(page: Page, dark = false, embedded = true) {
+  await page.setContent(editorDocument({ type: 'doc', content: [{ type: 'paragraph' }] }, dark, false, false, { embedded, trackCaret: embedded }));
+  const editor = page.getByRole('textbox', { name: 'Текст заметки' });
+  const menu = page.getByRole('menu', { name: 'Команды блока' });
+  await editor.click();
+  await editor.pressSequentially('/');
+  await expect(menu).toBeVisible();
+  return { editor, menu };
+}
+
+async function settleFocus(page: Page) {
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
+test('slash menu preserves focus activation, pointer and editor keyboard commands', async ({ page }, info) => {
+  for (const dark of [false, true]) {
+    const theme = dark ? 'dark' : 'light';
+    for (const activation of ['focus', 'pointer', 'keyboard']) {
+      await test.step(`${theme}: ${activation}`, async () => {
+        const { editor, menu } = await slashMenu(page, dark);
+        const paragraph = menu.getByRole('menuitem', { name: 'Текст', exact: true });
+        if (activation === 'focus') {
+          // Keyboard and assistive activation can focus the item without a
+          // pointerdown. Let the editor's blur update finish before activation.
+          await paragraph.focus();
+          await settleFocus(page);
+          await expect(paragraph).toBeFocused();
+          await expect(menu).toBeVisible();
+          await page.screenshot({ path: info.outputPath(`menu-focused-${theme}.png`) });
+          await paragraph.press('Enter');
+        } else if (activation === 'pointer') {
+          await paragraph.click();
+        } else {
+          await editor.press('Enter');
+        }
+        await expect(menu).toBeHidden();
+        await expect(editor).toHaveText('');
+        await page.keyboard.insertText('Мысль без команды');
+        await expect(editor).toHaveText('Мысль без команды');
+        if (activation === 'focus') await page.screenshot({ path: info.outputPath(`menu-applied-${theme}.png`) });
+      });
+    }
+  }
+});
+
+test('a stale slash command cannot change the document after its context is gone', async ({ page }) => {
+  const { editor, menu } = await slashMenu(page);
+  const heading = await menu.getByRole('menuitem', { name: 'Заголовок 2', exact: true }).elementHandle();
+  expect(heading).not.toBeNull();
+  await menu.getByRole('menuitem', { name: 'Текст', exact: true }).focus();
+  await settleFocus(page);
+  await expect(menu).toBeVisible();
+  await page.evaluate(() => {
+    const outside = document.createElement('button');
+    outside.textContent = 'Другой элемент';
+    document.body.append(outside);
+    outside.focus();
+  });
+  await expect(menu).toBeHidden();
+  await heading!.evaluate(element => element.click());
+  await expect(editor.locator('p')).toHaveText('/');
+  await expect(editor.locator('h2')).toHaveCount(0);
+  await editor.press('Backspace');
+  await page.keyboard.insertText('Сохранить эту строку');
+  await expect(menu).toBeHidden();
+  // A queued accessibility activation must not format an unrelated selection.
+  await heading!.evaluate(element => element.click());
+  await expect(editor.locator('p')).toHaveText('Сохранить эту строку');
+  await expect(editor.locator('h2')).toHaveCount(0);
+});
+
+test('embedded command menus fit the host visible viewport without changing full editor bounds', async ({ page }, info) => {
+  for (const dark of [false, true]) {
+    const { editor, menu } = await slashMenu(page, dark);
+    const setViewport = async (visible: { top: number; height: number } | null) => {
+      await page.evaluate(value => {
+        Object.assign(window, { __DOOMPILE_VISIBLE_VIEWPORT__: value });
+        window.dispatchEvent(new Event('doompile-viewport'));
+      }, visible);
+    };
+    await setViewport({ top: 80, height: 200 });
+    await expect.poll(async () => {
+      const box = await menu.boundingBox();
+      return Boolean(box && box.y >= 88 && box.y + box.height <= 272);
+    }).toBe(true);
+    await page.screenshot({ path: info.outputPath(`menu-host-viewport-${dark ? 'dark' : 'light'}.png`) });
+    for (const height of [140, 120, 90, 60]) {
+      await setViewport({ top: 130, height });
+      await expect(menu).toHaveAttribute('data-compact', 'true');
+      await expect.poll(async () => {
+        const box = await menu.boundingBox();
+        const row = await menu.getByRole('menuitem', { name: 'Текст', exact: true }).boundingBox();
+        return Boolean(box && row && box.y >= 138 && box.y + box.height <= 130 + height - 8
+          && row.height >= 44 && row.y >= 138 && row.y + row.height <= 130 + height - 8);
+      }).toBe(true);
+    }
+    await page.screenshot({ path: info.outputPath(`menu-compact-60-${dark ? 'dark' : 'light'}.png`) });
+    await menu.getByRole('menuitem', { name: 'Текст', exact: true }).click();
+    await expect(menu).toBeHidden();
+    await expect(editor).toHaveText('');
+    await setViewport(null);
+    await editor.pressSequentially('/');
+    await expect(menu).toBeVisible();
+    await expect(menu).toHaveAttribute('data-compact', 'false');
+    await expect.poll(async () => (await menu.boundingBox())?.height ?? 0).toBeGreaterThan(200);
+
+    const full = await slashMenu(page, dark, false);
+    await setViewport({ top: 80, height: 200 });
+    await expect.poll(async () => (await full.menu.boundingBox())?.height ?? 0).toBeGreaterThan(200);
+  }
+});
+
+test('native caret reports distinguish editing from a host viewport echo', async ({ page }) => {
+  const html = editorDocument({ type: 'doc', content: [{ type: 'paragraph' }] }, false, false, false, { embedded: true, trackCaret: true });
+  const capture = '<script>window.__editorMessages=[];window.ReactNativeWebView={postMessage:value=>window.__editorMessages.push(JSON.parse(value))};</script>';
+  await page.setContent(html.replace('<head>', `<head>${capture}`));
+  const editor = page.getByRole('textbox', { name: 'Текст заметки' });
+  const caretReports = () => page.evaluate(() => {
+    const messages = (window as unknown as { __editorMessages: Array<{ type: string; focused: boolean; top: number; bottom: number; menuTop?: number; menuBottom?: number; reveal: boolean }> }).__editorMessages;
+    return messages.filter(message => message.type === 'caret');
+  });
+  await editor.click();
+  await editor.pressSequentially('/');
+  await expect(page.getByRole('menu')).toBeVisible();
+  await expect.poll(async () => (await caretReports()).some(report => report.focused && report.reveal && Number.isFinite(report.menuTop))).toBe(true);
+  const report = (await caretReports()).find(report => report.focused && report.reveal && Number.isFinite(report.menuTop));
+  expect(Number.isFinite(report?.top) && Number.isFinite(report?.bottom)).toBe(true);
+  expect(report!.bottom).toBeGreaterThan(report!.top);
+  expect(Number.isFinite(report?.menuTop) && Number.isFinite(report?.menuBottom)).toBe(true);
+  expect(report!.menuBottom!).toBeGreaterThan(report!.menuTop!);
+  await settleFocus(page);
+  await page.evaluate(() => {
+    (window as unknown as { __editorMessages: unknown[] }).__editorMessages.length = 0;
+    Object.assign(window, { __DOOMPILE_VISIBLE_VIEWPORT__: { top: 80, height: 180 } });
+    window.dispatchEvent(new Event('doompile-viewport'));
+  });
+  await expect.poll(async () => (await caretReports()).some(report => report.focused && report.reveal === false)).toBe(true);
+  expect((await caretReports()).some(report => report.reveal)).toBe(false);
+  await page.evaluate(() => { (window as unknown as { __editorMessages: unknown[] }).__editorMessages.length = 0; });
+  await page.keyboard.insertText('з');
+  await expect.poll(async () => (await caretReports()).some(report => report.focused && report.reveal)).toBe(true);
+});

@@ -66,6 +66,7 @@ export class EditorControls {
       if (button) this.format(button.dataset.command!);
     });
     this.menu.addEventListener('pointerdown', event => event.preventDefault());
+    this.menu.addEventListener('focusout', () => this.update());
     this.options.addEventListener('click', event => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-block-command]');
       if (button) this.apply(button.dataset.blockCommand!);
@@ -142,20 +143,33 @@ export class EditorControls {
 
   private viewport() {
     const viewport = window.visualViewport;
-    return { top: viewport?.offsetTop ?? 0, left: viewport?.offsetLeft ?? 0, width: viewport?.width ?? window.innerWidth, height: viewport?.height ?? window.innerHeight };
+    const bounds = { top: viewport?.offsetTop ?? 0, left: viewport?.offsetLeft ?? 0, width: viewport?.width ?? window.innerWidth, height: viewport?.height ?? window.innerHeight, constrained: false };
+    const visible = window.__DOOMPILE_VISIBLE_VIEWPORT__;
+    if (window.__DOOMPILE_OPTIONS__?.embedded && visible && Number.isFinite(visible.top) && Number.isFinite(visible.height) && visible.height > 0) {
+      const top = Math.max(bounds.top, visible.top);
+      const bottom = Math.min(bounds.top + bounds.height, visible.top + visible.height);
+      if (bottom > top) {
+        bounds.top = top;
+        bounds.height = bottom - top;
+        bounds.constrained = true;
+      }
+    }
+    return bounds;
   }
 
   private place(popover: HTMLElement, rect: { left: number; right: number; top: number; bottom: number }, preferAbove = false) {
     const viewport = this.viewport();
-    const margin = 8;
-    popover.style.maxHeight = `${Math.max(80, viewport.height - 2 * margin)}px`;
+    if (popover === this.menu) this.menu.dataset.compact = String(viewport.constrained && viewport.height < 180);
+    const margin = Math.min(8, viewport.height / 2);
+    const maxHeight = Math.max(0, viewport.height - 2 * margin);
+    popover.style.maxHeight = `${maxHeight}px`;
     const size = popover.getBoundingClientRect();
     const below = viewport.top + viewport.height - rect.bottom - margin;
     const above = rect.top - viewport.top - margin;
     const useAbove = preferAbove ? above >= size.height + margin || above > below : below < Math.min(size.height, 200) && above > below;
-    const available = Math.max(80, useAbove ? above - margin : below - margin);
-    popover.style.maxHeight = `${Math.min(viewport.height - 2 * margin, available)}px`;
-    const height = Math.min(size.height, available);
+    const available = Math.max(Math.min(80, maxHeight), useAbove ? above - margin : below - margin);
+    popover.style.maxHeight = `${Math.min(maxHeight, available)}px`;
+    const height = Math.min(size.height, available, maxHeight);
     popover.style.left = `${clamp(preferAbove ? (rect.left + rect.right - size.width) / 2 : rect.left, viewport.left + margin, viewport.left + viewport.width - size.width - margin)}px`;
     popover.style.top = `${clamp(useAbove ? rect.top - height - margin : rect.bottom + margin, viewport.top + margin, viewport.top + viewport.height - height - margin)}px`;
   }
@@ -239,7 +253,8 @@ export class EditorControls {
 
   private currentSlash(): Slash | null {
     const { $from, empty } = this.editor.state.selection;
-    if (!empty || !$from.parent.isTextblock || this.editor.isActive('codeBlock') || !this.editor.isFocused) return null;
+    const focused = this.editor.isFocused || this.menu.contains(document.activeElement);
+    if (!empty || !$from.parent.isTextblock || this.editor.isActive('codeBlock') || !focused) return null;
     const text = $from.parent.textBetween(0, $from.parentOffset, '\n');
     const match = /^\/([^/\n]{0,50})$/.exec(text);
     return match ? { from: $from.start(), to: $from.pos, query: match[1] } : null;
@@ -331,7 +346,15 @@ export class EditorControls {
   }
 
   private apply(id: string) {
-    const slash = this.mode === 'slash' ? this.slash : null;
+    if (!this.mode) return;
+    const slash = this.mode === 'slash' ? this.currentSlash() : null;
+    // A menu can receive accessibility focus before activation. Keep its
+    // context only while the live document and selection still match it.
+    if (this.mode === 'slash' && (!slash || !this.slash || slash.from !== this.slash.from || slash.to !== this.slash.to || slash.query !== this.slash.query)) {
+      this.closeMenu();
+      this.update();
+      return;
+    }
     const insert = this.mode === 'insert';
     if (this.mode === 'block') selectBlock(this.editor, this.blockPos);
     this.closeMenu();
