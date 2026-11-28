@@ -83,7 +83,10 @@ def generate(platform):
                  file('Doompile/Bundle', 'folder')]
     file('Doompile/Info.plist', 'text.plist.xml')
     file('Doompile/App.entitlements', 'text.plist.entitlements')
-    ui_source = file('../native/NotesTests.swift', 'sourcecode.swift')
+    # Preview uses a short independent driver. Production validation keeps the
+    # complete NotesTests suite and never consumes cached preview products.
+    preview_tests = os.environ.get('DOOMPILE_PREVIEW_UI_TESTS') == '1'
+    ui_source = file('../native/' + ('PreviewTests.swift' if preview_tests else 'NotesTests.swift'), 'sourcecode.swift')
     app_product = obj('product:app', 'PBXFileReference', explicitFileType=q('wrapper.application'), includeInIndex='0', path=q('Doompile.app'), sourceTree=q('BUILT_PRODUCTS_DIR'))
     ui_product = obj('product:ui', 'PBXFileReference', explicitFileType=q('wrapper.cfbundle'), includeInIndex='0', path=q('DoompileUITests.xctest'), sourceTree=q('BUILT_PRODUCTS_DIR'))
     build_number = '1'

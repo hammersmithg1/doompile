@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Run a native UI preview from Linux; collect captures and measured job times.
+
+Authenticate gh through the configured secret provider before invoking this
+script. This command never commits, pushes, merges, signs, or publishes an app.
+"""
+import argparse
+from datetime import datetime
+import json
+from pathlib import Path
+import subprocess
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def output(command):
+    return subprocess.check_output(command, cwd=ROOT, text=True).strip()
+
+
+def gh_json(*arguments):
+    return json.loads(output(['gh', *arguments]))
+
+
+def dispatch(ref, platform, scenario):
+    if output(['git', 'status', '--porcelain', '--untracked-files=no']):
+        raise ValueError('Commit tracked changes before previewing; the runner tests the pushed commit.')
+    repository = gh_json('repo', 'view', '--json', 'nameWithOwner')['nameWithOwner']
+    remote = gh_json('api', f'repos/{repository}/commits/{ref}')['sha']
+    local = output(['git', 'rev-parse', 'HEAD'])
+    if remote != local:
+        raise ValueError('The selected remote ref differs from local HEAD. Push this candidate or check out the intended commit.')
+    request = uuid.uuid4().hex[:12]
+    subprocess.run(['gh', 'workflow', 'run', 'native-preview.yml', '--ref', ref,
+                    '-f', f'platform={platform}', '-f', f'scenario={scenario}',
+                    '-f', f'request_id={request}'], cwd=ROOT, check=True)
+    for _ in range(30):
+        runs = gh_json('run', 'list', '--workflow', 'native-preview.yml', '--branch', ref,
+                       '--event', 'workflow_dispatch', '--limit', '30',
+                       '--json', 'databaseId,displayTitle,headSha')
+        matches = [run for run in runs if request in run['displayTitle'] and run['headSha'] == local]
+        if len(matches) == 1:
+            return matches[0]['databaseId']
+        time.sleep(2)
+    raise ValueError(f'Dispatch was accepted but run {request} is not visible yet; inspect gh run list.')
+
+
+def elapsed(start, end):
+    if not start or not end or start.startswith('0001') or end.startswith('0001'):
+        return None
+    return round((datetime.fromisoformat(end.replace('Z', '+00:00')) -
+                  datetime.fromisoformat(start.replace('Z', '+00:00'))).total_seconds(), 1)
+
+
+def require_preview_run(run_id):
+    repository = gh_json('repo', 'view', '--json', 'nameWithOwner')['nameWithOwner']
+    run = gh_json('api', f'repos/{repository}/actions/runs/{run_id}')
+    if run.get('path', '').split('@', 1)[0] != '.github/workflows/native-preview.yml':
+        raise ValueError('The selected run is not a Native preview workflow.')
+
+
+def collect(run_id, directory):
+    require_preview_run(run_id)
+    run = gh_json('run', 'view', str(run_id), '--json',
+                  'databaseId,headSha,url,status,conclusion,createdAt,startedAt,updatedAt,jobs')
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'workflow.json').write_text(json.dumps(run, indent=2) + '\n')
+    downloaded = subprocess.run(['gh', 'run', 'download', str(run_id), '--dir', str(directory)], cwd=ROOT)
+    for job in run.get('jobs', []):
+        total = elapsed(job.get('startedAt'), job.get('completedAt'))
+        print(f"{job['name']}: {job['conclusion']}, {total}s", flush=True)
+        for step in job.get('steps', []):
+            duration = elapsed(step.get('startedAt'), step.get('completedAt'))
+            if duration and duration >= 2:
+                print(f"  {duration:>6}s  {step['name']}", flush=True)
+    print(f'Artifacts: {directory}', flush=True)
+    return run['conclusion'] == 'success' and downloaded.returncode == 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--platform', choices=('both', 'ios', 'macos'), default='both')
+    parser.add_argument('--scenario', choices=('both', 'daily', 'editor'), default='both')
+    parser.add_argument('--ref', help='Pushed branch; defaults to the current branch')
+    parser.add_argument('--run', type=int, help='Collect an existing run instead of dispatching')
+    parser.add_argument('--no-wait', action='store_true', help='Print the run URL and return after dispatch')
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    try:
+        ref = args.ref or output(['git', 'branch', '--show-current'])
+        if not ref and not args.run:
+            raise ValueError('Detached checkout: pass --ref for a pushed branch.')
+        run_id = args.run or dispatch(ref, args.platform, args.scenario)
+        require_preview_run(run_id)
+        run = gh_json('run', 'view', str(run_id), '--json', 'url,status')
+        print(run['url'], flush=True)
+        if args.no_wait:
+            return 0
+        if run['status'] != 'completed':
+            subprocess.run(['gh', 'run', 'watch', str(run_id), '--exit-status', '--interval', '15'], cwd=ROOT)
+        directory = args.output or ROOT / '.agents/local/native-preview' / str(run_id)
+        return 0 if collect(run_id, directory.resolve()) else 1
+    except (ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f'Native preview: {error}\n')
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
