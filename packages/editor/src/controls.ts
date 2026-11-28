@@ -1,4 +1,5 @@
 import type { Editor } from '@tiptap/core';
+import { NodeSelection } from '@tiptap/pm/state';
 import { indentBlocks, selectBlock } from './blocks';
 
 type Range = { from: number; to: number };
@@ -149,9 +150,9 @@ export class EditorControls {
   }
 
   private renderSelection() {
-    if (!this.linkForm.hidden && this.tools.contains(document.activeElement)) return;
+    const editingLink = !this.linkForm.hidden && this.tools.contains(document.activeElement);
     const { selection } = this.editor.state;
-    const visible = this.editor.isFocused && !selection.empty && Boolean(this.editor.state.doc.textBetween(selection.from, selection.to).trim()) && this.mode === null && !this.gesture;
+    const visible = (this.editor.isFocused || editingLink) && !selection.empty && Boolean(this.editor.state.doc.textBetween(selection.from, selection.to).trim()) && this.mode === null && !this.gesture;
     this.tools.hidden = !visible;
     if (!visible) { this.linkForm.hidden = true; return; }
     this.selectedRange = { from: selection.from, to: selection.to };
@@ -280,6 +281,12 @@ export class EditorControls {
     if (slash) chain.deleteRange({ from: slash.from, to: slash.to });
     if (id === 'indent' || id === 'outdent') { indentBlocks(this.editor, id === 'indent' ? 1 : -1); return; }
     if (id === 'duplicate' || id === 'delete') {
+      const selection = this.editor.state.selection;
+      if (selection instanceof NodeSelection) {
+        if (id === 'duplicate') chain.insertContentAt(selection.to, selection.node.toJSON()).run();
+        else chain.deleteSelection().run();
+        return;
+      }
       const { $from } = this.editor.state.selection;
       let depth = $from.depth;
       for (let parent = depth - 1; parent > 0; parent--) {
@@ -292,6 +299,10 @@ export class EditorControls {
       if (id === 'duplicate') chain.insertContentAt(pos + node.nodeSize, node.toJSON()).run();
       else chain.deleteRange({ from: pos, to: pos + node.nodeSize }).run();
       return;
+    }
+    const selection = this.editor.state.selection;
+    if (selection instanceof NodeSelection && selection.node.type.name === 'horizontalRule') {
+      chain.insertContentAt({ from: selection.from, to: selection.to }, { type: 'paragraph' }).setTextSelection(selection.from + 1);
     }
     chain.clearNodes();
     if (id === 'paragraph') chain.setParagraph();
@@ -314,7 +325,8 @@ export class EditorControls {
     if (this.gesture) return;
     const stageRect = this.stage.getBoundingClientRect();
     const scrollRect = this.scroll.getBoundingClientRect();
-    const selected = this.editor.state.selection.$from.start() - 1;
+    const selection = this.editor.state.selection;
+    const selected = selection instanceof NodeSelection ? selection.from : selection.$from.start() - 1;
     const existing = new Map([...this.handles.querySelectorAll<HTMLButtonElement>('button')].map(button => [Number(button.dataset.pos), button]));
     this.editor.state.doc.descendants((node, pos) => {
       if (!node.isTextblock && node.type.name !== 'horizontalRule') return;
@@ -339,8 +351,10 @@ export class EditorControls {
       }
       handle.setAttribute('aria-label', `Блок: ${node.textContent.slice(0, 45) || (node.type.name === 'horizontalRule' ? 'разделитель' : 'пустая строка')}`);
       const item = dom.closest('li');
-      const left = item ? item.getBoundingClientRect().left - 24 : rect.left;
-      handle.style.left = `${Math.max(0, left - stageRect.left - 36)}px`;
+      const quote = dom.closest('blockquote');
+      const left = item ? item.getBoundingClientRect().left - 24 : quote ? quote.getBoundingClientRect().left : rect.left;
+      const gutter = matchMedia('(pointer:coarse), (max-width:600px)').matches ? 48 : 36;
+      handle.style.left = `${Math.max(0, left - stageRect.left - gutter)}px`;
       handle.style.top = `${rect.top - stageRect.top - 5}px`;
       handle.dataset.active = String(pos === selected);
       return false;

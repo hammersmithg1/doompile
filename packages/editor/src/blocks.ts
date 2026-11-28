@@ -1,5 +1,5 @@
 import { Extension, type Editor } from '@tiptap/core';
-import { TextSelection } from '@tiptap/pm/state';
+import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
 
 export const maxIndent = 6;
@@ -24,8 +24,10 @@ export function indentBlocks(editor: Editor, direction: 1 | -1): boolean {
 }
 
 export function selectBlock(editor: Editor, pos: number) {
-  if (!editor.state.doc.nodeAt(pos)) return;
-  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.near(editor.state.doc.resolve(Math.min(pos + 1, editor.state.doc.content.size)))));
+  const node = editor.state.doc.nodeAt(pos);
+  if (!node) return;
+  const selection = node.isAtom && node.isBlock ? NodeSelection.create(editor.state.doc, pos) : TextSelection.near(editor.state.doc.resolve(Math.min(pos + 1, editor.state.doc.content.size)));
+  editor.view.dispatch(editor.state.tr.setSelection(selection));
 }
 
 export const BlockDocument = Extension.create({
