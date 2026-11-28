@@ -199,9 +199,12 @@ function Navigation({
         <Pressable
           disabled={!revealed}
           testID="nav-profile"
-          accessibilityRole="tab"
+          accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
           accessibilityLabel="Профиль"
-          accessibilityState={{ selected: tab === "profile" }}
+          accessibilityState={{
+            selected: tab === "profile",
+            disabled: !revealed,
+          }}
           {...webA11y({ selected: tab === "profile" })}
           onPress={() => onChange("profile")}
           style={[
@@ -221,14 +224,14 @@ function Navigation({
           <Pressable
             key={item.id}
             testID={`nav-${item.id}`}
-            accessibilityRole="tab"
+            accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
             accessibilityLabel={item.label}
             accessibilityHint={
               item.id === "search"
                 ? "Удерживайте, чтобы открыть профиль"
                 : undefined
             }
-            accessibilityState={{ selected: active }}
+            accessibilityState={{ selected: active, disabled: false }}
             {...webA11y({ selected: active })}
             onLongPress={
               item.id === "search"

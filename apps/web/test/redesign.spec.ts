@@ -93,6 +93,18 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(bodyEditor).toBeFocused();
   await capture(page, info, 'daily-body-editing');
   await page.getByRole('checkbox', { name: 'Собрать идеи для главного экрана' }).check();
+  const multilineDraft = Array.from({ length: 8 }, (_, index) => `Строка ${index + 1}: сохранить мысль`).join('\n');
+  await composer.fill(multilineDraft);
+  await expect(composer).toHaveCSS('height', '140px');
+  await capture(page, info, 'daily-composer-multiline');
+  await composer.fill('Короткая мысль');
+  await expect(composer).toHaveCSS('height', '44px');
+  await composer.fill(multilineDraft);
+  await expect(composer).toHaveCSS('height', '140px');
+  await composer.fill('');
+  await expect(composer).toHaveCSS('height', '44px');
+  await expect(page.getByTestId('voice-placeholder')).toBeVisible();
+  await capture(page, info, 'daily-composer-cleared');
   await composer.fill('Идея для заметки\nСохранить мысль без переключения экрана.');
   await expect(page.getByTestId('send-capture')).toBeVisible();
   await expect(page.getByTestId('voice-placeholder')).toBeHidden();

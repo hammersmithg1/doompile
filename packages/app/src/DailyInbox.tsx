@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -17,6 +18,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from "react-native";
@@ -414,7 +416,9 @@ function Day({
       ))}
       {!tasks.length && !taskInput && (
         <Text style={[s.emptyText, { color: colors.muted }]}>
-          Что важно сделать сегодня?
+          {date === localDateKey()
+            ? "Что важно сделать сегодня?"
+            : "Что важно сделать в этот день?"}
         </Text>
       )}
       {taskInput && (
@@ -551,6 +555,24 @@ export function DailyInbox({
   const { date, days } = session;
   const draft = session.drafts[date] ?? "";
   const [inputHeight, setInputHeight] = useState(44);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const composerRef = useRef<TextInput>(null);
+  const { width: viewportWidth } = useWindowDimensions();
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web") return;
+    const input = composerRef.current as unknown as HTMLTextAreaElement | null;
+    if (!input) return;
+    const previousScroll = input.scrollTop;
+    const caretAtEnd =
+      document.activeElement === input && input.selectionEnd === draft.length;
+    // Measuring auto height also shrinks after deletion; scrollHeight on a
+    // fixed-height textarea can only grow. Keep the active caret in view.
+    input.style.height = "auto";
+    const height = Math.max(44, Math.min(140, input.scrollHeight));
+    input.style.height = `${height}px`;
+    input.scrollTop = caretAtEnd ? input.scrollHeight : previousScroll;
+    setInputHeight(height);
+  }, [draft, viewportWidth]);
   const setDate = (value: string) =>
     setSession((old) => ({ ...old, date: value }));
   const setDraft = (value: string) =>
@@ -827,40 +849,56 @@ export function DailyInbox({
           disabled
           style={{ backgroundColor: colors.tool, width: 44, height: 44 }}
         />
-        <TextInput
-          testID="daily-composer"
-          accessibilityLabel="Быстрая заметка"
-          placeholder="Добавить в Doompile…"
-          placeholderTextColor={colors.muted}
-          multiline
-          numberOfLines={1}
-          onContentSizeChange={(event) =>
-            setInputHeight(
-              Math.max(44, Math.min(140, event.nativeEvent.contentSize.height)),
-            )
-          }
-          value={draft}
-          editable={!loading}
-          onChangeText={setDraft}
-          onKeyPress={(event) => {
-            const native = event.nativeEvent as unknown as {
-              key: string;
-              metaKey?: boolean;
-              ctrlKey?: boolean;
-            };
-            if (native.key === "Enter" && (native.metaKey || native.ctrlKey))
-              send();
-          }}
+        <View
           style={[
-            s.composerInput,
-            { height: inputHeight },
+            s.composerShell,
             {
-              color: colors.text,
               backgroundColor: colors.tool,
-              borderColor: colors.line,
+              borderColor: composerFocused ? colors.accent : colors.line,
             },
           ]}
-        />
+        >
+          <TextInput
+            ref={composerRef}
+            testID="daily-composer"
+            onFocus={() => setComposerFocused(true)}
+            onBlur={() => setComposerFocused(false)}
+            accessibilityLabel="Быстрая заметка"
+            placeholder="Добавить в Doompile…"
+            placeholderTextColor={colors.muted}
+            multiline
+            numberOfLines={1}
+            onContentSizeChange={(event) => {
+              if (Platform.OS !== "web")
+                setInputHeight(
+                  Math.max(
+                    44,
+                    Math.min(140, event.nativeEvent.contentSize.height),
+                  ),
+                );
+            }}
+            value={draft}
+            editable={!loading}
+            onChangeText={setDraft}
+            onKeyPress={(event) => {
+              const native = event.nativeEvent as unknown as {
+                key: string;
+                metaKey?: boolean;
+                ctrlKey?: boolean;
+              };
+              if (native.key === "Enter" && (native.metaKey || native.ctrlKey))
+                send();
+            }}
+            style={[
+              s.composerInput,
+              { height: inputHeight },
+              {
+                color: colors.text,
+                backgroundColor: "transparent",
+              },
+            ]}
+          />
+        </View>
         <IconButton
           name={draft.trim() ? "arrow-up" : "mic"}
           label={
@@ -998,12 +1036,20 @@ const s = StyleSheet.create({
     paddingTop: 10,
     paddingBottom: 14,
   },
-  composerInput: {
+  composerShell: {
     flex: 1,
+    minWidth: 0,
     minHeight: 44,
-    maxHeight: 140,
+    maxHeight: 142,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 24,
+    overflow: "hidden",
+  },
+  composerInput: {
+    width: "100%",
+    minHeight: 44,
+    maxHeight: 140,
+    borderWidth: 0,
     paddingHorizontal: 17,
     paddingTop: 11,
     paddingBottom: 10,

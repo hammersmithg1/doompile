@@ -1,3 +1,4 @@
+import { createElement } from "react";
 import {
   Image,
   Platform,
@@ -47,27 +48,50 @@ export function Icon({
   rotate?: number;
 }) {
   const entry = iconNodes[name];
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${entry.nodes
-    .map(
-      ([tag, attrs]) =>
-        `<${tag} ${Object.entries(attrs)
-          .map(([key, value]) => `${key}="${value}"`)
-          .join(" ")}/>`,
-    )
-    .join("")}</svg>`;
+  if (Platform.OS === "web") {
+    return createElement(
+      "svg",
+      {
+        xmlns: "http://www.w3.org/2000/svg",
+        width: size,
+        height: size,
+        viewBox: "0 0 24 24",
+        fill: "none",
+        stroke: color,
+        strokeWidth: 1.75,
+        strokeLinecap: "round",
+        strokeLinejoin: "round",
+        "aria-hidden": true,
+        focusable: false,
+        style: {
+          display: "block",
+          flexShrink: 0,
+          transform: `rotate(${rotate}deg)`,
+        },
+      },
+      ...entry.nodes.map(([tag, attrs], index) =>
+        createElement(tag as string, {
+          ...Object.fromEntries(
+            Object.entries(attrs).map(([key, value]) => [
+              key.replace(/-([a-z])/g, (_, letter: string) =>
+                letter.toUpperCase(),
+              ),
+              value,
+            ]),
+          ),
+          key: index,
+        }),
+      ),
+    );
+  }
   return (
     <Image
       accessible={false}
-      source={{
-        uri:
-          Platform.OS === "web"
-            ? `data:image/svg+xml;utf8,${svg}`
-            : `dp-${name}.png`,
-      }}
+      source={{ uri: `dp-${name}.png` }}
       style={{
         width: size,
         height: size,
-        tintColor: Platform.OS === "web" ? undefined : color,
+        tintColor: color,
         transform: [{ rotate: `${rotate}deg` }],
       }}
     />
