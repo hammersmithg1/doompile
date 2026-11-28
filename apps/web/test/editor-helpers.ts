@@ -5,7 +5,14 @@ export const noteEditor = (page: Page) => editorFrame(page).getByRole('textbox',
 export async function editFirstLine(page: Page, title: string) {
   const editor = noteEditor(page);
   await editor.focus();
-  await editor.locator('h1').first().fill(title);
+  // A heading inherits contenteditable from its parent; WebKit's fill() can
+  // refocus that parent after selecting the child. Replace the visible range.
+  await editor.locator('h1').first().evaluate(node => {
+    const range = document.createRange(); range.selectNodeContents(node);
+    const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+  await page.keyboard.insertText(title);
   await expect(editor.locator('h1').first()).toHaveText(title);
 }
 export async function selectText(page: Page, text: string) {
