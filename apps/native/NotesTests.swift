@@ -173,9 +173,32 @@ final class NotesTests: XCTestCase {
 #if os(macOS)
         pasteText(text)
 #else
+        dismissKeyboardIntroduction()
         app.typeText(text)
 #endif
     }
+
+#if os(iOS)
+    private func dismissKeyboardIntroduction() {
+        // A fresh Simulator can show QuickPath onboarding instead of keys.
+        // It accepts part of XCTest's typeText stream, so dismiss that system
+        // sheet before sending any text while keeping exact value assertions.
+        let introduction = app.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS[c] %@ OR (label CONTAINS[c] %@ AND label CONTAINS[c] %@)",
+            "Speed up your typing", "пальцем", "букв"
+        )).firstMatch
+        guard introduction.waitForExistence(timeout: 1) else { return }
+        let proceed = app.buttons.matching(NSPredicate(
+            format: "label == %@ OR label == %@", "Continue", "Продолжить"
+        )).firstMatch
+        waitForInteraction(proceed)
+        proceed.tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !introduction.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed)
+    }
+#endif
 
     private func openCreatedNote() {
         if !documentField().exists {
@@ -378,6 +401,11 @@ final class NotesTests: XCTestCase {
         app.buttons["save-daily-task"].tap()
         let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", taskText)).firstMatch
         XCTAssertTrue(task.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["0 из 1"].waitForExistence(timeout: 10))
+        waitForInteraction(task)
+        task.tap()
+        XCTAssertTrue(app.staticTexts["1 из 1"].waitForExistence(timeout: 10), "Tapping the task must mark the actual daily task complete")
+        capture("daily-task-checked-light")
         let body = documentField()
         waitForInteraction(body)
         body.tap()
@@ -513,17 +541,44 @@ final class NotesTests: XCTestCase {
     private func scrollToCommand(_ label: String) -> XCUIElement {
         let target = command(label)
         let menu = command("Команды блока")
+        func visibleMenu() -> CGRect {
+            menu.frame.intersection(app.webViews.firstMatch.frame).intersection(app.frame)
+        }
+        func fullyVisible() -> Bool {
+            guard target.exists && target.isHittable && menu.exists else { return false }
+            let viewport = visibleMenu()
+            let row = target.frame
+            return !viewport.isNull && !row.isEmpty && viewport.contains(row)
+        }
         for _ in 0..<8 {
-            if target.exists && target.isHittable { return target }
+            if fullyVisible() { return target }
+            let viewport = visibleMenu()
+            guard !viewport.isNull && !viewport.isEmpty else {
+                XCTFail("The command menu must have a visible scroll viewport")
+                return target
+            }
+            let scrollDown = !target.exists || target.frame.midY >= viewport.midY
 #if os(macOS)
-            menu.scroll(byDeltaX: 0, deltaY: -60)
+            // Element-based wheel events are safe only while the entire menu
+            // is inside the app's WebView; do not aim at a clipped center.
+            guard viewport.contains(menu.frame) else {
+                XCTFail("The Mac command menu must be fully inside its WebView before scrolling")
+                return target
+            }
+            menu.scroll(byDeltaX: 0, deltaY: scrollDown ? -60 : 60)
 #else
-            let start = menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
-            let end = menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            func point(_ fraction: CGFloat) -> XCUICoordinate {
+                origin.withOffset(CGVector(dx: viewport.midX - app.frame.minX,
+                                           dy: viewport.minY + viewport.height * fraction - app.frame.minY))
+            }
+            let start = point(scrollDown ? 0.75 : 0.35)
+            let end = point(scrollDown ? 0.35 : 0.75)
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
 #endif
         }
         waitForInteraction(target)
+        XCTAssertTrue(fullyVisible(), "The whole command row must be inside the visible menu before tapping")
         return target
     }
 
@@ -570,6 +625,10 @@ final class NotesTests: XCTestCase {
             let quote = scrollToCommand("Цитата")
             capture("block-menu-scrolled-\(theme)")
             quote.tap()
+            let menuClosed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                !self.command("Команды блока").exists
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [menuClosed], timeout: 10), .completed)
             assertBodyEquals("Документ из блоков\nПланы\nСобрать идеи\nСтрока с отступом")
             capture("blocks-\(theme)")
             app.terminate()

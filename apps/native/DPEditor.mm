@@ -22,6 +22,20 @@
 @property (nonatomic, copy) RCTDirectEventBlock onScrollAttempt;
 @property (nonatomic, copy) RCTDirectEventBlock onReady;
 @property (nonatomic, strong) WKWebView *webView;
+@property (nonatomic, strong) WKNavigation *currentNavigation;
+@property (nonatomic, assign) NSUInteger loadGeneration;
+@property (nonatomic, assign) NSUInteger watchdogGeneration;
+@property (nonatomic, assign) BOOL bridgeReady;
+@property (nonatomic, assign) BOOL documentChanged;
+@property (nonatomic, assign) BOOL recoveryAttempted;
+- (void)createWebViewWithIsolatedStore:(BOOL)isolated;
+- (void)removeWebView;
+- (void)loadCurrentHTML;
+- (void)invalidateReadyWatchdog;
+- (void)armReadyWatchdog;
+- (void)markBridgeReady;
+- (void)recoverBeforeEditingForEvent:(NSString *)event;
+- (void)handleNavigationFailure:(WKNavigation *)navigation webView:(WKWebView *)webView error:(NSError *)error;
 - (void)receiveMessage:(WKScriptMessage *)message;
 @end
 
@@ -36,35 +50,133 @@
 - (instancetype)initWithFrame:(CGRect)frame
 {
   if ((self = [super initWithFrame:frame])) {
-    WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
-    configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
-    DPMessageProxy *proxy = [DPMessageProxy new];
-    proxy.owner = self;
-    [configuration.userContentController addScriptMessageHandler:proxy name:@"doompile"];
-    NSString *bridge = @"window.ReactNativeWebView={postMessage:function(value){window.webkit.messageHandlers.doompile.postMessage(value)}};";
-    [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:bridge injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-    _webView = [[WKWebView alloc] initWithFrame:self.bounds configuration:configuration];
-    _webView.navigationDelegate = self;
-#if TARGET_OS_OSX
-    _webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    [_webView setValue:@NO forKey:@"drawsBackground"];
-#else
-    _webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _webView.opaque = NO;
-    _webView.backgroundColor = UIColor.clearColor;
-    _webView.scrollView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
-    _webView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-#endif
-    [self addSubview:_webView];
+    [self createWebViewWithIsolatedStore:NO];
   }
   return self;
+}
+- (void)createWebViewWithIsolatedStore:(BOOL)isolated
+{
+  // Normal editor mounts share a session. A single recovery gets a separate
+  // ephemeral session so it cannot reuse the WebContent process that hung.
+  static WKWebsiteDataStore *sharedStore;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    sharedStore = WKWebsiteDataStore.nonPersistentDataStore;
+  });
+  WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
+  configuration.websiteDataStore = isolated ? WKWebsiteDataStore.nonPersistentDataStore : sharedStore;
+  DPMessageProxy *proxy = [DPMessageProxy new];
+  proxy.owner = self;
+  [configuration.userContentController addScriptMessageHandler:proxy name:@"doompile"];
+  _webView = [[WKWebView alloc] initWithFrame:self.bounds configuration:configuration];
+  _webView.navigationDelegate = self;
+#if TARGET_OS_OSX
+  _webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [_webView setValue:@NO forKey:@"drawsBackground"];
+#else
+  _webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  _webView.opaque = NO;
+  _webView.backgroundColor = UIColor.clearColor;
+  _webView.scrollView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+  _webView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+#endif
+  [self setEmbedded:_embedded];
+  [self addSubview:_webView];
+}
+- (void)removeWebView
+{
+  WKWebView *previous = _webView;
+  _webView = nil;
+  _currentNavigation = nil;
+  previous.navigationDelegate = nil;
+  [previous.configuration.userContentController removeScriptMessageHandlerForName:@"doompile"];
+  [previous stopLoading];
+  [previous removeFromSuperview];
+}
+- (void)dealloc
+{
+  [self invalidateReadyWatchdog];
+  [self removeWebView];
 }
 - (void)setHtml:(NSString *)html
 {
   if ([_html isEqualToString:html]) return;
   _html = [html copy];
-  [_webView loadHTMLString:_html ?: @"" baseURL:nil];
+  _loadGeneration += 1;
+  _bridgeReady = NO;
+  _documentChanged = NO;
+  _recoveryAttempted = NO;
+  [self invalidateReadyWatchdog];
+  _currentNavigation = nil;
+  [_webView stopLoading];
+  [self loadCurrentHTML];
 }
+- (void)loadCurrentHTML
+{
+  // Tag messages at document start: late messages from a previous HTML load
+  // must not make a replacement document look ready or edited.
+  NSString *bridge = [NSString stringWithFormat:@"window.ReactNativeWebView={postMessage:function(value){window.webkit.messageHandlers.doompile.postMessage({generation:%lu,payload:value})}};", (unsigned long)_loadGeneration];
+  WKUserContentController *controller = _webView.configuration.userContentController;
+  [controller removeAllUserScripts];
+  [controller addUserScript:[[WKUserScript alloc] initWithSource:bridge injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+  _currentNavigation = [_webView loadHTMLString:_html ?: @"" baseURL:nil];
+  [self armReadyWatchdog];
+}
+- (void)invalidateReadyWatchdog
+{
+  _watchdogGeneration += 1;
+}
+- (void)armReadyWatchdog
+{
+  [self invalidateReadyWatchdog];
+  if (!self.window || !_html || _bridgeReady || _documentChanged || _recoveryAttempted) return;
+  NSUInteger watchdog = _watchdogGeneration;
+  NSUInteger generation = _loadGeneration;
+  __weak DPEditorView *weakSelf = self;
+  __weak WKWebView *weakWebView = _webView;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    DPEditorView *view = weakSelf;
+    if (!view || view.watchdogGeneration != watchdog || view.loadGeneration != generation || view.webView != weakWebView || view.bridgeReady) return;
+    [view recoverBeforeEditingForEvent:@"ready-timeout"];
+  });
+}
+- (void)markBridgeReady
+{
+  BOOL wasReady = _bridgeReady;
+  _bridgeReady = YES;
+  [self invalidateReadyWatchdog];
+  if (!wasReady) {
+    NSLog(@"[DPEditor] bridge-ready");
+    if (self.onReady) self.onReady(@{});
+  }
+}
+- (void)recoverBeforeEditingForEvent:(NSString *)event
+{
+  if (!_html || _documentChanged || _recoveryAttempted) return;
+  _bridgeReady = NO;
+  [self invalidateReadyWatchdog];
+  // A detached view must not create another process. If reattached, its
+  // readiness watchdog can recover the failed load then.
+  if (!self.window) return;
+  _recoveryAttempted = YES;
+  NSLog(@"[DPEditor] recovery %@", event);
+  [self removeWebView];
+  [self createWebViewWithIsolatedStore:YES];
+  [self loadCurrentHTML];
+}
+#if TARGET_OS_OSX
+- (void)viewDidMoveToWindow
+{
+  [super viewDidMoveToWindow];
+  [self armReadyWatchdog];
+}
+#else
+- (void)didMoveToWindow
+{
+  [super didMoveToWindow];
+  [self armReadyWatchdog];
+}
+#endif
 - (void)setEmbedded:(BOOL)embedded
 {
   _embedded = embedded;
@@ -75,12 +187,14 @@
 }
 - (void)receiveMessage:(WKScriptMessage *)message
 {
-  if (!message.frameInfo.isMainFrame || ![message.body isKindOfClass:NSString.class]) return;
-  NSData *data = [message.body dataUsingEncoding:NSUTF8StringEncoding];
+  if (message.webView != _webView || !message.frameInfo.isMainFrame || ![message.body isKindOfClass:NSDictionary.class]) return;
+  NSDictionary *envelope = message.body;
+  if (![envelope[@"generation"] isKindOfClass:NSNumber.class] || [envelope[@"generation"] unsignedIntegerValue] != _loadGeneration || ![envelope[@"payload"] isKindOfClass:NSString.class]) return;
+  NSData *data = [envelope[@"payload"] dataUsingEncoding:NSUTF8StringEncoding];
   NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   if (![payload isKindOfClass:NSDictionary.class]) return;
   if ([payload[@"type"] isEqual:@"ready"]) {
-    if (self.onReady) self.onReady(@{});
+    [self markBridgeReady];
     return;
   }
   if ([payload[@"type"] isEqual:@"height"] && [payload[@"height"] isKindOfClass:NSNumber.class]) {
@@ -97,12 +211,43 @@
     NSData *json = [NSJSONSerialization dataWithJSONObject:content options:0 error:nil];
     content = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
   }
-  if ([content isKindOfClass:NSString.class] && self.onDocumentChange) {
-    self.onDocumentChange(@{@"content": content, @"text": [payload[@"text"] isKindOfClass:NSString.class] ? payload[@"text"] : @""});
+  if ([content isKindOfClass:NSString.class]) {
+    _documentChanged = YES;
+    [self markBridgeReady];
+    if (self.onDocumentChange) self.onDocumentChange(@{@"content": content, @"text": [payload[@"text"] isKindOfClass:NSString.class] ? payload[@"text"] : @""});
   }
+}
+- (void)handleNavigationFailure:(WKNavigation *)navigation webView:(WKWebView *)webView error:(NSError *)error
+{
+  if (webView != _webView || navigation != _currentNavigation || (error.code == NSURLErrorCancelled && [error.domain isEqualToString:NSURLErrorDomain])) return;
+  NSLog(@"[DPEditor] navigation-failed code=%ld", (long)error.code);
+  [self recoverBeforeEditingForEvent:@"navigation-failed"];
+}
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error
+{
+  [self handleNavigationFailure:navigation webView:webView error:error];
+}
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error
+{
+  [self handleNavigationFailure:navigation webView:webView error:error];
+}
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation
+{
+  if (webView != _webView || navigation != _currentNavigation) return;
+  NSLog(@"[DPEditor] navigation-finished");
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView
+{
+  if (webView != _webView) return;
+  NSLog(@"[DPEditor] web-content-terminated");
+  [self recoverBeforeEditingForEvent:@"web-content-terminated"];
 }
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
 {
+  if (webView != _webView) {
+    decisionHandler(WKNavigationActionPolicyCancel);
+    return;
+  }
   NSURL *url = action.request.URL;
   if (action.navigationType == WKNavigationTypeLinkActivated && url) {
     if ([@[@"https", @"http", @"mailto"] containsObject:url.scheme.lowercaseString]) {

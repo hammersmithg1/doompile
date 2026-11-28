@@ -141,7 +141,7 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(page.getByTestId('calendar-month')).toHaveText(month);
   await page.getByTestId(`date-${day}`).click();
   await page.getByTestId('calendar-toggle').click();
-  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', '0px');
+  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', '42px');
   const feed = page.getByTestId('daily-scroll');
   const boundary = page.getByTestId('previous-day');
   // RN Web's host replaces scrollTo with the native {x,y} API. Scroll the

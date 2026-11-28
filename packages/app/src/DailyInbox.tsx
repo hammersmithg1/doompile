@@ -86,11 +86,13 @@ function DateHeader({
     setMonth(date.slice(0, 7));
   }, [date]);
   useEffect(() => {
-    Animated.timing(height, {
+    const animation = Animated.timing(height, {
       toValue: expanded ? 1 : 0,
       duration: reduce ? 0 : 240,
       useNativeDriver: false,
-    }).start();
+    });
+    animation.start();
+    return () => animation.stop();
   }, [expanded, height, reduce]);
   const shiftMonth = (amount: number) => {
     const value = dateFromKey(`${month}-01`);
@@ -138,15 +140,17 @@ function DateHeader({
       const day = addDays(start, index);
       const selected = date === day;
       const today = localDateKey() === day;
+      const monthView = count === 42;
+      const hidden = monthView ? !expanded : expanded;
       return (
         <Pressable
           key={day}
           accessibilityRole="button"
           accessibilityLabel={dayFormat.format(dateFromKey(day))}
-          disabled={count === 42 && !expanded}
-          accessibilityState={{ selected }}
-          {...webA11y({ pressed: selected })}
-          testID={!expanded && count === 42 ? undefined : `date-${day}`}
+          disabled={hidden}
+          accessibilityState={{ selected, disabled: hidden }}
+          {...webA11y({ pressed: selected, disabled: hidden })}
+          testID={hidden ? undefined : `date-${day}`}
           onPress={() => {
             haptic();
             onSelect(day);
@@ -165,7 +169,7 @@ function DateHeader({
             <Text
               style={{
                 color:
-                  expanded && day.slice(0, 7) !== month
+                  monthView && day.slice(0, 7) !== month
                     ? colors.muted
                     : colors.text,
                 fontSize: 17,
@@ -244,48 +248,82 @@ function DateHeader({
           </Text>
         ))}
       </View>
-      {!expanded && <View style={s.weekRow}>{row(weekStart(date), 7)}</View>}
       <Animated.View
         testID="calendar-panel"
-        style={{
-          height: height.interpolate({
-            inputRange: [0, 1],
-            outputRange: [0, 294],
-          }),
-          overflow: "hidden",
-          opacity: height,
-        }}
-        pointerEvents={expanded ? "auto" : "none"}
-        accessibilityElementsHidden={!expanded}
-        {...webA11y({ hidden: !expanded })}
-        importantForAccessibility={expanded ? "auto" : "no-hide-descendants"}
+        style={[
+          s.calendarPanel,
+          {
+            height: height.interpolate({
+              inputRange: [0, 1],
+              outputRange: [42, 294],
+            }),
+          },
+        ]}
       >
-        <View {...pan.panHandlers}>
-          <View style={s.monthArrows}>
-            <IconButton
-              colors={colors}
-              name="chevron-right"
-              label="Предыдущий месяц"
-              testID="previous-month"
-              disabled={!expanded}
-              onPress={() => shiftMonth(-1)}
-              style={{ transform: [{ rotate: "180deg" }] }}
-            />
-            <IconButton
-              colors={colors}
-              name="chevron-right"
-              label="Следующий месяц"
-              testID="next-month"
-              disabled={!expanded}
-              onPress={() => shiftMonth(1)}
-            />
+        <Animated.View
+          testID="calendar-week"
+          style={[
+            s.calendarLayer,
+            {
+              opacity: height.interpolate({
+                inputRange: [0, 0.25, 1],
+                outputRange: [1, 0, 0],
+              }),
+            },
+          ]}
+          pointerEvents={expanded ? "none" : "auto"}
+          accessibilityElementsHidden={expanded}
+          {...webA11y({ hidden: expanded })}
+          importantForAccessibility={expanded ? "no-hide-descendants" : "auto"}
+        >
+          <View style={s.weekRow}>{row(weekStart(date), 7)}</View>
+        </Animated.View>
+        <Animated.View
+          testID="calendar-month-view"
+          style={[
+            s.calendarLayer,
+            {
+              opacity: height.interpolate({
+                inputRange: [0, 0.25, 1],
+                outputRange: [0, 0, 1],
+              }),
+            },
+          ]}
+          pointerEvents={expanded ? "auto" : "none"}
+          accessibilityElementsHidden={!expanded}
+          {...webA11y({ hidden: !expanded })}
+          importantForAccessibility={expanded ? "auto" : "no-hide-descendants"}
+        >
+          <View {...pan.panHandlers}>
+            <View style={s.monthArrows}>
+              <IconButton
+                colors={colors}
+                name="chevron-right"
+                label="Предыдущий месяц"
+                testID="previous-month"
+                disabled={!expanded}
+                onPress={() => shiftMonth(-1)}
+                style={{ transform: [{ rotate: "180deg" }] }}
+              />
+              <IconButton
+                colors={colors}
+                name="chevron-right"
+                label="Следующий месяц"
+                testID="next-month"
+                disabled={!expanded}
+                onPress={() => shiftMonth(1)}
+              />
+            </View>
+            <Animated.View
+              style={[
+                s.monthGrid,
+                { transform: [{ translateX: monthOffset }] },
+              ]}
+            >
+              {row(first, 42)}
+            </Animated.View>
           </View>
-          <Animated.View
-            style={[s.monthGrid, { transform: [{ translateX: monthOffset }] }]}
-          >
-            {row(first, 42)}
-          </Animated.View>
-        </View>
+        </Animated.View>
       </Animated.View>
       <Rule colors={colors} />
     </View>
@@ -377,7 +415,10 @@ function Day({
       {tasks.map((task) => (
         <Pressable
           key={task.id}
-          accessibilityRole="checkbox"
+          accessibilityRole={
+            // Fabric on macOS leaves checkbox-only views disabled; use its button trait.
+            Platform.OS === "macos" ? "button" : "checkbox"
+          }
           disabled={disabled}
           accessibilityState={{ checked: task.checked, disabled }}
           {...webA11y({ checked: task.checked, disabled })}
@@ -950,7 +991,9 @@ const s = StyleSheet.create({
     fontSize: 11,
     lineHeight: 23,
   },
-  weekRow: { flexDirection: "row", paddingBottom: 12 },
+  calendarPanel: { overflow: "hidden", marginBottom: 12 },
+  calendarLayer: { position: "absolute", top: 0, left: 0, right: 0 },
+  weekRow: { flexDirection: "row" },
   dateCell: { width: "14.2857%", alignItems: "center", height: 42 },
   dateNumber: {
     width: 36,
