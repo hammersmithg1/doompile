@@ -1,0 +1,31 @@
+name: Native preview
+run-name: Native preview · ${{ inputs.platform }} · ${{ inputs.scenario }} · ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Native surface
+        type: choice
+        options: [both, ios, macos]
+        default: both
+      scenario:
+        description: Short isolated UI scenario
+        type: choice
+        options: [both, daily, editor]
+        default: both
+      request_id:
+        description: Optional dispatch identifier for the server CLI
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  select-preview-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo 'Select the codex/fast-native-preview branch while preview integration is being verified.'
+          exit 1
