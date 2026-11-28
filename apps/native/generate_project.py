@@ -46,7 +46,7 @@ def generate(platform):
                      'UILaunchScreen': {'UIColorName': 'LaunchBackground'},
                      'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'],
                      'UIRequiredDeviceCapabilities': ['arm64'],
-                     'UIViewControllerBasedStatusBarAppearance': True})
+                     'UIViewControllerBasedStatusBarAppearance': False})
         entitlements['keychain-access-groups'] = ['$(AppIdentifierPrefix)app.doompile.shared']
     (root / 'Doompile/Info.plist').write_bytes(plistlib.dumps(info, sort_keys=False))
     if mac:

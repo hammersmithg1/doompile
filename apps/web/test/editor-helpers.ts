@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import designTokens from '../../../packages/design/tokens.json';
 
 export const editorFrame = (page: Page) => page.frameLocator('iframe[title="Редактор заметки"]');
 export const noteEditor = (page: Page) => editorFrame(page).getByRole('textbox', { name: 'Текст заметки' });
@@ -53,4 +54,18 @@ export async function noteAction(page: Page, action: 'note-history' | 'delete-no
 export async function openNotes(page: Page) {
   await page.getByTestId('nav-notes').click();
   await expect(page.getByTestId('create-note')).toBeVisible();
+}
+
+/** Match the host and every mounted editor before recording a themed state. */
+export async function expectAppTheme(page: Page, theme: 'light' | 'dark') {
+  const hex = designTokens.colors.background[theme === 'dark' ? 1 : 0].slice(1);
+  const rgb = `rgb(${[0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16)).join(', ')})`;
+  await expect(page.getByTestId('doompile-app')).toHaveCSS('background-color', rgb);
+  for (let index = 0; index < await page.locator('iframe').count(); index++) {
+    await expect(page.frameLocator('iframe').nth(index).locator('html')).toHaveAttribute('data-theme', theme);
+  }
+}
+export async function setAppTheme(page: Page, theme: 'light' | 'dark') {
+  await page.emulateMedia({ colorScheme: theme });
+  await expectAppTheme(page, theme);
 }

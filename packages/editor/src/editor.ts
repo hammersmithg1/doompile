@@ -50,7 +50,7 @@ const editor = new Editor({
   autofocus: false,
   editable: !readOnly,
   editorProps: {
-    attributes: { 'aria-label': readOnly ? 'Текст версии' : 'Текст заметки', role: 'textbox', 'aria-readonly': String(readOnly), 'aria-multiline': 'true', spellcheck: 'true' },
+    attributes: { 'aria-label': readOnly && !options.embedded ? 'Текст версии' : 'Текст заметки', role: 'textbox', 'aria-readonly': String(readOnly), 'aria-multiline': 'true', spellcheck: 'true' },
     handleKeyDown: (_view, event) => controls?.keyDown(event) ?? false,
   },
   onUpdate: ({ editor }) => { send({ type: 'change', content: editor.getJSON(), text: editor.getText() }); controls?.update(); },
@@ -70,6 +70,12 @@ if (!readOnly && window.__DOOMPILE_AUTOFOCUS__) requestAnimationFrame(() => {
 });
 send({ type: 'ready' });
 if (options.embedded) {
+  // The parent handles extra effort only at its boundary; default scrolling
+  // continues to chain normally through this document.
+  window.addEventListener('wheel', event => {
+    if (event.ctrlKey || !document.getElementById('block-menu')!.hidden || !document.getElementById('selection-tools')!.hidden) return;
+    send({ type: 'scrollAttempt', deltaY: event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1) });
+  }, { passive: true });
   new ResizeObserver(reportHeight).observe(document.querySelector('.editor-stage')!);
   // A host WebView clips its DOM. Reserve enough space for the active menu,
   // then return to document height when the user completes the command.

@@ -19,6 +19,7 @@
 @property (nonatomic, assign) BOOL embedded;
 @property (nonatomic, copy) RCTDirectEventBlock onDocumentChange;
 @property (nonatomic, copy) RCTDirectEventBlock onHeightChange;
+@property (nonatomic, copy) RCTDirectEventBlock onScrollAttempt;
 @property (nonatomic, copy) RCTDirectEventBlock onReady;
 @property (nonatomic, strong) WKWebView *webView;
 - (void)receiveMessage:(WKScriptMessage *)message;
@@ -86,6 +87,11 @@
     if (self.onHeightChange) self.onHeightChange(@{@"height": payload[@"height"]});
     return;
   }
+  if (self.embedded && [payload[@"type"] isEqual:@"scrollAttempt"] && [payload[@"deltaY"] isKindOfClass:NSNumber.class]) {
+    double deltaY = [payload[@"deltaY"] doubleValue];
+    if (deltaY > -100000 && deltaY < 100000 && self.onScrollAttempt) self.onScrollAttempt(@{@"deltaY": @(deltaY)});
+    return;
+  }
   id content = payload[@"content"];
   if ([content isKindOfClass:NSDictionary.class]) {
     NSData *json = [NSJSONSerialization dataWithJSONObject:content options:0 error:nil];
@@ -124,6 +130,7 @@ RCT_EXPORT_VIEW_PROPERTY(dark, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(embedded, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(onDocumentChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onHeightChange, RCTDirectEventBlock)
+RCT_EXPORT_VIEW_PROPERTY(onScrollAttempt, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onReady, RCTDirectEventBlock)
 RCT_EXPORT_METHOD(selectionHaptic)
 {

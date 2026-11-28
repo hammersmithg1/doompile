@@ -70,7 +70,8 @@ function DateHeader({
   const [reduce, setReduce] = useState(false);
   const monthDrag = useRef(0);
   const monthOffset = useRef(new Animated.Value(0)).current;
-  const reduced = useRef(reduce); reduced.current = reduce;
+  const reduced = useRef(reduce);
+  reduced.current = reduce;
   useEffect(() => {
     void AccessibilityInfo.isReduceMotionEnabled().then(setReduce);
     const sub = AccessibilityInfo.addEventListener(
@@ -94,7 +95,11 @@ function DateHeader({
     value.setMonth(value.getMonth() + amount);
     setMonth(localDateKey(value).slice(0, 7));
     monthOffset.setValue(reduce ? 0 : amount * 36);
-    Animated.timing(monthOffset, { toValue: 0, duration: reduce ? 0 : 220, useNativeDriver: false }).start();
+    Animated.timing(monthOffset, {
+      toValue: 0,
+      duration: reduce ? 0 : 220,
+      useNativeDriver: false,
+    }).start();
     haptic();
   };
   const shiftRef = useRef(shiftMonth);
@@ -108,13 +113,20 @@ function DateHeader({
       },
       onPanResponderMove: (_, g) => {
         monthDrag.current = g.dx;
-        if (!reduced.current) monthOffset.setValue(Math.max(-48, Math.min(48, g.dx * .4)));
+        if (!reduced.current)
+          monthOffset.setValue(Math.max(-48, Math.min(48, g.dx * 0.4)));
       },
-      onPanResponderTerminate: () => { monthOffset.setValue(0); },
+      onPanResponderTerminate: () => {
+        monthOffset.setValue(0);
+      },
       onPanResponderRelease: () => {
         if (Math.abs(monthDrag.current) > 55)
           shiftRef.current(monthDrag.current < 0 ? 1 : -1);
-        else Animated.spring(monthOffset, { toValue: 0, useNativeDriver: false }).start();
+        else
+          Animated.spring(monthOffset, {
+            toValue: 0,
+            useNativeDriver: false,
+          }).start();
       },
     }),
   ).current;
@@ -129,8 +141,9 @@ function DateHeader({
           key={day}
           accessibilityRole="button"
           accessibilityLabel={dayFormat.format(dateFromKey(day))}
+          disabled={count === 42 && !expanded}
           accessibilityState={{ selected }}
-          {...webA11y({ selected })}
+          {...webA11y({ pressed: selected })}
           testID={!expanded && count === 42 ? undefined : `date-${day}`}
           onPress={() => {
             haptic();
@@ -212,7 +225,11 @@ function DateHeader({
         <Pressable
           accessibilityRole="button"
           testID="calendar-today"
-          onPress={() => onSelect(localDateKey())}
+          onPress={() => {
+            const today = localDateKey();
+            setMonth(today.slice(0, 7));
+            onSelect(today);
+          }}
           style={s.today}
         >
           <Text style={{ color: colors.text, fontSize: 15 }}>Сегодня</Text>
@@ -227,6 +244,7 @@ function DateHeader({
       </View>
       {!expanded && <View style={s.weekRow}>{row(weekStart(date), 7)}</View>}
       <Animated.View
+        testID="calendar-panel"
         style={{
           height: height.interpolate({
             inputRange: [0, 1],
@@ -247,6 +265,7 @@ function DateHeader({
               name="chevron-right"
               label="Предыдущий месяц"
               testID="previous-month"
+              disabled={!expanded}
               onPress={() => shiftMonth(-1)}
               style={{ transform: [{ rotate: "180deg" }] }}
             />
@@ -255,10 +274,15 @@ function DateHeader({
               name="chevron-right"
               label="Следующий месяц"
               testID="next-month"
+              disabled={!expanded}
               onPress={() => shiftMonth(1)}
             />
           </View>
-          <Animated.View style={[s.monthGrid, { transform: [{ translateX: monthOffset }] }]}>{row(first, 42)}</Animated.View>
+          <Animated.View
+            style={[s.monthGrid, { transform: [{ translateX: monthOffset }] }]}
+          >
+            {row(first, 42)}
+          </Animated.View>
         </View>
       </Animated.View>
       <Rule colors={colors} />
@@ -278,6 +302,8 @@ function Day({
   onTask,
   taskInput,
   onTaskInput,
+  onScrollAttempt,
+  disabled,
 }: {
   date: string;
   note?: Note;
@@ -290,6 +316,8 @@ function Day({
   onTask: (value: string) => void;
   taskInput: boolean;
   onTaskInput: (value: boolean) => void;
+  onScrollAttempt: (deltaY: number) => void;
+  disabled: boolean;
 }) {
   const tasks = dailyTasks(note);
   const captures = dailyCaptures(note);
@@ -304,7 +332,7 @@ function Day({
     deletedAt: null,
   };
   function addTask() {
-    if (!task.trim()) return;
+    if (disabled || !task.trim()) return;
     repository.addDailyTask(date, task.trim());
     onTask("");
     onTaskInput(false);
@@ -320,6 +348,7 @@ function Day({
           name="arrow-up-right"
           label="Открыть заметку дня"
           testID={`daily-open-note-${date}`}
+          disabled={disabled}
           onPress={() => onOpen(repository.ensureDaily(date))}
         />
       </View>
@@ -338,6 +367,7 @@ function Day({
             name="plus"
             label="Добавить задачу"
             testID={`add-task-${date}`}
+            disabled={disabled}
             onPress={() => onTaskInput(!taskInput)}
           />
         </View>
@@ -346,8 +376,9 @@ function Day({
         <Pressable
           key={task.id}
           accessibilityRole="checkbox"
-          accessibilityState={{ checked: task.checked }}
-          {...webA11y({ checked: task.checked })}
+          disabled={disabled}
+          accessibilityState={{ checked: task.checked, disabled }}
+          {...webA11y({ checked: task.checked, disabled })}
           accessibilityLabel={task.text}
           onPress={() => {
             haptic();
@@ -391,6 +422,7 @@ function Day({
           <TextInput
             autoFocus
             testID="daily-task-input"
+            editable={!disabled}
             accessibilityLabel="Новая задача"
             placeholder="Что нужно сделать?"
             placeholderTextColor={colors.muted}
@@ -406,6 +438,7 @@ function Day({
             name="check"
             label="Сохранить задачу"
             testID="save-daily-task"
+            disabled={disabled}
             colors={colors}
             onPress={addTask}
           />
@@ -422,6 +455,8 @@ function Day({
         dark,
         autoFocus: false,
         embedded: true,
+        readOnly: disabled,
+        onScrollAttempt,
         placeholder: "Продолжить мысль…",
         onChange: (content) => repository.updateDailyBody(date, content),
       })}
@@ -450,6 +485,7 @@ function Day({
         <Pressable
           key={capture.id}
           testID={`daily-capture-${capture.id}`}
+          disabled={disabled}
           accessibilityRole="button"
           accessibilityLabel={capture.text}
           onPress={() => onOpen(repository.ensureDaily(date))}
@@ -532,6 +568,9 @@ export function DailyInbox({
   const busy = useRef(false);
   const wheelEffort = useRef(0);
   const wheelAt = useRef(0);
+  const wheelResetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
   const drag = useRef(new Animated.Value(0)).current;
   const [ready, setReady] = useState(false);
   const latest = useRef({ days, date });
@@ -548,6 +587,7 @@ export function DailyInbox({
   useEffect(
     () => () => {
       if (restoreTimer.current) clearTimeout(restoreTimer.current);
+      if (wheelResetTimer.current) clearTimeout(wheelResetTimer.current);
       setSession((old) => ({ ...old, scrollOffset: offset.current }));
     },
     [setSession],
@@ -585,6 +625,10 @@ export function DailyInbox({
   appendRef.current = append;
   const pan = useRef(
     PanResponder.create({
+      onPanResponderGrant: () => {
+        if (wheelResetTimer.current) clearTimeout(wheelResetTimer.current);
+        wheelEffort.current = 0;
+      },
       onMoveShouldSetPanResponder: (_, g) =>
         g.dy < -10 && Math.abs(g.dy) > Math.abs(g.dx),
       onPanResponderMove: (_, g) => {
@@ -611,6 +655,12 @@ export function DailyInbox({
     offset.current = contentOffset.y;
     const max = Math.max(0, contentSize.height - layoutMeasurement.height);
     atBottom.current = contentOffset.y >= max - 8;
+    if (!atBottom.current && wheelEffort.current > 0) {
+      wheelEffort.current = 0;
+      setReady(false);
+      drag.setValue(0);
+      if (wheelResetTimer.current) clearTimeout(wheelResetTimer.current);
+    }
     if (contentOffset.y > max + 70) appendRef.current();
     const visible = [...latest.current.days]
       .reverse()
@@ -619,23 +669,34 @@ export function DailyInbox({
       );
     if (visible && visible !== latest.current.date) setDate(visible);
   };
+  const resetWheel = () => {
+    wheelEffort.current = 0;
+    setReady(false);
+    Animated.spring(drag, { toValue: 0, useNativeDriver: false }).start();
+  };
+  const scrollAttempt = (deltaY: number) => {
+    if (
+      !Number.isFinite(deltaY) ||
+      !atBottom.current ||
+      deltaY <= 0 ||
+      busy.current
+    ) {
+      resetWheel();
+      return;
+    }
+    if (wheelResetTimer.current) clearTimeout(wheelResetTimer.current);
+    wheelResetTimer.current = setTimeout(resetWheel, 300);
+    const now = Date.now();
+    if (now - wheelAt.current > 250) wheelEffort.current = 0;
+    wheelAt.current = now;
+    wheelEffort.current += Math.min(50, deltaY);
+    drag.setValue(Math.min(70, wheelEffort.current / 3));
+    setReady(wheelEffort.current >= 140);
+    if (wheelEffort.current > 220) appendRef.current();
+  };
   const wheelProps =
     Platform.OS === "web"
-      ? {
-          onWheel: (event: { deltaY: number }) => {
-            if (!atBottom.current || event.deltaY <= 0 || busy.current) {
-              wheelEffort.current = 0;
-              return;
-            }
-            const now = Date.now();
-            if (now - wheelAt.current > 250) wheelEffort.current = 0;
-            wheelAt.current = now;
-            wheelEffort.current += Math.min(50, event.deltaY);
-            drag.setValue(Math.min(70, wheelEffort.current / 3));
-            setReady(wheelEffort.current >= 140);
-            if (wheelEffort.current > 220) appendRef.current();
-          },
-        }
+      ? { onWheel: (event: { deltaY: number }) => scrollAttempt(event.deltaY) }
       : {};
   function send() {
     const value = draft.trim();
@@ -703,6 +764,8 @@ export function DailyInbox({
               repository={repository}
               renderEditor={renderEditor}
               onOpen={onOpen}
+              onScrollAttempt={scrollAttempt}
+              disabled={Boolean(loading)}
               task={session.taskDrafts[day] ?? ""}
               taskInput={session.taskInputs[day] ?? false}
               onTask={(value) =>
@@ -808,7 +871,12 @@ export function DailyInbox({
           iconColor={colors.onLime}
           disabled={!draft.trim() || loading}
           onPress={send}
-          style={{ backgroundColor: colors.lime, width: 44, height: 44, opacity: 1 }}
+          style={{
+            backgroundColor: colors.lime,
+            width: 44,
+            height: 44,
+            opacity: 1,
+          }}
         />
       </View>
     </View>

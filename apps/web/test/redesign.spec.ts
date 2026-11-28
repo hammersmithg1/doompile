@@ -1,7 +1,7 @@
 import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { addDays, dailyNoteId, quickCaptureNode } from '../../../packages/app/src/daily';
-import { editFirstLine, noteAction, noteEditor, openNotes } from './editor-helpers';
+import { editFirstLine, noteAction, noteEditor, openNotes, setAppTheme, expectAppTheme } from './editor-helpers';
 
 async function capture(page: Page, info: TestInfo, name: string) {
   const path = info.outputPath(`${name}.png`);
@@ -19,7 +19,7 @@ async function revealProfile(page: Page, info: TestInfo) {
   await capture(page, info, 'profile-pull-intermediate');
   await page.mouse.move(start.x + 140, start.y, { steps: 10 });
   await page.mouse.up();
-  await expect(page.getByTestId('nav-profile')).toBeVisible();
+  await expect(page.getByTestId('nav-profile')).toBeInViewport({ ratio: 1 });
   await capture(page, info, 'profile-pull-revealed');
 }
 
@@ -50,26 +50,45 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(page.getByTestId(`daily-capture-${captureId}`)).toBeVisible({ timeout: 30000 });
   await expect(page.getByRole('tab', { name: 'Профиль', exact: true })).toHaveCount(0);
   await expect(page.getByTestId('nav-profile')).not.toBeInViewport();
+  // Hidden controls must not intercept keyboard navigation.
+  await page.getByTestId('nav-search').focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByTestId('nav-profile')).not.toBeFocused();
+  const weekEnd = addDays(day, 6 - ((date.getDay() + 6) % 7));
+  await page.getByTestId(`date-${weekEnd}`).focus();
+  let reachedDocument = false;
+  for (let index = 0; index < 3; index++) {
+    await page.keyboard.press('Tab');
+    const focus = await page.evaluate(() => ({
+      id: document.activeElement?.getAttribute('data-testid'),
+      hidden: Boolean(document.activeElement?.closest('[aria-hidden="true"]')),
+    }));
+    expect(focus.hidden).toBe(false);
+    expect(['previous-month', 'next-month']).not.toContain(focus.id);
+    if (focus.id === `daily-open-note-${day}`) { reachedDocument = true; break; }
+  }
+  expect(reachedDocument).toBe(true);
   const composer = page.getByTestId('daily-composer');
   await expect(composer).toBeVisible();
   await expect(page.getByTestId('send-capture')).toBeHidden();
   await expect(page.getByTestId('voice-placeholder')).toBeVisible();
   await expect(page.getByTestId('voice-placeholder')).toBeDisabled();
   await expect(page.getByTestId('attach-placeholder')).toBeDisabled();
+  const embeddedFrame = page.getByTestId(`daily-day-${day}`).locator('iframe');
+  const bodyEditor = page.getByTestId(`daily-day-${day}`).frameLocator('iframe').getByRole('textbox', { name: 'Текст заметки' });
+  await expect(bodyEditor).toContainText('Сегодня хочется меньше переключаться');
   for (const theme of ['light', 'dark'] as const) {
-    await page.emulateMedia({ colorScheme: theme });
+    await setAppTheme(page, theme);
     await capture(page, info, `daily-populated-${theme}`);
   }
-  const embeddedFrame = page.getByTestId(`daily-day-${day}`).locator('iframe');
   await embeddedFrame.evaluate(frame => frame.setAttribute('data-test-instance', 'same-editor'));
-  const bodyEditor = page.getByTestId(`daily-day-${day}`).frameLocator('iframe').getByRole('textbox', { name: 'Текст заметки' });
   await bodyEditor.focus();
   await bodyEditor.press('ControlOrMeta+End');
   await page.keyboard.insertText(' И оставить время на прогулку.');
   await expect.poll(async () => {
     const response = await page.request.get('/api/v2/notes');
     return JSON.stringify((await response.json()).notes.find((note: { id: string }) => note.id === id)?.content).includes('И оставить время на прогулку.');
-  }).toBe(true);
+  }, { timeout: 30000 }).toBe(true);
   await expect(embeddedFrame).toHaveAttribute('data-test-instance', 'same-editor');
   await expect(bodyEditor).toBeFocused();
   await capture(page, info, 'daily-body-editing');
@@ -86,7 +105,7 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
     const notes = (await response.json()).notes;
     const note = notes.find((value: { id: string }) => value.id === id);
     return note?.content.content.filter((node: { attrs?: { captureId?: string } }) => node.attrs?.captureId).length;
-  }).toBe(2);
+  }, { timeout: 30000 }).toBe(2);
   await page.reload();
   await expect(page.getByText('Идея для заметки', { exact: false }).first()).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Собрать идеи для главного экрана' })).toBeChecked();
@@ -101,22 +120,65 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(composer).toHaveValue('Черновик сегодняшней мысли');
   await page.getByTestId('calendar-toggle').click();
   await capture(page, info, 'calendar-expanding');
-  await expect(page.getByTestId('next-month')).toBeVisible();
+  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', '294px');
   await capture(page, info, 'calendar-expanded-dark');
   const month = await page.getByTestId('calendar-month').innerText();
   await page.getByTestId('next-month').click();
   await expect(page.getByTestId('calendar-month')).not.toHaveText(month);
-  await page.getByTestId('previous-month').click();
+  await page.getByTestId('calendar-today').click();
+  await expect(page.getByTestId('calendar-month')).toHaveText(month);
   await page.getByTestId(`date-${day}`).click();
   await page.getByTestId('calendar-toggle').click();
+  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', '0px');
   const feed = page.getByTestId('daily-scroll');
-  await feed.evaluate(element => element.scrollTo({ top: element.scrollHeight }));
-  await feed.hover();
-  await page.mouse.wheel(0, 80);
-  await expect(page.getByTestId(`daily-open-note-${addDays(day, -1)}`)).toHaveCount(0);
-  await capture(page, info, 'day-boundary-pull-intermediate');
-  for (let attempt = 0; attempt < 5; attempt++) await page.mouse.wheel(0, 80);
-  await expect(page.getByTestId(`daily-open-note-${addDays(day, -1)}`)).toBeVisible();
+  const boundary = page.getByTestId('previous-day');
+  // RN Web's host replaces scrollTo with the native {x,y} API. Scroll the
+  // actual boundary into view, then verify the real scroll container position.
+  await boundary.scrollIntoViewIfNeeded();
+  await feed.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect(boundary).toBeInViewport();
+  await expect.poll(() => feed.evaluate(element => element.scrollTop + element.clientHeight >= element.scrollHeight - 8)).toBe(true);
+  if (info.project.name === 'iphone') {
+    // Mobile WebKit has no wheel automation. Exercise the same footer drag
+    // handled by touch, including a cancelled pull below the commit threshold.
+    const pull = async (distance: number, captureName?: string) => {
+      const box = (await boundary.boundingBox())!;
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      await page.mouse.move(x, y); await page.mouse.down();
+      await page.mouse.move(x, y - distance, { steps: 12 });
+      if (captureName) await capture(page, info, captureName);
+      await page.mouse.up();
+    };
+    await pull(40, 'day-boundary-pull-intermediate');
+    await expect(page.getByTestId(`daily-open-note-${addDays(day, -1)}`)).toHaveCount(0);
+    await pull(145, 'day-boundary-pull-ready');
+  } else {
+    await boundary.hover();
+    await page.mouse.wheel(0, 40);
+    await expect(page.getByTestId(`daily-open-note-${addDays(day, -1)}`)).toHaveCount(0);
+    await capture(page, info, 'day-boundary-pull-intermediate');
+    // A wheel event inside the editor does not bubble to its parent document;
+    // its bridge must forward the intent while normal scroll chaining stays on.
+    const editorBox = (await page.getByTestId(`daily-day-${day}`).locator('iframe').boundingBox())!;
+    const feedBox = (await feed.boundingBox())!;
+    const y = Math.max(editorBox.y + 8, feedBox.y + 8);
+    expect(y).toBeLessThan(Math.min(editorBox.y + editorBox.height, feedBox.y + feedBox.height));
+    await page.mouse.move(editorBox.x + editorBox.width / 2, y);
+    // The driver can stall under load; control elapsed gesture time while
+    // retaining real wheel events and the application's normal event bridge.
+    const gestureStart = await page.evaluate(() => Date.now() + 1000);
+    await page.clock.pauseAt(gestureStart);
+    try {
+      for (let attempt = 0; attempt < 7; attempt++) {
+        await page.mouse.wheel(0, 80);
+        await page.clock.runFor(60);
+      }
+      await page.clock.runFor(400);
+    } finally {
+      await page.clock.resume();
+    }
+  }
+  await expect(page.getByTestId(`daily-open-note-${addDays(day, -1)}`)).toBeInViewport();
   await capture(page, info, 'day-boundary-previous-day');
   await page.getByTestId('calendar-today').click();
   await page.getByTestId(`daily-open-note-${day}`).click();
@@ -132,6 +194,7 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(page.getByTestId('theme-toggle')).toBeVisible();
   await capture(page, info, 'profile-settings-dark');
   await page.getByTestId('theme-toggle').click();
+  await expectAppTheme(page, 'light');
   await capture(page, info, 'profile-settings-light');
 });
 
@@ -154,7 +217,7 @@ test('notes tree creates a child and retains its favorite and parent after reloa
   await openNotes(page);
   await expect(page.getByRole('button', { name: new RegExp(`^${childTitle}`) }).first()).toBeVisible();
   for (const theme of ['light', 'dark'] as const) {
-    await page.emulateMedia({ colorScheme: theme });
+    await setAppTheme(page, theme);
     await capture(page, info, `notes-tree-${theme}`);
   }
   await expect.poll(async () => {

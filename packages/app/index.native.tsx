@@ -21,11 +21,12 @@ const EditorView = requireNativeComponent<ViewProps & {
   html: string; dark: boolean; embedded: boolean;
   onDocumentChange: (event: NativeSyntheticEvent<{ content: string; text: string }>) => void;
   onHeightChange: (event: NativeSyntheticEvent<{ height: number }>) => void;
+  onScrollAttempt: (event: NativeSyntheticEvent<{ deltaY: number }>) => void;
 }>('DPEditor');
-function RichEditor({ note, dark, autoFocus, onChange, readOnly = false, embedded = false, placeholder }: EditorProps) {
+function RichEditor({ note, dark, autoFocus, onChange, readOnly = false, embedded = false, placeholder, onScrollAttempt }: EditorProps) {
   const [height, setHeight] = useState(120);
   const document = useEditorDocument(note, dark, autoFocus, onChange, readOnly, { embedded, placeholder });
-  return <EditorView style={embedded ? { height, minHeight: 100 } : { flex: 1, minHeight: 0 }} html={document.html} dark={dark} embedded={embedded} onHeightChange={event => {
+  return <EditorView style={embedded ? { height, minHeight: 100 } : { flex: 1, minHeight: 0 }} html={document.html} dark={dark} embedded={embedded} onScrollAttempt={event => onScrollAttempt?.(event.nativeEvent.deltaY)} onHeightChange={event => {
     const next = event.nativeEvent.height;
     if (Number.isFinite(next)) setHeight(Math.max(100, Math.min(100000, next)));
   }} onDocumentChange={event => {

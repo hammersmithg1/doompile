@@ -7,12 +7,15 @@ import {
   NativeModules,
   type ViewStyle,
 } from "react-native";
-import { iconNodes, type IconName } from "../../design/icons";
+import iconRegistry from "../../design/icons.json";
+type IconName = keyof typeof iconRegistry.icons;
+const iconNodes = iconRegistry.icons;
 import type { AppColors } from "./theme";
 
 // RN Web exposes ARIA properties directly; native hosts use accessibilityState.
 export function webA11y(state: {
   selected?: boolean;
+  pressed?: boolean;
   checked?: boolean;
   expanded?: boolean;
   disabled?: boolean;
@@ -21,6 +24,7 @@ export function webA11y(state: {
   if (Platform.OS !== "web") return {};
   return {
     "aria-selected": state.selected,
+    "aria-pressed": state.pressed,
     "aria-checked": state.checked,
     "aria-expanded": state.expanded,
     "aria-disabled": state.disabled,
@@ -98,7 +102,7 @@ export function IconButton({
         disabled: Boolean(disabled),
         selected: Boolean(active),
       }}
-      {...webA11y({ disabled: Boolean(disabled), selected: Boolean(active) })}
+      {...webA11y({ disabled: Boolean(disabled), pressed: active })}
       testID={testID}
       disabled={disabled}
       onPress={onPress}

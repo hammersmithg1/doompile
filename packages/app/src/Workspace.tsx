@@ -21,6 +21,7 @@ export type EditorProps = {
   readOnly?: boolean;
   embedded?: boolean;
   placeholder?: string;
+  onScrollAttempt?: (deltaY: number) => void;
   onChange: (content: JSONContent) => void;
 };
 export function Workspace({

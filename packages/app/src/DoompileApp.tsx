@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
+  Appearance,
   ActivityIndicator,
   Animated,
   Keyboard,
@@ -196,6 +197,7 @@ function Navigation({
         importantForAccessibility={revealed ? "auto" : "no-hide-descendants"}
       >
         <Pressable
+          disabled={!revealed}
           testID="nav-profile"
           accessibilityRole="tab"
           accessibilityLabel="Профиль"
@@ -458,6 +460,14 @@ export function DoompileApp(props: DoompileAppProps) {
   const [override, setOverride] = useState<boolean | null>(null);
   const dark = props.dark ?? override ?? system === "dark";
   const colors = appColors(dark);
+  const changeTheme = (value: boolean | null) => {
+    setOverride(value);
+    if (Platform.OS !== "web")
+      Appearance.setColorScheme(
+        value === null ? "unspecified" : value ? "dark" : "light",
+      );
+    if (value !== null) props.onThemeChange?.(value);
+  };
   const [tab, setTab] = useState<Tab>("daily");
   const [menu, setMenu] = useState(false);
   const [move, setMove] = useState(false);
@@ -688,16 +698,18 @@ export function DoompileApp(props: DoompileAppProps) {
                   accessibilityLabel="Тёмная тема"
                   value={dark}
                   onValueChange={(value) => {
-                    setOverride(value);
-                    props.onThemeChange?.(value);
+                    changeTheme(value);
                   }}
                   trackColor={{ false: colors.line, true: colors.accent }}
                   thumbColor={colors.text}
+                  {...(Platform.OS === "web"
+                    ? { activeThumbColor: colors.text }
+                    : {})}
                 />
               </View>
               <Pressable
                 accessibilityRole="button"
-                onPress={() => setOverride(null)}
+                onPress={() => changeTheme(null)}
                 style={s.systemTheme}
               >
                 <Text style={{ color: colors.muted, fontSize: 14 }}>

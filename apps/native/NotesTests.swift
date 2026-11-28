@@ -157,6 +157,16 @@ final class NotesTests: XCTestCase {
                        "Expected document: \(expected); actual AX value: \(String(describing: body.value))", file: file, line: line)
     }
 
+    private func assertBodyContains(_ fragments: [String], label: String = "Текст заметки", file: StaticString = #filePath, line: UInt = #line) {
+        let body = documentField(label)
+        XCTAssertTrue(body.waitForExistence(timeout: 45), file: file, line: line)
+        let contains = XCTNSPredicateExpectation(predicate: NSPredicate { element, _ in
+            guard let value = (element as? XCUIElement)?.value as? String else { return false }
+            return fragments.allSatisfy { self.normalized(value).contains(self.normalized($0)) }
+        }, object: body)
+        XCTAssertEqual(XCTWaiter.wait(for: [contains], timeout: 12), .completed, "The daily document must retain its task, body and quick capture", file: file, line: line)
+    }
+
     private var originalDocument: String { "С чистого листа\n" + expectedBodyText }
 
     private func enterText(_ text: String) {
@@ -321,13 +331,63 @@ final class NotesTests: XCTestCase {
         capture("notes-empty-dark")
     }
 
+    private func waitForCalendar(_ expanded: Bool) {
+        if expanded {
+            // The current-month grid starts on Monday and always contains six
+            // weeks. Its last real date button proves the full grid is exposed.
+            let calendar = Calendar(identifier: .gregorian)
+            let first = calendar.date(from: calendar.dateComponents([.year, .month], from: Date()))!
+            let mondayOffset = (calendar.component(.weekday, from: first) + 5) % 7
+            let last = calendar.date(byAdding: .day, value: 41 - mondayOffset, to: first)!
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = calendar
+            formatter.dateFormat = "yyyy-MM-dd"
+            waitForInteraction(app.buttons["date-\(formatter.string(from: last))"])
+        } else {
+            let nextMonth = app.buttons["next-month"]
+            let collapsed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                !nextMonth.exists || !nextMonth.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [collapsed], timeout: 15), .completed)
+        }
+    }
+
     func testDailyInboxCalendarAndHiddenProfile() {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd"
+        let day = formatter.string(from: Date())
+        let previousDay = formatter.string(from: Calendar.current.date(byAdding: .day, value: -1, to: Date())!)
         launch(reset: true, notes: false)
         capture("daily-empty-light")
         app.buttons["calendar-toggle"].tap()
+        waitForCalendar(true)
         waitForInteraction(app.buttons["next-month"])
         capture("daily-month-expanded-light")
         app.buttons["calendar-toggle"].tap()
+        waitForCalendar(false)
+        let taskText = "Собрать идеи для интерфейса"
+        let bodyText = "Сегодня довести одну хорошую идею до конца."
+        app.buttons["add-task-\(day)"].tap()
+        let taskField = control("daily-task-input")
+        waitForInteraction(taskField)
+        taskField.tap()
+        enterText(taskText)
+        app.buttons["save-daily-task"].tap()
+        let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", taskText)).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout: 15))
+        let body = documentField()
+        waitForInteraction(body)
+        body.tap()
+        enterText("/")
+        let paragraph = command("Текст")
+        waitForInteraction(paragraph)
+        capture("daily-body-menu-keyboard-light")
+        paragraph.tap()
+        enterText(bodyText)
+        assertBodyEquals(bodyText)
         let composer = app.descendants(matching: .any).matching(identifier: "daily-composer").firstMatch
         waitForInteraction(composer)
         XCTAssertFalse(app.buttons["send-capture"].exists)
@@ -339,11 +399,20 @@ final class NotesTests: XCTestCase {
         app.buttons["send-capture"].tap()
         let capturedThought = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", thought)).firstMatch
         XCTAssertTrue(capturedThought.waitForExistence(timeout: 15))
-        capture("daily-captured-light")
+        control("nav-daily").tap()
+        capture("daily-populated-light")
+        app.buttons["daily-open-note-\(day)"].tap()
+        assertBodyContains([taskText, bodyText, thought])
+        let locallySaved = app.descendants(matching: .any).matching(identifier: "save-status")
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
+        XCTAssertTrue(locallySaved.waitForExistence(timeout: 15))
+        app.buttons["back-to-notes"].tap()
         app.terminate()
         launch(dark: true, notes: false)
         XCTAssertTrue(capturedThought.waitForExistence(timeout: 15))
-        capture("daily-captured-dark")
+        XCTAssertTrue(task.waitForExistence(timeout: 15))
+        assertBodyEquals(bodyText)
+        capture("daily-populated-dark")
         let boundary = app.buttons["previous-day"]
         let feed = control("daily-scroll")
         for _ in 0..<5 {
@@ -352,26 +421,25 @@ final class NotesTests: XCTestCase {
             start.press(forDuration: 0.05, thenDragTo: feed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)), withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         waitForInteraction(boundary)
+        XCTAssertFalse(control("daily-open-note-\(previousDay)").exists)
         let pull = boundary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
         pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 0, dy: -145)), withVelocity: .slow, thenHoldForDuration: 0.7)
+        XCTAssertTrue(control("daily-open-note-\(previousDay)").waitForExistence(timeout: 15), "The committed pull must append yesterday's actual daily note")
         capture("daily-boundary-pull-ended-dark")
         app.buttons["calendar-today"].tap()
         waitForInteraction(app.buttons["calendar-toggle"])
         app.buttons["calendar-toggle"].tap()
+        waitForCalendar(true)
         waitForInteraction(app.buttons["next-month"])
         capture("daily-month-expanded-dark")
         app.buttons["next-month"].tap()
         capture("daily-next-month-dark")
         app.buttons["previous-month"].tap()
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        let day = formatter.string(from: Date())
         waitForInteraction(app.buttons["date-\(day)"])
         app.buttons["date-\(day)"].tap()
         waitForInteraction(app.buttons["daily-open-note-\(day)"])
         app.buttons["daily-open-note-\(day)"].tap()
-        assertBodyEquals(thought)
+        assertBodyContains([taskText, bodyText, thought])
         waitForInteraction(command("Добавить блок"))
         capture("daily-full-note-toolbar-dark")
         app.buttons["back-to-notes"].tap()
@@ -386,6 +454,48 @@ final class NotesTests: XCTestCase {
         capture("profile-settings-dark")
         control("theme-toggle").tap()
         capture("profile-settings-light")
+    }
+
+    func testNotesTreeAndFavorites() {
+        let parentTitle = "Проект нового интерфейса"
+        let childTitle = "Идеи и исследования"
+        launch(reset: true)
+        app.buttons["create-note"].tap()
+        let body = documentField()
+        waitForInteraction(body)
+        body.tap()
+        enterText(parentTitle)
+        assertBodyEquals(parentTitle)
+        noteAction("favorite-note")
+        noteAction("add-child")
+        waitForInteraction(body)
+        body.tap()
+        enterText(childTitle)
+        assertBodyEquals(childTitle)
+        let locallySaved = app.descendants(matching: .any).matching(identifier: "save-status")
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
+        XCTAssertTrue(locallySaved.waitForExistence(timeout: 15))
+        app.buttons["back-to-notes"].tap()
+        let parents = app.buttons.matching(NSPredicate(format: "label == %@", parentTitle))
+        let children = app.buttons.matching(NSPredicate(format: "label == %@", childTitle))
+        XCTAssertTrue(parents.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertGreaterThanOrEqual(parents.count, 3, "Parent appears in Recent, Favorites and the tree")
+        XCTAssertGreaterThanOrEqual(children.count, 2, "Child appears in Recent and nested beneath its parent")
+        capture("notes-tree-favorite-light")
+        app.terminate()
+        launch(dark: true)
+        XCTAssertTrue(parents.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertGreaterThanOrEqual(parents.count, 3)
+        XCTAssertGreaterThanOrEqual(children.count, 2)
+        capture("notes-tree-favorite-dark")
+        let collapse = app.buttons["Свернуть " + parentTitle]
+        waitForInteraction(collapse)
+        collapse.tap()
+        let collapsed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in children.count == 1 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [collapsed], timeout: 10), .completed)
+        app.buttons["Развернуть " + parentTitle].tap()
+        let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in children.count >= 2 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 10), .completed)
     }
 
     private func command(_ label: String) -> XCUIElement {
