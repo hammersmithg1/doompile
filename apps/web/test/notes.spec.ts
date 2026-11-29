@@ -19,82 +19,116 @@ test('one document: selection formatting, persistence, long first line, deletion
   const capture = async (name: string) => { const path = info.outputPath(`${name}.png`); await page.screenshot({ path, fullPage: true }); await info.attach(name, { path, contentType: 'image/png' }); };
   await capture('list-light');
   await page.getByTestId('create-note').click();
-  const frame = editorFrame(page), editor = noteEditor(page);
-  const toolbar = frame.getByRole('toolbar', { name: 'Форматирование выделения' });
-  await expect(page.getByTestId('note-title')).toHaveCount(0);
-  await expect(editor.locator('h1')).toHaveCount(1);
-  await expect(toolbar).toBeHidden();
-  await capture('empty-document-light');
-  await editFirstLine(page, title);
-  await editor.press('End');
-  await editor.press('Enter');
-  await page.keyboard.insertText('Одна мысль. Важная мысль.');
-  await expect(editor.locator('p').first()).toHaveText('Одна мысль. Важная мысль.');
-  await selectText(page, 'Важная мысль.');
-  await expect(toolbar).toBeVisible();
-  await toolbar.getByRole('button', { name: 'Жирный', exact: true }).click();
-  await expect(editor.locator('strong')).toHaveText('Важная мысль.');
-  await capture('selection-formatting-light');
-  await editor.press('ArrowRight');
-  await expect(toolbar).toBeHidden();
-  await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
-  await capture('editor-light');
-  await page.reload(); await openNotes(page);
-  await page.getByRole('button', { name: new RegExp(`^${title}`) }).first().click();
-  await expect(editor.locator('h1').first()).toHaveText(title);
-  await expect(editor.locator('strong')).toHaveText('Важная мысль.');
-  await setTheme(page, 'dark', true);
-  await capture('editor-dark');
-  await selectText(page, 'Важная мысль.');
-  await expect(toolbar).toBeVisible();
-  await capture('selection-formatting-dark');
-  await editor.press('ArrowRight');
-  if (info.project.name === 'iphone') {
-    await page.getByTestId('back-to-notes').click();
-    await capture('list-dark');
+  const createdNoteId = await page.locator('iframe[title="Редактор заметки"]:visible').getAttribute('data-note-id');
+  expect(createdNoteId).toMatch(/^[0-9a-f-]{36}$/);
+  try {
+    const frame = editorFrame(page), editor = noteEditor(page);
+    const toolbar = frame.getByRole('toolbar', { name: 'Форматирование выделения' });
+    await expect(page.getByTestId('note-title')).toHaveCount(0);
+    await expect(editor.locator('h1')).toHaveCount(1);
+    await expect(toolbar).toBeHidden();
+    await capture('empty-document-light');
+    await editFirstLine(page, title);
+    await editor.press('End');
+    await editor.press('Enter');
+    await page.keyboard.insertText('Одна мысль. Важная мысль.');
+    await expect(editor.locator('p').first()).toHaveText('Одна мысль. Важная мысль.');
+    await selectText(page, 'Важная мысль.');
+    await expect(toolbar).toBeVisible();
+    await toolbar.getByRole('button', { name: 'Жирный', exact: true }).click();
+    await expect(editor.locator('strong')).toHaveText('Важная мысль.');
+    await capture('selection-formatting-light');
+    await editor.press('ArrowRight');
+    await expect(toolbar).toBeHidden();
+    await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
+    await capture('editor-light');
+    await page.reload(); await openNotes(page);
     await page.getByRole('button', { name: new RegExp(`^${title}`) }).first().click();
-  }
-  const longTitle = 'Длинная первая строка. '.repeat(20) + 'Последние слова.';
-  await editFirstLine(page, longTitle);
-  for (const width of [320, 390]) {
-    await page.setViewportSize({ width, height: 400 });
-    for (const theme of ['light', 'dark'] as const) {
-      await setTheme(page, theme, true);
-      await expect(editor.locator('h1').first()).toHaveText(longTitle);
-      await editor.focus();
-      await editor.press('ControlOrMeta+End');
-      const addition = ` Проверка ${width} ${theme}.`;
-      await page.keyboard.insertText(addition);
-      await expect(editor).toContainText(addition);
-      await expect.poll(() => editor.evaluate(root => document.documentElement.scrollWidth <= document.documentElement.clientWidth && root.scrollWidth <= root.clientWidth)).toBe(true);
-      await selectText(page, addition.trim());
-      await expect(toolbar).toBeVisible();
-      const layout = await toolbar.evaluate(root => [...root.querySelectorAll('button')].map(button => {
-        const rect = button.getBoundingClientRect(); return { width: rect.width, height: rect.height, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, viewport: innerWidth, viewportHeight: innerHeight };
-      }));
-      for (const button of layout) {
-        expect(button.width).toBeGreaterThanOrEqual(44);
-        expect(button.height).toBeGreaterThanOrEqual(44);
-        expect(button.left).toBeGreaterThanOrEqual(0);
-        expect(button.right).toBeLessThanOrEqual(button.viewport);
-        expect(button.top).toBeGreaterThanOrEqual(0);
-        expect(button.bottom).toBeLessThanOrEqual(button.viewportHeight);
+    await expect(editor.locator('h1').first()).toHaveText(title);
+    await expect(editor.locator('strong')).toHaveText('Важная мысль.');
+    await setTheme(page, 'dark', true);
+    await capture('editor-dark');
+    await selectText(page, 'Важная мысль.');
+    await expect(toolbar).toBeVisible();
+    await capture('selection-formatting-dark');
+    await editor.press('ArrowRight');
+    if (info.project.name === 'iphone') {
+      await page.getByTestId('back-to-notes').click();
+      await capture('list-dark');
+      await page.getByRole('button', { name: new RegExp(`^${title}`) }).first().click();
+    }
+    const longTitle = 'Длинная первая строка. '.repeat(20) + 'Последние слова.';
+    await editFirstLine(page, longTitle);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 400 });
+      for (const theme of ['light', 'dark'] as const) {
+        await setTheme(page, theme, true);
+        await expect(editor.locator('h1').first()).toHaveText(longTitle);
+        await editor.focus();
+        // This checks editing/layout, so establish the actual caret independently
+        // of the runner OS's document-end keyboard shortcut on emulated iPhone.
+        await editor.evaluate(root => {
+          let end: Node = root;
+          while (end.lastChild) end = end.lastChild;
+          const range = document.createRange();
+          range.setStart(end, end.textContent!.length); range.collapse(true);
+          const selection = window.getSelection()!;
+          selection.removeAllRanges(); selection.addRange(range);
+          document.dispatchEvent(new Event('selectionchange'));
+        });
+        await expect.poll(() => editor.evaluate(root => {
+          let end: Node = root;
+          while (end.lastChild) end = end.lastChild;
+          const selection = window.getSelection();
+          return Boolean(selection?.isCollapsed && selection.focusNode === end && selection.focusOffset === end.textContent!.length);
+        })).toBe(true);
+        const previousParagraph = await editor.locator('p').last().innerText();
+        const addition = ` Проверка ${width} ${theme}.`;
+        await page.keyboard.insertText(addition);
+        await expect(editor.locator('p').last()).toHaveText(previousParagraph + addition);
+        await expect(editor.locator('h1').first()).toHaveText(longTitle);
+        await expect.poll(() => editor.evaluate(root => document.documentElement.scrollWidth <= document.documentElement.clientWidth && root.scrollWidth <= root.clientWidth)).toBe(true);
+        await selectText(page, addition.trim());
+        await expect(toolbar).toBeVisible();
+        const layout = await toolbar.evaluate(root => [...root.querySelectorAll('button')].map(button => {
+          const rect = button.getBoundingClientRect(); return { width: rect.width, height: rect.height, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, viewport: innerWidth, viewportHeight: innerHeight };
+        }));
+        for (const button of layout) {
+          expect(button.width).toBeGreaterThanOrEqual(44);
+          expect(button.height).toBeGreaterThanOrEqual(44);
+          expect(button.left).toBeGreaterThanOrEqual(0);
+          expect(button.right).toBeLessThanOrEqual(button.viewport);
+          expect(button.top).toBeGreaterThanOrEqual(0);
+          expect(button.bottom).toBeLessThanOrEqual(button.viewportHeight);
+        }
+        await capture(`compact-${width}x400-selection-${theme}`);
+        await editor.press('ArrowRight');
+        await expect(toolbar).toBeHidden();
       }
-      await capture(`compact-${width}x400-selection-${theme}`);
-      await editor.press('ArrowRight');
-      await expect(toolbar).toBeHidden();
+    }
+    await page.setViewportSize(originalViewport);
+    await editFirstLine(page, title);
+    await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
+    await noteAction(page, 'delete-note');
+    await expect(page.getByTestId('undo-delete')).toBeVisible();
+    for (const theme of ['light', 'dark'] as const) { await setTheme(page, theme); await capture(`delete-undo-${theme}`); }
+    await page.getByTestId('undo-delete').click();
+    await expect(editor.locator('h1').first()).toHaveText(title);
+    await expect(editor.locator('strong')).toHaveText('Важная мысль.');
+    await noteAction(page, 'delete-note');
+  } finally {
+    // A failed layout assertion must not leave data for later scenarios.
+    await page.goto('about:blank');
+    const response = await page.request.get(`/api/v2/notes/${createdNoteId}`);
+    if (response.status() !== 404) {
+      expect(response.ok()).toBe(true);
+      const current = (await response.json()).note;
+      const now = new Date().toISOString();
+      expect((await page.request.put(`/api/v2/notes/${createdNoteId}`, { data: {
+        baseRevision: current.revision, note: { ...current, deletedAt: now, updatedAt: now },
+      } })).ok()).toBe(true);
     }
   }
-  await page.setViewportSize(originalViewport);
-  await editFirstLine(page, title);
-  await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
-  await noteAction(page, 'delete-note');
-  await expect(page.getByTestId('undo-delete')).toBeVisible();
-  for (const theme of ['light', 'dark'] as const) { await setTheme(page, theme); await capture(`delete-undo-${theme}`); }
-  await page.getByTestId('undo-delete').click();
-  await expect(editor.locator('h1').first()).toHaveText(title);
-  await expect(editor.locator('strong')).toHaveText('Важная мысль.');
-  await noteAction(page, 'delete-note');
 });
 
 test('sign-in uses the same brand and no previous product UI', async ({ page }, info) => {

@@ -207,6 +207,10 @@ final class PreviewTests: XCTestCase {
     }
 
     func testDailyPreview() {
+#if os(iOS)
+        // The expanded Unicode input and restart scenario uses the existing 180s cap.
+        executionTimeAllowance = 180
+#endif
         let thought = "Идея для следующего шага"
         launch(dark: false, reset: true)
         let day = dayKey()
