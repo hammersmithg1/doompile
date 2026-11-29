@@ -259,7 +259,15 @@ class WatchPreviewDriverTests(unittest.TestCase):
         self.assertIn('app.launchArguments = []; app.launchEnvironment = [:]', widget)
         after_bootstrap = widget.split('app.launch()', 1)[1]
         self.assertIn('app.terminate()', after_bootstrap)
-        self.assertNotIn('app.launch()', after_bootstrap.split('app.terminate()', 1)[1])
+        before_actual_tap = after_bootstrap.split('tapSystemControl(widget)', 1)[0]
+        self.assertNotIn('app.launch()', before_actual_tap.split('app.terminate()', 1)[1])
+        self.assertIn('systemControl(system, labels: ["Edit", "Изменить"]', widget)
+        self.assertIn('CGVector(dx: 105, dy: 237)', widget)
+        self.assertIn('XCTAssertEqual(frame.width, 211', widget)
+        self.assertIn('XCTAssertEqual(frame.height, 257', widget)
+        self.assertIn('never use a gallery preview as cold-tap proof', widget)
+        self.assertIn('app.wait(for: .runningForeground', widget)
+        self.assertIn('watch-widget-recording-persisted', widget)
         self.assertNotIn('.activate()', widget)
         self.assertIn('XCTFail("DIAGNOSTICS ONLY:', widget)
         self.assertIn('XCUIDevice.shared.press(.home)', widget)
