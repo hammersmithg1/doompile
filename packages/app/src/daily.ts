@@ -1,5 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
-import type { Note } from "./model";
+import type { Note, RecordingMetadata } from "./model";
 import { documentText } from "./model";
 
 export type NoteMetadata = { parentId?: string | null; favorite?: boolean };
@@ -8,6 +8,10 @@ export type DailyCapture = {
   text: string;
   capturedAt: string;
   node: JSONContent;
+  kind: "text" | "audio" | "meeting";
+  audioId?: string;
+  noteId?: string;
+  durationMs?: number;
 };
 export type DailyTask = { id: string; text: string; checked: boolean };
 const uuidPattern =
@@ -75,6 +79,10 @@ export function dailyCaptures(
     capturedAt:
       typeof node.attrs?.capturedAt === "string" ? node.attrs.capturedAt : "",
     node,
+    kind: node.type === "audio" ? "audio" : node.type === "meetingLink" ? "meeting" : "text",
+    ...(node.type === "audio" && typeof node.attrs?.audioId === "string" ? { audioId: node.attrs.audioId } : {}),
+    ...(node.type === "meetingLink" && typeof node.attrs?.noteId === "string" ? { noteId: node.attrs.noteId } : {}),
+    ...(["audio", "meetingLink"].includes(node.type ?? "") && typeof node.attrs?.durationMs === "number" ? { durationMs: node.attrs.durationMs } : {}),
   }));
 }
 export function dailyBodyDocument(
@@ -137,4 +145,33 @@ export function quickCaptureNode(
         ...(line ? [{ type: "text", text: line }] : []),
       ]),
   };
+}
+
+export function validRecordingMetadata(value: RecordingMetadata): boolean {
+  return Boolean(value && uuidPattern.test(value.id) &&
+    typeof value.startedAt === "string" && value.startedAt.length <= 40 && Number.isFinite(Date.parse(value.startedAt)) &&
+    Number.isSafeInteger(value.durationMs) && value.durationMs > 0 && value.durationMs <= 7 * 24 * 60 * 60 * 1000 &&
+    (value.title === undefined || (typeof value.title === "string" && value.title.length <= 500)) &&
+    (value.status === undefined || value.status === "ready" || value.status === "interrupted"));
+}
+
+export function voiceCaptureNode(recording: RecordingMetadata): JSONContent {
+  return { type: "audio", attrs: {
+    id: recording.id, audioId: recording.id, startedAt: recording.startedAt,
+    durationMs: recording.durationMs, captureId: recording.id, capturedAt: recording.startedAt,
+  } };
+}
+
+export function meetingRecordingNode(recording: RecordingMetadata): JSONContent {
+  return { type: "meeting", attrs: {
+    id: recording.id, title: recording.title?.trim() || "Встреча", startedAt: recording.startedAt,
+    durationMs: recording.durationMs, audioId: recording.id, status: recording.status ?? "ready",
+  }, content: [{ type: "paragraph" }] };
+}
+
+export function meetingCaptureNode(noteId: string, recording: RecordingMetadata): JSONContent {
+  return { type: "meetingLink", attrs: {
+    noteId, title: recording.title?.trim() || "Встреча", startedAt: recording.startedAt,
+    durationMs: recording.durationMs, captureId: recording.id, capturedAt: recording.startedAt,
+  } };
 }

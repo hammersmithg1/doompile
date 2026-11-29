@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -11,8 +12,12 @@ import { NotesRepository } from "./repository";
 import type { Note } from "./model";
 import { DailyInbox, initialDailySession } from "./DailyInbox";
 import { appColors } from "./theme";
-import { dailyNoteDate, noteParentId, noteIsFavorite } from "./daily";
+import { dailyNoteDate, dailyBodyDocument, noteParentId, noteIsFavorite } from "./daily";
+import { noteDocument } from '../../editor/src/content';
 import { HistoryPanel } from "./HistoryPanel";
+import type { EditorMediaAction, EditorMediaState, RecordingEnvironment } from './recording-types';
+import { useRecordings } from './useRecordings';
+import { RecordingStatus } from './RecordingControls';
 
 export type EditorCaret = {
   focused: boolean;
@@ -36,6 +41,9 @@ export type EditorProps = {
   onCaretChange?: (caret: EditorCaret) => void;
   visibleViewport?: EditorViewport;
   onChange: (content: JSONContent) => void;
+  onMediaAction?: (message: EditorMediaAction) => void;
+  mediaState?: EditorMediaState;
+  getCurrentDocument?: () => { content: JSONContent; resetKey: number } | undefined;
 };
 export function Workspace({
   repository,
@@ -43,12 +51,14 @@ export function Workspace({
   brandImageSource,
   initialNoteId,
   synced = false,
+  recordingEnvironment,
 }: {
   repository: NotesRepository;
   renderEditor: (props: EditorProps) => ReactNode;
   brandImageSource?: ImageSourcePropType;
   initialNoteId?: string;
   synced?: boolean;
+  recordingEnvironment?: RecordingEnvironment;
 }) {
   const state = useSyncExternalStore(
     repository.subscribe,
@@ -61,6 +71,19 @@ export function Workspace({
   const [dailySession, setDailySession] = useState(initialDailySession);
   const [deletedId, setDeletedId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const editorReset = useRef(new Map<string, number>());
+  const { controller: recordings, state: audio } = useRecordings(repository, recordingEnvironment, setSelectedId);
+  const editorWithMedia = (props: EditorProps) => renderEditor({
+    ...props,
+    getCurrentDocument: () => {
+      const resetKey = editorReset.current.get(props.note.id) ?? 0;
+      if (props.readOnly) return { content: noteDocument(props.note), resetKey };
+      const latest = repository.getSnapshot().notes.find(note => note.id === props.note.id);
+      if (latest) return { content: props.embedded ? dailyBodyDocument(latest) : noteDocument(latest), resetKey };
+      return props.embedded ? { content: props.note.content, resetKey } : undefined;
+    },
+    ...(recordings ? { mediaState: recordings.editorState(props.note), onMediaAction: (action: EditorMediaAction) => { void recordings.editorAction(action, props.note, props.readOnly); } } : {}),
+  });
   const selected = state.notes.find((n) => n.id === selectedId) ?? null;
   useEffect(() => {
     if (initialNoteId) setSelectedId(initialNoteId);
@@ -101,7 +124,7 @@ export function Workspace({
       error={state.error}
       saveStatus={state.status}
       statusLabel={
-        state.status === "saved" && synced ? "Синхронизировано" : undefined
+        state.status === 'saved' && synced ? audio.pendingUploads > 0 ? 'Есть аудио только на устройстве' : 'Синхронизировано' : undefined
       }
       onSelect={setSelectedId}
       onCreate={(parentId) => setSelectedId(repository.create(parentId))}
@@ -112,7 +135,9 @@ export function Workspace({
           setSession={setDailySession}
           notes={state.notes}
           repository={repository}
-          renderEditor={renderEditor}
+          renderEditor={editorWithMedia}
+          recordings={recordings}
+          recordingState={audio}
           colors={appColors(dark)}
           dark={dark}
           desktop={desktop}
@@ -130,9 +155,10 @@ export function Workspace({
                 repository={repository}
                 current={selected}
                 dark={dark}
-                renderEditor={renderEditor}
+                renderEditor={editorWithMedia}
                 onClose={() => setHistoryOpen(false)}
                 onRestore={(version) => {
+                  editorReset.current.set(selected.id, (editorReset.current.get(selected.id) ?? 0) + 1);
                   repository.restoreVersion(selected.id, version);
                   setHistoryOpen(false);
                 }}
@@ -146,8 +172,10 @@ export function Workspace({
         setDeletedId(id);
       }}
       onRetry={() => {
-        void repository.retry().catch(() => {});
+        if (recordings) void recordings.retry();
+        else void repository.retry().catch(() => {});
       }}
+      renderRecording={({ dark }) => <RecordingStatus controller={recordings} state={audio} colors={appColors(dark)} />}
       canUndo={Boolean(deletedId)}
       onUndo={() => {
         if (deletedId) {
@@ -162,7 +190,7 @@ export function Workspace({
         // Bind each editor's writes to its requested document for its lifetime.
         const note = state.notes.find((item) => item.id === noteId);
         return note
-          ? renderEditor({
+          ? editorWithMedia({
               note,
               dark,
               autoFocus,

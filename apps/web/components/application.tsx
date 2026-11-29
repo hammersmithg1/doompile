@@ -31,7 +31,7 @@ function Notes({ userId, initialNoteId, onUnauthorized }: { userId: string; init
     window.addEventListener('online', sync); window.addEventListener('focus', sync);
     return () => { window.removeEventListener('online', sync); window.removeEventListener('focus', sync); };
   }, [repository]);
-  return <Workspace repository={repository} synced initialNoteId={initialNoteId} brandImageSource={{ uri: '/brand/app-192.png' }} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
+  return <Workspace repository={repository} synced recordingEnvironment={{ userId, apiOrigin: '' }} initialNoteId={initialNoteId} brandImageSource={{ uri: '/brand/app-192.png' }} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
 }
 export function Application({ initialNoteId }: { initialNoteId?: string }) {
   const [session, setSession] = useState<Session | null>(null);

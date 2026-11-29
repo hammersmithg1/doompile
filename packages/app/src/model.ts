@@ -11,6 +11,14 @@ export interface Note {
   deletedAt: string | null;
 }
 export type SaveStatus = "saving" | "saved" | "offline" | "error";
+/** Stable recording identity; file locations and authentication never enter a note. */
+export interface RecordingMetadata {
+  id: string;
+  startedAt: string;
+  durationMs: number;
+  title?: string;
+  status?: "ready" | "interrupted";
+}
 export interface Storage {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
@@ -35,9 +43,13 @@ export function uuid(): string {
 export function documentText(content: JSONContent): string {
   if (content.type === "hardBreak") return "\n";
   if (typeof content.text === "string") return content.text;
-  return (content.content || [])
+  const body = (content.content || [])
     .map(documentText)
-    .join(["doc", "bulletList", "orderedList", "listItem", "blockquote", "taskList", "taskItem"].includes(content.type ?? "") ? "\n" : "");
+    .join(["doc", "bulletList", "orderedList", "listItem", "blockquote", "taskList", "taskItem", "meeting"].includes(content.type ?? "") ? "\n" : "");
+  if (content.type === "audio") return "Голосовое сообщение";
+  if (content.type === "meetingLink") return String(content.attrs?.title || "Встреча");
+  if (content.type === "meeting") return [String(content.attrs?.title || "Встреча"), body].filter(Boolean).join("\n");
+  return body;
 }
 export function newNote(): Note {
   const now = new Date().toISOString();

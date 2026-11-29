@@ -40,6 +40,11 @@ import {
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
 import { haptic, Icon, IconButton, Rule, webA11y } from "./Ui";
+import { RecordingMicrophone, VoiceRecordingHint } from './RecordingControls';
+import type { RecordingController, RecordingSnapshot } from './recordings';
+import { audioTime } from './recording-types';
+
+const idleAudio: RecordingSnapshot = { active: null, phase: 'idle', error: null, uploadError: null, pendingUploads: 0, unassigned: [] };
 
 const DraftInput = forwardRef<TextInput, TextInputProps>(function DraftInput(
   { value, ...props },
@@ -527,6 +532,9 @@ function Day({
   desktop = false,
   active = true,
   showDateHeading = true,
+  recordings,
+  recordingState,
+  allNotes = [],
 }: {
   date: string;
   note?: Note;
@@ -546,6 +554,9 @@ function Day({
   desktop?: boolean;
   active?: boolean;
   showDateHeading?: boolean;
+  recordings?: RecordingController | null;
+  recordingState?: RecordingSnapshot;
+  allNotes?: Note[];
 }) {
   const bodyAnchor = useRef<View>(null);
   const taskField = useRef<TextInput>(null);
@@ -554,7 +565,11 @@ function Day({
   }, [active]);
   const interactionDisabled = disabled || !active;
   const tasks = dailyTasks(note);
-  const captures = dailyCaptures(note);
+  const captures = dailyCaptures(note).map(capture => {
+    const target = capture.kind === 'meeting' ? allNotes.find(item => item.id === capture.noteId) : undefined;
+    return { ...capture, text: target ? target.title.trim() || 'Встреча' : capture.text, missing: capture.kind === 'meeting' && !target };
+  });
+  const audioPlaying = (id?: string) => Boolean(id && recordingState?.playback?.id === id && recordingState?.playback?.status === 'playing');
   const bodyNote: Note = {
     id: note?.id ?? dailyNoteId(date),
     title: "",
@@ -734,17 +749,24 @@ function Day({
         <Pressable
           key={capture.id}
           testID={`daily-capture-${capture.id}`}
-          disabled={interactionDisabled}
+          disabled={interactionDisabled || capture.missing || capture.kind === 'audio' && Boolean(recordingState?.active)}
+          accessibilityState={{ disabled: interactionDisabled || capture.missing || capture.kind === 'audio' && Boolean(recordingState?.active) }}
           accessibilityRole="button"
-          accessibilityLabel={capture.text}
-          onPress={() => onOpen(repository.ensureDaily(date))}
-          style={[s.capture, { borderBottomColor: colors.line }]}
+          accessibilityLabel={capture.kind === 'audio' ? `${audioPlaying(capture.audioId) ? 'Приостановить' : 'Воспроизвести'} голосовое сообщение, ${audioTime(capture.durationMs ?? 0)}` : capture.text}
+          onPress={() => {
+            if (capture.kind === 'audio' && capture.audioId && recordings) {
+              if (audioPlaying(capture.audioId)) void recordings.pause();
+              else void recordings.play(capture.audioId);
+            } else onOpen(capture.noteId ?? repository.ensureDaily(date));
+          }}
+          style={[s.capture, { borderBottomColor: colors.line, opacity: capture.missing || capture.kind === 'audio' && recordingState?.active ? 0.55 : 1 }]}
         >
-          <Icon name="file" color={colors.text} size={23} />
+          <Icon name={capture.kind === 'meeting' ? 'calendar' : capture.kind === 'audio' ? audioPlaying(capture.audioId) ? 'pause' : 'play' : 'file'} color={colors.text} size={23} />
           <View style={s.captureContent}>
             <Text style={{ color: colors.text, fontSize: 16, lineHeight: 23 }}>
               {capture.text}
             </Text>
+            {capture.kind !== 'text' && <Text style={{ color: colors.muted, fontSize: 12, marginTop: 3 }}>{capture.missing ? 'Заметка недоступна' : `${capture.kind === 'meeting' ? 'Встреча' : 'Голосовое сообщение'} · ${audioTime(capture.durationMs ?? 0)}`}</Text>}
           </View>
           <Text style={[s.captureTime, { color: colors.muted }]}>
             {capture.capturedAt
@@ -788,6 +810,8 @@ export function DailyInbox({
   setSession,
   desktop = false,
   active = true,
+  recordings = null,
+  recordingState = idleAudio,
 }: {
   notes: Note[];
   repository: NotesRepository;
@@ -800,6 +824,8 @@ export function DailyInbox({
   setSession: React.Dispatch<React.SetStateAction<DailySession>>;
   desktop?: boolean;
   active?: boolean;
+  recordings?: RecordingController | null;
+  recordingState?: RecordingSnapshot;
 }) {
   const { date, days } = session;
   const draft = session.drafts[date] ?? "";
@@ -1135,11 +1161,11 @@ export function DailyInbox({
       }
     />
   );
-  const sendButton = (
+  const sendButton = draft.trim() ? (
     <IconButton
-      name={draft.trim() ? "arrow-up" : "mic"}
-      label={draft.trim() ? "Отправить заметку" : "Голосовое сообщение — скоро"}
-      testID={draft.trim() ? "send-capture" : "voice-placeholder"}
+      name="arrow-up"
+      label="Отправить заметку"
+      testID="send-capture"
       colors={colors}
       iconColor={colors.onLime}
       disabled={!draft.trim() || loading || !active}
@@ -1152,7 +1178,7 @@ export function DailyInbox({
         opacity: 1,
       }}
     />
-  );
+  ) : <RecordingMicrophone controller={recordings} state={recordingState} date={date} colors={colors} disabled={loading || !active} desktop={desktop} />;
   return (
     <View style={[s.root, desktop && s.desktopRoot]} pointerEvents={active ? "auto" : "none"} accessibilityElementsHidden={!active} importantForAccessibility={active ? "auto" : "no-hide-descendants"} {...webA11y({ hidden: !active })}>
       <DateHeader
@@ -1246,6 +1272,9 @@ export function DailyInbox({
               disabled={Boolean(loading)}
               desktop={desktop}
               active={active}
+              recordings={recordings}
+              recordingState={recordingState}
+              allNotes={notes}
               showDateHeading={!desktop || day !== days[0]}
               task={session.taskDrafts[day] ?? ""}
               taskInput={session.taskInputs[day] ?? false}
@@ -1322,7 +1351,7 @@ export function DailyInbox({
             },
           ]}
         >
-          <DraftInput
+          {(recordingState.active?.kind === 'voice' || (recordingState.phase === 'starting' && recordingState.startingKind === 'voice')) ? <VoiceRecordingHint state={recordingState} colors={colors} onCancel={() => { void recordings?.cancel(); }} /> : <DraftInput
             // UIKit retains the foreground attributes of native-owned text.
             // Recreate only this field on a theme change using the saved draft.
             key={Platform.OS === "web" ? "composer" : `${date}:${dark ? "dark" : "light"}`}
@@ -1365,7 +1394,7 @@ export function DailyInbox({
                 backgroundColor: "transparent",
               },
             ]}
-          />
+          />}
           {desktop && attachmentButton}
           {desktop && sendButton}
         </View>

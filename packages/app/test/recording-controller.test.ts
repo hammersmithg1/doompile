@@ -1,0 +1,482 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { NotesRepository } from "../src/repository";
+import type { Storage } from "../src/model";
+import { RecordingController } from "../src/recordings";
+import type {
+  AudioRecording,
+  RecordingDriver,
+  RecordingDriverState,
+  RecordingKind,
+} from "../src/recording-types";
+
+const userId = "11111111-1111-4111-8111-111111111111";
+const environment = {
+  userId,
+  apiOrigin: "https://test.invalid",
+  offline: true,
+};
+const first = "22222222-2222-4222-8222-222222222222";
+const second = "33333333-3333-4333-8333-333333333333";
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((yes) => {
+    resolve = yes;
+  });
+  return { promise, resolve };
+}
+async function until(condition: () => boolean) {
+  for (let index = 0; index < 100; index++) {
+    if (condition()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.ok(condition(), "The asynchronous operation did not settle.");
+}
+function recording(
+  id = first,
+  changes: Partial<AudioRecording> = {},
+): AudioRecording {
+  return {
+    id,
+    kind: "meeting",
+    startedAt: "2026-11-29T12:00:00.000Z",
+    dailyDate: "2026-11-29",
+    durationMs: 2200,
+    status: "ready",
+    source: "phone",
+    mimeType: "audio/mp4",
+    bytes: 1024,
+    playable: true,
+    userId,
+    apiOrigin: environment.apiOrigin,
+    ...changes,
+  };
+}
+class MemoryStorage implements Storage {
+  value: string | null = null;
+  fail = false;
+  reads = 0;
+  reading?: Promise<string | null>;
+  async getItem() {
+    this.reads++;
+    return this.reading ?? this.value;
+  }
+  async setItem(_key: string, value: string) {
+    if (this.fail) throw new Error("disk full");
+    this.value = value;
+  }
+}
+class Driver implements RecordingDriver {
+  active: AudioRecording | null = null;
+  pending = new Map<string, AudioRecording>();
+  discarded: string[] = [];
+  acknowledged: string[] = [];
+  uploadCalls: string[] = [];
+  exported: string[] = [];
+  playCalls: string[] = [];
+  durationMs = 2200;
+  startGate?: Promise<void>;
+  pauseGate?: Promise<void>;
+  stopGate?: Promise<void>;
+  nextState?: Promise<RecordingDriverState>;
+  stateReads = 0;
+  stopCalls = 0;
+  startCalls = 0;
+  pauseCalls = 0;
+  owner?: { userId: string; apiOrigin: string };
+  cancelFailure = false;
+  uploadFailures = new Set<string>();
+  onAcknowledge?: (id: string) => void;
+  async configureAccount(userId: string, apiOrigin: string) { this.owner = { userId, apiOrigin }; }
+  async start(value: AudioRecording) {
+    this.startCalls++;
+    await this.startGate;
+    this.active = {
+      ...value,
+      startedAt: new Date().toISOString(),
+      durationMs: 0,
+    };
+    return this.active;
+  }
+  async setMode(kind: RecordingKind) {
+    assert.ok(this.active);
+    return (this.active = { ...this.active, kind });
+  }
+  complete() {
+    assert.ok(this.active);
+    const value = {
+      ...this.active,
+      status: "ready" as const,
+      durationMs: this.durationMs,
+      bytes: 1024,
+      playable: true,
+    };
+    this.pending.set(value.id, value);
+    this.active = null;
+    return value;
+  }
+  async stop() {
+    this.stopCalls++;
+    await this.stopGate;
+    return this.complete();
+  }
+  async cancel() {
+    if (this.cancelFailure) throw new Error("cancel failed");
+    this.active = null;
+  }
+  async discard(id: string) {
+    assert.notEqual(this.pending.get(id)?.imported, true);
+    this.pending.delete(id);
+    this.discarded.push(id);
+  }
+  async getState() {
+    this.stateReads++;
+    if (this.nextState) {
+      const next = this.nextState;
+      this.nextState = undefined;
+      return next;
+    }
+    return { recording: this.active };
+  }
+  async listPending() {
+    return [...this.pending.values()].filter(
+      (value) => !value.imported || !value.uploaded,
+    );
+  }
+  async acknowledge(id: string) {
+    this.onAcknowledge?.(id);
+    this.acknowledged.push(id);
+    this.pending.set(id, { ...this.pending.get(id)!, imported: true });
+  }
+  async markUploaded(id: string) {
+    this.pending.set(id, { ...this.pending.get(id)!, uploaded: true });
+  }
+  async upload(id: string) {
+    this.uploadCalls.push(id);
+    if (this.uploadFailures.has(id))
+      throw new Error("too large; original retained");
+  }
+  async play(id: string) {
+    this.playCalls.push(id);
+  }
+  async pause() { this.pauseCalls++; await this.pauseGate; }
+  async exportRecording(id: string) {
+    this.exported.push(id);
+  }
+  subscribe() {
+    return () => {};
+  }
+}
+async function setup(
+  options: {
+    offline?: boolean;
+    storage?: MemoryStorage;
+    loaded?: boolean;
+  } = {},
+) {
+  const storage = options.storage ?? new MemoryStorage();
+  const repository = new NotesRepository(storage, "recording-test");
+  if (options.loaded !== false) await repository.load();
+  const driver = new Driver();
+  const controller = new RecordingController(
+    repository,
+    { ...environment, offline: options.offline ?? true },
+    driver,
+    () => {},
+  );
+  return { storage, repository, driver, controller };
+}
+
+test("releasing during microphone permission discards the actual short recording", async () => {
+  const { controller, driver, repository } = await setup();
+  const permission = deferred<void>();
+  driver.startGate = permission.promise;
+  driver.durationMs = 120;
+  const start = controller.start({ kind: "voice", dailyDate: "2026-11-29" });
+  const finish = controller.finish();
+  permission.resolve();
+  await start;
+  await finish;
+  assert.equal(repository.getSnapshot().notes.length, 0);
+  assert.equal(driver.discarded.length, 1);
+  assert.equal(driver.pending.size, 0);
+  assert.equal(driver.acknowledged.length, 0);
+});
+
+test("an accidental tap cancels a delayed start even if its captured duration is long", async () => {
+  const { controller, driver, repository } = await setup();
+  const permission = deferred<void>();
+  driver.startGate = permission.promise;
+  driver.durationMs = 2200;
+  const starting = controller.start({ kind: "voice", dailyDate: "2026-11-29" });
+  const cancelling = controller.cancel();
+  permission.resolve();
+  await starting;
+  await cancelling;
+  assert.equal(controller.getSnapshot().active, null);
+  assert.equal(driver.active, null);
+  assert.equal(repository.getSnapshot().notes.length, 0);
+  assert.equal(driver.pending.size, 0);
+  assert.equal(driver.acknowledged.length, 0);
+});
+
+test("departing controller cannot start its old account after a pending pause resolves", async () => {
+  const { controller, driver, repository } = await setup();
+  const paused = deferred<void>();
+  driver.pauseGate = paused.promise;
+  const starting = controller.start({ kind: "meeting", dailyDate: "2026-11-29" });
+  await until(() => driver.pauseCalls === 1);
+  controller.dispose();
+  const otherUser = "44444444-4444-4444-8444-444444444444";
+  await driver.configureAccount(otherUser, environment.apiOrigin);
+  paused.resolve();
+  await starting;
+  assert.equal(driver.owner?.userId, otherUser);
+  assert.equal(driver.startCalls, 0);
+  assert.equal(driver.active, null);
+  assert.equal(controller.getSnapshot().active, null);
+  assert.equal(repository.getSnapshot().notes.length, 0);
+});
+
+test("reviving a controller does not revive a start from its departed lifecycle", async () => {
+  const { controller, driver } = await setup();
+  const paused = deferred<void>();
+  driver.pauseGate = paused.promise;
+  const starting = controller.start({ kind: "meeting", dailyDate: "2026-11-29" });
+  await until(() => driver.pauseCalls === 1);
+  controller.dispose();
+  controller.activate();
+  paused.resolve();
+  await starting;
+  assert.equal(driver.startCalls, 0);
+  driver.pauseGate = undefined;
+  await controller.start({ kind: "meeting", dailyDate: "2026-11-29" });
+  assert.equal(driver.startCalls, 1);
+  assert.ok(driver.active);
+  await controller.cancel();
+});
+
+test("controller departure preserves an already active native recording", async () => {
+  const { controller, driver } = await setup();
+  await controller.start({ kind: "meeting", dailyDate: "2026-11-29" });
+  const active = driver.active;
+  controller.dispose();
+  await controller.finish();
+  await controller.cancel();
+  await controller.start({ kind: "meeting", dailyDate: "2026-11-29" });
+  assert.equal(driver.active, active);
+  assert.equal(driver.stopCalls, 0);
+  assert.equal(driver.startCalls, 1);
+  assert.equal(driver.discarded.length, 0);
+  controller.activate();
+  await controller.finish();
+  assert.equal(driver.acknowledged.length, 1);
+});
+
+test("crashed voice with unknown duration retains its original and export action", async () => {
+  const { controller, driver, repository } = await setup();
+  driver.pending.set(first, recording(first, {
+    kind: "voice", status: "interrupted", durationMs: 0, playable: false,
+    bytes: 65536, error: "Unfinalized original retained",
+  }));
+  await controller.recover();
+  assert.equal(driver.discarded.length, 0);
+  assert.equal(driver.acknowledged.length, 0);
+  assert.equal(driver.pending.has(first), true);
+  assert.equal(repository.getSnapshot().notes.length, 0);
+  assert.equal(controller.getSnapshot().retained?.[0].id, first);
+  assert.match(controller.getSnapshot().recoveryError!, /Unfinalized original retained/);
+  await controller.exportRecording(first);
+  assert.deepEqual(driver.exported, [first]);
+});
+
+test("locked voice creates one meeting and daily link before acknowledgement", async () => {
+  const { controller, driver, storage, repository } = await setup();
+  driver.onAcknowledge = (id) => {
+    const stored = JSON.parse(storage.value!);
+    assert.equal(stored.notes.length, 2);
+    assert.ok(stored.notes.some((note: { id: string }) => note.id === id));
+  };
+  await controller.start({ kind: "voice", dailyDate: "2026-11-29" });
+  assert.equal(await controller.lockMeeting(), true);
+  await controller.finish();
+  await controller.recover();
+  assert.equal(driver.acknowledged.length, 1);
+  assert.equal(repository.getSnapshot().notes.length, 2);
+  assert.equal(controller.getSnapshot().recentNoteId, driver.acknowledged[0]);
+});
+
+test("failed note disk commit retains audio without ACK and retry imports it once", async () => {
+  const { controller, driver, storage, repository } = await setup();
+  storage.fail = true;
+  await controller.start({ kind: "meeting", dailyDate: "2026-11-29" });
+  await controller.finish();
+  assert.equal(driver.acknowledged.length, 0);
+  assert.equal(driver.pending.size, 1);
+  storage.fail = false;
+  await controller.retry();
+  assert.equal(driver.acknowledged.length, 1);
+  assert.equal(repository.getSnapshot().notes.length, 2);
+  assert.equal(JSON.parse(storage.value!).notes.length, 2);
+});
+
+test("one failed upload does not starve a later recording", async () => {
+  const { controller, driver } = await setup({ offline: false });
+  driver.pending.set(first, recording(first));
+  driver.pending.set(second, recording(second));
+  driver.uploadFailures.add(first);
+  await controller.recover();
+  await until(() => driver.pending.get(second)?.uploaded === true);
+  assert.deepEqual(driver.uploadCalls, [first, second]);
+  assert.notEqual(driver.pending.get(first)?.uploaded, true);
+  assert.equal(controller.getSnapshot().pendingUploads, 1);
+  assert.match(controller.getSnapshot().uploadError!, /original retained/);
+});
+
+test("stale asynchronous state cannot clear a newly started recording", async () => {
+  const { controller, driver } = await setup();
+  const previous = deferred<RecordingDriverState>();
+  driver.nextState = previous.promise;
+  const refreshing = controller.refresh();
+  await until(() => driver.stateReads === 1);
+  await controller.start({ kind: "meeting", dailyDate: "2026-11-29" });
+  const id = controller.getSnapshot().active!.id;
+  previous.resolve({ recording: null });
+  await refreshing;
+  assert.equal(controller.getSnapshot().active?.id, id);
+  await controller.cancel();
+});
+
+test("cancellation while recovery waits for notes never creates or ACKs the cancelled capture", async () => {
+  const storage = new MemoryStorage();
+  const read = deferred<string | null>();
+  storage.reading = read.promise;
+  const { controller, driver, repository } = await setup({
+    storage,
+    loaded: false,
+  });
+  await controller.start({ kind: "voice", dailyDate: "2026-11-29" });
+  driver.complete();
+  const recovering = controller.recover();
+  await until(() => storage.reads > 0);
+  await controller.cancel();
+  read.resolve(null);
+  await recovering;
+  assert.equal(repository.getSnapshot().notes.length, 0);
+  assert.equal(driver.acknowledged.length, 0);
+  assert.equal(driver.pending.size, 0);
+});
+
+test("failed cancellation can still be explicitly finished and saved", async () => {
+  const { controller, driver, repository } = await setup();
+  await controller.start({ kind: "voice", dailyDate: "2026-11-29" });
+  driver.cancelFailure = true;
+  await controller.cancel();
+  await controller.finish();
+  assert.equal(driver.acknowledged.length, 1);
+  assert.equal(repository.getSnapshot().notes.length, 1);
+});
+
+test("an invalid retained file remains visible when another pending file imports", async () => {
+  const { controller, driver, repository } = await setup();
+  driver.pending.set(
+    first,
+    recording(first, {
+      playable: false,
+      error: "Unfinalized original retained",
+    }),
+  );
+  driver.pending.set(second, recording(second, { dailyDate: "2026-99-99" }));
+  await controller.recover();
+  assert.match(
+    controller.getSnapshot().recoveryError!,
+    /Unfinalized original retained/,
+  );
+  assert.equal(controller.getSnapshot().retained?.[0]?.id, first);
+  assert.deepEqual(driver.acknowledged, [second]);
+  assert.ok(
+    repository
+      .getSnapshot()
+      .notes.some((note) => note.content.attrs?.dailyDate === "2026-11-29"),
+  );
+  await controller.exportRecording(first);
+  assert.deepEqual(driver.exported, [first]);
+});
+
+test("foreign and unassigned Watch files require an explicit account claim", async () => {
+  const { controller, driver, repository } = await setup();
+  driver.pending.set(
+    first,
+    recording(first, { userId: "44444444-4444-4444-8444-444444444444" }),
+  );
+  driver.pending.set(
+    second,
+    recording(second, {
+      source: "watch",
+      userId: undefined,
+      apiOrigin: undefined,
+    }),
+  );
+  await controller.recover();
+  assert.equal(repository.getSnapshot().notes.length, 0);
+  assert.equal(driver.acknowledged.length, 0);
+  assert.equal(controller.getSnapshot().unassigned.length, 1);
+});
+
+test("playback is refused before the driver can change an active audio session", async () => {
+  const { controller, driver } = await setup();
+  await controller.start({ kind: "meeting", dailyDate: "2026-11-29" });
+  await controller.play(first);
+  assert.deepEqual(driver.playCalls, []);
+  assert.match(controller.getSnapshot().error!, /Сначала заверши/);
+  assert.ok(controller.editorState("another-note").recording);
+  await controller.cancel();
+});
+
+test("dismissing one broken file does not hide a later file or its export action", async () => {
+  const { controller, driver } = await setup();
+  driver.pending.set(
+    first,
+    recording(first, { playable: false, error: "Broken original retained" }),
+  );
+  await controller.recover();
+  controller.dismissError();
+  await controller.recover();
+  assert.equal(controller.getSnapshot().recoveryError, null);
+  driver.pending.set(
+    second,
+    recording(second, { playable: false, error: "Broken original retained" }),
+  );
+  await controller.recover();
+  assert.match(
+    controller.getSnapshot().recoveryError!,
+    /Broken original retained/,
+  );
+  assert.equal(controller.getSnapshot().retained?.[0].id, second);
+});
+
+test("meeting links resolve a current title and report a deleted target", async () => {
+  const { controller, repository } = await setup();
+  repository.createDailyMeeting("2026-11-29", recording(first));
+  const note = repository
+    .getSnapshot()
+    .notes.find((note) => note.id === first)!;
+  const daily = repository
+    .getSnapshot()
+    .notes.find((note) => note.content.attrs?.dailyDate)!;
+  const content = structuredClone(note.content);
+  content.content![0].attrs!.title = "Новое название встречи";
+  repository.update(first, { content });
+  assert.equal(
+    controller.editorState(daily).noteLinks?.[first].title,
+    "Новое название встречи",
+  );
+  repository.remove(first);
+  assert.equal(
+    controller.editorState(daily).noteLinks?.[first].available,
+    false,
+  );
+  await controller.editorAction({ type: "note-open", noteId: first }, daily);
+  assert.match(controller.getSnapshot().error!, /недоступна/);
+  await repository.flush();
+});

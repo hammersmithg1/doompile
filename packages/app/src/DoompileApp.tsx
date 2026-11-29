@@ -508,6 +508,7 @@ export function DoompileApp(props: DoompileAppProps) {
           </View>
         </View>
       )}
+      {props.renderRecording?.({ dark })}
       {noteMenu}
       {props.error && <View accessibilityRole="alert" style={[s.banner, { backgroundColor: colors.urgent, borderColor: colors.danger }]}>
         <Text style={{ color: colors.text, flex: 1, fontSize: 13 }}>{props.error}</Text>

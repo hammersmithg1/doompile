@@ -140,7 +140,7 @@ export function corsHeaders(request: Request): Headers {
     );
     headers.set(
       "Access-Control-Allow-Methods",
-      "GET, PUT, POST, DELETE, OPTIONS",
+      "GET, HEAD, PUT, POST, DELETE, OPTIONS",
     );
     headers.set("Access-Control-Max-Age", "600");
   }

@@ -3,50 +3,77 @@ import type { JSONContent } from '@tiptap/core';
 import { editorDocument, type EditorOptions } from '../../editor/src/document';
 import { noteDocument } from '../../editor/src/content';
 import type { Note } from './model';
+import { uuid } from './model';
+import { documentKey } from '../../editor/src/document-key';
+import { applyMediaHistory, hasMediaDelta, mediaDelta, type DocumentMediaPatch, type EditorChangeVersion } from '../../editor/src/media-patches';
+
+export { documentKey } from '../../editor/src/document-key';
+export type EditorDocumentContext = { content: JSONContent; resetKey: number };
 
 // Tiptap emits default attributes that older documents omit; acknowledgements
 // with those equivalent forms must not recreate the editor under the caret.
-export function documentKey(content: JSONContent): string {
-  const canonical = (node: JSONContent): JSONContent => {
-    const result = { ...node };
-    const attrs = Object.fromEntries(Object.entries(node.attrs ?? {}).filter(([key, value]) => {
-      if (['dailyDate', 'parentId', 'captureId', 'capturedAt'].includes(key) && value === null) return false;
-      if (['favorite', 'dailyTasks'].includes(key) && value === false || key === 'indent' && value === 0) return false;
-      return true;
-    }));
-    if (Object.keys(attrs).length) result.attrs = attrs;
-    else delete result.attrs;
-    if (result.content) result.content = result.content.map(canonical);
-    return result;
-  };
-  return JSON.stringify(canonical(content), (_key, value) => value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
-}
-
-export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean, onChange: (content: JSONContent) => void, readOnly = false, options: EditorOptions = {}) {
-  const state = useRef({ id: '', dark: false, readOnly: false, options: '', content: '', html: '', renderRevision: 0 });
+export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean, onChange: (content: JSONContent) => void, readOnly = false, options: EditorOptions = {}, getCurrentDocument?: () => EditorDocumentContext | undefined) {
+  const state = useRef<{
+    id: string; dark: boolean; readOnly: boolean; options: string; content: string; html: string; renderRevision: number;
+    resetKey: number; documentToken: string; lastSequence: number; mediaRevision: number; raw: JSONContent;
+    patches: DocumentMediaPatch['patches']; documentPatch?: DocumentMediaPatch;
+  }>({ id: '', dark: false, readOnly: false, options: '', content: '', html: '', renderRevision: 0,
+    resetKey: 0, documentToken: '', lastSequence: 0, mediaRevision: 0, raw: { type: 'doc' }, patches: [] });
   const receive = useRef(onChange);
   receive.current = onChange;
-  const document = noteDocument(note);
+  const currentDocument = useRef(getCurrentDocument);
+  currentDocument.current = getCurrentDocument;
+  const context = getCurrentDocument?.();
+  const document = context?.content ?? noteDocument(note);
+  const resetKey = context?.resetKey ?? 0;
   const content = documentKey(document);
   const optionsKey = JSON.stringify(options);
-  if (state.current.id !== note.id || state.current.dark !== dark || state.current.readOnly !== readOnly || state.current.options !== optionsKey || state.current.content !== content) {
+  const replace = () => {
     const renderRevision = state.current.renderRevision + 1;
-    // Local edits advance content without replacing the host's initial HTML.
-    // An external restore can return to that exact initial document, so its
-    // replacement must still produce a changed iframe/WKWebView HTML prop.
-    const html = `${editorDocument(document, dark, autoFocus, readOnly, options)}\n<!-- doompile-editor-render:${renderRevision} -->`;
-    state.current = { id: note.id, dark, readOnly, options: optionsKey, content, html, renderRevision };
+    const documentToken = uuid();
+    const html = `${editorDocument(document, dark, autoFocus, readOnly, options, documentToken)}\n<!-- doompile-editor-render:${renderRevision} -->`;
+    state.current = { id: note.id, dark, readOnly, options: optionsKey, content, html, renderRevision, resetKey, documentToken,
+      lastSequence: 0, mediaRevision: 0, raw: document, patches: [] };
+  };
+  const addMedia = (latest: JSONContent, through: number) => {
+    const current = state.current;
+    const base = applyMediaHistory(current.raw, current.patches, current.mediaRevision, through);
+    const predicted = applyMediaHistory(base, current.patches, through);
+    const delta = mediaDelta(predicted, latest);
+    if (!delta) return false;
+    if (hasMediaDelta(delta)) {
+      const revision = (current.patches.at(-1)?.revision ?? 0) + 1;
+      current.patches = [...current.patches, { revision, delta }];
+      current.documentPatch = { documentToken: current.documentToken, patches: current.patches };
+    }
+    return true;
+  };
+  if (state.current.id !== note.id || state.current.dark !== dark || state.current.readOnly !== readOnly || state.current.options !== optionsKey || state.current.resetKey !== resetKey) replace();
+  else if (state.current.content !== content) {
+    if (!addMedia(document, state.current.mediaRevision)) replace();
+    else state.current.content = content;
   }
   return {
     html: state.current.html,
-    change(value: JSONContent) {
-      // A delayed callback from a replaced document must not write through the
-      // next document's receiver if a host ever reuses this component.
-      if (readOnly || state.current.id !== note.id) return;
-      // A local transaction already lives in the editor. Its disk/network
-      // acknowledgement must not recreate that editor or reset its selection.
-      state.current.content = documentKey(value);
-      receive.current(value);
+    documentToken: state.current.documentToken,
+    documentPatch: state.current.documentPatch,
+    change(value: JSONContent, version?: Partial<EditorChangeVersion>) {
+      const current = state.current;
+      if (readOnly || current.id !== note.id || version?.documentToken !== current.documentToken ||
+          !Number.isSafeInteger(version.changeSequence) || version.changeSequence! <= current.lastSequence ||
+          !Number.isSafeInteger(version.mediaRevision) || version.mediaRevision! < current.mediaRevision ||
+          version.mediaRevision! > (current.patches.at(-1)?.revision ?? 0)) return;
+      const live = currentDocument.current ? currentDocument.current() : { content: JSON.parse(current.content) as JSONContent, resetKey: current.resetKey };
+      // The synchronous resolver also sees a restore/delete that happened
+      // before React delivered its next props. Old queued JSON cannot undo it.
+      if (!live || live.resetKey !== current.resetKey || !addMedia(live.content, version.mediaRevision!)) return;
+      const merged = applyMediaHistory(value, current.patches, version.mediaRevision!);
+      current.raw = value;
+      current.mediaRevision = version.mediaRevision!;
+      current.lastSequence = version.changeSequence!;
+      current.content = documentKey(merged);
+      if (current.mediaRevision === (current.patches.at(-1)?.revision ?? 0)) current.documentPatch = undefined;
+      receive.current(merged);
     },
   };
 }

@@ -5,11 +5,13 @@ import {
   type Note,
   type Storage,
   type SaveStatus,
+  type RecordingMetadata,
 } from "./model";
 import { RemoteError } from "./network";
 import {
   dailyNoteDate, dailyNoteId, dailyTasks, emptyDailyDocument, isCaptureNode, isDailyTaskList,
-  noteParentId, quickCaptureNode, type NoteMetadata,
+  noteParentId, quickCaptureNode, meetingCaptureNode, meetingRecordingNode,
+  validRecordingMetadata, voiceCaptureNode, type NoteMetadata,
 } from "./daily";
 import type { JSONContent } from "@tiptap/core";
 import { documentTitle, documentPreview, isBlockDocument } from "../../editor/src/content";
@@ -243,35 +245,39 @@ export class NotesRepository {
       if (current === this.disk) return;
     }
   }
-  private mutate(note: Note) {
+  private mutate(note: Note) { this.mutateMany([note]); }
+  /** A recording note and its inbox reference must reach disk together. */
+  private mutateMany(notes: Note[]) {
     if (!this.writable) {
       this.emit("error", readError);
       return;
     }
-    this.blocked.delete(note.id);
-    const previous = this.notes.get(note.id);
-    if (
-      previous &&
-      Date.now() - (this.checkpointAt.get(note.id) ?? 0) >= 60_000
-    ) {
-      this.versions = mergeHistory(this.versions, [checkpoint(previous)]);
-      this.checkpointAt.set(note.id, Date.now());
-    } else if (!previous) this.checkpointAt.set(note.id, Date.now());
-    this.notes.set(note.id, note);
-    const previousDraft = this.draftIds.get(note.id);
-    const draftId =
-      previousDraft &&
-      [...this.pending.values()].some((p) => p.draftId === previousDraft)
-        ? previousDraft
-        : uuid();
-    this.draftIds.set(note.id, draftId);
-    this.pending.set(note.id, {
-      note,
-      baseRevision: this.pending.get(note.id)?.baseRevision ?? note.revision,
-      mutationId: uuid(),
-      draftId,
-      baseNote: this.pending.get(note.id)?.baseNote ?? previous,
-    });
+    for (const note of notes) {
+      this.blocked.delete(note.id);
+      const previous = this.notes.get(note.id);
+      if (
+        previous &&
+        Date.now() - (this.checkpointAt.get(note.id) ?? 0) >= 60_000
+      ) {
+        this.versions = mergeHistory(this.versions, [checkpoint(previous)]);
+        this.checkpointAt.set(note.id, Date.now());
+      } else if (!previous) this.checkpointAt.set(note.id, Date.now());
+      this.notes.set(note.id, note);
+      const previousDraft = this.draftIds.get(note.id);
+      const draftId =
+        previousDraft &&
+        [...this.pending.values()].some((p) => p.draftId === previousDraft)
+          ? previousDraft
+          : uuid();
+      this.draftIds.set(note.id, draftId);
+      this.pending.set(note.id, {
+        note,
+        baseRevision: this.pending.get(note.id)?.baseRevision ?? note.revision,
+        mutationId: uuid(),
+        draftId,
+        baseNote: this.pending.get(note.id)?.baseNote ?? previous,
+      });
+    }
     const generation = ++this.generation;
     this.emit("saving", null);
     void this.persist()
@@ -333,6 +339,75 @@ export class NotesRepository {
       ...(note.content.content ?? []), quickCaptureNode(captureId, value, new Date().toISOString()),
     ] } });
     return captureId;
+  }
+  appendDailyVoice(date: string, recording: RecordingMetadata): string {
+    if (!validRecordingMetadata(recording)) throw new Error("Некорректная запись.");
+    if (!this.writable) { this.emit("error", readError); return ""; }
+    // Retries and Watch delivery can replay after a restart or date change.
+    if ([...this.notes.values()].some(note => (note.content.content ?? []).some(node => node.attrs?.captureId === recording.id))) return recording.id;
+    const note = this.recordingDaily(date);
+    const content = { ...note.content, content: [...(note.content.content ?? []), voiceCaptureNode(recording)] };
+    this.mutate(this.changedDocument(note, content));
+    return recording.id;
+  }
+  createDailyMeeting(date: string, recording: RecordingMetadata): string {
+    if (!validRecordingMetadata(recording)) throw new Error("Некорректная запись.");
+    if (!this.writable) { this.emit("error", readError); return ""; }
+    const existing = this.notes.get(recording.id);
+    if (existing) {
+      // The stable imported note ID remains a receipt after its blocks are
+      // edited or removed. A replay cannot replace or resurrect that document.
+      return existing.id;
+    }
+    const note = { ...newNote(), id: recording.id, createdAt: recording.startedAt };
+    const content: JSONContent = { type: "doc", attrs: { editorVersion: 2 }, content: [meetingRecordingNode(recording), { type: "paragraph" }] };
+    const meeting = this.changedDocument(note, content);
+    const daily = this.recordingDaily(date);
+    const dailyContent = { ...daily.content, content: [...(daily.content.content ?? []), meetingCaptureNode(meeting.id, recording)] };
+    this.mutateMany([meeting, this.changedDocument(daily, dailyContent)]);
+    return meeting.id;
+  }
+  attachMeetingRecording(noteId: string, meetingId: string, recording: RecordingMetadata): boolean {
+    if (!validRecordingMetadata(recording)) throw new Error("Некорректная запись.");
+    if (!this.writable) { this.emit("error", readError); return false; }
+    const note = this.notes.get(noteId);
+    if (!note || note.deletedAt) return false;
+    let matched = false, changed = false;
+    const attach = (node: JSONContent): JSONContent => {
+      if (node.type === "meeting" && node.attrs?.id === meetingId) {
+        matched = true;
+        if ((node.content ?? []).some(child => child.type === "audio" && child.attrs?.audioId === recording.id)) return node;
+        const attrs = { ...node.attrs, audioId: recording.id, startedAt: recording.startedAt, durationMs: recording.durationMs, status: recording.status ?? "ready" };
+        if (["audioId", "startedAt", "durationMs", "status"].every(key => attrs[key as keyof typeof attrs] === node.attrs?.[key])) return node;
+        changed = true;
+        const previousAudio = node.attrs?.audioId;
+        const content = [...(node.content ?? [{ type: "paragraph" }])];
+        if (typeof previousAudio === "string" && previousAudio !== recording.id &&
+            !content.some(child => child.type === "audio" && child.attrs?.audioId === previousAudio)) {
+          content.push({ type: "audio", attrs: { id: uuid(), audioId: previousAudio, startedAt: node.attrs?.startedAt, durationMs: node.attrs?.durationMs } });
+        }
+        return { ...node, attrs, content };
+      }
+      return node.content ? { ...node, content: node.content.map(attach) } : node;
+    };
+    const content = attach(note.content);
+    if (changed) this.mutate(this.changedDocument(note, content));
+    return matched;
+  }
+  /** Wait only for local durability; network availability cannot block Watch ACK. */
+  async flush(): Promise<void> {
+    if (!this.writable) throw new Error(readError);
+    await this.settledDisk();
+  }
+  private recordingDaily(date: string): Note {
+    const id = dailyNoteId(date);
+    const existing = [...this.notes.values()].find(note => !note.deletedAt && dailyNoteDate(note) === date);
+    if (existing) return existing;
+    const deleted = this.notes.get(id);
+    return deleted ? { ...deleted, title: "", preview: "", content: emptyDailyDocument(date), deletedAt: null } : { ...newNote(), id, content: emptyDailyDocument(date) };
+  }
+  private changedDocument(note: Note, content: JSONContent): Note {
+    return { ...note, content, title: documentTitle(content), preview: documentPreview(content), updatedAt: new Date().toISOString() };
   }
   updateDailyBody(date: string, body: JSONContent) {
     const id = this.ensureDaily(date);

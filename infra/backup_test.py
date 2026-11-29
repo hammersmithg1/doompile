@@ -1,6 +1,7 @@
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -9,6 +10,73 @@ import unittest
 
 
 class BackupVerificationTests(unittest.TestCase):
+    def audio_fixture(self, directory, storage):
+        owner = 'c2b23054-e742-4cd7-96c9-0149c41d453b'
+        asset_id = '613e83a9-92e2-4cd7-8477-9b9395b503c0'
+        identity = sqlite3.connect(directory / 'identity.sqlite')
+        identity.execute('CREATE TABLE users(id TEXT PRIMARY KEY)')
+        identity.execute('INSERT INTO users VALUES (?)', (owner,))
+        identity.commit()
+        identity.close()
+        folder = directory / 'users' / owner
+        folder.mkdir(parents=True)
+        notebook = sqlite3.connect(folder / 'notes.sqlite')
+        notebook.executescript('CREATE TABLE notes(id TEXT PRIMARY KEY,payload TEXT); CREATE TABLE audio_assets(id TEXT PRIMARY KEY,payload TEXT);')
+        content = b'\x00\x00\x00\x14ftypM4A synthetic-audio'
+        key = hashlib.sha256(content).hexdigest()
+        bucket = 'doompile-' + owner if storage == 's3' else None
+        metadata = {'id': asset_id, 'sha256': key, 'size': len(content), 'mimeType': 'audio/mp4',
+                    'storage': storage, 'bucket': bucket, 'createdAt': '2026-11-29T10:00:00.000Z'}
+        notebook.execute('INSERT INTO audio_assets VALUES (?,?)', (asset_id, json.dumps(metadata)))
+        notebook.commit()
+        target = directory / 's3' / bucket / key if bucket else folder / 'media' / key
+        target.parent.mkdir(parents=True)
+        target.write_bytes(content)
+        return notebook, metadata, target
+
+    def test_audio_metadata_requires_complete_private_checksum_matching_objects(self):
+        for storage in ('filesystem', 's3'):
+            with self.subTest(storage=storage), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                notebook, metadata, target = self.audio_fixture(directory, storage)
+                try:
+                    self.assertEqual(self.verify(directory).returncode, 0)
+                    original = target.read_bytes()
+                    target.write_bytes(b'x' * len(original))
+                    self.assertNotEqual(self.verify(directory).returncode, 0, 'same-length corruption must fail checksum validation')
+                    target.write_bytes(original[:-1])
+                    self.assertNotEqual(self.verify(directory).returncode, 0)
+                    target.write_bytes(original)
+                    if storage == 's3':
+                        notebook.execute('UPDATE audio_assets SET payload=?', (json.dumps({**metadata, 'bucket': 'doompile-00000000-0000-4000-8000-000000000000'}),))
+                        notebook.commit()
+                        self.assertNotEqual(self.verify(directory).returncode, 0)
+                        notebook.execute('UPDATE audio_assets SET payload=?', (json.dumps(metadata),))
+                        notebook.commit()
+                    target.unlink()
+                    self.assertNotEqual(self.verify(directory).returncode, 0)
+                finally:
+                    notebook.close()
+
+    def test_filesystem_audio_survives_actual_snapshot_and_restore_copy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / 'source'
+            source.mkdir()
+            notebook, metadata, target = self.audio_fixture(source, 'filesystem')
+            notebook.close()
+            backup = base / 'backup'
+            environment = {**os.environ, 'DOOMPILE_DATA_DIR': str(source), 'DOOMPILE_STORAGE': 'filesystem', 'DOOMPILE_S3_ENDPOINT': ''}
+            result = subprocess.run(['node', str(Path(__file__).with_name('backup.mjs')), str(backup)], env=environment, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.verify(backup).returncode, 0)
+            copied = backup / target.relative_to(source)
+            self.assertEqual(copied.read_bytes(), target.read_bytes())
+            import shutil
+            restored = base / 'restored'
+            shutil.copytree(backup, restored)
+            self.assertEqual(self.verify(restored).returncode, 0)
+
     def test_notebook_history_and_merge_bases_survive_backup_verification(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

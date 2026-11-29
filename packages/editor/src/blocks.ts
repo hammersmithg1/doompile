@@ -4,7 +4,7 @@ import { closeHistory } from '@tiptap/pm/history';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
 export const maxIndent = 6;
-export const blockTypes = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'bulletList', 'orderedList', 'taskList'];
+export const blockTypes = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'bulletList', 'orderedList', 'taskList', 'meeting', 'audio', 'meetingLink'];
 type Preview = { pos: number; offset: number } | null;
 const previewKey = new PluginKey<Preview>('blockSwipePreview');
 
@@ -43,7 +43,7 @@ export function indentBlocks(editor: Editor, direction: 1 | -1): boolean {
 export function selectBlock(editor: Editor, pos: number) {
   const node = editor.state.doc.nodeAt(pos);
   if (!node) return;
-  const selection = node.isAtom && node.isBlock ? NodeSelection.create(editor.state.doc, pos) : TextSelection.near(editor.state.doc.resolve(Math.min(pos + 1, editor.state.doc.content.size)));
+  const selection = node.isBlock && (node.isAtom || node.type.name === 'meeting') ? NodeSelection.create(editor.state.doc, pos) : TextSelection.near(editor.state.doc.resolve(Math.min(pos + 1, editor.state.doc.content.size)));
   editor.view.dispatch(editor.state.tr.setSelection(selection));
 }
 

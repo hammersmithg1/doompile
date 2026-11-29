@@ -186,6 +186,31 @@ async function file(filename, size) {
     throw new Error("Backup attachment is missing or incomplete.");
   attachments++;
 }
+async function audioAssets(db, owner) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audio_assets'").get()) return;
+  for (const row of db.prepare("SELECT id,payload FROM audio_assets").iterate()) {
+    const asset = JSON.parse(row.payload);
+    if (!uuid.test(row.id) || asset.id !== row.id || !/^[a-f0-9]{64}$/.test(asset.sha256) ||
+        !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > 512 * 1024 * 1024 ||
+        !["audio/mp4", "audio/aac", "audio/webm", "audio/ogg", "audio/wav", "audio/mpeg"].includes(asset.mimeType) ||
+        !["filesystem", "s3"].includes(asset.storage) || !Number.isFinite(Date.parse(asset.createdAt)))
+      throw new Error("Backup contains invalid audio metadata.");
+    let filename;
+    if (asset.storage === "filesystem") filename = path.join(directory, "users", owner, "media", asset.sha256);
+    else {
+      if (typeof asset.bucket !== "string" || !/^[a-z][a-z0-9-]{0,24}-[a-f0-9-]{36}$/.test(asset.bucket) || !asset.bucket.endsWith("-" + owner))
+        throw new Error("Backup audio bucket belongs to a different account.");
+      filename = path.join(directory, "s3", asset.bucket, asset.sha256);
+    }
+    await file(filename, asset.size);
+    // The common S3 pass below hashes every object once, including audio.
+    if (asset.storage === "filesystem") {
+      const digest = createHash("sha256");
+      for await (const chunk of createReadStream(filename)) digest.update(chunk);
+      if (digest.digest("hex") !== asset.sha256) throw new Error("Backup audio checksum mismatch.");
+    }
+  }
+}
 async function legacy(filename, files) {
   const db = database(filename);
   try {
@@ -227,6 +252,7 @@ if (existsSync(identityFile)) {
       const mvp = database(mvpFile);
       try {
         notebookHistory(mvp);
+        await audioAssets(mvp, id);
         for (const row of mvp.prepare("SELECT id,payload FROM notes").all()) {
           const note = JSON.parse(row.payload);
           if (

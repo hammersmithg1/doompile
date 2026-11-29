@@ -5,23 +5,19 @@ import Placeholder from '@tiptap/extension-placeholder';
 import { BlockDocument } from './blocks';
 import { createBlockDocument } from './content';
 import { EditorControls } from './controls';
-
-declare global {
-  interface Window {
-    __DOOMPILE_DOCUMENT__?: import('@tiptap/core').JSONContent;
-    __DOOMPILE_DARK__?: boolean;
-    __DOOMPILE_AUTOFOCUS__?: boolean;
-    __DOOMPILE_ACTIVE__?: boolean;
-    __DOOMPILE_READONLY__?: boolean;
-    __DOOMPILE_OPTIONS__?: { embedded?: boolean; placeholder?: string; trackCaret?: boolean };
-    __DOOMPILE_VISIBLE_VIEWPORT__?: { top: number; height: number } | null;
-    ReactNativeWebView?: { postMessage: (value: string) => void };
-  }
-}
+import { Meeting, Audio, MeetingLink, MediaClipboard } from './media';
+import './bridge';
+import type { DocumentMediaPatch } from './media-patches';
 
 function send(message: unknown) {
   if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(message));
   else window.parent.postMessage(message, '*');
+}
+const documentToken = window.__DOOMPILE_DOCUMENT_TOKEN__ ?? '';
+let changeSequence = 0;
+let mediaRevision = 0;
+function reportChange(current: Editor) {
+  send({ type: 'change', content: current.getJSON(), text: current.getText(), documentToken, changeSequence: ++changeSequence, mediaRevision });
 }
 
 document.documentElement.dataset.theme = window.__DOOMPILE_DARK__ ? 'dark' : 'light';
@@ -71,7 +67,7 @@ const editor = new Editor({
   content: window.__DOOMPILE_DOCUMENT__ ?? createBlockDocument(),
   extensions: [
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true } }),
-    TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }), BlockDocument,
+    TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }), BlockDocument, Meeting, Audio, MeetingLink, MediaClipboard,
     Placeholder.configure({
       includeChildren: true,
       // A retained native editor can load while inactive (e.g. theme change).
@@ -87,13 +83,45 @@ const editor = new Editor({
     attributes: { 'aria-label': readOnly && !options.embedded ? 'Текст версии' : 'Текст заметки', role: 'textbox', 'aria-readonly': String(readOnly), 'aria-multiline': 'true', spellcheck: 'true' },
     handleKeyDown: (_view, event) => controls?.keyDown(event) ?? false,
   },
-  onUpdate: ({ editor }) => { send({ type: 'change', content: editor.getJSON(), text: editor.getText() }); controls?.update(); scheduleCaret(); },
+  onUpdate: ({ editor }) => { reportChange(editor); controls?.update(); scheduleCaret(); },
   onSelectionUpdate: () => { controls?.update(); scheduleCaret(); },
   onTransaction: () => { controls?.update(); scheduleCaret(); },
   onFocus: () => { controls?.update(); scheduleCaret(); },
   onBlur: () => { controls?.update(); scheduleCaret(); },
 });
 if (!readOnly) controls = new EditorControls(editor);
+function applyDocumentPatch(payload: DocumentMediaPatch | undefined) {
+  if (!payload || payload.documentToken !== documentToken || !Array.isArray(payload.patches)) return;
+  const tr = editor.state.tr;
+  let acknowledged = false;
+  for (const patch of payload.patches) {
+    if (!Number.isSafeInteger(patch.revision) || patch.revision <= mediaRevision) continue;
+    if (patch.revision !== mediaRevision + 1 || !Array.isArray(patch.delta?.meetings) || !Array.isArray(patch.delta?.captures)) return;
+    for (const meeting of patch.delta.meetings) {
+      const positions: number[] = [];
+      tr.doc.descendants((node, pos) => { if (node.type.name === 'meeting' && node.attrs.id === meeting.id) positions.push(pos); });
+      for (const pos of positions.reverse()) {
+        const node = tr.doc.nodeAt(pos)!;
+        if (meeting.attrs) tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...meeting.attrs });
+        const ids = new Set<string>();
+        node.forEach(child => { if (child.type.name === 'audio' && child.attrs.id) ids.add(child.attrs.id); });
+        const append = meeting.append.filter(audio => typeof audio.attrs?.id === 'string' && !ids.has(audio.attrs.id));
+        if (append.length) tr.insert(pos + node.nodeSize - 1, append.map(audio => editor.schema.nodeFromJSON(audio)));
+      }
+    }
+    const ids = new Set<string>();
+    tr.doc.forEach(node => { if (node.attrs.captureId) ids.add(node.attrs.captureId); });
+    const append = patch.delta.captures.filter(node => typeof node.attrs?.captureId === 'string' && !ids.has(node.attrs.captureId));
+    if (append.length) tr.insert(tr.doc.content.size, append.map(node => editor.schema.nodeFromJSON(node)));
+    mediaRevision = patch.revision;
+    acknowledged = true;
+  }
+  if (!acknowledged) return;
+  // Metadata is independent of the text undo stack. The mapped transaction
+  // preserves the current notes, composition and caret, including queued input.
+  if (tr.docChanged) editor.view.dispatch(tr.setMeta('addToHistory', false));
+  else reportChange(editor); // A removed target stays removed, but still ACKs.
+}
 function setActive(next: boolean) {
   active = next;
   window.__DOOMPILE_ACTIVE__ = active;
@@ -109,9 +137,16 @@ function setActive(next: boolean) {
   editor.setEditable(!readOnly && active, false);
 }
 window.addEventListener('message', event => {
-  if (event.source === window.parent && event.data?.type === 'editor-activity' && typeof event.data.active === 'boolean') setActive(event.data.active);
+  if (event.source !== window.parent) return;
+  if (event.data?.type === 'editor-activity' && typeof event.data.active === 'boolean') setActive(event.data.active);
+  if (event.data?.type === 'media-state') {
+    window.__DOOMPILE_MEDIA_STATE__ = event.data;
+    window.dispatchEvent(new Event('doompile-media-state'));
+  }
+  if (event.data?.type === 'editor-document-patch') applyDocumentPatch(event.data.patch);
 });
 window.addEventListener('doompile-active', () => setActive(window.__DOOMPILE_ACTIVE__ !== false));
+window.addEventListener('doompile-document-patch', event => applyDocumentPatch((event as CustomEvent<DocumentMediaPatch>).detail ?? window.__DOOMPILE_DOCUMENT_PATCH__));
 setActive(active);
 document.addEventListener('click', event => {
   const link = (event.target as Element).closest('a');
@@ -121,7 +156,8 @@ document.addEventListener('click', event => {
 if (!readOnly && window.__DOOMPILE_AUTOFOCUS__) requestAnimationFrame(() => {
   if (active && document.activeElement === document.body) editor.view.focus();
 });
-send({ type: 'ready' });
+applyDocumentPatch(window.__DOOMPILE_DOCUMENT_PATCH__);
+send({ type: 'ready', documentToken });
 if (options.embedded) {
   // The parent handles extra effort only at its boundary; default scrolling
   // continues to chain normally through this document.

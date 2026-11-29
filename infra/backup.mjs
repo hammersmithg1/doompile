@@ -35,6 +35,17 @@ for (const id of users) {
     await mkdir(folder, { recursive: true, mode: 0o700 });
     await snapshot(source, resolve(folder, filename));
   }
+  // Filesystem audio uses immutable content-addressed files, just like S3.
+  // Copy after the database snapshot so every committed reference is present.
+  const media = resolve(root, "users", id, "media");
+  if (existsSync(media)) {
+    const target = resolve(destination, "users", id, "media");
+    await mkdir(target, { recursive: true, mode: 0o700 });
+    for (const key of await readdir(media)) {
+      if (!/^[a-f0-9]{64}$/.test(key)) throw new Error("Unexpected audio object key.");
+      await cp(resolve(media, key), resolve(target, key), { errorOnExist: true, force: false });
+    }
+  }
 }
 // Identity is snapshotted after enumerating users, so all copied collections have their owners.
 await snapshot(
@@ -69,7 +80,7 @@ const s3 = new S3Client({
   responseChecksumValidation: "WHEN_REQUIRED",
 });
 // Objects are immutable and never removed while this backup runs. Copy after SQLite snapshots.
-for (const id of users) {
+for (const id of process.env.DOOMPILE_S3_ENDPOINT ? users : []) {
   const bucket =
     (process.env.DOOMPILE_S3_BUCKET_PREFIX || "doompile") + "-" + id;
   let token;

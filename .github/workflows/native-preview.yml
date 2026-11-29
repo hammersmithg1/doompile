@@ -12,7 +12,7 @@ on:
       scenario:
         description: Short isolated UI scenario
         type: choice
-        options: [both, daily, editor, navigation, task]
+        options: [both, daily, editor, navigation, task, meeting]
         default: daily
       request_id:
         description: Optional dispatch identifier for the server CLI
@@ -199,6 +199,13 @@ jobs:
       - name: Wait for preview destination
         if: matrix.platform == 'ios'
         run: xcrun simctl bootstatus "$PREVIEW_SIMULATOR" -b
+      - name: Prepare microphone for meeting preview
+        if: matrix.platform == 'ios' && inputs.scenario == 'meeting'
+        env:
+          PREVIEW_CURRENT_APP: ${{ steps.hydrate.outputs.app }}
+        run: |
+          xcrun simctl install "$PREVIEW_SIMULATOR" "$PREVIEW_CURRENT_APP"
+          xcrun simctl privacy "$PREVIEW_SIMULATOR" grant microphone app.doompile
       - name: Exercise selected native UI without compiling
         # Simulator/XCTest bootstrap can take several minutes before the
         # individually bounded tests start; leave time to finalize xcresult.
@@ -216,6 +223,9 @@ jobs:
           fi
           if [ "$PREVIEW_SCENARIO" = navigation ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testNavigationPreview")
+          fi
+          if [ "$PREVIEW_SCENARIO" = meeting ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testMeetingRecordingPreview")
           fi
           if [ "$PREVIEW_PLATFORM" = ios ]; then
             xcrun simctl io "$PREVIEW_SIMULATOR" recordVideo --codec=h264 \

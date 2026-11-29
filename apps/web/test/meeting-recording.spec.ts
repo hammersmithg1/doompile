@@ -1,0 +1,241 @@
+import { test, expect, type Page, type TestInfo } from "@playwright/test";
+import type { Note } from "../../../packages/app/src/model";
+
+// A deterministic microphone input exercises the real browser encoder, local
+// IndexedDB files, authenticated upload and player. Device AV recording has its
+// own native checks; this fixture does not claim to test physical microphones.
+async function microphone(page: Page) {
+  await page.addInitScript(() => {
+    if (!navigator.mediaDevices || typeof MediaRecorder === "undefined") return;
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+      configurable: true,
+      value: async () => {
+        const audio = new AudioContext();
+        const oscillator = audio.createOscillator();
+        oscillator.frequency.value = 440;
+        const destination = audio.createMediaStreamDestination();
+        destination.channelCount = 1;
+        oscillator.connect(destination);
+        oscillator.start();
+        await audio.resume();
+        const track = destination.stream.getAudioTracks()[0];
+        const stop = track.stop.bind(track);
+        let stopped = false;
+        track.stop = () => {
+          if (stopped) return;
+          stopped = true;
+          stop();
+          oscillator.stop();
+          void audio.close();
+        };
+        return destination.stream;
+      },
+    });
+  });
+}
+async function currentNotes(page: Page): Promise<Note[]> {
+  const response = await page.request.get("/api/v2/notes");
+  expect(response.ok()).toBe(true);
+  return (await response.json()).notes;
+}
+async function cleanup(page: Page, previous: Set<string>) {
+  for (const note of await currentNotes(page))
+    if (!previous.has(note.id) && !note.deletedAt) {
+      const response = await page.request.put(`/api/v2/notes/${note.id}`, {
+        data: {
+          note: {
+            ...note,
+            deletedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+          baseRevision: note.revision,
+        },
+      });
+      expect(response.ok()).toBe(true);
+    }
+}
+async function capture(page: Page, info: TestInfo, name: string) {
+  const path = info.outputPath(`${name}.png`);
+  await page.screenshot({ path, fullPage: true });
+  await info.attach(name, { path, contentType: "image/png" });
+}
+async function position(page: Page) {
+  const box = await page.getByTestId("record-microphone").boundingBox();
+  expect(box).not.toBeNull();
+  return { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
+}
+
+for (const width of [390, 1440])
+  test(`voice hold and meeting lock preserve real audio and editable notes at ${width}px`, async ({
+    page,
+  }, info) => {
+    await microphone(page);
+    await page.setViewportSize({ width, height: width < 900 ? 844 : 1000 });
+    await page.request.post("/api/auth/development");
+    const previous = new Set((await currentNotes(page)).map((note) => note.id));
+    await page.goto("/doompile");
+    test.skip(
+      !(await page.evaluate(() => typeof MediaRecorder !== "undefined")),
+      "This Linux WebKit build has no MediaRecorder. Its unsupported-state and editor rendering are checked separately.",
+    );
+    try {
+      const mic = page.getByTestId("record-microphone");
+      await expect(mic).toBeEnabled({ timeout: 15000 });
+      await expect(mic).toHaveAccessibleDescription("Готов к записи");
+      // An accidental tap must finish the asynchronous permission/start path too.
+      // Dispatch both edges in one page turn: CDP round trips on a busy
+      // runner can stretch mouse.click into a real >650ms hold.
+      await mic.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const position = {
+          bubbles: true,
+          clientX: rect.x + rect.width / 2,
+          clientY: rect.y + rect.height / 2,
+          button: 0,
+        };
+        element.dispatchEvent(
+          new MouseEvent("mousedown", { ...position, buttons: 1 }),
+        );
+        element.dispatchEvent(new MouseEvent("mouseup", position));
+      });
+      await expect(mic).toBeEnabled({ timeout: 15000 });
+      await expect(mic).toHaveAccessibleDescription("Готов к записи");
+      await expect(page.locator('[data-testid^="daily-capture-"]')).toHaveCount(
+        0,
+      );
+      await expect(page.getByTestId("recording-result")).toHaveCount(0);
+      const voice = await position(page);
+      await page.mouse.move(voice.x, voice.y);
+      await page.mouse.down();
+      await expect(page.getByTestId("voice-recording-state")).toBeVisible();
+      await expect(mic).toHaveAccessibleDescription("Идёт запись");
+      await page.waitForTimeout(1200);
+      await capture(page, info, "voice-holding-light");
+      await page.mouse.up();
+      const voiceRow = page.getByRole("button", {
+        name: /^Воспроизвести голосовое сообщение,/,
+      });
+      await expect(voiceRow).toHaveCount(1);
+      await voiceRow.click();
+      await expect(
+        page.getByRole("button", {
+          name: /^Приостановить голосовое сообщение,/,
+        }),
+      ).toBeVisible();
+      await page
+        .getByRole("button", { name: /^Приостановить голосовое сообщение,/ })
+        .click();
+      await expect(voiceRow).toBeVisible();
+
+      await expect
+        .poll(async () =>
+          (await currentNotes(page)).some(
+            (note) =>
+              !note.deletedAt &&
+              note.content.content?.some((node) => node.type === "audio"),
+          ),
+        )
+        .toBe(true);
+      const voiceId = (await currentNotes(page))
+        .find(
+          (note) =>
+            !note.deletedAt &&
+            note.content.content?.some((node) => node.type === "audio"),
+        )!
+        .content.content!.find((node) => node.type === "audio")!.attrs!.audioId;
+      await expect
+        .poll(async () =>
+          (await page.request.get(`/api/v2/media/${voiceId}`)).status(),
+        )
+        .toBe(200);
+      const range = await page.request.get(`/api/v2/media/${voiceId}`, {
+        headers: { Range: "bytes=0-15" },
+      });
+      expect(range.status()).toBe(206);
+      expect((await range.body()).length).toBe(16);
+
+      const meeting = await position(page);
+      await page.mouse.move(meeting.x, meeting.y);
+      await page.mouse.down();
+      await expect(mic).toHaveAccessibleDescription("Идёт запись");
+      await page.mouse.move(meeting.x, meeting.y - 40, { steps: 4 });
+      await capture(page, info, "meeting-lock-intermediate");
+      await page.mouse.move(meeting.x, meeting.y - 110, { steps: 8 });
+      await expect(page.getByTestId("meeting-recording-bar")).toBeVisible();
+      await page.mouse.up();
+      await expect(page.getByTestId("meeting-recording-bar")).toBeVisible();
+      await page.getByTestId("nav-notes").click();
+      await expect(page.getByTestId("meeting-recording-bar")).toBeVisible();
+      await page.waitForTimeout(1100);
+      await capture(page, info, "meeting-recording-another-page");
+      await page.getByTestId("stop-meeting").click();
+      await expect(page.getByTestId("open-recorded-meeting")).toBeVisible();
+      await page.getByTestId("open-recorded-meeting").click();
+      const frame = page.frameLocator(
+        'iframe[title="Редактор заметки"]:visible',
+      );
+      const notes = frame.getByRole("textbox", {
+        name: "Заметки встречи",
+        exact: true,
+      });
+      await expect(notes).toBeVisible();
+      await notes.locator("p").first().click();
+      await page.keyboard.insertText(
+        "Решения встречи: следующий шаг записан вручную.",
+      );
+      await expect(notes).toContainText("следующий шаг записан вручную");
+      await expect
+        .poll(async () =>
+          (await currentNotes(page)).some(
+            (note) =>
+              !note.deletedAt &&
+              JSON.stringify(note.content).includes(
+                "следующий шаг записан вручную",
+              ),
+          ),
+        )
+        .toBe(true);
+      await capture(page, info, "meeting-notes-light");
+      await page.emulateMedia({ colorScheme: "dark" });
+      await expect(frame.locator("html")).toHaveAttribute("data-theme", "dark");
+      await expect(notes).toContainText("следующий шаг записан вручную");
+      await capture(page, info, "meeting-notes-dark");
+      await page.reload();
+      await page
+        .getByRole("button", { name: /^Встреча/ })
+        .first()
+        .click();
+      await expect(
+        page
+          .frameLocator('iframe[title="Редактор заметки"]:visible')
+          .getByRole("textbox", { name: "Заметки встречи", exact: true }),
+      ).toContainText("следующий шаг записан вручную");
+      await capture(page, info, "meeting-notes-reopened-dark");
+    } finally {
+      await page.mouse.up();
+      await cleanup(page, previous);
+    }
+  });
+
+test("a browser without an encoder reports the limitation and leaves its note input usable", async ({
+  page,
+}, info) => {
+  await page.request.post("/api/auth/development");
+  await page.goto("/doompile");
+  test.skip(
+    await page.evaluate(() => typeof MediaRecorder !== "undefined"),
+    "The real encoder is exercised by the recording cases.",
+  );
+  const before = (await currentNotes(page)).filter(
+    (note) => !note.deletedAt,
+  ).length;
+  await page.getByTestId("record-microphone").click();
+  await expect(page.getByTestId("recording-result")).toContainText(
+    "Запись микрофона недоступна",
+  );
+  await expect(page.getByTestId("daily-composer")).toBeEditable();
+  expect(
+    (await currentNotes(page)).filter((note) => !note.deletedAt).length,
+  ).toBe(before);
+  await capture(page, info, "unsupported-recorder");
+});

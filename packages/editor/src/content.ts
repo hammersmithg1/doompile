@@ -24,7 +24,10 @@ export function noteDocument(note: { title: string; content: JSONContent }): JSO
 function text(node: JSONContent): string {
   if (node.type === 'hardBreak') return '\n';
   if (typeof node.text === 'string') return node.text;
-  return (node.content ?? []).map(text).join(['doc', 'listItem', 'taskItem', 'bulletList', 'orderedList', 'taskList', 'blockquote'].includes(node.type ?? '') ? '\n' : '');
+  if (node.type === 'audio') return 'Голосовое сообщение';
+  if (node.type === 'meetingLink') return String(node.attrs?.title || 'Встреча');
+  const value = (node.content ?? []).map(text).join(['doc', 'listItem', 'taskItem', 'bulletList', 'orderedList', 'taskList', 'blockquote', 'meeting'].includes(node.type ?? '') ? '\n' : '');
+  return node.type === 'meeting' ? `${String(node.attrs?.title || 'Встреча')}\n${value}` : value;
 }
 
 export function documentTitle(content: JSONContent): string {

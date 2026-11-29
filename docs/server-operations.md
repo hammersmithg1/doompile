@@ -11,6 +11,8 @@ Set the public HTTPS origins before deploying. The site is available at /doompil
 | DOOMPILE_YANDEX_CLIENT_ID / DOOMPILE_YANDEX_CLIENT_SECRET | Yandex sign-in |
 | DOOMPILE_GOOGLE_CLIENT_ID / DOOMPILE_GOOGLE_CLIENT_SECRET | Optional Google sign-in |
 | DOOMPILE_S3_ACCESS_KEY / DOOMPILE_S3_SECRET_KEY | Object-storage credentials |
+| DOOMPILE_S3_ENDPOINT / DOOMPILE_S3_REGION / DOOMPILE_S3_BUCKET_PREFIX | Private audio-object storage; Compose supplies the endpoint and prefix |
+| DOOMPILE_STORAGE | Optional `filesystem` for local audio storage instead of S3; filesystem is also used when no S3 endpoint is configured |
 | DOOMPILE_DELIVERY_REPOSITORY / DOOMPILE_DELIVERY_REPOSITORY_ID | Trusted GitHub owner/repository and its numeric ID |
 | DOOMPILE_DELIVERY_IDENTITY | Private age identity for receiving native archives |
 
@@ -41,11 +43,11 @@ Release snapshots and manifests live under releases/. Durable data, downloads, d
 
 Finish the task, review the candidate, collect findings, apply one correction batch and review the changed states before release. Use focused local checks while developing. Do not rebuild/deploy staging or restart the full native workflows for every edit. Successful checks remain valid when their inputs are unchanged; documentation and review-report edits do not require new application builds.
 
-Feature-branch pushes do not start the full Doompile workflow. Start one ready-candidate review with `gh workflow run web.yml --ref BRANCH`, or open a non-draft pull request / mark it ready for review. Subsequent correction pushes do not start another review automatically: dispatch once after the complete batch is ready. Main application pushes retain all four validation jobs before release. iOS and Mac packaging reuse their successful native validation jobs from the same main run. Standalone native workflow dispatches still perform validation.
+Feature-branch pushes do not start the full Doompile workflow. Start one ready-candidate review with `gh workflow run web.yml --ref BRANCH`, or open a non-draft pull request / mark it ready for review. Subsequent correction pushes do not start another review automatically: dispatch once after the complete batch is ready. Main application pushes retain five validation jobs before release: shared verification, browser UI, iOS, macOS and Watch. iOS and Mac packaging reuse their successful native validation jobs from the same main run. Standalone native workflow dispatches still perform validation. For a focused Watch-only build and actual UI check, dispatch `gh workflow run web.yml --ref BRANCH -f watch_only=true`; this skips the four other jobs and cannot publish an application.
 
 Changes only to documentation or agent instructions are filtered out of automatic application CI. For CI maintenance limited to triggers or validation reuse, run actionlint and relevant infrastructure tests and use a `[skip ci]` commit to avoid an unrelated application release. Build/signing/delivery changes require the affected integration checks.
 
-Use standard GitHub-hosted runners for validation, builds and signing. The web workflow emits a delivery receipt after all four validation jobs pass. Signed native jobs upload encrypted release files and symbols and emit their own receipts. A server-side timer reads completed GitHub runs for the configured repository and current main commit. It verifies the artifact digest and receipt, deploys the checked source and archives the native release. An unsuccessful native delivery is retried independently of web deployment.
+Use standard GitHub-hosted runners for validation, builds and signing. The web workflow emits a delivery receipt after all five validation jobs pass. Signed native jobs upload encrypted release files and symbols and emit their own receipts. A server-side timer reads completed GitHub runs for the configured repository and current main commit. It verifies the artifact digest and receipt, deploys the checked source and archives the native release. An unsuccessful native delivery is retried independently of web deployment.
 
 Set DOOMPILE_DEPLOY_ENABLED to true in repository variables to enable web delivery. Configure the native release flags separately. Set DOOMPILE_DELIVERY_RECIPIENT to the public age key matching the receiver identity. Keep the private identity on the receiver, in its secret provider.
 
@@ -59,4 +61,8 @@ Use ./infra/ops status, logs and traces for the relevant environment. Bound tele
 
 ## Doompile 2 notebook
 
-The new application stores Tiptap JSON notes in `users/<uuid>/notes.sqlite`. Existing accounts and login configuration are retained. Old collections and object storage are excluded from the new UI and remain covered by verified backups. Backup verification supports both formats. Do not delete existing runtime directories while replacing application source.
+The application stores Tiptap JSON notes in `users/<uuid>/notes.sqlite`. Audio metadata is in the same database's `audio_assets` table. Immutable audio objects use SHA-256 keys in the existing private `<bucket-prefix>-<user-uuid>` S3 bucket, or `users/<uuid>/media/<sha256>` with filesystem storage. The authenticated `/api/v2/media/<uuid>` endpoint streams uploads up to 512 MiB and serves playback with byte ranges; object-storage URLs and credentials are never embedded in documents.
+
+Backups snapshot the notebook before copying immutable filesystem and S3 objects. Verification checks each committed audio row's account, size and checksum. Restore `users/` together with its notebook and filesystem-media contents; use `infra/restore-s3.mjs` for the backed-up S3 buckets while the app is stopped. Files retained only on an offline recording device are not yet server backups. A note may synchronize before its pending audio upload, so verification checks committed server media metadata rather than requiring every note reference to have already uploaded.
+
+Existing accounts and login configuration are retained. Legacy collections and their attachments are excluded from the new UI and remain covered by verified backups. Backup verification supports both formats. Do not delete existing runtime directories while replacing application source.

@@ -2,6 +2,17 @@
 import { useEffect, useRef, useState } from "react";
 import { useEditorDocument } from "../../../packages/app/src/useEditorDocument";
 import type { EditorProps } from "../../../packages/app/src/Workspace";
+import type { EditorMediaAction } from "../../../packages/editor/src/media";
+
+function mediaAction(value: unknown): EditorMediaAction | null {
+  if (!value || typeof value !== "object") return null;
+  const message = value as Record<string, unknown>;
+  const validId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  if (message.type === "meeting-record" && validId(message.meetingId) && (message.action === "start" || message.action === "stop")) return { type: message.type, meetingId: message.meetingId, action: message.action };
+  if (message.type === "audio-playback" && validId(message.audioId) && (message.action === "play" || message.action === "pause")) return { type: message.type, audioId: message.audioId, action: message.action };
+  if (message.type === "note-open" && validId(message.noteId)) return { type: message.type, noteId: message.noteId };
+  return null;
+}
 
 export function RichEditor({
   note,
@@ -13,6 +24,9 @@ export function RichEditor({
   embedded = false,
   placeholder,
   onScrollAttempt,
+  mediaState,
+  onMediaAction,
+  getCurrentDocument,
 }: EditorProps) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(120);
@@ -22,7 +36,8 @@ export function RichEditor({
     autoFocus && active,
     onChange,
     readOnly,
-    { embedded, placeholder },
+    { embedded, placeholder, mediaEnabled: Boolean(onMediaAction) },
+    getCurrentDocument,
   );
   const current = useRef(document.change);
   current.current = document.change;
@@ -30,17 +45,48 @@ export function RichEditor({
   scrollAttempt.current = onScrollAttempt;
   const currentActive = useRef(active);
   currentActive.current = active;
+  const currentReadOnly = useRef(readOnly);
+  currentReadOnly.current = readOnly;
+  const currentMediaAction = useRef(onMediaAction);
+  currentMediaAction.current = onMediaAction;
+  const currentMediaState = useRef(mediaState);
+  currentMediaState.current = mediaState;
+  const currentDocumentToken = useRef(document.documentToken);
+  currentDocumentToken.current = document.documentToken;
+  const currentDocumentPatch = useRef(document.documentPatch);
+  currentDocumentPatch.current = document.documentPatch;
   const updateActivity = () => {
     frame.current?.contentWindow?.postMessage(
       { type: "editor-activity", active: currentActive.current },
       "*",
     );
   };
+  const updateMedia = () => {
+    frame.current?.contentWindow?.postMessage(
+      { type: "media-state", ...currentMediaState.current },
+      "*",
+    );
+  };
+  const updateDocumentPatch = () => {
+    if (currentDocumentPatch.current) frame.current?.contentWindow?.postMessage(
+      { type: "editor-document-patch", patch: currentDocumentPatch.current }, "*",
+    );
+  };
   useEffect(updateActivity, [active, document.html]);
+  useEffect(updateMedia, [mediaState, document.html]);
+  useEffect(updateDocumentPatch, [document.documentPatch, document.html]);
   useEffect(() => {
     const receive = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow) return;
-      if (event.data?.type === "ready") updateActivity();
+      if (event.data?.type === "ready") {
+        if (event.data.documentToken !== currentDocumentToken.current) return;
+        updateActivity(); updateMedia(); updateDocumentPatch();
+      }
+      else if (mediaAction(event.data)) {
+        const action = mediaAction(event.data)!;
+        if (!currentActive.current || currentReadOnly.current && action.type === "meeting-record") return;
+        currentMediaAction.current?.(action);
+      }
       else if (
         event.data?.type === "scrollAttempt" &&
         typeof event.data.deltaY === "number" &&
@@ -57,7 +103,7 @@ export function RichEditor({
         event.data?.type === "change" &&
         event.data.content?.type === "doc"
       )
-        current.current(event.data.content);
+        current.current(event.data.content, event.data);
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
@@ -68,7 +114,7 @@ export function RichEditor({
       data-note-id={note.id}
       aria-hidden={!active}
       tabIndex={active ? undefined : -1}
-      onLoad={updateActivity}
+      onLoad={() => { updateActivity(); updateMedia(); updateDocumentPatch(); }}
       title={
         embedded
           ? "Заметка дня"

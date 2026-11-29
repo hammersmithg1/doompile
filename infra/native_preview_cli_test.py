@@ -18,6 +18,8 @@ class PreviewCLITests(unittest.TestCase):
             ([], 'both', 'daily'),
             (['--platform', 'ios'], 'ios', 'daily'),
             (['--platform', 'ios', '--scenario', 'both'], 'ios', 'both'),
+            (['--scenario', 'meeting'], 'both', 'meeting'),
+            (['--platform', 'macos', '--scenario', 'meeting'], 'macos', 'meeting'),
         ]
         for arguments, platform, scenario in cases:
             with self.subTest(arguments=arguments), \
@@ -35,7 +37,7 @@ class PreviewCLITests(unittest.TestCase):
     def test_task_scenario_requires_ios(self):
         cli.validate_scenario_options('ios', 'task')
         for platform in ('both', 'ios', 'macos'):
-            for scenario in ('both', 'daily', 'editor', 'navigation'):
+            for scenario in ('both', 'daily', 'editor', 'navigation', 'meeting'):
                 cli.validate_scenario_options(platform, scenario)
 
     @patch.object(cli, 'output')

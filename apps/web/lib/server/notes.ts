@@ -18,12 +18,26 @@ export type DocumentNode = {
 };
 export type { Note } from "../../../../packages/app/src/model";
 export const noteID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const nodeTypes = new Set(["doc", "paragraph", "text", "heading", "bulletList", "orderedList", "listItem", "blockquote", "codeBlock", "hardBreak", "horizontalRule", "taskList", "taskItem"]);
+const nodeTypes = new Set(["doc", "paragraph", "text", "heading", "bulletList", "orderedList", "listItem", "blockquote", "codeBlock", "hardBreak", "horizontalRule", "taskList", "taskItem", "meeting", "audio", "meetingLink"]);
 const markTypes = new Set(["bold", "italic", "underline", "strike", "code", "link"]);
 const timestamp = (value: unknown): value is string => typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value));
 function attributes(value: unknown): value is DocumentNode["attrs"] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   return Object.entries(value).every(([key, entry]) => key.length < 100 && !["__proto__", "constructor", "prototype"].includes(key) && (entry === null || typeof entry === "boolean" || (typeof entry === "number" && Number.isFinite(entry)) || (typeof entry === "string" && entry.length <= 8192)));
+}
+function recordingAttributes(type: string, attrs: DocumentNode["attrs"], content: unknown) {
+  if (!["meeting", "audio", "meetingLink"].includes(type)) return;
+  const id = (value: unknown) => typeof value === "string" && noteID.test(value);
+  const title = (value: unknown) => typeof value === "string" && value.length <= 500;
+  if (!attrs || !Number.isSafeInteger(attrs.durationMs) || (attrs.durationMs as number) < 0 || (attrs.durationMs as number) > 7 * 24 * 60 * 60 * 1000 || !timestamp(attrs.startedAt)) throw new RequestError("Некорректные данные записи.");
+  if (attrs.captureId !== undefined && attrs.captureId !== null && !id(attrs.captureId)) throw new RequestError("Некорректный идентификатор записи.");
+  if (attrs.capturedAt !== undefined && attrs.capturedAt !== null && !timestamp(attrs.capturedAt)) throw new RequestError("Некорректная дата записи.");
+  if (type === "meeting") {
+    if (!id(attrs.id) || !title(attrs.title) || (attrs.audioId !== null && !id(attrs.audioId)) || !["ready", "interrupted"].includes(String(attrs.status)) || !Array.isArray(content) || !content.length) throw new RequestError("Некорректный блок встречи.");
+    if (content.some(child => !child || typeof child !== "object" || ["doc", "text", "hardBreak"].includes(String((child as Record<string, unknown>).type)))) throw new RequestError("Встреча должна содержать блоки заметки.");
+  } else if (type === "audio") {
+    if (!id(attrs.id) || !id(attrs.audioId) || (Array.isArray(content) && content.length)) throw new RequestError("Некорректный аудиоблок.");
+  } else if (!id(attrs.noteId) || !title(attrs.title) || (Array.isArray(content) && content.length)) throw new RequestError("Некорректная ссылка на встречу.");
 }
 
 export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
@@ -36,6 +50,7 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
     if (++count > 20000 || depth > 40 || !value || typeof value !== "object" || Array.isArray(value)) throw new RequestError("Некорректный документ заметки.");
     const node = value as Record<string, unknown>;
     if (typeof node.type !== "string" || !nodeTypes.has(node.type) || (node.text !== undefined && typeof node.text !== "string") || (node.attrs !== undefined && !attributes(node.attrs)) || (node.content !== undefined && !Array.isArray(node.content)) || (node.marks !== undefined && !Array.isArray(node.marks))) throw new RequestError("Некорректный документ заметки.");
+    recordingAttributes(node.type, node.attrs as DocumentNode["attrs"], node.content);
     const result: DocumentNode = { type: node.type };
     if (typeof node.text === "string") { result.text = node.text; text.push(node.text); }
     if (node.attrs) result.attrs = node.attrs as DocumentNode["attrs"];

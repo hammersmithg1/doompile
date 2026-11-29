@@ -140,6 +140,25 @@ test("validation rejects unsafe links, oversized titles, malformed trees and inc
   assert.throws(() => parseNote({ ...note, content: { type: "doc", content: [deep] } }, note.id));
 });
 
+test("meeting and audio blocks preserve editable notes while rejecting malformed recording references", () => {
+  const note = draft(), id = randomUUID(), startedAt = "2026-11-29T10:00:00.000Z";
+  const meeting = { type: "meeting", attrs: { id, title: "Обсуждение", startedAt, audioId: id, durationMs: 90_000, status: "interrupted", captureId: null, capturedAt: null, indent: 0 }, content: [{ type: "paragraph", content: [{ type: "text", text: "Записал вручную" }] }] };
+  const voice = { type: "audio", attrs: { id: randomUUID(), audioId: id, startedAt, durationMs: 5000, captureId: randomUUID(), capturedAt: startedAt } };
+  const link = { type: "meetingLink", attrs: { noteId: note.id, title: "Обсуждение", startedAt, durationMs: 90_000, captureId: randomUUID(), capturedAt: startedAt } };
+  const content = { type: "doc", attrs: { editorVersion: 2 }, content: [meeting, voice, link] };
+  const parsed = parseNote({ ...note, content }, note.id);
+  assert.equal(parsed.title, "Обсуждение");
+  assert.ok(parsed.preview.includes("Записал вручную"));
+  assert.deepEqual(parsed.content, content);
+  for (const attrs of [
+    { ...meeting.attrs, audioId: "file:///private/audio.m4a" },
+    { ...meeting.attrs, durationMs: -1 },
+    { ...meeting.attrs, startedAt: "today" },
+    { ...meeting.attrs, status: "recording" },
+  ]) assert.throws(() => parseNote({ ...note, content: { type: "doc", content: [{ ...meeting, attrs }] } }, note.id));
+  assert.throws(() => parseNote({ ...note, content: { type: "doc", content: [{ ...meeting, content: [{ type: "text", text: "not a block" }] }] } }, note.id));
+});
+
 test("streamed request limits and browser origin binding protect writes", async () => {
   const fixture = testEnvironment(), account = fixture.account("limits"), note = draft();
   try {

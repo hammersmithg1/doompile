@@ -1,6 +1,8 @@
 import type { Editor } from '@tiptap/core';
 import { NodeSelection } from '@tiptap/pm/state';
 import { indentBlocks, selectBlock, previewBlock } from './blocks';
+import { createMeetingBlock, duplicateBlock } from './media';
+import { editorIcon } from './icons';
 
 type Range = { from: number; to: number };
 type Slash = Range & { query: string };
@@ -13,6 +15,7 @@ const commands: BlockCommand[] = [
   { id: 'bulletList', label: 'Маркированный список', detail: 'Пункты с маркерами', icon: '•', aliases: 'bullet list ul список маркеры' },
   { id: 'orderedList', label: 'Нумерованный список', detail: 'Пункты по порядку', icon: '1.', aliases: 'number ordered list ol список номера' },
   { id: 'taskList', label: 'Чек-лист', detail: 'Задачи с галочками', icon: '☑', aliases: 'todo task check checklist задачи чек лист' },
+  { id: 'meeting', label: 'Встреча', detail: 'Запись и заметки в одном блоке', icon: 'calendar', aliases: 'meeting record audio встреча совещание запись' },
   { id: 'blockquote', label: 'Цитата', detail: 'Выделить важную мысль', icon: '❝', aliases: 'quote blockquote цитата' },
   { id: 'codeBlock', label: 'Блок кода', detail: 'Моноширинный текст', icon: '</>', aliases: 'code pre код' },
   { id: 'horizontalRule', label: 'Разделитель', detail: 'Горизонтальная линия', icon: '—', aliases: 'divider rule hr разделитель линия' },
@@ -280,11 +283,13 @@ export class EditorControls {
     }
     if (!this.mode || this.gesture) { this.menu.hidden = true; return; }
     const query = this.mode === 'slash' ? this.slash!.query.toLocaleLowerCase().trim() : '';
+    const selection = this.editor.state.selection;
+    const entity = this.mode === 'block' && selection instanceof NodeSelection && ['meeting', 'audio', 'meetingLink'].includes(selection.node.type.name);
     const signature = `${this.mode}:${query}`;
     if (signature !== this.signature) {
       this.signature = signature;
       this.selected = 0;
-      this.filtered = this.mode === 'slash' ? commands.filter(command => `${command.label} ${command.aliases}`.toLocaleLowerCase().includes(query)) : this.mode === 'insert' ? commands : [...commands, ...blockActions];
+      this.filtered = this.mode === 'slash' ? commands.filter(command => `${command.label} ${command.aliases}`.toLocaleLowerCase().includes(query)) : this.mode === 'insert' ? commands : [...(entity ? [] : commands), ...blockActions];
       this.options.replaceChildren();
       for (const command of this.filtered) {
         const button = document.createElement('button');
@@ -296,7 +301,10 @@ export class EditorControls {
         if (command.id === 'indent') button.classList.add('menu-action-start');
         if (command.id === 'delete') button.classList.add('danger');
         const icon = document.createElement('span');
-        icon.className = 'command-icon'; icon.textContent = command.icon; icon.setAttribute('aria-hidden', 'true');
+        icon.className = 'command-icon';
+        if (command.id === 'meeting') icon.innerHTML = editorIcon('calendar');
+        else icon.textContent = command.icon;
+        icon.setAttribute('aria-hidden', 'true');
         const copy = document.createElement('span'); copy.className = 'command-copy';
         const title = document.createElement('span'); title.textContent = command.label;
         const detail = document.createElement('small'); detail.textContent = command.detail;
@@ -309,7 +317,7 @@ export class EditorControls {
       this.options.scrollTop = 0;
     }
     this.menu.hidden = false;
-    this.menu.querySelector('.menu-heading')!.firstChild!.textContent = this.mode === 'insert' ? 'Добавить блок ' : 'Тип блока ';
+    this.menu.querySelector('.menu-heading')!.firstChild!.textContent = this.mode === 'insert' ? 'Добавить блок ' : entity ? 'Действия блока ' : 'Тип блока ';
     this.editor.view.dom.setAttribute('aria-controls', 'block-menu');
     if (this.mode === 'insert') {
       this.place(this.menu, this.toolbar.getBoundingClientRect(), true);
@@ -356,6 +364,7 @@ export class EditorControls {
       return;
     }
     const insert = this.mode === 'insert';
+    const block = this.mode === 'block';
     if (this.mode === 'block') selectBlock(this.editor, this.blockPos);
     this.closeMenu();
     this.tools.hidden = true;
@@ -373,7 +382,7 @@ export class EditorControls {
     if (id === 'duplicate' || id === 'delete') {
       const selection = this.editor.state.selection;
       if (selection instanceof NodeSelection) {
-        if (id === 'duplicate') chain.insertContentAt(selection.to, selection.node.toJSON()).run();
+        if (id === 'duplicate') chain.insertContentAt(selection.to, duplicateBlock(selection.node.toJSON())).run();
         else chain.deleteSelection().run();
         this.editor.view.focus();
         return;
@@ -387,12 +396,27 @@ export class EditorControls {
       }
       const pos = $from.before(depth);
       const node = $from.node(depth);
-      if (id === 'duplicate') chain.insertContentAt(pos + node.nodeSize, node.toJSON()).run();
+      if (id === 'duplicate') chain.insertContentAt(pos + node.nodeSize, duplicateBlock(node.toJSON())).run();
       else chain.deleteRange({ from: pos, to: pos + node.nodeSize }).run();
       this.editor.view.focus();
       return;
     }
     const selection = this.editor.state.selection;
+    if (id === 'meeting') {
+      const meeting = createMeetingBlock();
+      if (selection instanceof NodeSelection) chain.insertContentAt({ from: selection.from, to: selection.to }, meeting);
+      else if (block && selection.$from.depth > 0) {
+        const original = selection.$from.node(1);
+        const pos = selection.$from.before(1);
+        meeting.content = [original.toJSON()];
+        chain.insertContentAt({ from: pos, to: pos + original.nodeSize }, meeting);
+      }
+      else chain.insertContent(meeting);
+      chain.run();
+      this.editor.view.focus();
+      this.update();
+      return;
+    }
     if (selection instanceof NodeSelection && selection.node.type.name === 'horizontalRule') {
       chain.insertContentAt({ from: selection.from, to: selection.to }, { type: 'paragraph' }).setTextSelection(selection.from + 1);
     }
@@ -422,7 +446,7 @@ export class EditorControls {
     const selected = selection instanceof NodeSelection ? selection.from : selection.$from.start() - 1;
     const existing = new Map([...this.handles.querySelectorAll<HTMLButtonElement>('button')].map(button => [Number(button.dataset.pos), button]));
     this.editor.state.doc.descendants((node, pos) => {
-      if (!node.isTextblock && node.type.name !== 'horizontalRule') return;
+      if (!node.isTextblock && !['horizontalRule', 'meeting', 'audio', 'meetingLink'].includes(node.type.name)) return;
       const dom = this.editor.view.nodeDOM(pos);
       if (!(dom instanceof HTMLElement)) return false;
       const rect = dom.getBoundingClientRect();
@@ -442,7 +466,8 @@ export class EditorControls {
         handle.addEventListener('click', event => { if (event.detail === 0) this.openBlock(Number(handle!.dataset.pos)); });
         this.handles.append(handle);
       }
-      handle.setAttribute('aria-label', `Блок: ${node.textContent.slice(0, 45) || (node.type.name === 'horizontalRule' ? 'разделитель' : 'пустая строка')}`);
+      const label = node.type.name === 'meeting' || node.type.name === 'meetingLink' ? String(node.attrs.title ?? 'Встреча') : node.type.name === 'audio' ? 'Голосовое сообщение' : node.textContent.slice(0, 45) || (node.type.name === 'horizontalRule' ? 'разделитель' : 'пустая строка');
+      handle.setAttribute('aria-label', `Блок: ${label}`);
       const item = dom.closest('li');
       const quote = dom.closest('blockquote');
       const left = item ? item.getBoundingClientRect().left - 24 : quote ? quote.getBoundingClientRect().left : rect.left;

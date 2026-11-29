@@ -1,5 +1,6 @@
 import XCTest
 import CoreGraphics
+import AVFAudio
 #if os(macOS)
 import AppKit
 import ImageIO
@@ -10,6 +11,7 @@ import ImageIO
 final class PreviewTests: XCTestCase {
     private var app: XCUIApplication!
     private var startedAt = Date()
+    private var resetOwnedRecordingsAfterTest = false
 #if os(iOS)
     private var keyboardIntroductionProbed = false
 #endif
@@ -18,6 +20,7 @@ final class PreviewTests: XCTestCase {
         super.setUp()
         continueAfterFailure = false
         startedAt = Date()
+        resetOwnedRecordingsAfterTest = false
 #if os(iOS)
         keyboardIntroductionProbed = false
 #endif
@@ -34,11 +37,20 @@ final class PreviewTests: XCTestCase {
             tree.lifetime = .keepAlways
             add(tree)
         }
+        app.terminate()
+        if resetOwnedRecordingsAfterTest {
+            // Failure captures above retain the original state. The guarded
+            // Debug reset removes only this UUID review account's audio/cache.
+            app.launchArguments = ["--doompile-review", "--doompile-dark", "--doompile-reset"]
+            app.launch()
+            XCTAssertTrue(control("nav-daily").waitForExistence(timeout: 15),
+                          "The review reset must finish before disposing the native recording dataset")
+            app.terminate()
+        }
         let timing = XCTAttachment(string: String(format: "Elapsed: %.2f seconds", Date().timeIntervalSince(startedAt)))
         timing.name = "preview-duration"
         timing.lifetime = .keepAlways
         add(timing)
-        app.terminate()
         super.tearDown()
     }
 
@@ -180,9 +192,204 @@ final class PreviewTests: XCTestCase {
     }
 
     private func waitForSaved() {
-        let saved = app.descendants(matching: .any).matching(identifier: "save-status")
-            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
+        let saved = app.descendants(matching: .any).matching(NSPredicate(
+            format: "(identifier == %@ OR identifier == %@) AND (label CONTAINS %@ OR value CONTAINS %@)",
+            "save-status", "document-save-status", "Сохранено", "Сохранено")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 8), "The preview note must be saved before relaunch")
+    }
+
+    private func waitForRecordingIdle(file: StaticString = #filePath, line: UInt = #line) {
+        let idle = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let microphone = self.control("record-microphone")
+            return microphone.exists && microphone.isEnabled &&
+                (microphone.value as? String) == "Готов к записи" &&
+                !self.control("voice-recording-state").exists &&
+                !self.control("meeting-recording-bar").exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 15), .completed,
+                       "The real audio session must settle before the next gesture", file: file, line: line)
+        XCTAssertFalse(control("retry-recording").exists,
+                       "Native microphone/recording failed; inspect the failure screenshot and accessibility tree", file: file, line: line)
+    }
+
+    private func deleteVisibleNote() {
+        let remove = control("delete-note")
+        if !remove.exists || !remove.isHittable {
+            require(control("note-more"), "the current note actions")
+            control("note-more").tap()
+        }
+        require(remove, "Delete note in the current note actions")
+        remove.tap()
+    }
+
+    func testMeetingRecordingPreview() throws {
+        // One independent case on each surface. Real AVAudioRecorder is required:
+        // denied permission or missing Simulator hardware must fail, never fake a pass.
+        executionTimeAllowance = 180
+        do {
+            let fixture = try XCTUnwrap(Bundle(for: PreviewTests.self).url(forResource: "browser-compat", withExtension: "mp4"),
+                                        "The preview runner must contain the actual browser MediaRecorder fixture")
+            // NativeAudioStore persists every audio asset as .m4a. Decode the
+            // real browser bytes under that extension, just like a download.
+            let local = FileManager.default.temporaryDirectory.appendingPathComponent("preview-browser-\(UUID().uuidString).m4a")
+            try FileManager.default.copyItem(at: fixture, to: local)
+            defer { try? FileManager.default.removeItem(at: local) }
+            let compatibility = try AVAudioPlayer(contentsOf: local)
+            XCTAssertTrue(compatibility.prepareToPlay(), "Core AV must decode the browser-produced recording before release")
+            XCTAssertGreaterThan(compatibility.duration, 0.5, "The decoded browser recording must contain actual audio frames")
+            let decoded = XCTAttachment(string: "browser-compat.mp4 copied as .m4a · AVAudioPlayer duration=\(compatibility.duration), channels=\(compatibility.numberOfChannels)")
+            decoded.name = "preview-browser-native-codec-compatibility"
+            decoded.lifetime = .keepAlways
+            add(decoded)
+            compatibility.stop()
+        }
+        let permission = addUIInterruptionMonitor(withDescription: "Microphone permission") { alert in
+            let allow = alert.buttons.matching(NSPredicate(
+                format: "label == %@ OR label == %@ OR label == %@ OR label == %@",
+                "Allow", "OK", "Разрешить", "ОК")).firstMatch
+            guard allow.exists else { return false }
+            allow.tap()
+            return true
+        }
+        defer { removeUIInterruptionMonitor(permission) }
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        resetOwnedRecordingsAfterTest = true
+        let day = dayKey()
+        let microphone = control("record-microphone")
+        require(microphone, "the native microphone gesture target")
+        let captures = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "daily-capture-"))
+        XCTAssertEqual(captures.count, 0, "The recording case must start with its own empty review dataset")
+        capture("preview-meeting-empty-light")
+
+        let tapPoint = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+#if os(macOS)
+        tapPoint.click()
+        // A subsequent real interaction lets XCTest service the TCC prompt.
+        // The accepted short tap must still be discarded after permission resolves.
+        control("nav-daily").tap()
+#else
+        tapPoint.tap()
+#endif
+        waitForRecordingIdle()
+        XCTAssertEqual(captures.count, 0, "An accidental tap must not create a voice capture")
+        capture("preview-meeting-short-tap-discarded-light")
+
+        let voiceStart = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+#if os(macOS)
+        // XCTest's press/tap coordinate APIs target Touch Bar on Mac. Use a
+        // real mouse hold and harmless 1px jitter inside the same microphone.
+        voiceStart.click(forDuration: 6.2, thenDragTo: voiceStart.withOffset(CGVector(dx: 1, dy: 0)))
+#else
+        voiceStart.press(forDuration: 6.2)
+#endif
+        waitForRecordingIdle()
+        let voice = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "daily-capture-", "Воспроизвести голосовое сообщение")).firstMatch
+#if os(macOS)
+        let feed = app.scrollViews.containing(.button, identifier: "daily-open-note-\(day)").firstMatch
+#else
+        let feed = control("daily-scroll")
+#endif
+        reveal(voice, in: feed)
+        XCTAssertEqual(captures.count, 1, "Releasing one hold must append exactly one real voice recording")
+        capture("preview-meeting-voice-saved-light")
+        voice.tap()
+        let playing = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "daily-capture-", "Приостановить голосовое сообщение")).firstMatch
+        XCTAssertTrue(playing.waitForExistence(timeout: 5), "The captured native file must be playable")
+        playing.tap()
+
+        require(microphone, "the microphone before locking a meeting")
+        let start = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+#if os(macOS)
+        start.click(forDuration: 1.0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -110)),
+                    withVelocity: .slow, thenHoldForDuration: 0.7)
+#else
+        start.press(forDuration: 1.0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -110)),
+                    withVelocity: .slow, thenHoldForDuration: 0.7)
+#endif
+        require(control("stop-meeting"), "the latched meeting Stop button after releasing the gesture")
+        XCTAssertTrue(control("meeting-recording-bar").exists,
+                      "Dragging upward must keep recording after the finger or mouse is released")
+        capture("preview-meeting-locked-light")
+#if os(iOS)
+        func recordedSeconds() -> Int {
+            let components = self.control("meeting-duration").label.split(separator: ":").compactMap { Int($0) }
+            return components.count == 2 ? components[0] * 60 + components[1] : -1
+        }
+        let beforeBackground = recordedSeconds()
+        XCTAssertGreaterThanOrEqual(beforeBackground, 0, "The meeting must expose its actual recorder duration")
+        XCUIDevice.shared.press(.home)
+        let backgroundAt = ProcessInfo.processInfo.systemUptime
+        let backgroundInterval = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            ProcessInfo.processInfo.systemUptime - backgroundAt >= 1.5
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [backgroundInterval], timeout: 3), .completed)
+        app.activate()
+        require(control("stop-meeting"), "the same latched recording after returning from the background")
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in recordedSeconds() > beforeBackground }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 5), .completed,
+                       "The native recorder duration must advance across a real background transition")
+        capture("preview-meeting-background-resumed-light")
+#endif
+        control("stop-meeting").tap()
+        waitForRecordingIdle()
+        require(control("open-recorded-meeting"), "the saved meeting confirmation")
+        let linkedMeeting = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@ AND label == %@", "daily-capture-", "Встреча")).firstMatch
+        reveal(linkedMeeting, in: feed)
+        XCTAssertEqual(captures.count, 2, "One voice and one linked meeting must be the only two daily captures")
+        let linkedID = linkedMeeting.identifier
+        capture("preview-meeting-linked-daily-light")
+        linkedMeeting.tap()
+
+        let notes = command("Заметки встречи")
+        require(notes, "the real editable meeting body in WKWebView", timeout: 45)
+        notes.tap()
+        let thought = "Проверить протокол."
+        enter(thought, in: notes)
+        func assertMeetingNotes() {
+            let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let field = self.command("Заметки встречи")
+                return field.exists && self.normalized(field.value as? String ?? "") == thought
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [exact], timeout: 8), .completed,
+                           "Typed notes must belong to the Meeting body, not a paragraph outside the block")
+        }
+        assertMeetingNotes()
+        waitForSaved()
+        capture("preview-meeting-notes-light")
+
+        app.terminate()
+        launch(dark: true, awaitDailyEditor: false)
+        reveal(control(linkedID), in: feed)
+        XCTAssertEqual(captures.count, 2, "A restart must preserve both captures without duplicate imports")
+        capture("preview-meeting-daily-persisted-dark")
+        control(linkedID).tap()
+        require(command("Заметки встречи"), "the retained dark meeting body", timeout: 45)
+        assertMeetingNotes()
+        let retainedAudio = command("Воспроизвести запись встречи")
+        require(retainedAudio, "the retained native meeting recording")
+        retainedAudio.tap()
+        require(command("Приостановить запись встречи"), "actual native playback of the retained meeting file")
+        command("Приостановить запись встречи").tap()
+        capture("preview-meeting-notes-persisted-dark")
+
+        // Remove only this case's two notes through the real UI. Its review
+        // account and recordings are isolated from every other preview case.
+        deleteVisibleNote()
+        require(control("nav-daily"), "Daily Inbox after deleting the test meeting")
+        control("nav-daily").tap()
+        let daily = control("daily-open-note-\(day)")
+        reveal(daily, in: feed)
+        daily.tap()
+        requireDocument("the disposable full daily note")
+        deleteVisibleNote()
+        require(control("nav-daily"), "Daily Inbox after deleting the test daily note")
+        control("nav-daily").tap()
+        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in captures.count == 0 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 8), .completed,
+                       "The focused case must remove its own daily capture data")
     }
 
     private func dayKey() -> String {

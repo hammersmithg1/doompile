@@ -16,10 +16,12 @@ CASES = {
     ('ios', 'editor'): ['testEditorPreview'],
     ('ios', 'navigation'): ['testNavigationPreview'],
     ('ios', 'task'): ['testNativeTaskInputPreview'],
+    ('ios', 'meeting'): ['testMeetingRecordingPreview'],
     ('macos', 'daily'): ['testDailyPreview'],
     ('macos', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('macos', 'editor'): ['testEditorPreview'],
     ('macos', 'navigation'): ['testNavigationPreview'],
+    ('macos', 'meeting'): ['testMeetingRecordingPreview'],
 }
 
 
@@ -61,7 +63,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 result = self.check_options(platform, platform, scenario)
                 self.assertEqual(result.returncode, 0, result.stderr)
         for platform in ('ios', 'macos'):
-            for scenario in ('daily', 'both'):
+            for scenario in ('daily', 'both', 'meeting'):
                 with self.subTest(requested='both', platform=platform, scenario=scenario):
                     result = self.check_options('both', platform, scenario)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -73,6 +75,42 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         choices = re.search(r'(?m)^        options: \[(.+)\]$', scenario[1])
         self.assertIsNotNone(choices)
         self.assertIn('both', [choice.strip() for choice in choices[1].split(',')])
+        self.assertIn('meeting', [choice.strip() for choice in choices[1].split(',')])
+
+    def test_meeting_microphone_setup_installs_validated_app_and_propagates_grant_failure(self):
+        step = re.search(
+            r'- name: Prepare microphone for meeting preview\n(.*?)        run: \|\n(.*?)(?=\n      - )',
+            self.source, re.S,
+        )
+        self.assertIsNotNone(step)
+        self.assertIn("if: matrix.platform == 'ios' && inputs.scenario == 'meeting'", step[1])
+        self.assertIn('PREVIEW_CURRENT_APP: ${{ steps.hydrate.outputs.app }}', step[1])
+        self.assertLess(step.start(), self.source.index('- name: Exercise selected native UI without compiling'))
+        script = textwrap.dedent(step[2])
+        for grant_result in (0, 23):
+            with self.subTest(grant_result=grant_result), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                executable = root / 'xcrun'
+                executable.write_text(
+                    '#!/usr/bin/env python3\nimport json, os, sys\n'
+                    'with open(os.environ["PREVIEW_XCRUN_TRACE"], "a") as output:\n'
+                    ' output.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+                    'if "privacy" in sys.argv: sys.exit(int(os.environ["PREVIEW_GRANT_RESULT"]))\n'
+                )
+                executable.chmod(0o755)
+                trace = root / 'trace.jsonl'
+                result = subprocess.run(
+                    ['bash', '-e', '-c', script], capture_output=True, text=True,
+                    env={**os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                         'PREVIEW_XCRUN_TRACE': str(trace), 'PREVIEW_GRANT_RESULT': str(grant_result),
+                         'PREVIEW_SIMULATOR': 'selected-simulator',
+                         'PREVIEW_CURRENT_APP': '/validated shell/Doompile.app'},
+                )
+                self.assertEqual(result.returncode, grant_result, result.stderr)
+                self.assertEqual([json.loads(line) for line in trace.read_text().splitlines()], [
+                    ['simctl', 'install', 'selected-simulator', '/validated shell/Doompile.app'],
+                    ['simctl', 'privacy', 'selected-simulator', 'grant', 'microphone', 'app.doompile'],
+                ])
 
     def test_unsupported_task_targets_fail_before_native_cache_access(self):
         self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@v4'))
