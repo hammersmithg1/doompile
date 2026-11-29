@@ -345,6 +345,54 @@ final class PreviewTests: XCTestCase {
         waitForSaved()
         capture("preview-desktop-two-tabs-light")
 
+        func assertInactiveDocument(_ context: String, file: StaticString = #filePath, line: UInt = #line) {
+            let inactive = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                self.app.webViews.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label == %@", "Текст заметки"))
+                    .allElementsBoundByIndex.allSatisfy { !$0.exists || !$0.isHittable }
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [inactive], timeout: 8), .completed,
+                           "The base note editor must stop accepting interaction while \(context) is open",
+                           file: file, line: line)
+        }
+
+        require(control("note-more"), "the desktop note actions")
+        control("note-more").tap()
+        require(control("note-history"), "the note History action")
+        control("note-history").tap()
+        require(control("history-current"), "the current history version")
+        require(control("history-close"), "the History close button")
+        assertInactiveDocument("History")
+        control("history-current").tap()
+        let currentVersion = command("Текст версии")
+        require(currentVersion, "the read-only current version")
+        let currentVersionMatches = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let value = currentVersion.value as? String else { return false }
+            return self.normalized(value) == self.normalized(firstText + firstEdit)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [currentVersionMatches], timeout: 8), .completed,
+                       "History must show the exact current first document")
+        assertInactiveDocument("History")
+        capture("preview-desktop-history-light")
+        control("history-close").tap()
+        assertHidden("history-close")
+        assertDocument(firstText + firstEdit)
+        capture("preview-desktop-history-restored-light")
+
+        let search = control("desktop-search-input")
+        require(search, "the sidebar search input")
+        search.tap()
+        let query = "Поиск для проверки"
+        enter(query, in: search)
+        assertInput("desktop-search-input", equals: query)
+        require(control("desktop-close-search"), "the desktop search close button")
+        assertInactiveDocument("Search")
+        capture("preview-desktop-search-light")
+        control("desktop-close-search").tap()
+        assertHidden("desktop-close-search")
+        assertDocument(firstText + firstEdit)
+        capture("preview-desktop-search-restored-light")
+
         control("desktop-toggle-sidebar").tap()
         assertHidden("create-note")
         assertDocument(firstText + firstEdit)
