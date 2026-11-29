@@ -122,6 +122,23 @@ def prepare_xctestrun(products, nonce, device):
     return destination, runner_id, app
 
 
+def app_url_types(app):
+    """Read the real built/installed Info, not the source generator template."""
+    info = plistlib.loads((app / 'Info.plist').read_bytes())
+    if info.get('CFBundleIdentifier') != APP_BUNDLE:
+        raise ValueError('Unexpected Watch app metadata identity')
+    types = info.get('CFBundleURLTypes')
+    if not isinstance(types, list) or not all(isinstance(value, dict) for value in types):
+        raise ValueError('Watch app metadata is missing URL types')
+    return types
+
+
+def bounded_output(value):
+    if isinstance(value, bytes):
+        value = value.decode('utf-8', errors='replace')
+    return value[:4096] if isinstance(value, str) else ''
+
+
 class URLDriver:
     def __init__(self, device, runner_bundle, nonce):
         if not valid_uuid(device) or not valid_uuid(nonce):
@@ -130,6 +147,7 @@ class URLDriver:
         self.folder = None
         self.responses = {}
         self.actions = []
+        self.attempts = []
 
     def locate(self):
         result = simctl('get_app_container', self.device, self.runner_bundle, 'data', check=False, timeout=5)
@@ -164,14 +182,26 @@ class URLDriver:
             raise ValueError('Watch host action is not allowed')
         if action in self.actions:
             raise ValueError('Watch host action was already delivered')
-        result = simctl('openurl', self.device, url, check=False, timeout=10)
-        response = {'schema': 1, 'nonce': self.nonce, 'requestID': request_id, 'ok': result.returncode == 0}
-        if result.returncode != 0:
-            response['error'] = 'simctl openurl failed with status ' + str(result.returncode)
+        try:
+            result = simctl('openurl', self.device, url, check=False, timeout=10)
+            attempt = {'action': action, 'requestID': request_id, 'returnCode': result.returncode,
+                       'timedOut': False, 'stdout': bounded_output(getattr(result, 'stdout', '')),
+                       'stderr': bounded_output(getattr(result, 'stderr', ''))}
+        except subprocess.TimeoutExpired as error:
+            attempt = {'action': action, 'requestID': request_id, 'returnCode': None, 'timedOut': True,
+                       'stdout': bounded_output(error.stdout), 'stderr': bounded_output(error.stderr)}
+        self.attempts.append(attempt)
+        response = {'schema': 1, 'nonce': self.nonce, 'requestID': request_id,
+                    'ok': not attempt['timedOut'] and attempt['returnCode'] == 0}
+        if not response['ok']:
+            reason = 'timed out' if attempt['timedOut'] else 'failed with status ' + str(attempt['returnCode'])
+            diagnostic = (attempt['stderr'] or attempt['stdout'])[:2048]
+            response['error'] = 'simctl openurl ' + reason + (': ' + diagnostic if diagnostic else '')
         else:
             self.actions.append(action)
         self.responses[request_id] = (request, response)
-        print(json.dumps({'watchHostAction': action, 'requestID': request_id, 'accepted': response['ok'], 'simulator': self.device}), flush=True)
+        print(json.dumps({'watchHostAction': action, 'accepted': response['ok'],
+                          'simulator': self.device, **attempt}), flush=True)
         return response
 
     def poll(self):
@@ -257,13 +287,21 @@ def main():
         if status == 0:
             run, runner_bundle, app = prepare_xctestrun(derived / 'Build/Products', nonce, device)
             evidence['runnerBundleIdentifier'] = runner_bundle
+            evidence['builtURLTypes'] = app_url_types(app)
             simctl('install', device, str(app), timeout=30)
+            installed = Path(simctl('get_app_container', device, APP_BUNDLE, 'app', timeout=5).stdout.strip())
+            if not installed.is_absolute() or not installed.is_dir():
+                raise ValueError('Missing actual installed Watch application container')
+            evidence['installedURLTypes'] = app_url_types(installed)
             driver = URLDriver(device, runner_bundle, nonce)
             command = ['xcodebuild', 'test-without-building', '-xctestrun', str(run),
                        '-destination', 'platform=watchOS Simulator,id=' + device, '-resultBundlePath', str(result),
                        '-parallel-testing-enabled', 'NO']
-            status = run_tests(command, driver)
-            evidence['hostURLActions'] = driver.actions
+            try:
+                status = run_tests(command, driver)
+            finally:
+                evidence['hostURLActions'] = driver.actions
+                evidence['hostURLAttempts'] = driver.attempts
             if set(driver.actions) != {'record', 'review-account'}:
                 status = 1
     except (ValueError, OSError, subprocess.SubprocessError) as error:

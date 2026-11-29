@@ -39,6 +39,8 @@
 		<dict>
 			<key>CFBundleURLName</key>
 			<string>app.doompile.watchkitapp</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>doompile-watch</string>

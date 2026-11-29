@@ -54,4 +54,5 @@ jobs:
             ${{ runner.temp }}/Watch-Recording-attachments
             ${{ runner.temp }}/Watch-Recording-diagnostics
             ${{ runner.temp }}/Watch-Recording.json
+            ${{ runner.temp }}/Watch-Driver-Help.txt
           retention-days: 7

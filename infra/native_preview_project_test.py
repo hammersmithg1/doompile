@@ -59,11 +59,15 @@ class PreviewProjectTests(unittest.TestCase):
         watch = plistlib.loads((self.root / 'apps/watch/DoompileWatch/Info.plist').read_bytes())
         widget = plistlib.loads((self.root / 'apps/watch/DoompileWatchWidgets/Info.plist').read_bytes())
         self.assertEqual(phone['UIBackgroundModes'], ['audio'])
+        self.assertEqual(phone['CFBundleURLTypes'], [{'CFBundleURLName': 'app.doompile', 'CFBundleURLSchemes': ['doompile']}])
         self.assertTrue(phone['NSMicrophoneUsageDescription'])
         self.assertTrue(watch['WKApplication'])
         self.assertTrue(watch['WKRunsIndependentlyOfCompanionApp'])
         self.assertEqual(watch['WKCompanionAppBundleIdentifier'], 'app.doompile')
         self.assertEqual(watch['UIBackgroundModes'], ['audio'])
+        self.assertEqual(watch['CFBundleURLTypes'], [{'CFBundleURLName': 'app.doompile.watchkitapp',
+                                                      'CFBundleTypeRole': 'Editor', 'CFBundleURLSchemes': ['doompile-watch']}])
+        self.assertNotIn('CFBundleURLTypes', widget)
         self.assertEqual(widget['NSExtension']['NSExtensionPointIdentifier'], 'com.apple.widgetkit-extension')
         self.assertNotIn('NSMicrophoneUsageDescription', widget)
 

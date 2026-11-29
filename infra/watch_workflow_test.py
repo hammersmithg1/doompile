@@ -63,6 +63,7 @@ class WatchWorkflowTests(unittest.TestCase):
         self.assertLess(source.index('Compile physical Watch variants'), source.index('Test the real Watch recording interface'))
         self.assertNotIn('apps/native/prepare.py', source)
         self.assertNotIn('pod install', source)
+        self.assertIn('${{ runner.temp }}/Watch-Driver-Help.txt', source)
 
     def test_watch_simulator_selection_uses_only_available_watch_runtimes(self):
         payload = {'runtimes': [
@@ -118,12 +119,39 @@ class WatchHostDriverTests(unittest.TestCase):
 
     def test_failed_url_has_failed_ack_and_is_not_reissued(self):
         request = self.request()
-        with patch.object(preview, 'simctl', return_value=SimpleNamespace(returncode=3)) as command:
+        with patch.object(preview, 'simctl', return_value=SimpleNamespace(returncode=3, stdout='x' * 5000, stderr='Actual LS diagnostic')) as command:
             response = self.driver.handle(request)
             self.assertFalse(response['ok'])
             self.assertEqual(self.driver.handle(request), response)
             self.assertEqual(command.call_count, 1)
         self.assertEqual(self.driver.actions, [])
+        self.assertEqual(len(self.driver.attempts), 1)
+        self.assertEqual(len(self.driver.attempts[0]['stdout']), 4096)
+        self.assertEqual(self.driver.attempts[0]['stderr'], 'Actual LS diagnostic')
+        self.assertIn('Actual LS diagnostic', response['error'])
+
+    def test_openurl_timeout_keeps_bounded_output_and_failed_ack(self):
+        request = self.request()
+        error = preview.subprocess.TimeoutExpired('simctl openurl', 10, output=b'partial', stderr=b'failure' * 1000)
+        with patch.object(preview, 'simctl', side_effect=error) as command:
+            response = self.driver.handle(request)
+            self.assertEqual(self.driver.handle(request), response)
+            self.assertEqual(command.call_count, 1)
+        self.assertFalse(response['ok'])
+        self.assertIn('timed out', response['error'])
+        self.assertTrue(self.driver.attempts[0]['timedOut'])
+        self.assertEqual(self.driver.attempts[0]['stdout'], 'partial')
+        self.assertEqual(len(self.driver.attempts[0]['stderr']), 4096)
+
+    def test_built_and_installed_metadata_come_from_actual_bundle_info(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            types = [{'CFBundleURLName': preview.APP_BUNDLE, 'CFBundleTypeRole': 'Editor', 'CFBundleURLSchemes': ['doompile-watch']}]
+            (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': preview.APP_BUNDLE, 'CFBundleURLTypes': types}))
+            self.assertEqual(preview.app_url_types(app), types)
+            (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'foreign', 'CFBundleURLTypes': types}))
+            with self.assertRaisesRegex(ValueError, 'metadata identity'):
+                preview.app_url_types(app)
 
     def test_atomic_runner_files_preserve_request_identity_and_refuse_symlinks(self):
         with tempfile.TemporaryDirectory() as directory:

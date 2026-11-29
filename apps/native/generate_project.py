@@ -137,7 +137,7 @@ def generate(platform):
             'WKRunsIndependentlyOfCompanionApp': True,
             'NSMicrophoneUsageDescription': 'Doompile записывает встречи микрофоном Apple Watch по вашей команде.',
             'UIBackgroundModes': ['audio'],
-            'CFBundleURLTypes': [{'CFBundleURLName': 'app.doompile.watchkitapp', 'CFBundleURLSchemes': ['doompile-watch']}],
+            'CFBundleURLTypes': [{'CFBundleURLName': 'app.doompile.watchkitapp', 'CFBundleTypeRole': 'Editor', 'CFBundleURLSchemes': ['doompile-watch']}],
         }
         widget_info = {key: value for key, value in watch_info.items() if key.startswith('CFBundle') or key == 'DoompileBuildCommit'}
         widget_info.update(CFBundlePackageType='XPC!', CFBundleDisplayName='Запись встречи', NSExtension={'NSExtensionPointIdentifier': 'com.apple.widgetkit-extension'})
