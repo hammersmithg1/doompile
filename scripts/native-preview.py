@@ -10,6 +10,7 @@ import json
 import re
 from pathlib import Path
 import subprocess
+import tempfile
 import time
 import uuid
 
@@ -84,7 +85,57 @@ def require_preview_run(run_id):
     return repository
 
 
-def collect(run_id, directory):
+def preview_artifacts(repository, run_id):
+    artifacts = []
+    page = 1
+    while True:
+        response = gh_json('api', f'repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100&page={page}')
+        artifacts.extend(response['artifacts'])
+        if len(artifacts) >= response['total_count']:
+            return artifacts
+        if not response['artifacts']:
+            raise ValueError('The preview artifact list is incomplete.')
+        page += 1
+
+
+def select_preview_artifact(artifacts, platform, *, full_diagnostics=False):
+    names = [f'native-preview-{platform}'] if full_diagnostics else [
+        f'native-preview-evidence-{platform}', f'native-preview-{platform}',
+    ]
+    for name in names:
+        matches = [artifact for artifact in artifacts
+                   if artifact.get('name') == name and artifact.get('expired') is False]
+        if len(matches) > 1:
+            raise ValueError(f'Multiple preview artifacts match {name}.')
+        if matches:
+            return matches[0]
+    raise ValueError(f'No available preview artifact for {platform}.')
+
+
+def download_preview_artifact(run_id, artifact, directory, platform):
+    target = directory / f'native-preview-{platform}'
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        raise ValueError('The preview artifact destination must be a real directory.')
+    # Keep prior captures intact if download fails; publish only a complete set.
+    with tempfile.TemporaryDirectory(prefix=f'.preview-{platform}-', dir=directory) as temporary:
+        staged = Path(temporary) / 'artifact'
+        subprocess.run([
+            'gh', 'run', 'download', str(run_id), '--name', artifact['name'], '--dir', str(staged),
+        ], cwd=ROOT, check=True)
+        if not staged.is_dir():
+            raise ValueError('The preview artifact download produced no directory.')
+        previous = Path(temporary) / 'previous'
+        if target.exists():
+            target.rename(previous)
+        try:
+            staged.rename(target)
+        except OSError:
+            if previous.exists():
+                previous.rename(target)
+            raise
+
+
+def collect(run_id, directory, *, full_diagnostics=False):
     repository = require_preview_run(run_id)
     run = gh_json('run', 'view', str(run_id), '--json',
                   'databaseId,headSha,url,status,conclusion,createdAt,startedAt,updatedAt,jobs')
@@ -92,10 +143,14 @@ def collect(run_id, directory):
     run['timedJobs'] = gh_json('api', f'repos/{repository}/actions/runs/{run_id}/jobs?per_page=100')['jobs']
     directory.mkdir(parents=True, exist_ok=True)
     (directory / 'workflow.json').write_text(json.dumps(run, indent=2) + '\n')
-    downloaded = subprocess.run([
-        'gh', 'run', 'download', str(run_id), '--dir', str(directory),
-        '--pattern', 'native-preview-ios', '--pattern', 'native-preview-macos',
-    ], cwd=ROOT)
+    platforms = [platform for platform in ('ios', 'macos')
+                 if any(job.get('name') == f'Preview {platform}' for job in run['timedJobs'])]
+    if not platforms:
+        raise ValueError('The selected run has no native preview platform jobs.')
+    artifacts = preview_artifacts(repository, run_id)
+    for platform in platforms:
+        artifact = select_preview_artifact(artifacts, platform, full_diagnostics=full_diagnostics)
+        download_preview_artifact(run_id, artifact, directory, platform)
     for job in run['timedJobs']:
         total = elapsed(job.get('started_at'), job.get('completed_at'))
         print(f"{job['name']}: {job['conclusion']}, {total}s", flush=True)
@@ -104,7 +159,7 @@ def collect(run_id, directory):
             if duration and duration >= 2:
                 print(f"  {duration:>6}s  {step['name']}", flush=True)
     print(f'Artifacts: {directory}', flush=True)
-    return run['conclusion'] == 'success' and downloaded.returncode == 0
+    return run['conclusion'] == 'success'
 
 
 def main():
@@ -116,6 +171,8 @@ def main():
     parser.add_argument('--run', type=int, help='Collect an existing run instead of dispatching')
     parser.add_argument('--no-wait', action='store_true', help='Print the run URL and return after dispatch')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--full-diagnostics', action='store_true',
+                        help='Download complete build logs and XCTest diagnostics instead of the small evidence artifact')
     parser.add_argument('--export-shell', action='store_true', help='Export this successful shell for explicit cross-branch reuse')
     parser.add_argument('--seed-run', type=int, help='Seed an empty cache from an explicitly selected successful exported preview')
     parser.add_argument('--runner-seed-key', help='Reuse an exact verified app cache and compile only a changed XCTest runner')
@@ -142,7 +199,7 @@ def main():
         if run['status'] != 'completed':
             subprocess.run(['gh', 'run', 'watch', str(run_id), '--exit-status', '--interval', '15'], cwd=ROOT)
         directory = args.output or ROOT / '.agents/local/native-preview' / str(run_id)
-        return 0 if collect(run_id, directory.resolve()) else 1
+        return 0 if collect(run_id, directory.resolve(), full_diagnostics=args.full_diagnostics) else 1
     except (ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Native preview: {error}\n')
 

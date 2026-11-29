@@ -135,6 +135,13 @@ class NativePreviewTests(unittest.TestCase):
                 self.assertNotEqual(before, self.fingerprint()['key'])
                 path.write_text(original)
 
+    def test_artifact_collection_workflow_and_cli_do_not_invalidate_native_shell(self):
+        before = {target: self.fingerprint(target) for target in ('ios', 'macos')}
+        for name in ('.github/workflows/native-preview.yml', 'scripts/native-preview.py'):
+            self.write(name, 'changed evidence artifact collection')
+        for target in ('ios', 'macos'):
+            self.assertEqual(before[target], self.fingerprint(target))
+
     def test_watch_inputs_and_watch_theme_invalidate_only_the_ios_shell(self):
         ios = self.fingerprint()['key']
         mac = self.fingerprint('macos')['key']

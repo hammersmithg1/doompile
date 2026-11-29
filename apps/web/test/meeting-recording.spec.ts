@@ -1,4 +1,5 @@
 import { test, expect, type Page, type TestInfo } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import type { Note } from "../../../packages/app/src/model";
 
 // A deterministic microphone input exercises the real browser encoder, local
@@ -71,8 +72,13 @@ for (const width of [390, 1440])
   }, info) => {
     await microphone(page);
     await page.setViewportSize({ width, height: width < 900 ? 844 : 1000 });
-    await page.request.post("/api/auth/development");
-    const previous = new Set((await currentNotes(page)).map((note) => note.id));
+    await page.request.post(`/api/auth/development?fixture=${randomUUID()}`);
+    const previous = new Set(
+      (await currentNotes(page))
+        .filter((note) => !note.deletedAt)
+        .map((note) => note.id),
+    );
+    expect(previous.size).toBe(0);
     await page.goto("/doompile");
     test.skip(
       !(await page.evaluate(() => typeof MediaRecorder !== "undefined")),
@@ -109,7 +115,8 @@ for (const width of [390, 1440])
       await page.mouse.down();
       await expect(page.getByTestId("voice-recording-state")).toBeVisible();
       await expect(mic).toHaveAccessibleDescription("Идёт запись");
-      await page.waitForTimeout(1200);
+      // Keep playback alive across measured CDP/actionability latency on the devbox.
+      await page.waitForTimeout(8000);
       await capture(page, info, "voice-holding-light");
       await page.mouse.up();
       const voiceRow = page.getByRole("button", {
@@ -122,9 +129,20 @@ for (const width of [390, 1440])
           name: /^Приостановить голосовое сообщение,/,
         }),
       ).toBeVisible();
-      await page
-        .getByRole("button", { name: /^Приостановить голосовое сообщение,/ })
-        .click();
+      // The player clock updates while audio is running. Use the actual,
+      // hit-tested button coordinates rather than waiting for two idle frames.
+      const pause = page.getByRole("button", {
+        name: /^Приостановить голосовое сообщение,/,
+      });
+      const point = await pause.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const x = rect.x + rect.width / 2,
+          y = rect.y + rect.height / 2;
+        if (!element.contains(document.elementFromPoint(x, y)))
+          throw new Error("Pause button is obscured");
+        return { x, y };
+      });
+      await page.mouse.click(point.x, point.y);
       await expect(voiceRow).toBeVisible();
 
       await expect
@@ -159,6 +177,19 @@ for (const width of [390, 1440])
       await page.mouse.down();
       await expect(mic).toHaveAccessibleDescription("Идёт запись");
       await page.mouse.move(meeting.x, meeting.y - 40, { steps: 4 });
+      await expect
+        .poll(() =>
+          mic.evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            return element.contains(
+              document.elementFromPoint(
+                rect.x + rect.width / 2,
+                rect.y + rect.height / 2,
+              ),
+            );
+          }),
+        )
+        .toBe(true);
       await capture(page, info, "meeting-lock-intermediate");
       await page.mouse.move(meeting.x, meeting.y - 110, { steps: 8 });
       await expect(page.getByTestId("meeting-recording-bar")).toBeVisible();
@@ -212,15 +243,15 @@ for (const width of [390, 1440])
       ).toContainText("следующий шаг записан вручную");
       await capture(page, info, "meeting-notes-reopened-dark");
     } finally {
-      await page.mouse.up();
-      await cleanup(page, previous);
+      await page.mouse.up().catch(() => {});
+      if (!page.isClosed()) await cleanup(page, previous);
     }
   });
 
 test("a browser without an encoder reports the limitation and leaves its note input usable", async ({
   page,
 }, info) => {
-  await page.request.post("/api/auth/development");
+  await page.request.post(`/api/auth/development?fixture=${randomUUID()}`);
   await page.goto("/doompile");
   test.skip(
     await page.evaluate(() => typeof MediaRecorder !== "undefined"),

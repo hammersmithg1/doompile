@@ -76,6 +76,7 @@ class Driver implements RecordingDriver {
   playCalls: string[] = [];
   durationMs = 2200;
   startGate?: Promise<void>;
+  startFailure?: Error;
   pauseGate?: Promise<void>;
   stopGate?: Promise<void>;
   nextState?: Promise<RecordingDriverState>;
@@ -91,6 +92,7 @@ class Driver implements RecordingDriver {
   async start(value: AudioRecording) {
     this.startCalls++;
     await this.startGate;
+    if (this.startFailure) throw this.startFailure;
     this.active = {
       ...value,
       startedAt: new Date().toISOString(),
@@ -209,6 +211,7 @@ test("an accidental tap cancels a delayed start even if its captured duration is
   driver.startGate = permission.promise;
   driver.durationMs = 2200;
   const starting = controller.start({ kind: "voice", dailyDate: "2026-11-29" });
+  await until(() => driver.startCalls === 1);
   const cancelling = controller.cancel();
   permission.resolve();
   await starting;
@@ -218,6 +221,27 @@ test("an accidental tap cancels a delayed start even if its captured duration is
   assert.equal(repository.getSnapshot().notes.length, 0);
   assert.equal(driver.pending.size, 0);
   assert.equal(driver.acknowledged.length, 0);
+});
+
+test("pending short-tap cancellation preserves a denied microphone start without a hidden file", async () => {
+  const { controller, driver, repository } = await setup();
+  const permission = deferred<void>();
+  driver.startGate = permission.promise;
+  driver.startFailure = new Error("Microphone permission denied");
+  const starting = controller.start({ kind: "voice", dailyDate: "2026-11-29" });
+  await until(() => driver.startCalls === 1);
+  const cancelling = controller.cancel();
+  permission.resolve();
+  await starting;
+  await cancelling;
+  assert.match(controller.getSnapshot().error!, /Microphone permission denied/);
+  assert.equal(controller.getSnapshot().phase, "idle");
+  assert.equal(controller.getSnapshot().active, null);
+  assert.equal(driver.active, null);
+  assert.equal(driver.pending.size, 0);
+  assert.equal(driver.discarded.length, 0);
+  assert.equal(driver.acknowledged.length, 0);
+  assert.equal(repository.getSnapshot().notes.length, 0);
 });
 
 test("departing controller cannot start its old account after a pending pause resolves", async () => {

@@ -68,6 +68,26 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                     result = self.check_options('both', platform, scenario)
                     self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_light_evidence_keeps_capture_layout_and_full_diagnostics_remain_available(self):
+        uploads = re.findall(r'- uses: actions/upload-artifact@v4\n(.*?)(?=\n      - |\Z)', self.source, re.S)
+        light = next(step for step in uploads if 'name: native-preview-evidence-${{ matrix.platform }}' in step)
+        full = next(step for step in uploads if 'name: native-preview-${{ matrix.platform }}\n' in step)
+        self.assertIn('if: always()', light)
+        self.assertIn('if: always()', full)
+        light_paths = [line.strip() for line in re.search(r'path: \|\n(.*?)(?=\n          \w)', light, re.S)[1].splitlines()]
+        # Common PREVIEW_OUTPUT root retains captures/manifest.json and all
+        # metadata/video names without an extra evidence directory in the ZIP.
+        self.assertEqual(light_paths, [
+            '${{ env.PREVIEW_OUTPUT }}/captures',
+            '${{ env.PREVIEW_OUTPUT }}/*.json',
+            '${{ env.PREVIEW_OUTPUT }}/*.mp4',
+            '${{ env.PREVIEW_OUTPUT }}/test.log',
+        ])
+        self.assertIn('${{ env.PREVIEW_OUTPUT }}/diagnostics', full)
+        self.assertIn('${{ env.PREVIEW_OUTPUT }}/*.log', full)
+        self.assertNotIn('/diagnostics', light)
+        self.assertNotIn('/*.log', light)
+
     def test_manual_dispatch_defaults_to_daily_and_keeps_both_explicit(self):
         scenario = re.search(r'\n      scenario:\n(.*?)(?=\n      \w+:)', self.source, re.S)
         self.assertIsNotNone(scenario)

@@ -1,6 +1,7 @@
 import XCTest
 import CoreGraphics
 import AVFAudio
+import AVFoundation
 #if os(macOS)
 import AppKit
 import ImageIO
@@ -234,9 +235,67 @@ final class PreviewTests: XCTestCase {
             let local = FileManager.default.temporaryDirectory.appendingPathComponent("preview-browser-\(UUID().uuidString).m4a")
             try FileManager.default.copyItem(at: fixture, to: local)
             defer { try? FileManager.default.removeItem(at: local) }
+            // Diagnose the actual alternate playback path before retaining the
+            // strict production-backend assertion below. Readiness alone is
+            // insufficient: the real local fixture must advance while playing.
+#if os(iOS)
+            let probeSession = AVAudioSession.sharedInstance()
+            try probeSession.setCategory(.playback)
+            try probeSession.setActive(true)
+            defer { try? probeSession.setActive(false) }
+#endif
+            let asset = AVURLAsset(url: local, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            let loaded = expectation(description: "Load the real browser recording with AVURLAsset")
+            var assetDuration = Double.nan
+            var assetPlayable = false
+            var assetError = "none"
+            Task {
+                do {
+                    assetDuration = CMTimeGetSeconds(try await asset.load(.duration))
+                    assetPlayable = try await asset.load(.isPlayable)
+                } catch {
+                    assetError = error.localizedDescription
+                }
+                loaded.fulfill()
+            }
+            let loadedResult = XCTWaiter.wait(for: [loaded], timeout: 15)
+            let playerItem = AVPlayerItem(asset: asset)
+            let player = AVPlayer(playerItem: playerItem)
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                playerItem.status != .unknown
+            }, object: nil)
+            let readyResult = XCTWaiter.wait(for: [ready], timeout: 10)
+            let itemStatus = playerItem.status
+            let itemDuration = CMTimeGetSeconds(playerItem.duration)
+            player.playImmediately(atRate: 1)
+            let advanced = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                CMTimeGetSeconds(player.currentTime()) > 0.5
+            }, object: nil)
+            let advancedResult = XCTWaiter.wait(for: [advanced], timeout: 6)
+            let playedSeconds = CMTimeGetSeconds(player.currentTime())
+            player.pause()
+            let itemError = playerItem.error?.localizedDescription ?? "none"
+            let diagnostic = "AVURLAsset duration=\(assetDuration), playable=\(assetPlayable), load=\(loadedResult.rawValue), error=\(assetError); AVPlayerItem status=\(itemStatus.rawValue), duration=\(itemDuration), ready=\(readyResult.rawValue), error=\(itemError); AVPlayer position=\(playedSeconds), advanced=\(advancedResult.rawValue)"
+            print("Browser codec diagnostic: \(diagnostic)")
+            let playbackDiagnostic = XCTAttachment(string: diagnostic)
+            playbackDiagnostic.name = "preview-browser-avplayer-diagnostic"
+            playbackDiagnostic.lifetime = .keepAlways
+            add(playbackDiagnostic)
+            player.replaceCurrentItem(with: nil)
+            XCTAssertEqual(loadedResult, .completed, "The browser fixture asset must load")
+            XCTAssertTrue(assetPlayable, "AVURLAsset must identify the actual browser fixture as playable")
+            XCTAssertGreaterThan(assetDuration, 0.5, "AVURLAsset must retain the real fixture duration")
+            XCTAssertLessThan(assetDuration, 5, "The 2.299-second fixture must have a plausible asset duration")
+            XCTAssertEqual(readyResult, .completed, "AVPlayerItem must finish preparing")
+            XCTAssertEqual(itemStatus, .readyToPlay, "AVPlayerItem must become ready for the real recording")
+            XCTAssertGreaterThan(itemDuration, 0.5, "AVPlayerItem must expose the actual duration")
+            XCTAssertLessThan(itemDuration, 5, "The 2.299-second fixture must have a plausible player duration")
+            XCTAssertEqual(advancedResult, .completed, "AVPlayer must actually play the fixture, not merely prepare")
+            XCTAssertGreaterThan(playedSeconds, 0.5, "The actual playback position must advance")
             let compatibility = try AVAudioPlayer(contentsOf: local)
             XCTAssertTrue(compatibility.prepareToPlay(), "Core AV must decode the browser-produced recording before release")
             XCTAssertGreaterThan(compatibility.duration, 0.5, "The decoded browser recording must contain actual audio frames")
+            XCTAssertLessThan(compatibility.duration, 5, "The 2.299-second browser recording must not decode to a bogus duration")
             let decoded = XCTAttachment(string: "browser-compat.mp4 copied as .m4a · AVAudioPlayer duration=\(compatibility.duration), channels=\(compatibility.numberOfChannels)")
             decoded.name = "preview-browser-native-codec-compatibility"
             decoded.lifetime = .keepAlways
@@ -347,7 +406,45 @@ final class PreviewTests: XCTestCase {
         require(notes, "the real editable meeting body in WKWebView", timeout: 45)
         notes.tap()
         let thought = "Проверить протокол."
+#if os(iOS)
+        dismissKeyboardIntroduction()
+        // The keyboard tip changes the real WK viewport. The inner AX TextView
+        // center can then sit beneath the sticky toolbar; reveal its paragraph
+        // and send events through the outer TextView that owns keyboard focus.
+        let webView = app.webViews.firstMatch
+        var revealedParagraph = false
+        for _ in 0..<6 {
+            let body = command("Заметки встречи")
+            let paragraph = body.descendants(matching: .other).firstMatch
+            let viewport = webView.frame.intersection(app.frame)
+            let toolbarTop = command("Добавить блок").frame.minY - 12
+            let visible = CGRect(x: viewport.minX + 8, y: viewport.minY + 8,
+                                 width: viewport.width - 16,
+                                 height: min(viewport.maxY, toolbarTop) - viewport.minY - 8)
+            XCTAssertGreaterThan(visible.height, 44, "The actual WK viewport must contain a scroll gesture")
+            if paragraph.exists && !paragraph.frame.isEmpty && visible.contains(paragraph.frame) {
+                paragraph.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: 10, dy: paragraph.frame.height / 2)).tap()
+                let bounds = XCTAttachment(string: "viewport=\(viewport); usable=\(visible); paragraph=\(paragraph.frame); outer=\(document().frame)")
+                bounds.name = "preview-meeting-input-bounds"
+                bounds.lifetime = .keepAlways
+                add(bounds)
+                revealedParagraph = true
+                break
+            }
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: visible.maxX - 8, dy: visible.midY))
+            let delta: CGFloat = paragraph.frame.midY > visible.midY ? -80 : 80
+            start.press(forDuration: 0.05,
+                        thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(revealedParagraph, "The actual meeting paragraph must be visible above the sticky toolbar")
+        capture("preview-meeting-body-focused-light")
+        document().typeText(thought)
+#else
         enter(thought, in: notes)
+#endif
         func assertMeetingNotes() {
             let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 let field = self.command("Заметки встречи")

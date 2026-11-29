@@ -189,7 +189,8 @@ export class RecordingController {
     });
     const id = (this.pendingStartId = uuid());
     const lifecycle = this.lifecycle;
-    const allowed = () => !this.disposed && lifecycle === this.lifecycle && !this.discarded.has(id);
+    const currentLifecycle = () => !this.disposed && lifecycle === this.lifecycle;
+    const allowed = () => currentLifecycle() && !this.discarded.has(id);
     this.starting = (async () => {
       await this.configure();
       if (!allowed()) return;
@@ -209,7 +210,9 @@ export class RecordingController {
       if (allowed()) this.set({ active: recording, phase: "recording" });
     })()
       .catch((error) => {
-        if (!allowed()) return;
+        // Releasing a short gesture cancels capture, not a real microphone
+        // denial/unsupported error returned while permission was pending.
+        if (!currentLifecycle()) return;
         this.set({
           phase: "idle",
           error: message(
@@ -284,15 +287,21 @@ export class RecordingController {
     this.cancelling = (async () => {
       await this.starting;
       if (!id) return;
+      let cancelled = false;
       const state = await this.driver.getState();
-      if (state.recording?.id === id) await this.driver.cancel();
+      if (state.recording?.id === id) {
+        await this.driver.cancel();
+        cancelled = true;
+      }
       if (
         (await this.driver.listPending()).some(
           (recording) => recording.id === id,
         )
-      )
+      ) {
         await this.driver.discard(id);
-      this.set({ active: null, phase: "idle", error: null });
+        cancelled = true;
+      }
+      this.set({ active: null, phase: "idle", ...(cancelled ? { error: null } : {}) });
     })()
       .catch((error) => {
         if (id) this.discarded.delete(id);

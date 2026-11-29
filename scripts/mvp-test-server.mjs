@@ -69,10 +69,18 @@ try {
     const development = await fetch('http://127.0.0.1:4192/api/auth/development', { method: 'POST' });
     if (development.status !== 404) throw new Error('Production application unexpectedly enables development sign-in.');
     proxy = createServer((request, response) => {
-      const pathname = new URL(request.url || '/', 'http://127.0.0.1:4191').pathname;
+      const url = new URL(request.url || '/', 'http://127.0.0.1:4191');
+      const pathname = url.pathname;
       if (request.method === 'POST' && pathname === '/api/auth/development') {
         request.resume();
-        const user = fixture.login({ provider: 'development', subject: 'mvp-ui-fixture', email: 'fixture@localhost', emailVerified: false, name: 'Тестовый аккаунт' });
+        const fixtures = url.searchParams.getAll('fixture');
+        if (fixtures.length > 1 || fixtures.length === 1 && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(fixtures[0])) {
+          response.writeHead(400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          response.end(JSON.stringify({ error: 'Invalid fixture UUID.' }));
+          return;
+        }
+        const subject = fixtures.length ? `mvp-ui-fixture-${fixtures[0].toLowerCase()}` : 'mvp-ui-fixture';
+        const user = fixture.login({ provider: 'development', subject, email: 'fixture@localhost', emailVerified: false, name: 'Тестовый аккаунт' });
         const { token } = fixture.issue(user.id, 'web');
         response.writeHead(303, { Location: '/', 'Set-Cookie': `doompile_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400`, 'Cache-Control': 'no-store' });
         response.end();

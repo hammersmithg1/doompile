@@ -317,6 +317,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
+          name: native-preview-evidence-${{ matrix.platform }}
+          path: |
+            ${{ env.PREVIEW_OUTPUT }}/captures
+            ${{ env.PREVIEW_OUTPUT }}/*.json
+            ${{ env.PREVIEW_OUTPUT }}/*.mp4
+            ${{ env.PREVIEW_OUTPUT }}/test.log
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
           name: native-preview-${{ matrix.platform }}
           path: |
             ${{ env.PREVIEW_OUTPUT }}/captures

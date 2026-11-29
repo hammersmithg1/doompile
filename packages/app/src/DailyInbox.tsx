@@ -1471,6 +1471,7 @@ const s = StyleSheet.create({
   desktopDay: { paddingBottom: 30, minHeight: 370 },
   desktopComposer: { paddingHorizontal: 28, paddingTop: 14, paddingBottom: 24 },
   desktopComposerShell: {
+    overflow: "visible",
     flexDirection: "row",
     alignItems: "flex-end",
     borderRadius: 10,
