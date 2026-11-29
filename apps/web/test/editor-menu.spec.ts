@@ -15,6 +15,30 @@ async function settleFocus(page: Page) {
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 }
 
+test('an editor loaded inactive restores its placeholder without a document edit', async ({ page }, info) => {
+  for (const dark of [false, true]) {
+    const theme = dark ? 'dark' : 'light';
+    const html = editorDocument({ type: 'doc', content: [{ type: 'paragraph' }] }, dark, false, false, { embedded: true, placeholder: 'Продолжить мысль…' });
+    const capture = '<script>window.__DOOMPILE_ACTIVE__=false;window.__editorMessages=[];window.ReactNativeWebView={postMessage:value=>window.__editorMessages.push(JSON.parse(value))};</script>';
+    await page.setContent(html.replace('<head>', `<head>${capture}`));
+    const editor = page.locator('.tiptap');
+    await expect(editor).toHaveAttribute('contenteditable', 'false');
+    await page.evaluate(() => {
+      Object.assign(window, { __DOOMPILE_ACTIVE__: true });
+      window.dispatchEvent(new Event('doompile-active'));
+    });
+    await expect(editor).toHaveAttribute('contenteditable', 'true');
+    await expect(editor.locator('.is-empty')).toHaveAttribute('data-placeholder', 'Продолжить мысль…');
+    await expect(editor).toHaveText('');
+    await page.screenshot({ path: info.outputPath(`reactivated-placeholder-${theme}.png`) });
+    expect(await page.evaluate(() => (window as unknown as { __editorMessages: Array<{type: string}> }).__editorMessages.filter(message => message.type === 'change'))).toEqual([]);
+
+    await page.setContent(editorDocument({ type: 'doc', content: [{ type: 'paragraph' }] }, dark, false, true));
+    await expect(page.locator('.tiptap')).toHaveAttribute('contenteditable', 'false');
+    await expect(page.locator('.tiptap .is-empty')).toHaveCount(0);
+  }
+});
+
 test('slash menu preserves focus activation, pointer and editor keyboard commands', async ({ page }, info) => {
   for (const dark of [false, true]) {
     const theme = dark ? 'dark' : 'light';

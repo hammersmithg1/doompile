@@ -74,6 +74,10 @@ const editor = new Editor({
     TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }), BlockDocument,
     Placeholder.configure({
       includeChildren: true,
+      // A retained native editor can load while inactive (e.g. theme change).
+      // Build decorations then too: setEditable alone does not rebuild the
+      // placeholder plugin's cached state. Read-only versions keep them hidden.
+      showOnlyWhenEditable: readOnly,
       placeholder: ({ node, pos }) => options.placeholder ?? (node.type.name === 'heading' && node.attrs.level === 1 && pos === 0 ? 'Начни с мысли…' : 'Текст или / для команд'),
     }),
   ],

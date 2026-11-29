@@ -1323,7 +1323,9 @@ export function DailyInbox({
           ]}
         >
           <DraftInput
-            key={Platform.OS === "web" ? "composer" : date}
+            // UIKit retains the foreground attributes of native-owned text.
+            // Recreate only this field on a theme change using the saved draft.
+            key={Platform.OS === "web" ? "composer" : `${date}:${dark ? "dark" : "light"}`}
             ref={composerRef}
             testID="daily-composer"
             onFocus={() => { if (isActive.current) setComposerFocused(true); else composerRef.current?.blur(); }}
