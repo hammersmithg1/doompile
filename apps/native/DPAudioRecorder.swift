@@ -60,7 +60,7 @@ final class DPAudioRecorder: RCTEventEmitter {
     #if DEBUG
     @objc func resetReviewRecordings(_ ownerID: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) { do { try store.resetReviewRecordings(ownerID); resolve(nil) } catch { self.reject(reject, error) } }
     #endif
-    @objc func exportRecording(_ id: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+    @MainActor @objc func exportRecording(_ id: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         do {
             let url = try store.exportURL(id)
             #if os(iOS)
