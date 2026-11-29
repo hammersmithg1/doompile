@@ -198,7 +198,9 @@ jobs:
         if: matrix.platform == 'ios'
         run: xcrun simctl bootstatus "$PREVIEW_SIMULATOR" -b
       - name: Exercise selected native UI without compiling
-        timeout-minutes: 8
+        # Simulator/XCTest bootstrap can take several minutes before the
+        # individually bounded tests start; leave time to finalize xcresult.
+        timeout-minutes: 12
         run: |
           filters=()
           if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = daily ]; then
