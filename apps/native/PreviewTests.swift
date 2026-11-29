@@ -60,12 +60,21 @@ final class PreviewTests: XCTestCase {
         XCTAssertFalse(control("redbox-error").exists, "React Native reported an error", file: file, line: line)
     }
 
+    @discardableResult
+    private func requireDocument(_ description: String,
+                                 file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let field = document()
+        // Match the full suite's bound for cold WKWebView startup and its recovery.
+        require(field, description, timeout: 45, file: file, line: line)
+        return field
+    }
+
     private func launch(dark: Bool, reset: Bool = false, awaitDailyEditor: Bool = true) {
         app.launchArguments = ["--doompile-review", dark ? "--doompile-dark" : "--doompile-light"]
         if reset { app.launchArguments.append("--doompile-reset") }
         app.launch()
         require(control("nav-daily"), "Daily navigation")
-        if awaitDailyEditor { require(document(), "the bundled daily editor") }
+        if awaitDailyEditor { requireDocument("the bundled daily editor") }
     }
 
     private func capture(_ name: String) {
@@ -148,8 +157,7 @@ final class PreviewTests: XCTestCase {
     }
 
     private func assertDocument(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
-        let field = document()
-        require(field, "the note document", file: file, line: line)
+        let field = requireDocument("the note document", file: file, line: line)
         let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard let value = field.value as? String else { return false }
             return self.normalized(value) == self.normalized(text)
@@ -357,8 +365,7 @@ final class PreviewTests: XCTestCase {
         require(app.buttons["create-note"], "Create note")
         capture("preview-notes-empty-light")
         app.buttons["create-note"].tap()
-        let field = document()
-        require(field, "the new note editor")
+        let field = requireDocument("the new note editor")
         field.tap()
         enter(text, in: field)
         assertDocument(text)
@@ -514,8 +521,7 @@ final class PreviewTests: XCTestCase {
     }
 
     private func appendToActiveDocument(_ text: String) {
-        let field = document()
-        require(field, "the active desktop document")
+        let field = requireDocument("the active desktop document")
         field.tap()
         app.typeKey(.downArrow, modifierFlags: .command)
         enter(text, in: field)
@@ -537,7 +543,7 @@ final class PreviewTests: XCTestCase {
         let firstText = firstTitle + "\nТекст первого документа."
         let firstEdit = "\nПравка только первой заметки."
         control("create-note").tap()
-        require(document(), "the first desktop note")
+        requireDocument("the first desktop note")
         document().tap()
         enter(firstText, in: document())
         assertDocument(firstText)
@@ -550,7 +556,7 @@ final class PreviewTests: XCTestCase {
         let secondEdit = "\nПравка только второй заметки."
         require(control("desktop-new-tab"), "the new document tab button")
         control("desktop-new-tab").tap()
-        require(document(), "the second desktop note")
+        requireDocument("the second desktop note")
         document().tap()
         enter(secondText, in: document())
         assertDocument(secondText)
@@ -693,7 +699,7 @@ final class PreviewTests: XCTestCase {
         capture("preview-desktop-two-tabs-dark")
         control("nav-daily").tap()
         require(control("daily-composer"), "Daily Inbox beside the document tabs")
-        require(document(), "the desktop daily editor")
+        requireDocument("the desktop daily editor")
         let thought = "Мысль для дневного инбокса"
         control("daily-composer").tap()
         enter(thought, in: control("daily-composer"))
