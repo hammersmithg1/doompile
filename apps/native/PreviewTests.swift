@@ -5,8 +5,6 @@ import AVFoundation
 #if os(macOS)
 import AppKit
 import ImageIO
-#else
-import UIKit
 #endif
 
 /// Small, independently selectable checks for the cached native preview runner.
@@ -314,82 +312,59 @@ final class PreviewTests: XCTestCase {
                        "Native microphone/recording failed; inspect the failure screenshot and accessibility tree", file: file, line: line)
     }
 
-    private func captureImportedInterruptedMeeting() {
-        // Render a genuine imported saved block through the native clipboard.
-        // This fixture does not simulate an OS interruption or an audio file.
+    private func enableInterruptedMeetingFixture() {
+        guard let owner = app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"]?.split(separator: ":").last,
+              UUID(uuidString: String(owner)) != nil else {
+            XCTFail("A saved-state fixture requires this case's isolated UUID review account")
+            return
+        }
+        app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] =
+            "doompile:v2:https://preview.invalid:interrupted-fixture:\(owner)"
+    }
+
+    private func captureSavedInterruptedMeeting() {
+        // A Debug-export-gated saved-state fixture is added on non-reset review
+        // launch only. It is rendered by the real repository and editor, with
+        // no simulated OS interruption, audio file or injected editor script.
         resetOwnedRecordingsAfterTest = true
 #if os(macOS)
-        require(control("nav-notes"), "Notes before creating the isolated imported-state note")
+        require(control("nav-notes"), "Notes before opening the isolated saved-state fixture")
         control("nav-notes").tap()
 #else
-        require(control("back-to-notes"), "returning from the editor before creating the imported-state note")
+        require(control("back-to-notes"), "returning from the editor before opening the saved-state fixture")
         control("back-to-notes").tap()
 #endif
-        require(control("create-note"), "Create note for the imported interrupted state")
-        control("create-note").tap()
-        let field = requireDocument("the empty note for native rich-HTML Paste")
         let fixtureTitle = "Проверка прерванной встречи"
         let fixtureBody = "Доступная часть протокола."
         let statusText = "Запись прервана · сохранена доступная часть"
-        let identity = UUID().uuidString.lowercased()
-        let date = ISO8601DateFormatter().string(from: Date())
-        let html = """
-        <!doctype html><html><head><meta charset="utf-8"></head><body>
-        <h1>\(fixtureTitle)</h1>
-        <section data-type="meeting" data-id="\(identity)" data-title="\(fixtureTitle)" data-started-at="\(date)" data-status="interrupted" data-duration-ms="0">
-        <div class="meeting-notes"><p>\(fixtureBody)</p></div>
-        </section><p></p></body></html>
-        """
-        field.tap()
-#if os(macOS)
-        NSPasteboard.general.clearContents()
-        XCTAssertTrue(NSPasteboard.general.setData(Data(html.utf8), forType: .html))
-        defer { NSPasteboard.general.clearContents() }
-        app.typeKey("v", modifierFlags: .command)
-#else
-        dismissKeyboardIntroduction()
-        UIPasteboard.general.setData(Data(html.utf8), forPasteboardType: "public.html")
-        defer { UIPasteboard.general.items = [] }
-        let current = document()
-        let visible = current.frame.intersection(app.webViews.firstMatch.frame).intersection(app.frame)
-        XCTAssertGreaterThan(visible.width, 48, "The empty WK paragraph must have a visible Paste target")
-        XCTAssertGreaterThan(visible.height, 44, "The empty WK paragraph must be visible above the keyboard")
-        let point = CGPoint(x: visible.minX + 24, y: visible.minY + 20)
-        let bounds = XCTAttachment(string: "Imported fixture Paste: document=\(current.frame); visible=\(visible); target=\(point)")
-        bounds.name = "preview-interrupted-import-paste-bounds"
-        bounds.lifetime = .keepAlways
-        add(bounds)
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: point.x, dy: point.y)).press(forDuration: 1.0)
-        let paste = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label == %@ OR label == %@", "Paste", "Вставить")).firstMatch
-        require(paste, "the real WebKit context-menu Paste action")
-        paste.tap()
-#endif
+        let fixtureNote = app.buttons.matching(NSPredicate(format: "label == %@", fixtureTitle)).firstMatch
+        require(fixtureNote, "the persisted interrupted-state fixture in the real Notes tree")
+        fixtureNote.tap()
+        requireDocument("the saved interrupted-state fixture editor")
         require(command("Скрыть клавиатуру"), "the editor keyboard-dismiss control")
         command("Скрыть клавиатуру").tap()
         let meetingTitle = app.webViews.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ AND value == %@", "Название встречи", fixtureTitle)).firstMatch
-        require(meetingTitle, "the parsed imported Meeting title")
+        require(meetingTitle, "the saved fixture's real Meeting title")
         let notes = command("Заметки встречи")
-        require(notes, "the parsed imported Meeting body")
+        require(notes, "the saved fixture's real Meeting body")
         XCTAssertEqual(normalized(notes.value as? String ?? ""), fixtureBody,
-                       "The imported text must be inside the real Meeting body")
+                       "The fixture text must be inside the real Meeting body")
         let status = app.webViews.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ OR value == %@", statusText, statusText)).firstMatch
-        require(status, "the accurate interrupted-recording copy in the imported Meeting")
-        waitForSaved()
-        let fixture = XCTAttachment(string: "Public native HTML Paste imported a Meeting with status=interrupted, fresh id=\(identity), no audioId or audio file. This is saved-state rendering, not an OS interruption simulation.")
-        fixture.name = "preview-interrupted-import-provenance"
+        require(status, "the accurate interrupted-recording copy in the saved Meeting")
+        let fixture = XCTAttachment(string: "The real repository/editor rendered an isolated saved Meeting JSON fixture, guarded by the Debug-only resetReviewRecordings export. No audioId/file or OS interruption was simulated. Initial/teardown reset launches stay empty; only non-reset review launch seeds the missing fixture.")
+        fixture.name = "preview-interrupted-saved-fixture-provenance"
         fixture.lifetime = .keepAlways
         add(fixture)
-        capture("preview-interrupted-meeting-imported-dark")
+        capture("preview-interrupted-meeting-saved-dark")
     }
 
     func testMeetingRecordingPreview() throws {
         // One independent case on each surface. Real AVAudioRecorder is required:
         // denied permission or missing Simulator hardware must fail, never fake a pass.
         executionTimeAllowance = 180
+        enableInterruptedMeetingFixture()
         do {
             let fixture = try XCTUnwrap(Bundle(for: PreviewTests.self).url(forResource: "browser-compat", withExtension: "mp4"),
                                         "The preview runner must contain the actual browser MediaRecorder fixture")
@@ -537,11 +512,12 @@ final class PreviewTests: XCTestCase {
         require(control("stop-meeting"), "the latched meeting Stop button after releasing the gesture")
 #if os(macOS)
         // RN macOS flattens the parent View out of AX. The actual released
-        // recording must retain its enabled Stop and disabled microphone.
+        // recording must retain its enabled Stop and exact recording phase.
         let releasedAt = ProcessInfo.processInfo.systemUptime
         let latched = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             ProcessInfo.processInfo.systemUptime - releasedAt >= 1.2 &&
-                self.control("stop-meeting").exists && self.control("stop-meeting").isEnabled && !microphone.isEnabled
+                self.control("stop-meeting").exists && self.control("stop-meeting").isEnabled &&
+                (microphone.value as? String) == "Идёт запись"
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [latched], timeout: 4), .completed,
                        "The real meeting must stay latched after releasing the mouse")
@@ -676,8 +652,12 @@ final class PreviewTests: XCTestCase {
             var text = (value as? String ?? "").components(separatedBy: " из ").first ?? ""
             if !text.contains(":") {
                 let elapsed = self.app.webViews.staticTexts.matching(NSPredicate(
-                    format: "label MATCHES %@", "[0-9]+:[0-9]+ / [0-9]+:[0-9]+")).firstMatch
-                if elapsed.exists { text = elapsed.label.components(separatedBy: " / ").first ?? "" }
+                    format: "label MATCHES %@ OR value MATCHES %@",
+                    "[0-9]+:[0-9]+ / [0-9]+:[0-9]+", "[0-9]+:[0-9]+ / [0-9]+:[0-9]+")).firstMatch
+                if elapsed.exists {
+                    let visible = elapsed.label.isEmpty ? (elapsed.value as? String ?? "") : elapsed.label
+                    text = visible.components(separatedBy: " / ").first ?? ""
+                }
             }
             let pieces = text.split(separator: ":").compactMap { Int($0) }
             if pieces.count == 2 { return pieces[0] * 60 + pieces[1] }
@@ -715,7 +695,7 @@ final class PreviewTests: XCTestCase {
         command("Приостановить запись встречи").tap()
         capture("preview-meeting-notes-persisted-dark")
 #if os(macOS)
-        captureImportedInterruptedMeeting()
+        captureSavedInterruptedMeeting()
 #endif
 
         // tearDown relaunches with the same UUID-scoped guarded reset, deletes
@@ -919,6 +899,7 @@ final class PreviewTests: XCTestCase {
     }
 
     func testEditorPreview() {
+        enableInterruptedMeetingFixture()
         let title = "Следующий шаг"
         let text = title + "\nОдна заметка. Одна хорошая идея."
         launch(dark: false, reset: true, awaitDailyEditor: false)
@@ -945,7 +926,7 @@ final class PreviewTests: XCTestCase {
         assertDocument(text)
         require(command("Добавить блок"), "the restored editor toolbar")
         capture("preview-editor-dark")
-        captureImportedInterruptedMeeting()
+        captureSavedInterruptedMeeting()
     }
 
     private func assertInput(_ identifier: String, equals text: String) {

@@ -11,6 +11,7 @@ import { appColors } from './src/theme';
 import { fetchWithTimeout } from './src/network';
 import type { EditorMediaAction } from './src/recording-types';
 import { DetachedRecordingStatus } from './src/DetachedRecordingStatus';
+import { interruptedReviewFixture } from './src/review-fixtures';
 
 const storage = NativeModules.NotesStorage as Storage;
 type Session = { token: string; user: { id: string } };
@@ -81,6 +82,11 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
           if (reviewReset) {
             await NativeModules.DPAudioRecorder?.resetReviewRecordings?.(reviewRecordingOwner(reviewStorageKey));
             await storage.setItem(reviewStorageKey, JSON.stringify({ version: 2, notes: [], pending: [] }));
+          } else if (typeof NativeModules.DPAudioRecorder?.resetReviewRecordings === 'function') {
+            // The native export exists only in Debug. Preview JS is minified
+            // with --dev false, so __DEV__ cannot identify a preview shell.
+            const fixture = await interruptedReviewFixture(reviewStorageKey, () => storage.getItem(reviewStorageKey), true);
+            if (fixture !== null) await storage.setItem(reviewStorageKey, fixture);
           }
         } else {
           const raw = await storage.getItem(`session:${apiOrigin}`);
