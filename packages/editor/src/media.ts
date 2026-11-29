@@ -188,7 +188,7 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     recordText.textContent = stop ? 'Завершить' : 'Записать';
     record.setAttribute('aria-label', stop ? 'Завершить запись встречи' : 'Записать встречу');
     record.title = !enabled || !meetingId ? 'Запись недоступна в этом просмотре' : record.disabled ? 'Сначала заверши текущую запись' : record.getAttribute('aria-label')!;
-    recordingStatus.textContent = stop ? 'Идёт запись · можно продолжать заметки' : current.attrs.status === 'interrupted' ? 'Запись прервана · сохранено всё записанное' : '';
+    recordingStatus.textContent = stop ? 'Идёт запись · можно продолжать заметки' : current.attrs.status === 'interrupted' ? 'Запись прервана · сохранена доступная часть' : '';
     recordingStatus.hidden = !recordingStatus.textContent;
     player.hidden = !audioId;
     play.disabled = !enabled || !audioId || Boolean(state.recording);
