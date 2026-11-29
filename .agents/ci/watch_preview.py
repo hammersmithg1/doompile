@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""Test real Watch recording with URL delivery owned by the Simulator host.
+"""Test independent recording and public XCTest system URL delivery on Watch.
 
-The driver uses only a newly-created Simulator. IPC lives in the XCTest runner's
-Documents directory; neither recording data nor app hooks carry host commands.
+Every case uses a newly-created, owned Simulator. URL delivery stays inside
+XCUIAutomation; the host never launches a URL or injects app behavior.
 """
 import json
+import hashlib
 import os
 from pathlib import Path
 import plistlib
 import re
 import subprocess
-import time
 import uuid
 
 
 APP_BUNDLE = 'app.doompile.watchkitapp'
-IPC_FOLDER = 'DoompileWatchDriver'
 
 
 def select_watch(payload):
@@ -59,29 +58,60 @@ def simctl(*arguments, check=True, timeout=15):
 def verify_host_help(output):
     """Verify installed Xcode's public command contracts before device mutation."""
     sections = []
-    openurl_help = None
-    for command in ('create', 'boot', 'bootstatus', 'install', 'openurl', 'get_app_container', 'shutdown', 'delete'):
+    for command in ('create', 'boot', 'bootstatus', 'install', 'get_app_container', 'shutdown', 'delete'):
         result = simctl('help', command)
         text = result.stdout + result.stderr
         sections.append('## ' + command + '\n' + text)
         (output / 'Watch-Driver-Help.txt').write_text('\n'.join(sections))
         if command not in text.casefold():
             raise ValueError('Missing installed simctl help for ' + command)
-        if command == 'openurl':
-            openurl_help = text
-            if not all(part in text.casefold() for part in ('<device>', '<url>')):
-                raise ValueError('Unexpected installed simctl openurl contract')
     manual = subprocess.run(['man', '-P', 'cat', 'xcodebuild.xctestrun'], check=True, timeout=15, capture_output=True, text=True)
     manual_text = re.sub(r'.\x08', '', manual.stdout)
     sections.append('## xcodebuild.xctestrun\n' + manual_text)
     (output / 'Watch-Driver-Help.txt').write_text('\n'.join(sections))
     if 'TestingEnvironmentVariables' not in manual_text:
         raise ValueError('Installed xctestrun manual is missing runner environment support')
-    return {'verifiedBeforeDeviceMutation': True, 'openurlHelp': openurl_help,
-            'runnerEnvironmentKey': 'TestingEnvironmentVariables', 'xctestrunManualVerified': True}
+    return {'verifiedBeforeDeviceMutation': True, 'runnerEnvironmentKey': 'TestingEnvironmentVariables',
+            'xctestrunManualVerified': True, **sdk_system_api(output)}
 
 
-def prepare_xctestrun(products, nonce, device):
+def sdk_system_api(output):
+    """Capture real SDK declarations when present; the Watch build proves API use."""
+    def selected(flag):
+        return subprocess.run(['xcrun', '--sdk', 'watchsimulator', flag], check=True, timeout=15,
+                              capture_output=True, text=True).stdout.strip()
+    sdk = Path(selected('--show-sdk-path'))
+    platform = Path(selected('--show-sdk-platform-path'))
+    version = selected('--show-sdk-version')
+    declarations = []
+    for base in (platform / 'Developer/Library/Frameworks', sdk / 'Developer/Library/Frameworks'):
+        for framework in ('XCUIAutomation.framework', 'XCTest.framework'):
+            for name, symbol in (('XCUISystem.h', 'openURL:'), ('XCUIDevice.h', 'system')):
+                header = base / framework / 'Headers' / name
+                if not header.is_file():
+                    continue
+                lines = header.read_text().splitlines()
+                snippets = []
+                for index, line in enumerate(lines):
+                    if symbol in line and not line.strip().startswith('*'):
+                        snippets.extend(lines[max(0, index - 2):index + 3])
+                snippets.extend(line for line in lines if '@interface XCUISystem' in line or 'SWIFT_UI_ACTOR' in line)
+                if snippets:
+                    declarations.append({'header': str(header), 'declaration': '\n'.join(snippets)[:2048]})
+    proof = {'systemURLAPI': 'XCUIDevice.shared.system.open(URL)', 'watchSimulatorSDK': version,
+             'watchSimulatorSDKPath': str(sdk), 'installedHeaderDeclarations': declarations}
+    with (output / 'Watch-Driver-Help.txt').open('a') as evidence:
+        evidence.write('\n## Watch Simulator SDK API\n' + json.dumps(proof, indent=2) + '\n')
+    return proof
+
+
+def complete_watch_summary(summary):
+    return (summary.get('passedTests') == 3 and summary.get('totalTestCount') == 3 and
+            summary.get('failedTests') == 0 and summary.get('skippedTests', 0) == 0 and
+            summary.get('expectedFailures', 0) == 0)
+
+
+def prepare_xctestrun(products, device, context_scope, context_owner):
     runs = list(products.glob('*.xctestrun'))
     if len(runs) != 1:
         raise ValueError('Expected exactly one built Watch xctestrun')
@@ -115,9 +145,10 @@ def prepare_xctestrun(products, nonce, device):
     if app_id != APP_BUNDLE or not runner_id.startswith(APP_BUNDLE + '.') or not runner_id.endswith('.xctrunner'):
         raise ValueError('Unexpected built Watch app/runner bundle identities')
     target.setdefault('TestingEnvironmentVariables', {}).update({
-        'DOOMPILE_WATCH_DRIVER_NONCE': nonce, 'DOOMPILE_WATCH_DRIVER_DEVICE': device,
+        'DOOMPILE_WATCH_REVIEW_OWNED_DEVICE': device,
+        'DOOMPILE_WATCH_CONTEXT_SCOPE': context_scope, 'DOOMPILE_WATCH_CONTEXT_OWNER': context_owner,
     })
-    destination = products / 'Watch-Host-Driver.xctestrun'
+    destination = products / 'Watch-System-Driver.xctestrun'
     destination.write_bytes(plistlib.dumps(data))
     return destination, runner_id, app
 
@@ -133,129 +164,55 @@ def app_url_types(app):
     return types
 
 
-def bounded_output(value):
-    if isinstance(value, bytes):
-        value = value.decode('utf-8', errors='replace')
-    return value[:4096] if isinstance(value, str) else ''
-
-
-class URLDriver:
-    def __init__(self, device, runner_bundle, nonce):
-        if not valid_uuid(device) or not valid_uuid(nonce):
-            raise ValueError('Driver requires an owned Simulator and nonce UUID')
-        self.device, self.runner_bundle, self.nonce = device, runner_bundle, nonce
-        self.folder = None
-        self.responses = {}
-        self.actions = []
-        self.attempts = []
-
-    def locate(self):
-        result = simctl('get_app_container', self.device, self.runner_bundle, 'data', check=False, timeout=5)
-        if result.returncode != 0:
-            return False
-        container = Path(result.stdout.strip())
-        if not container.is_absolute() or not container.is_dir() or container.is_symlink():
-            raise ValueError('Invalid actual XCTest runner data container')
-        folder = container / 'Documents' / IPC_FOLDER
-        if folder.is_symlink() or (folder.parent.exists() and folder.parent.is_symlink()):
-            raise ValueError('Runner IPC cannot use symbolic links')
-        self.folder = folder
-        return True
-
-    def handle(self, request):
-        if not isinstance(request, dict) or set(request) - {'schema', 'nonce', 'requestID', 'action', 'owner'}:
-            raise ValueError('Invalid Watch host request schema')
-        if type(request.get('schema')) is not int or request.get('schema') != 1 or request.get('nonce') != self.nonce or not valid_uuid(request.get('requestID')):
-            raise ValueError('Watch host request authentication failed')
-        request_id = request['requestID']
-        if request_id in self.responses:
-            previous, response = self.responses[request_id]
-            if previous != request:
-                raise ValueError('Watch host request ID reused for different content')
-            return response
-        action = request.get('action')
-        if action == 'record' and 'owner' not in request:
-            url = 'doompile-watch://record'
-        elif action == 'review-account' and valid_uuid(request.get('owner')):
-            url = 'doompile-watch://review-account?owner=' + request['owner'].lower()
-        else:
-            raise ValueError('Watch host action is not allowed')
-        if action in self.actions:
-            raise ValueError('Watch host action was already delivered')
+def context_journal_proof(container, scope, owner, output):
+    """Read only the host-owned context scope, without UI-runner sandbox access."""
+    if not valid_uuid(scope) or not valid_uuid(owner) or not container.is_absolute():
+        raise ValueError('Invalid owned context proof scope')
+    directory = container / 'Library/Application Support' / ('DoompileRecordings-Review-' + scope)
+    proof = {'scope': scope, 'expectedOwner': owner, 'verified': False, 'journals': [], 'files': []}
+    if not directory.is_dir() or directory.is_symlink() or not directory.resolve().is_relative_to(container.resolve()):
+        proof['error'] = 'Context recording directory was not retained'; return proof
+    files = sorted(directory.iterdir())
+    if len(files) > 8:
+        proof['error'] = 'Unexpected context file count'; return proof
+    destination = output / 'Watch-Context-Proof'; destination.mkdir(exist_ok=True)
+    journal_data = []
+    for path in files:
+        if path.suffix not in ('.json', '.m4a') or not valid_uuid(path.stem) or path.is_symlink() or not path.is_file():
+            proof['error'] = 'Invalid file in owned context recording scope'; return proof
+        limit = 65536 if path.suffix == '.json' else 1024 * 1024
+        if path.stat().st_size > limit:
+            proof['error'] = 'Context proof file exceeds bounded size'; return proof
+        data = path.read_bytes()
+        (destination / path.name).write_bytes(data)
+        proof['files'].append({'name': path.name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
+        if path.suffix == '.json':
+            journal_data.append((path, data))
+    for path, data in journal_data:
         try:
-            result = simctl('openurl', self.device, url, check=False, timeout=10)
-            attempt = {'action': action, 'requestID': request_id, 'returnCode': result.returncode,
-                       'timedOut': False, 'stdout': bounded_output(getattr(result, 'stdout', '')),
-                       'stderr': bounded_output(getattr(result, 'stderr', ''))}
-        except subprocess.TimeoutExpired as error:
-            attempt = {'action': action, 'requestID': request_id, 'returnCode': None, 'timedOut': True,
-                       'stdout': bounded_output(error.stdout), 'stderr': bounded_output(error.stderr)}
-        self.attempts.append(attempt)
-        response = {'schema': 1, 'nonce': self.nonce, 'requestID': request_id,
-                    'ok': not attempt['timedOut'] and attempt['returnCode'] == 0}
-        if not response['ok']:
-            reason = 'timed out' if attempt['timedOut'] else 'failed with status ' + str(attempt['returnCode'])
-            diagnostic = (attempt['stderr'] or attempt['stdout'])[:2048]
-            response['error'] = 'simctl openurl ' + reason + (': ' + diagnostic if diagnostic else '')
-        else:
-            self.actions.append(action)
-        self.responses[request_id] = (request, response)
-        print(json.dumps({'watchHostAction': action, 'accepted': response['ok'],
-                          'simulator': self.device, **attempt}), flush=True)
-        return response
-
-    def poll(self):
-        if self.folder is None:
-            return
-        if self.folder.is_symlink() or self.folder.parent.is_symlink():
-            raise ValueError('Runner IPC cannot use symbolic links')
-        requests = list(self.folder.glob('request-*.json'))
-        if len(requests) > 2:
-            raise ValueError('Too many Watch host requests')
-        for request_path in requests:
-            request_id = request_path.stem.removeprefix('request-')
-            if not valid_uuid(request_id) or request_path.is_symlink() or request_path.stat().st_size > 4096:
-                raise ValueError('Invalid Watch host request file')
-            request = json.loads(request_path.read_text())
-            if not isinstance(request, dict) or request.get('requestID') != request_id:
-                raise ValueError('Watch host request file and payload identity differ')
-            response = self.handle(request)
-            response_path = self.folder / ('response-' + request_id + '.json')
-            if response_path.is_symlink():
-                raise ValueError('Invalid Watch host response file')
-            if response_path.exists() and response_path.read_text() == json.dumps(response):
-                continue
-            temporary = self.folder / ('response-' + request_id + '.tmp')
-            if temporary.is_symlink():
-                raise ValueError('Invalid Watch host temporary file')
-            temporary.write_text(json.dumps(response))
-            temporary.replace(response_path)
-
-
-def run_tests(command, driver):
-    process = subprocess.Popen(command)
-    start = time.monotonic()
-    next_lookup = start
-    try:
-        while process.poll() is None:
-            elapsed = time.monotonic() - start
-            if elapsed > 360:
-                raise TimeoutError('Watch test host exceeded its bounded runtime')
-            if driver.folder is None and time.monotonic() >= next_lookup:
-                driver.locate()
-                next_lookup = time.monotonic() + 1
-                if driver.folder is None and elapsed > 90:
-                    raise TimeoutError('Actual Watch UITest runner container was not installed')
-            driver.poll()
-            time.sleep(0.2)
-        return process.returncode
-    finally:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill(); process.wait(timeout=10)
+            record = json.loads(data)
+        except ValueError:
+            proof['error'] = 'Context journal is not valid JSON'; return proof
+        if not isinstance(record, dict) or record.get('id') != path.stem:
+            proof['error'] = 'Context journal identity mismatch'; return proof
+        proof['journals'].append(record)
+    if any(not isinstance(record.get('startedAt'), str) or not record['startedAt'] for record in proof['journals']):
+        proof['error'] = 'Context recording is missing its start timestamp'; return proof
+    records = sorted(proof['journals'], key=lambda record: record['startedAt'])
+    if len(records) != 2 or len(files) != 4 or not records[0].get('startedAt') or records[0]['startedAt'] >= records[1].get('startedAt', ''):
+        proof['error'] = 'Expected exactly two successive real context recordings'; return proof
+    for record in records:
+        audio = directory / (record['id'] + '.m4a')
+        if (record.get('status') != 'ready' or record.get('playable') is not True or
+                type(record.get('durationMs')) is not int or record['durationMs'] < 2000 or
+                type(record.get('bytes')) is not int or not audio.is_file() or audio.stat().st_size <= 0 or record['bytes'] != audio.stat().st_size):
+            proof['error'] = 'Context recording is not finalized/playable with actual duration and bytes'; return proof
+    if records[0].get('userId') or records[0].get('apiOrigin'):
+        proof['error'] = 'The original unassigned capture was retroactively claimed'; return proof
+    if records[1].get('userId') != owner or records[1].get('apiOrigin') != 'https://watch-review.invalid':
+        proof['error'] = 'The incoming account context did not apply to the next real capture'; return proof
+    proof['verified'] = True
+    return proof
 
 
 def main():
@@ -265,13 +222,14 @@ def main():
                 'physicalDeviceTransferTested': False,
                 'limitation': 'WCSession.transferFile requires paired physical devices; Simulator is not a transfer test.'}
     device = None
+    context_scope, context_owner = str(uuid.uuid4()), str(uuid.uuid4())
     status = 1
     try:
         evidence['hostContracts'] = verify_host_help(output)
         payload = json.loads(simctl('list', '--json').stdout)
         kind, runtime = watch_template(payload)
-        nonce = str(uuid.uuid4())
-        created = simctl('create', 'Doompile-Recording-' + nonce, kind, runtime).stdout.strip()
+        scope = str(uuid.uuid4())
+        created = simctl('create', 'Doompile-Recording-' + scope, kind, runtime).stdout.strip()
         if not valid_uuid(created):
             raise ValueError('simctl did not return a new owned Simulator UUID')
         device = created
@@ -285,7 +243,7 @@ def main():
                   'CODE_SIGNING_ALLOWED=YES', 'CODE_SIGN_IDENTITY=-']
         status = subprocess.run([*common, 'build-for-testing'], timeout=300).returncode
         if status == 0:
-            run, runner_bundle, app = prepare_xctestrun(derived / 'Build/Products', nonce, device)
+            run, runner_bundle, app = prepare_xctestrun(derived / 'Build/Products', device, context_scope, context_owner)
             evidence['runnerBundleIdentifier'] = runner_bundle
             evidence['builtURLTypes'] = app_url_types(app)
             simctl('install', device, str(app), timeout=30)
@@ -293,22 +251,26 @@ def main():
             if not installed.is_absolute() or not installed.is_dir():
                 raise ValueError('Missing actual installed Watch application container')
             evidence['installedURLTypes'] = app_url_types(installed)
-            driver = URLDriver(device, runner_bundle, nonce)
+            evidence['systemURLAPICompiledForWatchSimulator'] = True
             command = ['xcodebuild', 'test-without-building', '-xctestrun', str(run),
                        '-destination', 'platform=watchOS Simulator,id=' + device, '-resultBundlePath', str(result),
                        '-parallel-testing-enabled', 'NO']
-            try:
-                status = run_tests(command, driver)
-            finally:
-                evidence['hostURLActions'] = driver.actions
-                evidence['hostURLAttempts'] = driver.attempts
-            if set(driver.actions) != {'record', 'review-account'}:
-                status = 1
+            status = subprocess.run(command, timeout=360).returncode
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         evidence['driverError'] = str(error)
         status = 1
     finally:
         if device is not None:
+            try:
+                container = Path(simctl('get_app_container', device, APP_BUNDLE, 'data', timeout=5).stdout.strip())
+                if not container.is_absolute() or device.lower() not in {part.lower() for part in container.parts}:
+                    raise ValueError('Context data container is outside the owned Simulator')
+                evidence['contextProof'] = context_journal_proof(container, context_scope, context_owner, output)
+                if not evidence['contextProof']['verified']:
+                    status = 1
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                evidence['contextProof'] = {'verified': False, 'error': str(error)}
+                status = 1
             try:
                 simctl('shutdown', device, check=False, timeout=20)
             except (OSError, subprocess.SubprocessError) as error:
@@ -325,7 +287,7 @@ def main():
         summary = subprocess.run(['xcrun', 'xcresulttool', 'get', 'test-results', 'summary', '--path', str(result)], capture_output=True, text=True)
         if summary.returncode == 0:
             evidence['tests'] = json.loads(summary.stdout)
-            if evidence['tests'].get('passedTests') != 2 or evidence['tests'].get('totalTestCount') != 2 or evidence['tests'].get('failedTests') != 0:
+            if not complete_watch_summary(evidence['tests']):
                 status = 1
         else:
             status = 1

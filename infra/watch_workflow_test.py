@@ -64,6 +64,7 @@ class WatchWorkflowTests(unittest.TestCase):
         self.assertNotIn('apps/native/prepare.py', source)
         self.assertNotIn('pod install', source)
         self.assertIn('${{ runner.temp }}/Watch-Driver-Help.txt', source)
+        self.assertIn('${{ runner.temp }}/Watch-Context-Proof', source)
 
     def test_watch_simulator_selection_uses_only_available_watch_runtimes(self):
         payload = {'runtimes': [
@@ -80,108 +81,19 @@ class WatchWorkflowTests(unittest.TestCase):
             preview.select_watch({'runtimes': [], 'devices': {}})
 
 
-class WatchHostDriverTests(unittest.TestCase):
-    def setUp(self):
-        self.device = str(uuid.uuid4())
-        self.nonce = str(uuid.uuid4())
-        self.driver = preview.URLDriver(self.device, 'app.doompile.watchkitapp.uitests.xctrunner', self.nonce)
+class WatchPreviewDriverTests(unittest.TestCase):
+    def test_owned_device_template_comes_from_installed_runtime_and_device_type(self):
+        payload = {'runtimes': [{'identifier': 'runtime', 'name': 'watchOS 26.2', 'version': '26.2', 'isAvailable': True}],
+                   'devices': {'runtime': [{'udid': 'template', 'name': 'Apple Watch Ultra 3', 'isAvailable': True,
+                                             'deviceTypeIdentifier': 'watch-type'}]},
+                   'devicetypes': [{'identifier': 'watch-type'}]}
+        self.assertEqual(preview.watch_template(payload), ('watch-type', 'runtime'))
+        payload['devicetypes'] = []
+        with self.assertRaisesRegex(ValueError, 'installed device type'):
+            preview.watch_template(payload)
 
-    def request(self, action='record', **extra):
-        return {'schema': 1, 'nonce': self.nonce, 'requestID': str(uuid.uuid4()), 'action': action, **extra}
-
-    def test_actions_construct_allowlisted_urls_and_duplicate_ack_is_cached(self):
-        request = self.request()
-        owner = str(uuid.uuid4())
-        with patch.object(preview, 'simctl', return_value=SimpleNamespace(returncode=0)) as command:
-            first = self.driver.handle(request)
-            self.assertEqual(self.driver.handle(request), first)
-            command.assert_called_once_with('openurl', self.device, 'doompile-watch://record', check=False, timeout=10)
-            self.driver.handle(self.request('review-account', owner=owner))
-            self.assertEqual(command.call_args.args, ('openurl', self.device, 'doompile-watch://review-account?owner=' + owner))
-        self.assertEqual(self.driver.actions, ['record', 'review-account'])
-        self.assertTrue(first['ok'])
-        with self.assertRaisesRegex(ValueError, 'already delivered'):
-            self.driver.handle(self.request())
-
-    def test_rejects_foreign_nonce_arbitrary_actions_fields_and_reused_identity(self):
-        for request in [self.request(nonce=str(uuid.uuid4())), self.request('https://example.com'),
-                        self.request(device=str(uuid.uuid4())), self.request('review-account', owner='../owner'),
-                        self.request(owner=str(uuid.uuid4())), self.request(schema=True), self.request(requestID='bad')]:
-            with self.subTest(request=request), patch.object(preview, 'simctl') as command:
-                with self.assertRaises(ValueError):
-                    self.driver.handle(request)
-                command.assert_not_called()
-        request = self.request()
-        with patch.object(preview, 'simctl', return_value=SimpleNamespace(returncode=0)):
-            self.driver.handle(request)
-        with self.assertRaisesRegex(ValueError, 'different content'):
-            self.driver.handle({**request, 'action': 'review-account', 'owner': str(uuid.uuid4())})
-
-    def test_failed_url_has_failed_ack_and_is_not_reissued(self):
-        request = self.request()
-        with patch.object(preview, 'simctl', return_value=SimpleNamespace(returncode=3, stdout='x' * 5000, stderr='Actual LS diagnostic')) as command:
-            response = self.driver.handle(request)
-            self.assertFalse(response['ok'])
-            self.assertEqual(self.driver.handle(request), response)
-            self.assertEqual(command.call_count, 1)
-        self.assertEqual(self.driver.actions, [])
-        self.assertEqual(len(self.driver.attempts), 1)
-        self.assertEqual(len(self.driver.attempts[0]['stdout']), 4096)
-        self.assertEqual(self.driver.attempts[0]['stderr'], 'Actual LS diagnostic')
-        self.assertIn('Actual LS diagnostic', response['error'])
-
-    def test_openurl_timeout_keeps_bounded_output_and_failed_ack(self):
-        request = self.request()
-        error = preview.subprocess.TimeoutExpired('simctl openurl', 10, output=b'partial', stderr=b'failure' * 1000)
-        with patch.object(preview, 'simctl', side_effect=error) as command:
-            response = self.driver.handle(request)
-            self.assertEqual(self.driver.handle(request), response)
-            self.assertEqual(command.call_count, 1)
-        self.assertFalse(response['ok'])
-        self.assertIn('timed out', response['error'])
-        self.assertTrue(self.driver.attempts[0]['timedOut'])
-        self.assertEqual(self.driver.attempts[0]['stdout'], 'partial')
-        self.assertEqual(len(self.driver.attempts[0]['stderr']), 4096)
-
-    def test_built_and_installed_metadata_come_from_actual_bundle_info(self):
-        with tempfile.TemporaryDirectory() as directory:
-            app = Path(directory)
-            types = [{'CFBundleURLName': preview.APP_BUNDLE, 'CFBundleTypeRole': 'Editor', 'CFBundleURLSchemes': ['doompile-watch']}]
-            (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': preview.APP_BUNDLE, 'CFBundleURLTypes': types}))
-            self.assertEqual(preview.app_url_types(app), types)
-            (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'foreign', 'CFBundleURLTypes': types}))
-            with self.assertRaisesRegex(ValueError, 'metadata identity'):
-                preview.app_url_types(app)
-
-    def test_atomic_runner_files_preserve_request_identity_and_refuse_symlinks(self):
-        with tempfile.TemporaryDirectory() as directory:
-            self.driver.folder = Path(directory)
-            request = self.request()
-            request_path = Path(directory) / ('request-' + request['requestID'] + '.json')
-            request_path.write_text(json.dumps(request))
-            with patch.object(preview, 'simctl', return_value=SimpleNamespace(returncode=0)) as command:
-                self.driver.poll(); self.driver.poll()
-                self.assertEqual(command.call_count, 1)
-            response = json.loads((Path(directory) / ('response-' + request['requestID'] + '.json')).read_text())
-            self.assertEqual(response['requestID'], request['requestID'])
-            self.assertTrue(response['ok'])
-            request_path.unlink(); request_path.symlink_to(Path(directory) / 'outside')
-            with self.assertRaisesRegex(ValueError, 'Invalid Watch host request'):
-                self.driver.poll()
-
-    def test_request_filename_must_match_payload_and_size_is_bounded(self):
-        with tempfile.TemporaryDirectory() as directory:
-            self.driver.folder = Path(directory)
-            request = self.request()
-            request_path = Path(directory) / ('request-' + str(uuid.uuid4()) + '.json')
-            request_path.write_text(json.dumps(request))
-            with self.assertRaisesRegex(ValueError, 'identity differ'):
-                self.driver.poll()
-            request_path.write_text('x' * 4097)
-            with self.assertRaisesRegex(ValueError, 'Invalid Watch host request'):
-                self.driver.poll()
-
-    def test_built_runner_identity_and_explicit_runner_environment(self):
+    def test_built_runner_identity_and_owned_simulator_environment(self):
+        device, scope, owner = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
         with tempfile.TemporaryDirectory() as directory:
             products = Path(directory)
             host = products / 'Debug-watchsimulator/WatchUITests-Runner.app'; host.mkdir(parents=True)
@@ -196,40 +108,55 @@ class WatchHostDriverTests(unittest.TestCase):
                 'UITargetAppPath': '__TESTROOT__/Debug-watchsimulator/DoompileWatch.app',
                 'TestingEnvironmentVariables': {'EXISTING': 'preserved'},
             }}))
-            result, actual_id, actual_app = preview.prepare_xctestrun(products, self.nonce, self.device)
+            result, actual_id, actual_app = preview.prepare_xctestrun(products, device, scope, owner)
             self.assertEqual(actual_id, runner_id); self.assertEqual(actual_app, app)
             environment = plistlib.loads(result.read_bytes())['WatchUITests']['TestingEnvironmentVariables']
-            self.assertEqual(environment, {'EXISTING': 'preserved', 'DOOMPILE_WATCH_DRIVER_NONCE': self.nonce,
-                                           'DOOMPILE_WATCH_DRIVER_DEVICE': self.device})
+            self.assertEqual(environment, {'EXISTING': 'preserved', 'DOOMPILE_WATCH_REVIEW_OWNED_DEVICE': device,
+                                           'DOOMPILE_WATCH_CONTEXT_SCOPE': scope, 'DOOMPILE_WATCH_CONTEXT_OWNER': owner})
 
-    def test_owned_device_template_comes_from_installed_runtime_and_device_type(self):
-        payload = {'runtimes': [{'identifier': 'runtime', 'name': 'watchOS 26.2', 'version': '26.2', 'isAvailable': True}],
-                   'devices': {'runtime': [{'udid': 'template', 'name': 'Apple Watch Ultra 3', 'isAvailable': True,
-                                             'deviceTypeIdentifier': 'watch-type'}]},
-                   'devicetypes': [{'identifier': 'watch-type'}]}
-        self.assertEqual(preview.watch_template(payload), ('watch-type', 'runtime'))
-        payload['devicetypes'] = []
-        with self.assertRaisesRegex(ValueError, 'installed device type'):
-            preview.watch_template(payload)
+    def test_built_and_installed_metadata_come_from_actual_bundle_info(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            types = [{'CFBundleURLName': preview.APP_BUNDLE, 'CFBundleTypeRole': 'Editor', 'CFBundleURLSchemes': ['doompile-watch']}]
+            (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': preview.APP_BUNDLE, 'CFBundleURLTypes': types}))
+            self.assertEqual(preview.app_url_types(app), types)
+            (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'foreign', 'CFBundleURLTypes': types}))
+            with self.assertRaisesRegex(ValueError, 'metadata identity'):
+                preview.app_url_types(app)
 
-    def test_preflight_uses_installed_command_and_runner_environment_help(self):
+    def test_preflight_retains_actual_help_before_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             def help_result(*arguments, **kwargs):
-                return SimpleNamespace(returncode=0, stdout='Usage: simctl ' + arguments[1] + ' <device> <URL>', stderr='')
-            with patch.object(preview, 'simctl', side_effect=help_result) as command, patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(stdout='TestingEnvironmentVariables', returncode=0)):
+                return SimpleNamespace(returncode=0, stdout='Usage: simctl ' + arguments[1] + ' <device>', stderr='')
+            with patch.object(preview, 'simctl', side_effect=help_result) as command, patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(stdout='TestingEnvironmentVariables', returncode=0)), patch.object(preview, 'sdk_system_api', return_value={'systemURLAPI': 'XCUIDevice.shared.system.open(URL)'}):
                 proof = preview.verify_host_help(Path(directory))
             self.assertTrue(proof['verifiedBeforeDeviceMutation'])
             self.assertTrue(proof['xctestrunManualVerified'])
             self.assertTrue(all(call.args[0] == 'help' for call in command.call_args_list))
-            self.assertIn('openurl <device> <URL>', proof['openurlHelp'])
-            def invalid_openurl(*arguments, **kwargs):
-                return SimpleNamespace(stdout='Usage: simctl ' + arguments[1] + ' <wrong>', stderr='')
-            with patch.object(preview, 'simctl', side_effect=invalid_openurl):
-                with self.assertRaisesRegex(ValueError, 'Unexpected installed simctl openurl contract'):
+            with patch.object(preview, 'simctl', return_value=SimpleNamespace(stdout='actual malformed SDK help', stderr='')):
+                with self.assertRaisesRegex(ValueError, 'Missing installed simctl help'):
                     preview.verify_host_help(Path(directory))
-            self.assertIn('Usage: simctl openurl <wrong>', (Path(directory) / 'Watch-Driver-Help.txt').read_text())
+            self.assertIn('actual malformed SDK help', (Path(directory) / 'Watch-Driver-Help.txt').read_text())
+
+    def test_actual_sdk_declarations_and_version_are_retained(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            platform = root / 'WatchSimulator.platform'; sdk = root / 'WatchSimulator.sdk'
+            headers = platform / 'Developer/Library/Frameworks/XCUIAutomation.framework/Headers'; headers.mkdir(parents=True)
+            (headers / 'XCUISystem.h').write_text('XCT_SWIFT_UI_ACTOR\n@interface XCUISystem : NSObject\n- (void)openURL:(NSURL *)url;\n')
+            (headers / 'XCUIDevice.h').write_text('@property (readonly) XCUISystem *system;\n')
+            def selected(command, **kwargs):
+                return SimpleNamespace(stdout={'--show-sdk-path': str(sdk), '--show-sdk-platform-path': str(platform), '--show-sdk-version': '26.2'}[command[-1]])
+            with patch.object(preview.subprocess, 'run', side_effect=selected):
+                proof = preview.sdk_system_api(root)
+            self.assertEqual(proof['watchSimulatorSDK'], '26.2')
+            self.assertEqual(proof['systemURLAPI'], 'XCUIDevice.shared.system.open(URL)')
+            self.assertEqual(len(proof['installedHeaderDeclarations']), 2)
+            self.assertIn('openURL:', (root / 'Watch-Driver-Help.txt').read_text())
+            self.assertIn('SWIFT_UI_ACTOR', json.dumps(proof))
 
     def test_failed_build_deletes_only_created_device_even_if_shutdown_times_out(self):
+        device = str(uuid.uuid4())
         payload = {'runtimes': [{'identifier': 'runtime', 'name': 'watchOS 26.2', 'version': '26.2', 'isAvailable': True}],
                    'devices': {'runtime': [{'udid': 'borrowed-watch', 'name': 'Apple Watch Ultra 3', 'isAvailable': True,
                                              'deviceTypeIdentifier': 'watch-type'}]}, 'devicetypes': [{'identifier': 'watch-type'}]}
@@ -238,31 +165,99 @@ class WatchHostDriverTests(unittest.TestCase):
                 if arguments[0] == 'list':
                     return SimpleNamespace(returncode=0, stdout=json.dumps(payload))
                 if arguments[0] == 'create':
-                    return SimpleNamespace(returncode=0, stdout=self.device)
+                    return SimpleNamespace(returncode=0, stdout=device)
                 if arguments[0] == 'shutdown':
                     raise preview.subprocess.TimeoutExpired('simctl shutdown', 20)
                 return SimpleNamespace(returncode=0, stdout='')
             with patch.dict(preview.os.environ, {'RUNNER_TEMP': directory}), patch.object(preview, 'verify_host_help', return_value={}), patch.object(preview, 'simctl', side_effect=simulate) as command, patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(returncode=1)):
                 self.assertEqual(preview.main(), 1)
             mutations = [call.args for call in command.call_args_list if call.args[0] in ('boot', 'shutdown', 'delete')]
-            self.assertEqual(mutations, [('boot', self.device), ('shutdown', self.device), ('delete', self.device)])
+            self.assertEqual(mutations, [('boot', device), ('shutdown', device), ('delete', device)])
             evidence = json.loads((Path(directory) / 'Watch-Recording.json').read_text())
             self.assertTrue(evidence['ownedSimulatorDeleted'])
             self.assertEqual(evidence['result'], 'failed')
 
-    def test_no_xctest_url_launch_or_cold_review_environment_and_exact_cleanup(self):
+    def test_all_three_cases_must_pass_without_skips_or_expected_failures(self):
+        complete = {'passedTests': 3, 'totalTestCount': 3, 'failedTests': 0, 'skippedTests': 0, 'expectedFailures': 0}
+        self.assertTrue(preview.complete_watch_summary(complete))
+        for change in [{'passedTests': 2}, {'totalTestCount': 2}, {'failedTests': 1}, {'skippedTests': 1}, {'expectedFailures': 1}]:
+            self.assertFalse(preview.complete_watch_summary({**complete, **change}))
+
+    def context_fixture(self, root, *, assigned=True, retroactive=False):
+        scope, owner = str(uuid.uuid4()), str(uuid.uuid4())
+        container = root / 'app-data'; container.mkdir()
+        folder = container / 'Library/Application Support' / ('DoompileRecordings-Review-' + scope)
+        folder.mkdir(parents=True)
+        for index in range(2):
+            identifier = str(uuid.uuid4())
+            record = {'id': identifier, 'status': 'ready', 'playable': True, 'durationMs': 2500,
+                      'startedAt': '2026-11-29T22:00:0' + str(index) + '.000Z', 'bytes': 8}
+            if (index == 0 and retroactive) or (index == 1 and assigned):
+                record.update(userId=owner, apiOrigin='https://watch-review.invalid')
+            (folder / (identifier + '.json')).write_text(json.dumps(record))
+            # Synthetic infrastructure-unit bytes only; actual Watch UI cases
+            # require native AVAudioRecorder and AVAudioPlayer AAC validation.
+            (folder / (identifier + '.m4a')).write_bytes(b'unitdata')
+        return container, folder, scope, owner
+
+    def test_context_journals_prove_real_owner_transition_and_preserve_own_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            container, folder, scope, owner = self.context_fixture(root)
+            proof = preview.context_journal_proof(container, scope, owner, root)
+            self.assertTrue(proof['verified'])
+            self.assertEqual(len(proof['journals']), 2); self.assertEqual(len(proof['files']), 4)
+            self.assertEqual(len(list((root / 'Watch-Context-Proof').iterdir())), 4)
+            self.assertEqual(len(list(folder.iterdir())), 4)
+
+    def test_ignored_context_and_retroactive_claim_are_failures_with_retained_evidence(self):
+        for assigned, retroactive, expected in [(False, False, 'did not apply'), (True, True, 'retroactively claimed')]:
+            with self.subTest(assigned=assigned, retroactive=retroactive), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                container, _, scope, owner = self.context_fixture(root, assigned=assigned, retroactive=retroactive)
+                proof = preview.context_journal_proof(container, scope, owner, root)
+                self.assertFalse(proof['verified']); self.assertIn(expected, proof['error'])
+                self.assertEqual(len(list((root / 'Watch-Context-Proof').iterdir())), 4)
+
+    def test_context_proof_rejects_unfinalized_or_short_audio_and_invalid_scope(self):
+        for change in [{'status': 'recording'}, {'durationMs': 1999}, {'playable': False}, {'startedAt': None}]:
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                container, folder, scope, owner = self.context_fixture(root)
+                path = next(folder.glob('*.json'))
+                path.write_text(json.dumps({**json.loads(path.read_text()), **change}))
+                self.assertFalse(preview.context_journal_proof(container, scope, owner, root)['verified'])
+                with self.assertRaisesRegex(ValueError, 'Invalid owned context'):
+                    preview.context_journal_proof(container, '../foreign', owner, root)
+
+    def test_system_url_cases_preserve_independent_manual_file_and_owned_cold_scope(self):
         source = (ROOT / 'apps/watch/WatchUITests.swift').read_text()
         self.assertNotIn('app.open(', source)
-        cold = source.split('func testRecordingLaunchControl()', 1)[1].split('func testRecordAndFinish()', 1)[0]
+        self.assertNotIn('XCTSkip', source)
+        self.assertIn('@MainActor private func openSystemURL', source)
+        self.assertIn('XCUIDevice.shared.system.open(url)', source)
+        self.assertIn('executionTimeAllowance = 90', source)
+        self.assertNotIn('app.tap()', source)
+        self.assertIn('neutralHeader.tap()', source)
+        self.assertEqual(len(re.findall(r'func test\w+\(', source)), 3)
+        manual = source.split('func testManualRecordAndFinish()', 1)[1].split('func testAccountContextPreservesRecording()', 1)[0]
+        self.assertNotIn('openSystemURL(', manual)
+        self.assertIn('finish.tap()', manual); self.assertIn('assertSavedCapture(app)', manual)
+        self.assertIn('app.terminate(); app.launch()', manual)
+        cold = source.split('func testRecordingLaunchControl()', 1)[1]
         self.assertIn('app.launchArguments = []; app.launchEnvironment = [:]', cold)
-        self.assertLess(cold.index('openFromSimulatorHost("record")'), cold.index('app.launch()'))
+        self.assertLess(cold.index('openSystemURL('), cold.index('app.launch()'))
         self.assertNotIn('cleanup(app)', cold)
-        live = source.split('func testRecordAndFinish()', 1)[1]
-        self.assertIn('openFromSimulatorHost("review-account"', live)
+        context = source.split('func testAccountContextPreservesRecording()', 1)[1].split('func testRecordingLaunchControl()', 1)[0]
+        self.assertIn('application(scope: scope)', context)
+        self.assertIn('assertSavedCapture(app, count: 2)', context)
+        self.assertNotIn('cleanup(app)', context)
         host = (ROOT / '.agents/ci/watch_preview.py').read_text()
+        self.assertNotIn('class URLDriver', host)
+        self.assertNotIn('IPC_FOLDER', host)
+        self.assertNotIn("simctl('openurl'", host)
         self.assertIn("simctl('delete', device, check=False, timeout=20)", host)
         self.assertNotIn("simctl('delete', 'all'", host)
-        self.assertNotIn("simctl('shutdown', 'all'", host)
 
 
 if __name__ == '__main__':
