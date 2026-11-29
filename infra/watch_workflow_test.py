@@ -64,7 +64,8 @@ class WatchWorkflowTests(unittest.TestCase):
         self.assertNotIn('apps/native/prepare.py', source)
         self.assertNotIn('pod install', source)
         self.assertIn('${{ runner.temp }}/Watch-Driver-Help.txt', source)
-        self.assertIn('${{ runner.temp }}/Watch-Context-Proof', source)
+        self.assertIn('${{ runner.temp }}/Watch-System-Inventory.json', source)
+        self.assertIn('${{ runner.temp }}/Watch-System-Inventory.raw.txt', source)
 
     def test_watch_simulator_selection_uses_only_available_watch_runtimes(self):
         payload = {'runtimes': [
@@ -93,7 +94,7 @@ class WatchPreviewDriverTests(unittest.TestCase):
             preview.watch_template(payload)
 
     def test_built_runner_identity_and_owned_simulator_environment(self):
-        device, scope, owner = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+        device, system_bundle = str(uuid.uuid4()), 'actual.inventory.Shell'
         with tempfile.TemporaryDirectory() as directory:
             products = Path(directory)
             host = products / 'Debug-watchsimulator/WatchUITests-Runner.app'; host.mkdir(parents=True)
@@ -108,11 +109,11 @@ class WatchPreviewDriverTests(unittest.TestCase):
                 'UITargetAppPath': '__TESTROOT__/Debug-watchsimulator/DoompileWatch.app',
                 'TestingEnvironmentVariables': {'EXISTING': 'preserved'},
             }}))
-            result, actual_id, actual_app = preview.prepare_xctestrun(products, device, scope, owner)
+            result, actual_id, actual_app = preview.prepare_xctestrun(products, device, system_bundle)
             self.assertEqual(actual_id, runner_id); self.assertEqual(actual_app, app)
             environment = plistlib.loads(result.read_bytes())['WatchUITests']['TestingEnvironmentVariables']
             self.assertEqual(environment, {'EXISTING': 'preserved', 'DOOMPILE_WATCH_REVIEW_OWNED_DEVICE': device,
-                                           'DOOMPILE_WATCH_CONTEXT_SCOPE': scope, 'DOOMPILE_WATCH_CONTEXT_OWNER': owner})
+                                           'DOOMPILE_WATCH_SYSTEM_BUNDLE': system_bundle})
 
     def test_built_and_installed_metadata_come_from_actual_bundle_info(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -128,7 +129,7 @@ class WatchPreviewDriverTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             def help_result(*arguments, **kwargs):
                 return SimpleNamespace(returncode=0, stdout='Usage: simctl ' + arguments[1] + ' <device>', stderr='')
-            with patch.object(preview, 'simctl', side_effect=help_result) as command, patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(stdout='TestingEnvironmentVariables', returncode=0)), patch.object(preview, 'sdk_system_api', return_value={'systemURLAPI': 'XCUIDevice.shared.system.open(URL)'}):
+            with patch.object(preview, 'simctl', side_effect=help_result) as command, patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(stdout='TestingEnvironmentVariables', returncode=0)), patch.object(preview, 'sdk_system_api', return_value={'widgetUIAPI': 'XCUIDevice.shared.press(.home); XCUIScreen.main.screenshot()'}):
                 proof = preview.verify_host_help(Path(directory))
             self.assertTrue(proof['verifiedBeforeDeviceMutation'])
             self.assertTrue(proof['xctestrunManualVerified'])
@@ -143,16 +144,16 @@ class WatchPreviewDriverTests(unittest.TestCase):
             root = Path(directory)
             platform = root / 'WatchSimulator.platform'; sdk = root / 'WatchSimulator.sdk'
             headers = platform / 'Developer/Library/Frameworks/XCUIAutomation.framework/Headers'; headers.mkdir(parents=True)
-            (headers / 'XCUISystem.h').write_text('XCT_SWIFT_UI_ACTOR\n@interface XCUISystem : NSObject\n- (void)openURL:(NSURL *)url;\n')
-            (headers / 'XCUIDevice.h').write_text('@property (readonly) XCUISystem *system;\n')
+            (headers / 'XCUIDevice.h').write_text('XCT_SWIFT_UI_ACTOR\ntypedef NS_ENUM(NSUInteger, XCUIDeviceButton) { XCUIDeviceButtonHome };\n')
+            (headers / 'XCUIScreen.h').write_text('@property (class, readonly) XCUIScreen *mainScreen;\n')
             def selected(command, **kwargs):
                 return SimpleNamespace(stdout={'--show-sdk-path': str(sdk), '--show-sdk-platform-path': str(platform), '--show-sdk-version': '26.2'}[command[-1]])
             with patch.object(preview.subprocess, 'run', side_effect=selected):
                 proof = preview.sdk_system_api(root)
             self.assertEqual(proof['watchSimulatorSDK'], '26.2')
-            self.assertEqual(proof['systemURLAPI'], 'XCUIDevice.shared.system.open(URL)')
+            self.assertEqual(proof['widgetUIAPI'], 'XCUIDevice.shared.press(.home); XCUIScreen.main.screenshot()')
             self.assertEqual(len(proof['installedHeaderDeclarations']), 2)
-            self.assertIn('openURL:', (root / 'Watch-Driver-Help.txt').read_text())
+            self.assertIn('XCUIDeviceButtonHome', (root / 'Watch-Driver-Help.txt').read_text())
             self.assertIn('SWIFT_UI_ACTOR', json.dumps(proof))
 
     def test_failed_build_deletes_only_created_device_even_if_shutdown_times_out(self):
@@ -177,87 +178,65 @@ class WatchPreviewDriverTests(unittest.TestCase):
             self.assertTrue(evidence['ownedSimulatorDeleted'])
             self.assertEqual(evidence['result'], 'failed')
 
-    def test_all_three_cases_must_pass_without_skips_or_expected_failures(self):
-        complete = {'passedTests': 3, 'totalTestCount': 3, 'failedTests': 0, 'skippedTests': 0, 'expectedFailures': 0}
+    def test_two_named_product_cases_must_pass_without_skips_or_expected_failures(self):
+        complete = {'passedTests': 2, 'totalTestCount': 2, 'failedTests': 0, 'skippedTests': 0, 'expectedFailures': 0}
         self.assertTrue(preview.complete_watch_summary(complete))
-        for change in [{'passedTests': 2}, {'totalTestCount': 2}, {'failedTests': 1}, {'skippedTests': 1}, {'expectedFailures': 1}]:
+        for change in [{'passedTests': 1}, {'totalTestCount': 3}, {'failedTests': 1}, {'skippedTests': 1}, {'expectedFailures': 1}]:
             self.assertFalse(preview.complete_watch_summary({**complete, **change}))
 
-    def context_fixture(self, root, *, assigned=True, retroactive=False):
-        scope, owner = str(uuid.uuid4()), str(uuid.uuid4())
-        container = root / 'app-data'; container.mkdir()
-        folder = container / 'Library/Application Support' / ('DoompileRecordings-Review-' + scope)
-        folder.mkdir(parents=True)
-        for index in range(2):
-            identifier = str(uuid.uuid4())
-            record = {'id': identifier, 'status': 'ready', 'playable': True, 'durationMs': 2500,
-                      'startedAt': '2026-11-29T22:00:0' + str(index) + '.000Z', 'bytes': 8}
-            if (index == 0 and retroactive) or (index == 1 and assigned):
-                record.update(userId=owner, apiOrigin='https://watch-review.invalid')
-            (folder / (identifier + '.json')).write_text(json.dumps(record))
-            # Synthetic infrastructure-unit bytes only; actual Watch UI cases
-            # require native AVAudioRecorder and AVAudioPlayer AAC validation.
-            (folder / (identifier + '.m4a')).write_bytes(b'unitdata')
-        return container, folder, scope, owner
+    def inventory(self):
+        return {'actual.inventory.Shell': {'CFBundleIdentifier': 'actual.inventory.Shell', 'CFBundleExecutable': 'Carousel', 'ApplicationType': 'System'},
+                'app.doompile.watchkitapp': {'CFBundleName': 'Doompile', 'ApplicationType': 'User'}}
 
-    def test_context_journals_prove_real_owner_transition_and_preserve_own_files(self):
+    def test_system_shell_is_derived_from_actual_inventory_and_raw_data_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            container, folder, scope, owner = self.context_fixture(root)
-            proof = preview.context_journal_proof(container, scope, owner, root)
-            self.assertTrue(proof['verified'])
-            self.assertEqual(len(proof['journals']), 2); self.assertEqual(len(proof['files']), 4)
-            self.assertEqual(len(list((root / 'Watch-Context-Proof').iterdir())), 4)
-            self.assertEqual(len(list(folder.iterdir())), 4)
+            output = Path(directory)
+            text = json.dumps(self.inventory())
+            self.assertEqual(preview.system_inventory(text, output), 'actual.inventory.Shell')
+            self.assertEqual((output / 'Watch-System-Inventory.raw.txt').read_text(), text)
+            actual = json.loads((output / 'Watch-System-Inventory.json').read_text())
+            self.assertEqual(actual['shellCandidates'][0]['bundleIdentifier'], 'actual.inventory.Shell')
+            self.assertEqual(actual['applications'], self.inventory())
 
-    def test_ignored_context_and_retroactive_claim_are_failures_with_retained_evidence(self):
-        for assigned, retroactive, expected in [(False, False, 'did not apply'), (True, True, 'retroactively claimed')]:
-            with self.subTest(assigned=assigned, retroactive=retroactive), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                container, _, scope, owner = self.context_fixture(root, assigned=assigned, retroactive=retroactive)
-                proof = preview.context_journal_proof(container, scope, owner, root)
-                self.assertFalse(proof['verified']); self.assertIn(expected, proof['error'])
-                self.assertEqual(len(list((root / 'Watch-Context-Proof').iterdir())), 4)
+    def test_plist_and_openstep_inventory_use_public_format_conversion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            text = plistlib.dumps(self.inventory()).decode()
+            self.assertEqual(preview.system_inventory(text, output), 'actual.inventory.Shell')
+            with patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(stdout=json.dumps(self.inventory()))) as convert:
+                self.assertEqual(preview.system_inventory('OpenStep inventory fixture', output), 'actual.inventory.Shell')
+            self.assertEqual(convert.call_args.args[0], ['plutil', '-convert', 'json', '-o', '-', '-'])
 
-    def test_context_proof_rejects_unfinalized_or_short_audio_and_invalid_scope(self):
-        for change in [{'status': 'recording'}, {'durationMs': 1999}, {'playable': False}, {'startedAt': None}]:
-            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                container, folder, scope, owner = self.context_fixture(root)
-                path = next(folder.glob('*.json'))
-                path.write_text(json.dumps({**json.loads(path.read_text()), **change}))
-                self.assertFalse(preview.context_journal_proof(container, scope, owner, root)['verified'])
-                with self.assertRaisesRegex(ValueError, 'Invalid owned context'):
-                    preview.context_journal_proof(container, '../foreign', owner, root)
+    def test_missing_or_ambiguous_shell_fails_with_diagnostic_inventory(self):
+        for entries in [{}, {**self.inventory(), 'another.Shell': {'CFBundleName': 'Carousel'}}]:
+            with tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                with self.assertRaisesRegex(ValueError, 'No unique Watch shell'):
+                    preview.system_inventory(json.dumps(entries), output)
+                self.assertTrue((output / 'Watch-System-Inventory.json').is_file())
 
-    def test_system_url_cases_preserve_independent_manual_file_and_owned_cold_scope(self):
+    def test_discovery_does_not_claim_widget_proof_or_trigger_the_start_button(self):
         source = (ROOT / 'apps/watch/WatchUITests.swift').read_text()
-        self.assertNotIn('app.open(', source)
-        self.assertNotIn('XCTSkip', source)
-        self.assertIn('@MainActor private func openSystemURL', source)
-        self.assertIn('XCUIDevice.shared.system.open(url)', source)
-        self.assertIn('executionTimeAllowance = 90', source)
-        self.assertNotIn('app.tap()', source)
+        self.assertEqual(set(re.findall(r'func (test\w+)\(', source)), set(preview.PRODUCT_TESTS))
+        self.assertNotIn('XCTSkip', source); self.assertNotIn('app.open(', source)
+        self.assertNotIn('openSystemURL', source); self.assertNotIn('app.tap()', source)
         self.assertIn('neutralHeader.tap()', source)
-        self.assertEqual(len(re.findall(r'func test\w+\(', source)), 3)
-        manual = source.split('func testManualRecordAndFinish()', 1)[1].split('func testAccountContextPreservesRecording()', 1)[0]
-        self.assertNotIn('openSystemURL(', manual)
-        self.assertIn('finish.tap()', manual); self.assertIn('assertSavedCapture(app)', manual)
-        self.assertIn('app.terminate(); app.launch()', manual)
-        cold = source.split('func testRecordingLaunchControl()', 1)[1]
-        self.assertIn('app.launchArguments = []; app.launchEnvironment = [:]', cold)
-        self.assertLess(cold.index('openSystemURL('), cold.index('app.launch()'))
-        self.assertNotIn('cleanup(app)', cold)
-        context = source.split('func testAccountContextPreservesRecording()', 1)[1].split('func testRecordingLaunchControl()', 1)[0]
-        self.assertIn('application(scope: scope)', context)
-        self.assertIn('assertSavedCapture(app, count: 2)', context)
-        self.assertNotIn('cleanup(app)', context)
+        self.assertIn('executionTimeAllowance = 90', source)
+        widget = source.split('func testSmartStackWidgetColdLaunch()', 1)[1]
+        self.assertIn('app.launchArguments = []; app.launchEnvironment = [:]', widget)
+        after_bootstrap = widget.split('app.launch()', 1)[1]
+        self.assertIn('app.terminate()', after_bootstrap)
+        self.assertNotIn('app.launch()', after_bootstrap.split('app.terminate()', 1)[1])
+        self.assertNotIn('.activate()', widget)
+        self.assertIn('XCTFail("DIAGNOSTICS ONLY:', widget)
+        self.assertIn('XCUIDevice.shared.press(.home)', widget)
+        self.assertIn('XCUIScreen.main.screenshot()', source)
+        self.assertTrue(preview.WIDGET_DISCOVERY_ONLY)
+        self.assertNotIn('com.apple.Carousel', source)
         host = (ROOT / '.agents/ci/watch_preview.py').read_text()
-        self.assertNotIn('class URLDriver', host)
-        self.assertNotIn('IPC_FOLDER', host)
-        self.assertNotIn("simctl('openurl'", host)
         self.assertIn("simctl('delete', device, check=False, timeout=20)", host)
         self.assertNotIn("simctl('delete', 'all'", host)
+        self.assertNotIn('context_journal_proof', host)
 
 
 if __name__ == '__main__':

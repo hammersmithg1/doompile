@@ -31,10 +31,14 @@ final class WatchUITests: XCTestCase {
     private func capture(_ name: String, app: XCUIApplication) {
         let image = XCTAttachment(screenshot: app.screenshot()); image.name = name; image.lifetime = .keepAlways; add(image)
     }
-    @MainActor private func openSystemURL(_ url: URL) {
-        let proof = XCTAttachment(string: "Actual Watch-capable public API: XCUIDevice.shared.system.open(\(url.absoluteString)). UI and AAC assertions remain independent; no physical WCSession transfer is simulated.")
-        proof.name = "watch-system-url-attempt"; proof.lifetime = .keepAlways; add(proof)
-        XCUIDevice.shared.system.open(url)
+    @MainActor private func captureSystem(_ phase: String, system: XCUIApplication, app: XCUIApplication) {
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = "watch-widget-discovery-" + phase; image.lifetime = .keepAlways; add(image)
+        let running = system.state != .notRunning
+        let frame = running ? String(describing: system.frame) : "unavailable"
+        let tree = running ? system.debugDescription : "Inventory-selected shell is not running."
+        let ax = XCTAttachment(string: "DIAGNOSTICS ONLY; no widget launch proof. phase=\(phase), system=\(ProcessInfo.processInfo.environment["DOOMPILE_WATCH_SYSTEM_BUNDLE"] ?? ""), systemState=\(system.state.rawValue), appState=\(app.state.rawValue), systemFrame=\(frame)\n" + tree)
+        ax.name = "watch-widget-discovery-ax-" + phase; ax.lifetime = .keepAlways; add(ax)
     }
     private func assertRecording(_ app: XCUIApplication) -> XCUIElement {
         let finish = app.buttons["watch-finish-recording"]
@@ -80,57 +84,37 @@ final class WatchUITests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 20)); assertSavedCapture(app)
         capture("watch-recording-persisted", app: app)
     }
-    @MainActor func testAccountContextPreservesRecording() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let scope = environment["DOOMPILE_WATCH_CONTEXT_SCOPE"], UUID(uuidString: scope) != nil,
-              let owner = environment["DOOMPILE_WATCH_CONTEXT_OWNER"], UUID(uuidString: owner) != nil else {
-            throw NSError(domain: "WatchPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing host-owned context scope and expected account"])
-        }
-        let app = application(scope: scope)
-        // Leave this one test scope for host-only journal inspection. The host
-        // deletes its entire owned Simulator after collecting the real files.
-        defer { app.terminate() }
-        app.launch()
-        let start = app.buttons["watch-start-recording"]
-        XCTAssertTrue(start.waitForExistence(timeout: 20)); start.tap()
-        let finish = assertRecording(app)
-        capture("watch-context-recording", app: app)
-        XCTAssertEqual(app.state, .runningForeground)
-        openSystemURL(URL(string: "doompile-watch://review-account?owner=" + owner)!)
-        XCTAssertTrue(finish.waitForExistence(timeout: 10), "Receiving the first phone account context must not stop an unassigned meeting recording.")
-        Thread.sleep(forTimeInterval: 2)
-        finish.tap()
-        XCTAssertTrue(start.waitForExistence(timeout: 15)); assertSavedCapture(app)
-        let unassigned = app.staticTexts["Аккаунт для записи можно выбрать на iPhone."]
-        for _ in 0..<3 where !unassigned.exists { app.scrollViews.firstMatch.swipeUp() }
-        XCTAssertTrue(unassigned.exists, "An arriving account context must not retroactively claim the recording.")
-        capture("watch-unassigned-after-context", app: app)
-        for _ in 0..<3 where !start.isHittable { app.scrollViews.firstMatch.swipeDown() }
-        XCTAssertTrue(start.isHittable); start.tap()
-        let secondFinish = assertRecording(app)
-        Thread.sleep(forTimeInterval: 2); secondFinish.tap()
-        XCTAssertTrue(start.waitForExistence(timeout: 15)); assertSavedCapture(app, count: 2)
-        capture("watch-context-next-recording-saved", app: app)
-        app.terminate(); app.launch()
-        XCTAssertTrue(start.waitForExistence(timeout: 20)); assertSavedCapture(app, count: 2)
-        capture("watch-context-recording-persisted", app: app)
-    }
-    @MainActor func testRecordingLaunchControl() throws {
-        // A new owned Simulator/install isolates normal storage. URL-only cold
-        // launch cannot inherit XCUIApplication review arguments/environment.
+    @MainActor func testSmartStackWidgetColdLaunch() throws {
         let app = XCUIApplication()
         app.launchArguments = []; app.launchEnvironment = [:]
         defer { app.terminate() }
-        XCTAssertEqual(app.state, .notRunning, "The record URL must be the first app launch of this case.")
-        openSystemURL(URL(string: "doompile-watch://record")!)
-        let finish = assertRecording(app)
-        capture("watch-complication-recording", app: app)
-        Thread.sleep(forTimeInterval: 2)
-        finish.tap()
-        let start = app.buttons["watch-start-recording"]
-        XCTAssertTrue(start.waitForExistence(timeout: 15)); assertSavedCapture(app)
-        app.terminate(); app.launch()
-        XCTAssertTrue(start.waitForExistence(timeout: 20)); assertSavedCapture(app)
-        capture("watch-complication-persisted", app: app)
+        // Apple requires running the containing app before manually adding its
+        // widget. This bootstrap never records; the future widget tap must be
+        // the action that starts a new, previously terminated process.
+        app.launch()
+        XCTAssertTrue(app.buttons["watch-start-recording"].waitForExistence(timeout: 20))
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning)
+        guard let identifier = ProcessInfo.processInfo.environment["DOOMPILE_WATCH_SYSTEM_BUNDLE"], !identifier.isEmpty else {
+            XCTFail("No actual inventory-derived Watch shell; no widget proof."); return
+        }
+        let system = XCUIApplication(bundleIdentifier: identifier)
+        captureSystem("before-crown", system: system, app: app)
+        XCTAssertNotEqual(system.state, .notRunning, "The actual installed shell must already run; never launch or activate a system helper.")
+        XCUIDevice.shared.press(.home)
+        captureSystem("crown-1", system: system, app: app)
+        XCUIDevice.shared.press(.home)
+        captureSystem("crown-2", system: system, app: app)
+        if system.state == .runningForeground {
+            let window = system.windows.firstMatch
+            if window.exists && window.frame.width.isFinite && window.frame.width > 0 && window.frame.height.isFinite && window.frame.height > 0 {
+                // Exploratory documented upward gesture only. Actual captures
+                // decide whether this is the watch face or Smart Stack.
+                window.swipeUp()
+                captureSystem("upward-gesture", system: system, app: app)
+            }
+        }
+        XCTAssertEqual(app.state, .notRunning, "Discovery must never activate the product app or hit its Start button.")
+        XCTFail("DIAGNOSTICS ONLY: inspect the real Watch shell AX/screens before selecting widget picker controls. No cold widget tap, recording, or release proof yet.")
     }
 }

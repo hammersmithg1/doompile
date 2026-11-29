@@ -55,5 +55,6 @@ jobs:
             ${{ runner.temp }}/Watch-Recording-diagnostics
             ${{ runner.temp }}/Watch-Recording.json
             ${{ runner.temp }}/Watch-Driver-Help.txt
-            ${{ runner.temp }}/Watch-Context-Proof
+            ${{ runner.temp }}/Watch-System-Inventory.json
+            ${{ runner.temp }}/Watch-System-Inventory.raw.txt
           retention-days: 7
