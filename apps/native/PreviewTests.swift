@@ -183,7 +183,8 @@ final class PreviewTests: XCTestCase {
                 guard text.localizedCaseInsensitiveContains("Doompile"),
                       text.localizedCaseInsensitiveContains("microphone") || text.localizedCaseInsensitiveContains("микрофон") else { continue }
                 let allowed = container.buttons.matching(NSPredicate(
-                    format: "label == %@ OR label == %@", "Allow", "Разрешить"))
+                    format: "label == %@ OR label == %@ OR title == %@ OR title == %@",
+                    "Allow", "Разрешить", "Allow", "Разрешить"))
                 guard allowed.count == 1 else { continue }
                 let allow = allowed.firstMatch
                 guard allow.isEnabled, allow.isHittable else { continue }
