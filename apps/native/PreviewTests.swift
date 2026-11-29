@@ -274,7 +274,8 @@ final class PreviewTests: XCTestCase {
         reveal(dailyHeader, in: feed)
         dailyHeader.tap()
 #if os(iOS)
-        assertDocument(taskText + "\n" + thought)
+        // WKWebView includes the checkbox object and its accessible label in the value.
+        assertDocument("\u{FFFC}Выполнено: " + taskText + "\n" + taskText + "\n" + thought)
 #else
         assertDocument(thought)
 #endif
