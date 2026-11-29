@@ -31,6 +31,8 @@ Freeze live UI inputs during automated interaction and motion captures; hot relo
 
 Focused UI tests must create and clean up their own required data. Run them against an isolated empty dataset so existing preview notes cannot hide dependencies between tests.
 
+When correcting a UI test driver, replay the failing sequence and its preceding states in the focused preview, including hot theme changes and app restarts when relevant. Check the actual caret, bounds and pixel-crop dimensions before interpreting a failure. Set a scenario's time allowance from measured execution time within the existing overall cap.
+
 When native input changes are limited to `apps/native/PreviewTests.swift` and/or `apps/native/NotesTests.swift`, use `--runner-seed-key` with a compatible prior cache key. The preview compiles only the selected PreviewTests runner; NotesTests is excluded from that build. It preserves the app and frameworks; review `runner-refresh.json` and the native captures. A mismatched seed must fail before app compilation. Do not turn a test-selector correction into a full app rebuild. Export the refreshed shell for a later explicit `--seed-run` transfer to `main`.
 
 Instruction/documentation-only changes do not build or release the application. For workflow changes, run actionlint and relevant infrastructure tests. Changes limited to workflow triggers or validation reuse can be committed with [skip ci] after those checks; changes to app inputs, compilation, signing or delivery still require their affected build/integration checks.
