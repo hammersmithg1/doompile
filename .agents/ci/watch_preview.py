@@ -5,6 +5,7 @@ Every case uses a newly-created, owned Simulator. The host never launches a URL 
 is explicitly diagnostic until a real widget tap proves cold recording.
 """
 import json
+import hashlib
 import os
 from pathlib import Path
 import plistlib
@@ -166,7 +167,63 @@ def app_url_types(app):
     return types
 
 
-def system_inventory(text, output):
+def runtime_shell_metadata(runtime, applications):
+    """Read bounded public bundle metadata inside the selected Watch runtime."""
+    if not isinstance(runtime, dict) or not runtime.get('isAvailable') or not runtime.get('name', '').startswith('watchOS'):
+        return [], {'error': 'No available selected Watch runtime metadata'}
+    bundle = runtime.get('bundlePath')
+    if bundle:
+        bundle = Path(bundle)
+        if not bundle.is_absolute() or not bundle.is_dir():
+            raise ValueError('Selected Watch runtime bundle path is unavailable')
+        root = bundle / 'Contents/Resources/RuntimeRoot'
+        source = 'selected simctl runtime bundlePath'
+    else:
+        roots = set()
+        for record in applications.values():
+            if not isinstance(record, dict) or record.get('ApplicationType') != 'System':
+                continue
+            value = record.get('Path')
+            if not isinstance(value, str) or not Path(value).is_absolute():
+                continue
+            for parent in Path(value).parents:
+                if parent.name == 'RuntimeRoot' and parent.parent.name == 'Resources' and parent.parent.parent.name == 'Contents' and parent.parent.parent.parent.suffix == '.simruntime':
+                    roots.add(parent)
+        if len(roots) != 1:
+            raise ValueError('No unique actual runtime root in owned Watch application inventory')
+        root = roots.pop()
+        source = 'actual owned-device System application paths'
+    if not root.is_dir():
+        raise ValueError('Actual selected Watch runtime root is missing')
+    core = root / 'System/Library/CoreServices'
+    evidence = {'source': source, 'runtimeIdentifier': runtime.get('identifier'), 'runtimeRoot': str(root),
+                'coreServices': str(core), 'maxBundles': 128, 'maxInfoBytes': 65536, 'bundles': []}
+    if not core.is_dir() or not core.resolve().is_relative_to(root.resolve()):
+        raise ValueError('Selected runtime CoreServices directory is unavailable')
+    bundles = [path for path in core.iterdir() if path.suffix == '.app']
+    if len(bundles) > 128:
+        raise ValueError('Selected runtime bundle scan exceeds bounded count')
+    candidates = []
+    for app in sorted(bundles):
+        info = app / 'Info.plist'
+        if app.is_symlink() or info.is_symlink() or not app.resolve().is_relative_to(root.resolve()) or not info.is_file():
+            continue
+        if info.stat().st_size > 65536:
+            raise ValueError('Selected runtime bundle Info exceeds bounded size')
+        data = info.read_bytes(); record = plistlib.loads(data)
+        names = [app.stem, record.get('CFBundleExecutable'), record.get('CFBundleName')]
+        if not any(isinstance(name, str) and name.casefold() == 'carousel' for name in names):
+            continue
+        identifier = record.get('CFBundleIdentifier', '')
+        if not isinstance(identifier, str) or not re.fullmatch(r'[A-Za-z0-9.-]+', identifier):
+            raise ValueError('Actual runtime Watch shell has invalid bundle identity')
+        observed = {'bundle': str(app), 'infoSHA256': hashlib.sha256(data).hexdigest(), 'metadata': record}
+        evidence['bundles'].append(observed)
+        candidates.append({'bundleIdentifier': identifier, **observed})
+    return candidates, evidence
+
+
+def system_inventory(text, output, runtime=None):
     """Identify the actual installed Watch shell; never guess a bundle ID."""
     (output / 'Watch-System-Inventory.raw.txt').write_text(text)
     try:
@@ -191,11 +248,20 @@ def system_inventory(text, output):
             if not re.fullmatch(r'[A-Za-z0-9.-]+', identifier) or record.get('CFBundleIdentifier', identifier) != identifier:
                 raise ValueError('Installed Watch shell has inconsistent bundle identity')
             candidates.append({'bundleIdentifier': identifier, 'metadata': record})
-    inventory = {'applications': applications, 'shellCandidates': candidates,
-                 'selectionRule': 'Unique actual executable/name/bundle basename Carousel; no hardcoded bundle identifier.'}
-    (output / 'Watch-System-Inventory.json').write_text(json.dumps(inventory, indent=2, default=str) + '\n')
+    inventory = {'applications': applications, 'registeredShellCandidates': list(candidates),
+                 'selectionRule': 'Unique actual Carousel metadata from registered apps or the selected runtime CoreServices bundles; no hardcoded bundle identifier.'}
+    try:
+        if not candidates:
+            candidates, runtime_evidence = runtime_shell_metadata(runtime, applications)
+            inventory['runtimeBundleMetadata'] = runtime_evidence
+        inventory['shellCandidates'] = candidates
+    except (ValueError, OSError) as error:
+        inventory['runtimeDiscoveryError'] = str(error)
+        raise
+    finally:
+        (output / 'Watch-System-Inventory.json').write_text(json.dumps(inventory, indent=2, default=str) + '\n')
     if len(candidates) != 1:
-        raise ValueError('No unique Watch shell in actual installed inventory; inspect diagnostic inventory')
+        raise ValueError('No unique Watch shell in actual installed inventory/runtime; inspect diagnostic inventory')
     return candidates[0]['bundleIdentifier']
 
 
@@ -232,7 +298,8 @@ def main():
             app = products / 'Debug-watchsimulator/DoompileWatch.app'
             evidence['builtURLTypes'] = app_url_types(app)
             simctl('install', device, str(app), timeout=30)
-            system_bundle = system_inventory(simctl('listapps', device, timeout=15).stdout, output)
+            system_bundle = system_inventory(simctl('listapps', device, timeout=15).stdout, output,
+                                             next(value for value in payload['runtimes'] if value['identifier'] == runtime))
             evidence['systemBundleIdentifier'] = system_bundle
             run, runner_bundle, checked_app = prepare_xctestrun(products, device, system_bundle)
             if checked_app != app.resolve():
@@ -243,10 +310,12 @@ def main():
                 raise ValueError('Missing actual installed Watch application container')
             evidence['installedURLTypes'] = app_url_types(installed)
             evidence['watchUITestCompiledForWatchSimulator'] = True
+            selected_tests = ('testSmartStackWidgetColdLaunch',) if WIDGET_DISCOVERY_ONLY else PRODUCT_TESTS
+            evidence['selectedTests'] = list(selected_tests)
             command = ['xcodebuild', 'test-without-building', '-xctestrun', str(run),
                        '-destination', 'platform=watchOS Simulator,id=' + device, '-resultBundlePath', str(result),
                        '-parallel-testing-enabled', 'NO',
-                       *['-only-testing:DoompileWatchUITests/WatchUITests/' + name for name in PRODUCT_TESTS]]
+                       *['-only-testing:DoompileWatchUITests/WatchUITests/' + name for name in selected_tests]]
             status = subprocess.run(command, timeout=360).returncode
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         evidence['driverError'] = str(error)

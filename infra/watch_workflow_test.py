@@ -215,6 +215,39 @@ class WatchPreviewDriverTests(unittest.TestCase):
                     preview.system_inventory(json.dumps(entries), output)
                 self.assertTrue((output / 'Watch-System-Inventory.json').is_file())
 
+    def test_shell_info_is_read_from_the_actual_selected_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            bundle = output / 'watchOS26.2.simruntime'
+            app = bundle / 'Contents/Resources/RuntimeRoot/System/Library/CoreServices/Carousel.app'
+            app.mkdir(parents=True)
+            metadata = {'CFBundleIdentifier': 'actual.runtime.WatchShell', 'CFBundleExecutable': 'Carousel'}
+            (app / 'Info.plist').write_bytes(plistlib.dumps(metadata))
+            runtime = {'identifier': 'selected-watch', 'name': 'watchOS 26.2', 'isAvailable': True, 'bundlePath': str(bundle)}
+            self.assertEqual(preview.system_inventory('{}', output, runtime), 'actual.runtime.WatchShell')
+            result = json.loads((output / 'Watch-System-Inventory.json').read_text())
+            self.assertEqual(result['registeredShellCandidates'], [])
+            observed = result['runtimeBundleMetadata']
+            self.assertEqual(observed['runtimeIdentifier'], 'selected-watch')
+            self.assertEqual(observed['bundles'][0]['metadata'], metadata)
+            self.assertTrue(observed['bundles'][0]['infoSHA256'])
+
+    def test_runtime_inventory_fallback_is_bounded_and_read_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            root = output / 'watchOS26.2.simruntime/Contents/Resources/RuntimeRoot'
+            core = root / 'System/Library/CoreServices'; core.mkdir(parents=True)
+            app = core / 'Carousel.app'; app.mkdir()
+            (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'actual.runtime.Shell'}))
+            apps = {'system.App': {'ApplicationType': 'System', 'Path': str(root / 'Applications/App.app')}}
+            runtime = {'identifier': 'selected-watch', 'name': 'watchOS 26.2', 'isAvailable': True}
+            self.assertEqual(preview.system_inventory(json.dumps(apps), output, runtime), 'actual.runtime.Shell')
+            (app / 'Info.plist').write_bytes(b'x' * 65537)
+            with self.assertRaisesRegex(ValueError, 'bounded size'):
+                preview.system_inventory(json.dumps(apps), output, runtime)
+            self.assertIn('bounded size', json.loads((output / 'Watch-System-Inventory.json').read_text())['runtimeDiscoveryError'])
+            self.assertEqual((app / 'Info.plist').stat().st_size, 65537)
+
     def test_discovery_does_not_claim_widget_proof_or_trigger_the_start_button(self):
         source = (ROOT / 'apps/watch/WatchUITests.swift').read_text()
         self.assertEqual(set(re.findall(r'func (test\w+)\(', source)), set(preview.PRODUCT_TESTS))
