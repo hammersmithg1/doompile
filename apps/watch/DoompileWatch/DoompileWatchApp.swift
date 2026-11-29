@@ -16,6 +16,7 @@ struct DoompileWatchApp: App {
                     if phase == .active { model.becameActive(); model.consumeStartRequest() }
                 }
         }
+        .backgroundTask(.watchConnectivity) { await model.handleBackgroundConnectivity() }
     }
 }
 

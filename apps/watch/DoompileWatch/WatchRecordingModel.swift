@@ -12,6 +12,8 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
     private let store = AudioRecordingStore.shared
     private var session: WCSession?
     private var recordingRequested = false
+    private var contentObservation: NSKeyValueObservation?
+    private var connectivityWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private override init() {
         super.init()
         store.onChange = { [weak self] in
@@ -21,7 +23,31 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
             if ended { self.queueFinished() }
         }
         refresh()
-        if WCSession.isSupported() { let value = WCSession.default; value.delegate = self; session = value; value.activate() }
+        if WCSession.isSupported() {
+            let value = WCSession.default; value.delegate = self; session = value
+            contentObservation = value.observe(\.hasContentPending, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.completeConnectivityIfReady() }
+            }
+            value.activate()
+        }
+    }
+    @MainActor func handleBackgroundConnectivity() async {
+        let id = UUID()
+        await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { continuation in
+                connectivityWaiters[id] = continuation
+                if Task.isCancelled { completeConnectivityWaiter(id) }
+                else { completeConnectivityIfReady() }
+            }
+        }, onCancel: {
+            DispatchQueue.main.async { self.completeConnectivityWaiter(id) }
+        })
+    }
+    private func completeConnectivityWaiter(_ id: UUID) { connectivityWaiters.removeValue(forKey: id)?.resume() }
+    private func completeConnectivityIfReady() {
+        guard session == nil || (session?.activationState == .activated && session?.hasContentPending == false) else { return }
+        let waiting = connectivityWaiters; connectivityWaiters.removeAll()
+        waiting.values.forEach { $0.resume() }
     }
     private func refresh() { recording = store.snapshot(); pending = store.pending() }
     func begin() {
@@ -64,19 +90,24 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
     }
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         DispatchQueue.main.async {
-            if let error { self.error = error.localizedDescription }
+            if let error {
+                self.error = error.localizedDescription
+                let waiting = self.connectivityWaiters; self.connectivityWaiters.removeAll()
+                waiting.values.forEach { $0.resume() }
+            }
             self.applyAccount(session.receivedApplicationContext)
             self.queueFinished()
+            self.completeConnectivityIfReady()
         }
     }
     private func applyAccount(_ context: [String: Any]) {
         guard let userId = context["userId"] as? String, let origin = context["apiOrigin"] as? String else { return }
         store.configureAccount(userId, apiOrigin: origin)
     }
-    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) { DispatchQueue.main.async { self.applyAccount(applicationContext) } }
+    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) { DispatchQueue.main.async { self.applyAccount(applicationContext); self.completeConnectivityIfReady() } }
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
         guard userInfo["type"] as? String == "recordingAcknowledged", let id = userInfo["id"] as? String else { return }
-        DispatchQueue.main.async { self.store.removeAcknowledgedWatchFile(id); self.refresh() }
+        DispatchQueue.main.async { self.store.removeAcknowledgedWatchFile(id); self.refresh(); self.completeConnectivityIfReady() }
     }
     func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
         guard let error else { return }
