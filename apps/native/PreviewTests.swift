@@ -189,9 +189,11 @@ final class PreviewTests: XCTestCase {
                 guard allow.isEnabled, allow.isHittable else { continue }
                 print("Approve actual microphone dialog: owner=\(identifier), container=\(text), button=\(allow.debugDescription)")
                 allow.click()
-                let unblocked = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.app.isEnabled }, object: nil)
-                XCTAssertEqual(XCTWaiter.wait(for: [unblocked], timeout: 5), .completed,
-                               "The actual microphone consent must unblock Doompile")
+                let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    !container.exists || !allow.exists
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed,
+                               "The actual microphone consent dialog must disappear after approval")
                 return true
             }
         }
@@ -378,9 +380,7 @@ final class PreviewTests: XCTestCase {
             XCTAssertEqual(advancedResult, .completed, "AVPlayer must actually play the fixture, not merely prepare")
             XCTAssertGreaterThan(playedSeconds, 0.5, "The actual playback position must advance")
         }
-        var permissionHandlerInvoked = false
         let permission = addUIInterruptionMonitor(withDescription: "Microphone permission") { alert in
-            permissionHandlerInvoked = true
             print("Microphone permission interruption: \(alert.debugDescription)")
             let allow = alert.buttons.matching(NSPredicate(
                 format: "label == %@ OR label == %@ OR label == %@ OR label == %@",
@@ -406,25 +406,6 @@ final class PreviewTests: XCTestCase {
         let tapPoint = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
 #if os(macOS)
         tapPoint.click()
-        // The TCC dialog arrives asynchronously after the click. Polling app
-        // state alone does not invoke an interruption monitor; interact only
-        // after the modal has disabled the app. Already granted access needs no
-        // dialog. The accepted short tap must still be discarded afterwards.
-        let permissionShown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !self.app.isEnabled
-        }, object: nil)
-        _ = XCTWaiter.wait(for: [permissionShown], timeout: 5)
-        if !app.isEnabled {
-            capture("preview-meeting-mac-microphone-permission")
-            let approvedByOwner = handleMacMicrophoneDialog()
-            let permissionTarget = control("nav-daily")
-            if !approvedByOwner { permissionTarget.click() }
-            if !approvedByOwner && (!permissionHandlerInvoked || !app.isEnabled) {
-                print("Mac permission interaction: handler=\(permissionHandlerInvoked), enabled=\(app.isEnabled), nav=\(permissionTarget.debugDescription), alerts=\(app.alerts.debugDescription), app=\(app.debugDescription)")
-                capture("preview-meeting-mac-permission-after-interaction")
-            }
-            XCTAssertTrue(app.isEnabled, "The discovered microphone permission must be approved before recording")
-        }
 #else
         tapPoint.tap()
 #endif
@@ -437,6 +418,18 @@ final class PreviewTests: XCTestCase {
         // XCTest's press/tap coordinate APIs target Touch Bar on Mac. Use a
         // real mouse hold and harmless 1px jitter inside the same microphone.
         voiceStart.click(forDuration: 6.2, thenDragTo: voiceStart.withOffset(CGVector(dx: 1, dy: 0)))
+        // The first real hold may be consumed by the permission request. A
+        // short tap did not expose any consent window in the actual run, and
+        // macOS marks the application AX node Disabled even without a modal.
+        // Discover the real scoped dialog here; never use that flag or an
+        // unrelated navigation click as a substitute for actual consent.
+        let permissionApproved = handleMacMicrophoneDialog()
+        if permissionApproved {
+            waitForRecordingIdle()
+            if captures.count == 0 {
+                voiceStart.click(forDuration: 6.2, thenDragTo: voiceStart.withOffset(CGVector(dx: 1, dy: 0)))
+            }
+        }
 #else
         voiceStart.press(forDuration: 6.2)
 #endif
