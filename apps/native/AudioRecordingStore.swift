@@ -123,6 +123,11 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         guard current == nil, !preparing else { completion(.failure(failure("Запись уже идёт"))); return }
         guard let id = options["id"] as? String, Self.validID(id), metadata(id) == nil else { completion(.failure(failure("Некорректный или уже использованный идентификатор записи"))); return }
         pause()
+        #if !os(watchOS)
+        // Recording owns the audio session. A paused AVPlayer still retains an
+        // output graph and KVO clients; release them before preparing the mic.
+        clearPlayback()
+        #endif
         startGeneration += 1
         let generation = startGeneration
         preparing = true
@@ -524,7 +529,12 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         playbackControlObservation = value.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self, weak value] _, _ in
             DispatchQueue.main.async {
                 guard let self, let value, self.playbackItemEpoch == epoch, self.player === value else { return }
-                guard self.current == nil, !self.preparing else { value.pause(); self.notify(); return }
+                guard self.current == nil, !self.preparing else {
+                    // Never feed an unchanged paused value back into its own
+                    // observer or flood the bridge while capture owns audio.
+                    if value.timeControlStatus != .paused { value.pause() }
+                    return
+                }
                 if value.timeControlStatus == .playing { self.finishPendingPlayback() }
                 self.notify()
             }

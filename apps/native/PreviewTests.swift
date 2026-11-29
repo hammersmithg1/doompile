@@ -292,7 +292,10 @@ final class PreviewTests: XCTestCase {
             XCTAssertEqual(advancedResult, .completed, "AVPlayer must actually play the fixture, not merely prepare")
             XCTAssertGreaterThan(playedSeconds, 0.5, "The actual playback position must advance")
         }
+        var permissionHandlerInvoked = false
         let permission = addUIInterruptionMonitor(withDescription: "Microphone permission") { alert in
+            permissionHandlerInvoked = true
+            print("Microphone permission interruption: \(alert.debugDescription)")
             let allow = alert.buttons.matching(NSPredicate(
                 format: "label == %@ OR label == %@ OR label == %@ OR label == %@",
                 "Allow", "OK", "Разрешить", "ОК")).firstMatch
@@ -327,7 +330,12 @@ final class PreviewTests: XCTestCase {
         _ = XCTWaiter.wait(for: [permissionShown], timeout: 5)
         if !app.isEnabled {
             capture("preview-meeting-mac-microphone-permission")
-            control("nav-daily").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            let permissionTarget = control("nav-daily")
+            permissionTarget.click()
+            if !permissionHandlerInvoked || !app.isEnabled {
+                print("Mac permission interaction: handler=\(permissionHandlerInvoked), enabled=\(app.isEnabled), nav=\(permissionTarget.debugDescription), alerts=\(app.alerts.debugDescription), app=\(app.debugDescription)")
+                capture("preview-meeting-mac-permission-after-interaction")
+            }
         }
 #else
         tapPoint.tap()
