@@ -229,8 +229,9 @@ final class PreviewTests: XCTestCase {
         let taskText = "Собрать идеи для интерфейса"
         control("add-task-\(day)").tap()
         let taskField = control("daily-task-input")
-        require(taskField, "the native task input")
+        XCTAssertTrue(taskField.waitForExistence(timeout: 15), "The native task input must appear")
         dismissKeyboardIntroduction()
+        require(taskField, "the native task input")
         taskField.typeText(taskText)
         XCTAssertEqual(taskField.value as? String, taskText,
                        "Rapid typing must preserve the exact task text before saving")
