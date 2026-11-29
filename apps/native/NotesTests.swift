@@ -86,10 +86,10 @@ final class NotesTests: XCTestCase {
     /// AX existence does not establish that React Native has painted the bundled image.
     /// Require glyph/background contrast across the whole wordmark: a centered blank
     /// square can have global contrast while both outside thirds are still empty.
-    private func wordmarkContrast(_ screenshot: XCUIScreenshot) -> [Int]? {
+    private func wordmarkContrast(_ screenshot: XCUIScreenshot, minimumWidth: Int = 40) -> [Int]? {
         guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-              image.width >= 40, image.height >= 8 else { return nil }
+              image.width >= max(3, minimumWidth), image.height >= 8 else { return nil }
         let width = image.width
         let height = image.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -191,15 +191,33 @@ final class NotesTests: XCTestCase {
 
     private func waitForLightNavigationInk() {
         let navigationIcon = control("desktop-toggle-sidebar")
+        var contrast: [Int]?
         let ink = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard navigationIcon.exists, !navigationIcon.frame.isEmpty,
-                  let contrast = self.wordmarkContrast(navigationIcon.screenshot()) else { return false }
+            guard navigationIcon.exists, !navigationIcon.frame.isEmpty else { return false }
+            // The desktop chrome button is 36pt wide; one pixel per third is
+            // sufficient here. Keep the larger default for the brand wordmark.
+            contrast = self.wordmarkContrast(navigationIcon.screenshot(), minimumWidth: 3)
             // On a light button, the pale stale template has almost no contrast;
             // the correctly re-tinted sidebar icon has contrasting dark ink.
-            return contrast.contains { $0 >= 96 }
+            return contrast?.contains { $0 >= 96 } == true
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [ink], timeout: 15), .completed,
-                       "The existing navigation icon must repaint with contrasting ink after dark-to-light")
+        let result = XCTWaiter.wait(for: [ink], timeout: 15)
+        if result != .completed {
+            capture("light-navigation-ink-not-painted")
+            if navigationIcon.exists {
+                let crop = XCTAttachment(screenshot: navigationIcon.screenshot())
+                crop.name = "light-navigation-ink-crop"
+                crop.lifetime = .keepAlways
+                add(crop)
+            }
+            let diagnostics = XCTAttachment(string:
+                "Navigation frame: \(navigationIcon.frame)\nContrast by thirds: \(String(describing: contrast))\n\(app.debugDescription)")
+            diagnostics.name = "light-navigation-ink-diagnostics"
+            diagnostics.lifetime = .keepAlways
+            add(diagnostics)
+        }
+        XCTAssertEqual(result, .completed,
+                       "The existing navigation icon must repaint with contrasting ink after dark-to-light; frame=\(navigationIcon.frame), contrast=\(String(describing: contrast))")
     }
 #endif
 

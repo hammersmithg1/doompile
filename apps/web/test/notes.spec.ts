@@ -116,6 +116,9 @@ test('one document: selection formatting, persistence, long first line, deletion
     await expect(editor.locator('h1').first()).toHaveText(title);
     await expect(editor.locator('strong')).toHaveText('Важная мысль.');
     await noteAction(page, 'delete-note');
+  } catch (error) {
+    await capture('document-failure-before-cleanup').catch(() => undefined);
+    throw error;
   } finally {
     // A failed layout assertion must not leave data for later scenarios.
     await page.goto('about:blank');

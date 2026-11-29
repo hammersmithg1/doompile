@@ -2,6 +2,7 @@ import XCTest
 import CoreGraphics
 #if os(macOS)
 import AppKit
+import ImageIO
 #endif
 
 /// Small, independently selectable checks for the cached native preview runner.
@@ -336,6 +337,15 @@ final class PreviewTests: XCTestCase {
         XCTAssertTrue(control("daily-open-note-\(previousDay)").waitForExistence(timeout: 15),
                       "The committed pull must append yesterday's actual daily note")
         capture("preview-daily-boundary-ended-dark")
+        require(control("nav-profile"), "the desktop settings destination")
+        control("nav-profile").tap()
+        let themeToggle = control("theme-toggle")
+        require(themeToggle, "the dark appearance switch")
+        capture("preview-profile-before-hot-light")
+        themeToggle.tap()
+        waitForLightAppearance(themeToggle)
+        waitForLightNavigationInk()
+        capture("preview-profile-after-hot-light")
 #endif
     }
 
@@ -399,6 +409,105 @@ final class PreviewTests: XCTestCase {
     }
 
 #if os(macOS)
+    private func navigationContrast(_ screenshot: XCUIScreenshot) -> [Int]? {
+        guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              image.width >= 3, image.height >= 8 else { return nil }
+        let width = image.width
+        let height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let rendered = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+            return true
+        }
+        guard rendered else { return nil }
+        return (0..<3).map { third in
+            var minLuminance = 255, maxLuminance = 0, minAlpha = 255, maxAlpha = 0
+            for y in 0..<height {
+                for x in (width * third / 3)..<(width * (third + 1) / 3) {
+                    let offset = (y * width + x) * 4
+                    let luminance = (77 * Int(pixels[offset]) + 150 * Int(pixels[offset + 1]) + 29 * Int(pixels[offset + 2])) / 256
+                    minLuminance = min(minLuminance, luminance)
+                    maxLuminance = max(maxLuminance, luminance)
+                    minAlpha = min(minAlpha, Int(pixels[offset + 3]))
+                    maxAlpha = max(maxAlpha, Int(pixels[offset + 3]))
+                }
+            }
+            return max(maxLuminance - minLuminance, maxAlpha - minAlpha)
+        }
+    }
+
+    private func lightBackgroundSample(_ screenshot: XCUIScreenshot) -> [UInt8]? {
+        guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let sample = image.cropping(to: CGRect(x: CGFloat(image.width) / 25, y: CGFloat(image.height) / 2, width: 1, height: 1)) else { return nil }
+        var pixels = [UInt8](repeating: 0, count: 4)
+        let rendered = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: 1, height: 1,
+                                          bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        guard rendered, (77 * Int(pixels[0]) + 150 * Int(pixels[1]) + 29 * Int(pixels[2])) / 256 >= 200 else { return nil }
+        return Array(pixels.prefix(3))
+    }
+
+    private func waitForLightAppearance(_ toggle: XCUIElement) {
+        var previousSample: [UInt8]?
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard toggle.exists else { return false }
+            let isOff: Bool
+            if let number = toggle.value as? NSNumber {
+                isOff = !number.boolValue
+            } else if let text = toggle.value as? String {
+                isOff = ["0", "false", "off", "unchecked"].contains(text.lowercased())
+            } else {
+                isOff = false
+            }
+            guard isOff, let sample = self.lightBackgroundSample(self.app.screenshot()) else {
+                previousSample = nil
+                return false
+            }
+            if let previousSample, previousSample == sample { return true }
+            previousSample = sample
+            return false
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 15), .completed,
+                       "The theme switch must be off and the light background stable before capture")
+    }
+
+    private func waitForLightNavigationInk() {
+        let navigationIcon = control("desktop-toggle-sidebar")
+        var contrast: [Int]?
+        let ink = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard navigationIcon.exists, !navigationIcon.frame.isEmpty else { return false }
+            contrast = self.navigationContrast(navigationIcon.screenshot())
+            return contrast?.contains { $0 >= 96 } == true
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [ink], timeout: 15)
+        let diagnostics = XCTAttachment(string:
+            "Navigation frame: \(navigationIcon.frame)\nContrast by thirds: \(String(describing: contrast))")
+        diagnostics.name = "preview-hot-light-navigation-ink"
+        diagnostics.lifetime = .keepAlways
+        add(diagnostics)
+        if navigationIcon.exists {
+            let crop = XCTAttachment(screenshot: navigationIcon.screenshot())
+            crop.name = "preview-hot-light-navigation-ink-crop"
+            crop.lifetime = .keepAlways
+            add(crop)
+        }
+        XCTAssertEqual(result, .completed,
+                       "The existing navigation icon must repaint with contrasting ink after dark-to-light; frame=\(navigationIcon.frame), contrast=\(String(describing: contrast))")
+    }
+
     private func desktopTab(titled title: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@",
                                          "desktop-tab-", title)).firstMatch
