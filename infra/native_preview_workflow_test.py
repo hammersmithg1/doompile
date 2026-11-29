@@ -61,8 +61,18 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 result = self.check_options(platform, platform, scenario)
                 self.assertEqual(result.returncode, 0, result.stderr)
         for platform in ('ios', 'macos'):
-            result = self.check_options('both', platform, 'both')
-            self.assertEqual(result.returncode, 0, result.stderr)
+            for scenario in ('daily', 'both'):
+                with self.subTest(requested='both', platform=platform, scenario=scenario):
+                    result = self.check_options('both', platform, scenario)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_manual_dispatch_defaults_to_daily_and_keeps_both_explicit(self):
+        scenario = re.search(r'\n      scenario:\n(.*?)(?=\n      \w+:)', self.source, re.S)
+        self.assertIsNotNone(scenario)
+        self.assertRegex(scenario[1], r'(?m)^        default: daily$')
+        choices = re.search(r'(?m)^        options: \[(.+)\]$', scenario[1])
+        self.assertIsNotNone(choices)
+        self.assertIn('both', [choice.strip() for choice in choices[1].split(',')])
 
     def test_unsupported_task_targets_fail_before_native_cache_access(self):
         self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@v4'))

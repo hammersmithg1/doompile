@@ -1,5 +1,8 @@
+from contextlib import redirect_stdout
 import importlib.util
+import io
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,6 +13,25 @@ spec.loader.exec_module(cli)
 
 
 class PreviewCLITests(unittest.TestCase):
+    def test_default_scenario_is_daily_and_explicit_both_is_preserved(self):
+        cases = [
+            ([], 'both', 'daily'),
+            (['--platform', 'ios'], 'ios', 'daily'),
+            (['--platform', 'ios', '--scenario', 'both'], 'ios', 'both'),
+        ]
+        for arguments, platform, scenario in cases:
+            with self.subTest(arguments=arguments), \
+                    patch.object(sys, 'argv', ['native-preview.py', '--ref', 'review', '--no-wait', *arguments]), \
+                    patch.object(cli, 'dispatch', return_value=123) as dispatch, \
+                    patch.object(cli, 'require_preview_run', return_value='owner/repo'), \
+                    patch.object(cli, 'gh_json', return_value={'url': 'https://example.invalid/run/123', 'status': 'completed'}), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(), 0)
+                dispatch.assert_called_once_with(
+                    'review', platform, scenario,
+                    seed_run=None, export_shell=False, runner_seed_key=None,
+                )
+
     def test_task_scenario_requires_ios(self):
         cli.validate_scenario_options('ios', 'task')
         for platform in ('both', 'ios', 'macos'):

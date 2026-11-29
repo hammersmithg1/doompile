@@ -13,7 +13,7 @@ on:
         description: Short isolated UI scenario
         type: choice
         options: [both, daily, editor, navigation, task]
-        default: both
+        default: daily
       request_id:
         description: Optional dispatch identifier for the server CLI
         type: string
