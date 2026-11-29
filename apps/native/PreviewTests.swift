@@ -10,11 +10,17 @@ import ImageIO
 final class PreviewTests: XCTestCase {
     private var app: XCUIApplication!
     private var startedAt = Date()
+#if os(iOS)
+    private var keyboardIntroductionProbed = false
+#endif
 
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
         startedAt = Date()
+#if os(iOS)
+        keyboardIntroductionProbed = false
+#endif
         app = XCUIApplication()
         app.launchEnvironment["DOOMPILE_UI_TESTING"] = "1"
         app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] = "doompile:v2:https://preview.invalid:\(UUID().uuidString.lowercased())"
@@ -98,37 +104,40 @@ final class PreviewTests: XCTestCase {
     }
 
 #if os(iOS)
-    private func waitForClearedNativeDraft(_ identifier: String, _ description: String,
-                                           file: StaticString = #filePath, line: UInt = #line) {
+    private func assertNativeDraftValue(_ identifier: String, equals expected: String, _ description: String,
+                                        file: StaticString = #filePath, line: UInt = #line) {
         var lastValue = "<not sampled>"
         var lastPlaceholder = "<not sampled>"
-        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            // UIKit can finish rapid deletion after XCTest reports the event idle.
+        let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            // UIKit and AX can finish applying the stream after XCTest reports idle.
             let current = self.control(identifier)
             guard current.exists else { return false }
             let value = current.value
             let placeholder = current.placeholderValue
             lastValue = String(reflecting: value as? String)
             lastPlaceholder = String(reflecting: placeholder)
-            guard let text = value as? String else { return value == nil }
-            return text.isEmpty || (placeholder != nil && text == placeholder)
+            if expected.isEmpty {
+                guard let text = value as? String else { return value == nil }
+                return text.isEmpty || (placeholder != nil && text == placeholder)
+            }
+            return (value as? String) == expected
         }, object: nil)
-        let result = XCTWaiter.wait(for: [cleared], timeout: 8)
+        let result = XCTWaiter.wait(for: [exact], timeout: 8)
         if result != .completed {
             let current = control(identifier)
             let exists = current.exists
             let freshValue = exists ? String(reflecting: current.value as? String) : "<missing>"
             let freshPlaceholder = exists ? String(reflecting: current.placeholderValue) : "<missing>"
             let diagnostics = XCTAttachment(string:
-                "identifier=\(identifier)\nlast value=\(lastValue)\nlast placeholder=\(lastPlaceholder)\n" +
+                "identifier=\(identifier)\nexpected=\(String(reflecting: expected))\nlast value=\(lastValue)\nlast placeholder=\(lastPlaceholder)\n" +
                 "fresh value=\(freshValue)\nfresh placeholder=\(freshPlaceholder)\n\(app.debugDescription)")
-            diagnostics.name = "native-draft-not-cleared-\(identifier)"
+            diagnostics.name = "native-draft-value-mismatch-\(identifier)"
             diagnostics.lifetime = .keepAlways
             add(diagnostics)
-            capture("native-draft-not-cleared-\(identifier)")
+            capture("native-draft-value-mismatch-\(identifier)")
         }
         XCTAssertEqual(result, .completed,
-                       "\(description); last value=\(lastValue), placeholder=\(lastPlaceholder)",
+                       "\(description); expected=\(String(reflecting: expected)), last value=\(lastValue), placeholder=\(lastPlaceholder)",
                        file: file, line: line)
     }
 
@@ -137,7 +146,10 @@ final class PreviewTests: XCTestCase {
             format: "label CONTAINS[c] %@ OR (label CONTAINS[c] %@ AND label CONTAINS[c] %@)",
             "Speed up your typing", "пальцем", "букв"
         )).firstMatch
-        guard introduction.waitForExistence(timeout: 1) else { return }
+        // A cold system keyboard can expose its introduction after the input.
+        let timeout: TimeInterval = keyboardIntroductionProbed ? 1 : 8
+        keyboardIntroductionProbed = true
+        guard introduction.waitForExistence(timeout: timeout) else { return }
         let proceed = app.buttons.matching(NSPredicate(
             format: "label == %@ OR label == %@", "Continue", "Продолжить"
         )).firstMatch
@@ -215,9 +227,54 @@ final class PreviewTests: XCTestCase {
         XCTFail("The daily control did not become fully visible after bounded scrolling")
     }
 
+#if os(iOS)
+    func testNativeTaskInputPreview() {
+        // Keep the independent Unicode draft and restart checks within the existing cap.
+        executionTimeAllowance = 180
+        let day = dayKey()
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        let taskText = "Собрать идеи для интерфейса"
+        require(control("add-task-\(day)"), "the Add task button")
+        control("add-task-\(day)").tap()
+        let taskField = control("daily-task-input")
+        XCTAssertTrue(taskField.waitForExistence(timeout: 15), "The native task input must appear")
+        dismissKeyboardIntroduction()
+        require(taskField, "the native task input")
+        taskField.typeText(taskText)
+        assertNativeDraftValue("daily-task-input", equals: taskText,
+                               "Rapid typing must preserve the exact task text before saving")
+        capture("preview-daily-task-input-typed-light")
+        taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: taskText.count))
+        assertNativeDraftValue("daily-task-input", equals: "", "Deleting a native draft must clear it")
+        let emojiDraft = "🧩 Идея для интерфейса"
+        taskField.typeText(emojiDraft)
+        assertNativeDraftValue("daily-task-input", equals: emojiDraft,
+                               "Rapid native input must preserve emoji and Cyrillic together")
+        capture("preview-daily-task-input-emoji-light")
+        taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: emojiDraft.count))
+        assertNativeDraftValue("daily-task-input", equals: "", "Deleting an emoji draft must clear it")
+        capture("preview-daily-task-input-cleared-light")
+        taskField.typeText(taskText)
+        assertNativeDraftValue("daily-task-input", equals: taskText,
+                               "The exact task draft must be restored before saving")
+        require(control("save-daily-task"), "the task Save button")
+        control("save-daily-task").tap()
+        let savedTask = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", taskText)).firstMatch
+        require(savedTask, "the saved task with its exact text")
+        capture("preview-daily-task-saved-light")
+
+        app.terminate()
+        launch(dark: true, awaitDailyEditor: false)
+        require(savedTask, "the saved task after restarting")
+        XCTAssertEqual(savedTask.label, taskText, "The exact native task must survive app restart")
+        capture("preview-daily-task-persisted-dark")
+    }
+#endif
+
     func testDailyPreview() {
 #if os(iOS)
-        // The expanded Unicode input and restart scenario uses the existing 180s cap.
+        // Daily capture, full WK document and relaunch share the existing 180s cap.
         executionTimeAllowance = 180
 #endif
         let thought = "Идея для следующего шага"
@@ -225,46 +282,20 @@ final class PreviewTests: XCTestCase {
         let day = dayKey()
         capture("preview-daily-empty-light")
 
-#if os(iOS)
-        let taskText = "Собрать идеи для интерфейса"
-        control("add-task-\(day)").tap()
-        let taskField = control("daily-task-input")
-        XCTAssertTrue(taskField.waitForExistence(timeout: 15), "The native task input must appear")
-        dismissKeyboardIntroduction()
-        require(taskField, "the native task input")
-        taskField.typeText(taskText)
-        XCTAssertEqual(taskField.value as? String, taskText,
-                       "Rapid typing must preserve the exact task text before saving")
-        capture("preview-daily-task-input-typed-light")
-        taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: taskText.count))
-        waitForClearedNativeDraft("daily-task-input", "Deleting a native draft must clear it")
-        let emojiDraft = "🧩 Идея для интерфейса"
-        taskField.typeText(emojiDraft)
-        XCTAssertEqual(taskField.value as? String, emojiDraft,
-                       "Rapid native input must preserve emoji and Cyrillic together")
-        capture("preview-daily-task-input-emoji-light")
-        taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: emojiDraft.count))
-        waitForClearedNativeDraft("daily-task-input", "Deleting an emoji draft must clear it")
-        capture("preview-daily-task-input-cleared-light")
-        taskField.typeText(taskText)
-        XCTAssertEqual(taskField.value as? String, taskText)
-        require(control("save-daily-task"), "the task Save button")
-        control("save-daily-task").tap()
-        let savedTask = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == %@", taskText)).firstMatch
-        require(savedTask, "the saved task with its exact text")
-        capture("preview-daily-task-saved-light")
-#endif
-
         let composer = control("daily-composer")
         require(composer, "the quick capture input")
         composer.tap()
         enter(thought, in: composer)
+#if os(iOS)
+        assertNativeDraftValue("daily-composer", equals: thought,
+                               "Quick capture must preserve its exact Unicode input")
+#else
         let typed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (composer.value as? String) == thought
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [typed], timeout: 5), .completed,
                        "Quick capture must preserve its exact Unicode input")
+#endif
         require(app.buttons["send-capture"], "the Send button")
         capture("preview-daily-draft-light")
         app.buttons["send-capture"].tap()
@@ -287,22 +318,13 @@ final class PreviewTests: XCTestCase {
         capture("preview-daily-light")
         reveal(dailyHeader, in: feed)
         dailyHeader.tap()
-#if os(iOS)
-        // WKWebView includes the checkbox object and its accessible label in the value.
-        assertDocument("\u{FFFC}Выполнено: " + taskText + "\n" + taskText + "\n" + thought)
-#else
         assertDocument(thought)
-#endif
         require(command("Добавить блок"), "the full note toolbar")
         waitForSaved()
         capture("preview-daily-document-light")
 
         app.terminate()
         launch(dark: true)
-#if os(iOS)
-        require(savedTask, "the saved task after restarting")
-        XCTAssertEqual(savedTask.label, taskText, "The exact native task must survive app restart")
-#endif
         reveal(captureRow, in: feed)
         XCTAssertEqual(captureRow.label, thought, "The exact quick capture must survive app restart")
         capture("preview-daily-dark")

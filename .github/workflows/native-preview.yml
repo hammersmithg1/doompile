@@ -205,6 +205,9 @@ jobs:
           filters=()
           if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = daily ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testDailyPreview")
+            if [ "$PREVIEW_PLATFORM" = ios ]; then
+              filters+=("-only-testing:DoompileUITests/PreviewTests/testNativeTaskInputPreview")
+            fi
           fi
           if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = editor ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testEditorPreview")
@@ -225,10 +228,12 @@ jobs:
             -parallel-testing-enabled NO "${filters[@]}" > "$PREVIEW_OUTPUT/test.log" 2>&1
           xcrun xcresulttool get test-results summary --path "$PREVIEW_OUTPUT/Preview.xcresult" \
             > "$PREVIEW_OUTPUT/tests.json"
-          python3 - "$PREVIEW_OUTPUT/tests.json" "$PREVIEW_SCENARIO" <<'PY'
+          python3 - "$PREVIEW_OUTPUT/tests.json" "$PREVIEW_SCENARIO" "$PREVIEW_PLATFORM" <<'PY'
           import json, sys
           summary = json.load(open(sys.argv[1]))
           expected = 2 if sys.argv[2] == 'both' else 1
+          if sys.argv[3] == 'ios' and sys.argv[2] in ('daily', 'both'):
+              expected += 1
           if summary.get('passedTests') != expected or summary.get('totalTestCount') != expected:
               raise SystemExit(f'Expected {expected} passed preview tests; got {summary}')
           PY
