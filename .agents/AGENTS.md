@@ -29,6 +29,8 @@ Use the short feedback loop by default for UI work: a private live web preview w
 
 Freeze live UI inputs during automated interaction and motion captures; hot reload can interrupt the state being measured. Give parallel agents separate test configurations and output directories, and serialize browser-heavy review passes on a small devbox.
 
-When only `apps/native/PreviewTests.swift` changes, use `--runner-seed-key` with a compatible prior cache key. This builds the independent XCTest runner while preserving the app and frameworks; review `runner-refresh.json` and the native captures. A mismatched seed must fail before app compilation. Do not turn a test-selector correction into a full app rebuild. Export the refreshed shell for a later explicit `--seed-run` transfer to `main`.
+Focused UI tests must create and clean up their own required data. Run them against an isolated empty dataset so existing preview notes cannot hide dependencies between tests.
+
+When native input changes are limited to `apps/native/PreviewTests.swift` and/or `apps/native/NotesTests.swift`, use `--runner-seed-key` with a compatible prior cache key. The preview compiles only the selected PreviewTests runner; NotesTests is excluded from that build. It preserves the app and frameworks; review `runner-refresh.json` and the native captures. A mismatched seed must fail before app compilation. Do not turn a test-selector correction into a full app rebuild. Export the refreshed shell for a later explicit `--seed-run` transfer to `main`.
 
 Instruction/documentation-only changes do not build or release the application. For workflow changes, run actionlint and relevant infrastructure tests. Changes limited to workflow triggers or validation reuse can be committed with [skip ci] after those checks; changes to app inputs, compilation, signing or delivery still require their affected build/integration checks.

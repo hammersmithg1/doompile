@@ -736,7 +736,10 @@ final class NotesTests: XCTestCase {
 #endif
 #if os(macOS)
         for _ in 0..<5 {
-            if boundary.exists && boundary.isHittable { break }
+            if boundary.exists && boundary.isHittable {
+                let visible = boundary.frame.intersection(feed.frame).intersection(app.frame)
+                if visible.width >= 44 && visible.height >= 44 { break }
+            }
             feed.scroll(byDeltaX: 0, deltaY: -180)
         }
 #else
@@ -745,7 +748,12 @@ final class NotesTests: XCTestCase {
         waitForInteraction(boundary)
         XCTAssertFalse(control("daily-open-note-\(previousDay)").exists)
 #if os(macOS)
-        let pull = boundary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+        let visibleTarget = boundary.frame.intersection(feed.frame).intersection(app.frame)
+        XCTAssertGreaterThanOrEqual(visibleTarget.width, 44)
+        XCTAssertGreaterThanOrEqual(visibleTarget.height, 44,
+                                    "The day-pull target must be visible above the composer before dragging")
+        let pull = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: visibleTarget.midX - app.frame.minX, dy: visibleTarget.midY - app.frame.minY))
 #else
         let visibleTarget = boundary.frame.intersection(feed.frame).intersection(app.frame)
         XCTAssertGreaterThanOrEqual(visibleTarget.width, 44)

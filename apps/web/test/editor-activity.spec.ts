@@ -12,6 +12,7 @@ test.beforeAll(async () => {
         import { createRoot } from 'react-dom/client';
         import { Workspace } from './packages/app/src/Workspace';
         import { NotesRepository } from './packages/app/src/repository';
+        import { checkpoint } from './packages/app/src/history';
         import { RichEditor } from './apps/web/components/editor';
         const ids = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
         const now = new Date().toISOString();
@@ -19,8 +20,12 @@ test.beforeAll(async () => {
           id, title: '', content: {type: 'doc', attrs: {editorVersion: 2}, content: [{type: 'paragraph', content: [{type: 'text', text: i ? 'Beta' : 'Alpha'}]}]},
           preview: '', createdAt: now, updatedAt: now, revision: 0, deletedAt: null
         }))});
+        const initialNotes = JSON.parse(raw).notes;
         const repository = new NotesRepository({getItem: async () => raw, setItem: async (_, value) => {raw = value;}}, 'retained-editors');
-        window.editorHarness = {notes: () => repository.getSnapshot().notes};
+        window.editorHarness = {
+          notes: () => repository.getSnapshot().notes,
+          restoreFirst: () => repository.restoreVersion(ids[0], checkpoint(initialNotes[0])),
+        };
         createRoot(document.getElementById('root')).render(<Workspace repository={repository} initialNoteId={ids[0]} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />);
       `,
       resolveDir: process.cwd(),
@@ -108,4 +113,34 @@ test('retained editors write to their own notes and preserve selection and undo'
   await first.focus();
   await first.press('Control+z');
   await expect(first).toHaveText('Alpha one');
+});
+
+test('restoring the initial document replaces local edits in a retained editor', async ({ page }, info) => {
+  await page.route('https://editor.test/**', route => route.fulfill(route.request().url().endsWith('harness.js')
+    ? { contentType: 'text/javascript', body: harness }
+    : { contentType: 'text/html', body: '<style>iframe{border:0;width:100%;height:100%}</style><div id="root"></div><script src="/harness.js"></script>' }));
+  await page.goto('https://editor.test/');
+  const frame = page.locator('iframe[data-note-id="00000000-0000-4000-8000-000000000001"]');
+  const editor = frame.contentFrame().getByRole('textbox', { name: 'Текст заметки' });
+  await expect(editor).toHaveText('Alpha');
+  const initialHTML = await frame.getAttribute('srcdoc');
+  await editor.click();
+  await editor.press('End');
+  await page.keyboard.insertText(' changed');
+  await expect(editor).toHaveText('Alpha changed');
+  await expect(frame).toHaveAttribute('srcdoc', initialHTML!);
+  await page.evaluate(() => (window as unknown as { editorHarness: { restoreFirst: () => void } }).editorHarness.restoreFirst());
+  await expect.poll(() => page.evaluate(() => JSON.stringify((window as unknown as { editorHarness: { notes: () => Array<{id: string; content: unknown}> } }).editorHarness.notes().find(note => note.id === '00000000-0000-4000-8000-000000000001')?.content))).not.toContain('changed');
+  await expect(editor).toHaveText('Alpha');
+  await expect(frame).not.toHaveAttribute('srcdoc', initialHTML!);
+  const restoredHTML = await frame.getAttribute('srcdoc');
+  await editor.click();
+  await editor.press('End');
+  await page.keyboard.insertText(' restored');
+  await expect(editor).toHaveText('Alpha restored');
+  await expect(frame).toHaveAttribute('srcdoc', restoredHTML!);
+  await page.getByRole('button', { name: 'Note 2' }).click();
+  await page.getByRole('button', { name: 'Note 1' }).click();
+  await expect(editor).toHaveText('Alpha restored');
+  await page.screenshot({ path: info.outputPath('restored-initial-document.png') });
 });

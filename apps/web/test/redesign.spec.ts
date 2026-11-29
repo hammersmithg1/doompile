@@ -1,8 +1,42 @@
-import { test, expect, type Page, type TestInfo } from '@playwright/test';
+import { test as base, expect, type Page, type TestInfo } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { addDays, dailyNoteId, quickCaptureNode } from '../../../packages/app/src/daily';
 import { editFirstLine, noteAction, noteEditor, openNotes, setAppTheme, expectAppTheme } from './editor-helpers';
 import { setBrowserDate } from './browser-date';
+
+const test = base.extend<{ navigationNote: { id: string; title: string } }>({
+  navigationNote: async ({ page }, use, info) => {
+    await page.request.post('/api/auth/development');
+    const note = { id: randomUUID(), title: `Навигация ${info.project.name} ${randomUUID().slice(0, 6)}` };
+    const now = new Date().toISOString();
+    expect((await page.request.put(`/api/v2/notes/${note.id}`, { data: {
+      baseRevision: 0,
+      note: {
+        ...note, preview: '', createdAt: now, updatedAt: now, revision: 0, deletedAt: null,
+        content: { type: 'doc', attrs: { editorVersion: 2 }, content: [
+          { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: note.title }] },
+          { type: 'paragraph' },
+        ] },
+      },
+    } })).ok()).toBe(true);
+    try {
+      await use(note);
+    } finally {
+      // Stop this client before removing only its own synthetic note. The
+      // tree-retention check must also pass against a fresh, otherwise empty DB.
+      await page.goto('about:blank');
+      const response = await page.request.get(`/api/v2/notes/${note.id}`);
+      if (response.status() !== 404) {
+        expect(response.ok()).toBe(true);
+        const current = (await response.json()).note;
+        expect((await page.request.put(`/api/v2/notes/${note.id}`, { data: {
+          baseRevision: current.revision,
+          note: { ...current, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+        } })).ok()).toBe(true);
+      }
+    }
+  },
+});
 
 async function capture(page: Page, info: TestInfo, name: string) {
   const path = info.outputPath(`${name}.png`);
@@ -271,10 +305,9 @@ async function expectSettledMobilePage(page: Page, name: 'notes' | 'daily' | 'ta
   }
 }
 
-test('mobile navigation settles slides, retains drafts and restores pages after search', async ({ page }, info) => {
+test('mobile navigation settles slides, retains drafts and restores pages after search', async ({ page, navigationNote }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await setBrowserDate(page, new Date(info.project.name === 'iphone' ? '2032-04-15T12:00:00' : '2032-03-15T12:00:00'));
-  await page.request.post('/api/auth/development');
   await page.goto('/doompile');
   await expect(page.getByTestId('daily-composer')).toBeVisible({ timeout: 45000 });
   await expectSettledMobilePage(page, 'daily');
@@ -291,6 +324,7 @@ test('mobile navigation settles slides, retains drafts and restores pages after 
   await expectSettledMobilePage(page, 'notes');
   await expect(dailyFrame).toHaveAttribute('aria-hidden', 'true');
   await expect(dailyFrame.contentFrame().locator('.tiptap')).toHaveAttribute('contenteditable', 'false');
+  await expect(page.getByRole('button', { name: navigationNote.title, exact: true }).first()).toBeVisible();
   const myNotes = page.getByRole('button', { name: 'Мои заметки', exact: true });
   if (await myNotes.getAttribute('aria-expanded') !== 'false') await myNotes.click();
   await expect(myNotes).toHaveAttribute('aria-expanded', 'false');

@@ -356,6 +356,53 @@ final class PreviewTests: XCTestCase {
                            file: file, line: line)
         }
 
+        // Load the saved document as the host's initial HTML and reset the
+        // repository checkpoint clock before editing it. A tab-only reopen
+        // retains that clock and cannot guarantee a previous version yet.
+        app.terminate()
+        launch(dark: false)
+        require(control("note-\(secondID)"), "the saved second note after relaunch")
+        control("note-\(secondID)").tap()
+        assertDocument(secondText + secondEdit)
+        require(control("note-\(firstID)"), "the saved first note after relaunch")
+        control("note-\(firstID)").tap()
+        assertDocument(firstText + firstEdit)
+
+        let changedTitle = firstTitle + " — временная правка"
+        let changedText = changedTitle + "\nТекст первого документа." + firstEdit
+        let firstDocument = document()
+        firstDocument.tap()
+        app.typeKey("a", modifierFlags: .command)
+        enter(changedText, in: firstDocument)
+        assertDocument(changedText)
+        require(desktopTab(titled: changedTitle), "the changed first document title")
+        waitForSaved()
+        require(control("note-more"), "the first note actions before restoring")
+        control("note-more").tap()
+        require(control("note-history"), "the version history before restoring")
+        control("note-history").tap()
+        let previousVersion = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label ENDSWITH %@",
+            "history-version-", ". " + firstTitle)).firstMatch
+        require(previousVersion, "the exact initially loaded version")
+        previousVersion.tap()
+        let previousDocument = command("Текст версии")
+        require(previousDocument, "the read-only initially loaded version")
+        let previousVersionMatches = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let value = previousDocument.value as? String else { return false }
+            return self.normalized(value) == self.normalized(firstText + firstEdit)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [previousVersionMatches], timeout: 8), .completed,
+                       "The archived version must match the host's exact initial document")
+        assertInactiveDocument("History")
+        capture("preview-desktop-history-restore-version-light")
+        require(control("history-restore"), "the version Restore button")
+        control("history-restore").tap()
+        assertHidden("history-close")
+        assertDocument(firstText + firstEdit)
+        require(desktopTab(titled: firstTitle), "the restored original document title")
+        capture("preview-desktop-history-initial-restored-light")
+
         require(control("note-more"), "the desktop note actions")
         control("note-more").tap()
         require(control("note-history"), "the note History action")
@@ -428,6 +475,27 @@ final class PreviewTests: XCTestCase {
         let captureRow = app.buttons.matching(NSPredicate(format: "label == %@", thought)).firstMatch
         require(captureRow, "the saved desktop quick capture")
         capture("preview-desktop-daily-dark")
+        control("calendar-toggle").tap()
+        require(control("next-month"), "the desktop month popover")
+        require(control("date-\(dayKey())"), "today in the desktop month grid")
+        let monthCalendar = Calendar(identifier: .gregorian)
+        let monthFormatter = DateFormatter()
+        monthFormatter.locale = Locale(identifier: "en_US_POSIX")
+        monthFormatter.calendar = monthCalendar
+        monthFormatter.dateFormat = "yyyy-MM-dd"
+        var middle = monthCalendar.dateComponents([.year, .month], from: Date())
+        middle.day = 15
+        let currentMiddle = monthCalendar.date(from: middle)!
+        let nextMiddle = monthCalendar.date(byAdding: .month, value: 1, to: currentMiddle)!
+        capture("preview-desktop-calendar-expanded-dark")
+        control("next-month").tap()
+        require(control("date-\(monthFormatter.string(from: nextMiddle))"), "a date in the next displayed month")
+        capture("preview-desktop-calendar-next-month-dark")
+        control("previous-month").tap()
+        require(control("date-\(monthFormatter.string(from: currentMiddle))"), "a date in the original displayed month")
+        require(control("date-\(dayKey())"), "the restored current month date")
+        control("date-\(dayKey())").tap()
+        assertHidden("next-month")
 #else
         let draft = "Черновик для дня"
         let composer = control("daily-composer")

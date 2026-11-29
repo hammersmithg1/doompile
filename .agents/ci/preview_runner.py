@@ -2,8 +2,10 @@
 """Refresh only the independent XCTest runner in a verified preview shell.
 
 The parent cache remains immutable. Its native inputs must match the current
-checkout exactly except for the selected Swift preview driver. The standalone
-project has no app target, CocoaPods integration, or app-target dependency.
+checkout exactly except for the two explicit XCTest source files. The selected
+driver remains PreviewTests.swift; NotesTests.swift is absent from this build.
+The standalone project has no app target, CocoaPods integration, or app-target
+dependency.
 """
 import argparse
 import hashlib
@@ -22,12 +24,13 @@ SPEC = importlib.util.spec_from_file_location('preview_runner_native_preview', R
 preview = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(preview)
 DRIVER = 'apps/native/PreviewTests.swift'
+TEST_SOURCES = frozenset((DRIVER, 'apps/native/NotesTests.swift'))
 TARGET = 'DoompileUITests'
 WORK_MARKER = '.doompile-preview-runner-work.json'
 
 
 def validate_parent(target, directory, current):
-    """Validate the old full manifest before allowing a driver-only change."""
+    """Allow only explicit XCTest changes while retaining the preview driver."""
     if any(path.is_symlink() for path in (directory, directory / 'manifest.json', directory / 'Products')):
         raise ValueError('Parent cache root members cannot be symbolic links')
     metadata = json.loads((directory / 'manifest.json').read_text())
@@ -47,14 +50,17 @@ def validate_parent(target, directory, current):
             raise ValueError('Runner refresh requires the selected preview driver and platform')
         if value.get('configuration') != 'Debug':
             raise ValueError('Runner refresh supports Debug preview shells only')
-        if not isinstance(value.get('inputs'), dict) or DRIVER not in value['inputs']:
-            raise ValueError('Runner refresh identity is missing its driver input')
-    old_without_driver = {**identity, 'inputs': {key: value for key, value in identity['inputs'].items() if key != DRIVER}}
-    new_without_driver = {**new_identity, 'inputs': {key: value for key, value in new_identity['inputs'].items() if key != DRIVER}}
-    if old_without_driver != new_without_driver:
-        raise ValueError('Runner refresh rejects changes to non-driver native inputs or toolchain')
-    if identity['inputs'][DRIVER] == new_identity['inputs'][DRIVER]:
-        raise ValueError('Runner refresh requires a changed preview driver')
+        if not isinstance(value.get('inputs'), dict) or not TEST_SOURCES.issubset(value['inputs']):
+            raise ValueError('Runner refresh identity is missing an explicit XCTest source input')
+    # native_inputs fingerprints every shared Swift file, including the full
+    # NotesTests driver that the preview generator never compiles. Exempt only
+    # these two sources; generator/toolchain hashes still prove the same graph.
+    old_native = {**identity, 'inputs': {key: value for key, value in identity['inputs'].items() if key not in TEST_SOURCES}}
+    new_native = {**new_identity, 'inputs': {key: value for key, value in new_identity['inputs'].items() if key not in TEST_SOURCES}}
+    if old_native != new_native:
+        raise ValueError('Runner refresh rejects changes to non-test native inputs or toolchain')
+    if all(identity['inputs'][path] == new_identity['inputs'][path] for path in TEST_SOURCES):
+        raise ValueError('Runner refresh requires a changed XCTest source input')
     return metadata
 
 

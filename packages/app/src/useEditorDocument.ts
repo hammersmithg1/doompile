@@ -23,14 +23,19 @@ export function documentKey(content: JSONContent): string {
 }
 
 export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean, onChange: (content: JSONContent) => void, readOnly = false, options: EditorOptions = {}) {
-  const state = useRef({ id: '', dark: false, readOnly: false, options: '', content: '', html: '' });
+  const state = useRef({ id: '', dark: false, readOnly: false, options: '', content: '', html: '', renderRevision: 0 });
   const receive = useRef(onChange);
   receive.current = onChange;
   const document = noteDocument(note);
   const content = documentKey(document);
   const optionsKey = JSON.stringify(options);
   if (state.current.id !== note.id || state.current.dark !== dark || state.current.readOnly !== readOnly || state.current.options !== optionsKey || state.current.content !== content) {
-    state.current = { id: note.id, dark, readOnly, options: optionsKey, content, html: editorDocument(document, dark, autoFocus, readOnly, options) };
+    const renderRevision = state.current.renderRevision + 1;
+    // Local edits advance content without replacing the host's initial HTML.
+    // An external restore can return to that exact initial document, so its
+    // replacement must still produce a changed iframe/WKWebView HTML prop.
+    const html = `${editorDocument(document, dark, autoFocus, readOnly, options)}\n<!-- doompile-editor-render:${renderRevision} -->`;
+    state.current = { id: note.id, dark, readOnly, options: optionsKey, content, html, renderRevision };
   }
   return {
     html: state.current.html,

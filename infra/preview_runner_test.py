@@ -31,7 +31,7 @@ class PreviewRunnerTests(unittest.TestCase):
         self.toolchain = {'xcode': 'Xcode 26.2', 'sdkBuild': 'same SDK', 'macOSBuild': 'same host'}
         for name in ('package.json', 'package-lock.json', 'react-native.config.js',
                      '.agents/ci/native_preview.py', 'infra/apple_links.py',
-                     runner.DRIVER, 'apps/native/DPEditor.mm', 'apps/native/generate_project.py',
+                     runner.DRIVER, 'apps/native/NotesTests.swift', 'apps/native/DPEditor.mm', 'apps/native/generate_project.py',
                      'apps/ios/Podfile', 'apps/ios/Podfile.lock', 'apps/ios/generate_project.py',
                      'apps/ios/Doompile/AppDelegate.swift', 'apps/ios/Doompile/Assets.xcassets/Contents.json',
                      'apps/macos/Podfile', 'apps/macos/Podfile.lock', 'apps/macos/generate_project.py',
@@ -150,15 +150,64 @@ class PreviewRunnerTests(unittest.TestCase):
                 self.assertEqual(json.loads(report.read_text()), result)
                 self.assertEqual(metadata['key'], result['cacheKey'])
 
-    def test_non_driver_input_change_rejected_before_compiler(self):
+    def test_non_test_native_input_changes_rejected_before_compiler(self):
         cache = self.make_cache()
-        self.write('apps/native/DPEditor.mm', 'a native app edit')
-        with patch.object(runner, 'build_runner') as build:
-            with self.assertRaisesRegex(ValueError, 'non-driver'):
-                runner.refresh(self.root, 'ios', cache, self.root / 'new', self.root / 'work', 'unused', self.root / 'report')
-        build.assert_not_called()
-        self.assertFalse((self.root / 'new').exists())
-        self.assertFalse((self.root / 'work').exists())
+        for relative in ('apps/native/DPEditor.mm', 'apps/native/OtherTests.swift',
+                         'apps/ios/Doompile/AppDelegate.swift', 'apps/native/generate_project.py'):
+            with self.subTest(input=relative):
+                path = self.root / relative
+                original = path.read_text() if path.exists() else None
+                self.write(relative, 'a non-exempt native edit')
+                try:
+                    with patch.object(runner, 'build_runner') as build:
+                        with self.assertRaisesRegex(ValueError, 'non-test'):
+                            runner.refresh(self.root, 'ios', cache, self.root / 'new', self.root / 'work', 'unused', self.root / 'report')
+                    build.assert_not_called()
+                    self.assertFalse((self.root / 'new').exists())
+                    self.assertFalse((self.root / 'work').exists())
+                finally:
+                    if original is None:
+                        path.unlink()
+                    else:
+                        path.write_text(original)
+
+    def test_notes_only_change_reuses_verified_app(self):
+        cache = self.make_cache()
+        self.write(runner.DRIVER, runner.DRIVER)
+        self.write('apps/native/NotesTests.swift', 'changed full validation tests')
+        output, work, report = (self.root / name for name in ('new', 'work', 'report'))
+        before = preview.inventory(cache)
+        with patch.object(runner, 'build_runner', side_effect=self.fake_build), patch.object(runner, 'sign_runner'):
+            result = runner.refresh(self.root, 'ios', cache, output, work, 'unused', report)
+        self.assertTrue(result['runnerBuild'])
+        self.assertFalse(result['appBuild'])
+        self.assertEqual(result['driverSHA256Before'], result['driverSHA256After'])
+        self.assertEqual(result['nativeExecutableSHA256Before'], result['nativeExecutableSHA256After'])
+        self.assertEqual(preview.inventory(cache), before)
+        metadata, _ = preview.validate_cache('ios', output, self.fingerprint('ios'))
+        self.assertEqual(metadata['identity']['inputs']['apps/native/NotesTests.swift'],
+                         preview.digest_file(self.root / 'apps/native/NotesTests.swift'))
+
+    def test_both_test_source_changes_reuse_verified_app(self):
+        cache = self.make_cache('macos')
+        self.write('apps/native/NotesTests.swift', 'changed full validation tests')
+        output, work, report = (self.root / name for name in ('new', 'work', 'report'))
+        before = preview.inventory(cache)
+        with patch.object(runner, 'build_runner', side_effect=self.fake_build), patch.object(runner, 'sign_runner'):
+            result = runner.refresh(self.root, 'macos', cache, output, work, 'unused', report)
+        self.assertNotEqual(result['driverSHA256Before'], result['driverSHA256After'])
+        self.assertFalse(result['appBuild'])
+        self.assertEqual(result['nativeExecutableSHA256Before'], result['nativeExecutableSHA256After'])
+        self.assertEqual(preview.inventory(cache), before)
+        preview.validate_cache('macos', output, self.fingerprint('macos'))
+
+    def test_full_validation_driver_cannot_be_selected_for_preview(self):
+        cache = self.make_cache()
+        current = self.fingerprint('ios')
+        current['identity']['driver'] = 'apps/native/NotesTests.swift'
+        current['key'] = preview.digest_json(current['identity'])
+        with self.assertRaisesRegex(ValueError, 'selected preview driver'):
+            runner.validate_parent('ios', cache, current)
 
     def test_toolchain_or_instance_change_rejected(self):
         cache = self.make_cache()
@@ -168,7 +217,7 @@ class PreviewRunnerTests(unittest.TestCase):
                 changed = json.loads(json.dumps(current))
                 changed['identity'][key] = 'different'
                 changed['key'] = preview.digest_json(changed['identity'])
-                with self.assertRaisesRegex(ValueError, 'non-driver'):
+                with self.assertRaisesRegex(ValueError, 'non-test'):
                     runner.validate_parent('ios', cache, changed)
 
     def test_parent_key_must_match_identity_and_explicit_seed(self):
@@ -209,10 +258,10 @@ class PreviewRunnerTests(unittest.TestCase):
             runner.validate_parent('ios', link, self.fingerprint('ios'))
         self.assertEqual(preview.inventory(cache), original)
 
-    def test_unchanged_driver_is_not_refreshed(self):
+    def test_unchanged_xctest_sources_are_not_refreshed(self):
         cache = self.make_cache()
         old = json.loads((cache / 'manifest.json').read_text())
-        with self.assertRaisesRegex(ValueError, 'changed preview driver'):
+        with self.assertRaisesRegex(ValueError, 'changed XCTest source'):
             runner.validate_parent('ios', cache, {'key': old['key'], 'identity': old['identity']})
 
     def test_comment_only_driver_may_produce_same_binary(self):
@@ -307,7 +356,7 @@ class PreviewRunnerTests(unittest.TestCase):
                 project = runner.generate_project(self.root, target, self.root / ('project-' + target))
                 text = (project / 'project.pbxproj').read_text()
                 self.assertEqual(text.count('isa = PBXNativeTarget;'), 1)
-                for forbidden in ('com.apple.product-type.application', 'PBXTargetDependency', 'TEST_TARGET_NAME', 'Pods', 'Sparkle'):
+                for forbidden in ('com.apple.product-type.application', 'PBXTargetDependency', 'TEST_TARGET_NAME', 'Pods', 'Sparkle', 'NotesTests.swift'):
                     self.assertNotIn(forbidden, text)
                 self.assertIn('com.apple.product-type.bundle.ui-testing', text)
                 self.assertIn('"17.0"' if target == 'ios' else '"14.0"', text)
