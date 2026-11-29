@@ -20,6 +20,7 @@
 @property (nonatomic, assign) BOOL active;
 @property (nonatomic, copy) NSString *visibleViewport;
 @property (nonatomic, copy) NSString *mediaState;
+@property (nonatomic, copy) NSString *documentPatch;
 @property (nonatomic, copy) RCTDirectEventBlock onMediaAction;
 @property (nonatomic, copy) RCTDirectEventBlock onDocumentChange;
 @property (nonatomic, copy) RCTDirectEventBlock onHeightChange;
@@ -42,6 +43,8 @@
 - (void)applyVisibleViewport;
 - (void)applyMediaState;
 - (NSString *)mediaStateJSON;
+- (NSString *)documentPatchJSON;
+- (void)applyDocumentPatch;
 - (void)applyActivity;
 - (void)recoverBeforeEditingForEvent:(NSString *)event;
 - (void)handleNavigationFailure:(WKNavigation *)navigation webView:(WKWebView *)webView error:(NSError *)error;
@@ -132,6 +135,8 @@
   [controller addUserScript:[[WKUserScript alloc] initWithSource:bridge injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
   NSString *initialMedia = [NSString stringWithFormat:@"window.__DOOMPILE_MEDIA_STATE__=%@;", [self mediaStateJSON]];
   [controller addUserScript:[[WKUserScript alloc] initWithSource:initialMedia injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+  NSString *initialPatch = [NSString stringWithFormat:@"window.__DOOMPILE_DOCUMENT_PATCH__=%@;", [self documentPatchJSON]];
+  [controller addUserScript:[[WKUserScript alloc] initWithSource:initialPatch injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
   _currentNavigation = [_webView loadHTMLString:_html ?: @"" baseURL:nil];
   [self armReadyWatchdog];
 }
@@ -163,6 +168,7 @@
     [self applyActivity];
     [self applyVisibleViewport];
     [self applyMediaState];
+    [self applyDocumentPatch];
     if (self.onReady) self.onReady(@{});
   }
 }
@@ -262,6 +268,26 @@
   NSString *script = [NSString stringWithFormat:@"window.__DOOMPILE_MEDIA_STATE__=%@;window.dispatchEvent(new CustomEvent('doompile-media-state',{detail:window.__DOOMPILE_MEDIA_STATE__}));", [self mediaStateJSON]];
   [_webView evaluateJavaScript:script completionHandler:nil];
 }
+- (NSString *)documentPatchJSON
+{
+  NSData *data = [_documentPatch ?: @"{}" dataUsingEncoding:NSUTF8StringEncoding];
+  id patch = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  if (![patch isKindOfClass:NSDictionary.class]) return @"{}";
+  NSData *serialized = [NSJSONSerialization dataWithJSONObject:patch options:0 error:nil];
+  return [[NSString alloc] initWithData:serialized encoding:NSUTF8StringEncoding] ?: @"{}";
+}
+- (void)setDocumentPatch:(NSString *)documentPatch
+{
+  if ([_documentPatch isEqualToString:documentPatch]) return;
+  _documentPatch = [documentPatch copy];
+  [self applyDocumentPatch];
+}
+- (void)applyDocumentPatch
+{
+  if (!_webView || !_bridgeReady) return;
+  NSString *script = [NSString stringWithFormat:@"window.__DOOMPILE_DOCUMENT_PATCH__=%@;window.dispatchEvent(new CustomEvent('doompile-document-patch',{detail:window.__DOOMPILE_DOCUMENT_PATCH__}));", [self documentPatchJSON]];
+  [_webView evaluateJavaScript:script completionHandler:nil];
+}
 - (void)setEmbedded:(BOOL)embedded
 {
   _embedded = embedded;
@@ -321,7 +347,14 @@
   if ([content isKindOfClass:NSString.class]) {
     _documentChanged = YES;
     [self markBridgeReady];
-    if (self.onDocumentChange) self.onDocumentChange(@{@"content": content, @"text": [payload[@"text"] isKindOfClass:NSString.class] ? payload[@"text"] : @""});
+    if (self.onDocumentChange) {
+      NSMutableDictionary *event = [@{@"content": content, @"text": [payload[@"text"] isKindOfClass:NSString.class] ? payload[@"text"] : @""} mutableCopy];
+      if ([payload[@"documentToken"] isKindOfClass:NSString.class]) event[@"documentToken"] = payload[@"documentToken"];
+      for (NSString *key in @[@"changeSequence", @"mediaRevision"]) {
+        if ([payload[key] isKindOfClass:NSNumber.class]) event[key] = payload[key];
+      }
+      self.onDocumentChange(event);
+    }
   }
 }
 - (void)handleNavigationFailure:(WKNavigation *)navigation webView:(WKWebView *)webView error:(NSError *)error
@@ -383,6 +416,7 @@ RCT_EXPORT_VIEW_PROPERTY(embedded, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(active, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(visibleViewport, NSString)
 RCT_EXPORT_VIEW_PROPERTY(mediaState, NSString)
+RCT_EXPORT_VIEW_PROPERTY(documentPatch, NSString)
 RCT_EXPORT_VIEW_PROPERTY(onMediaAction, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onDocumentChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onHeightChange, RCTDirectEventBlock)
