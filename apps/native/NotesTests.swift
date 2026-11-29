@@ -735,9 +735,15 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(boundary.waitForExistence(timeout: 10))
 #endif
 #if os(macOS)
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        let windowFrame = window.frame
+        XCTAssertTrue(!windowFrame.isEmpty &&
+                      [windowFrame.minX, windowFrame.minY, windowFrame.width, windowFrame.height].allSatisfy { $0.isFinite },
+                      "The Mac pull must use a finite, visible window frame")
         for _ in 0..<5 {
             if boundary.exists && boundary.isHittable {
-                let visible = boundary.frame.intersection(feed.frame).intersection(app.frame)
+                let visible = boundary.frame.intersection(feed.frame).intersection(windowFrame)
                 if visible.width >= 44 && visible.height >= 44 { break }
             }
             feed.scroll(byDeltaX: 0, deltaY: -180)
@@ -748,12 +754,12 @@ final class NotesTests: XCTestCase {
         waitForInteraction(boundary)
         XCTAssertFalse(control("daily-open-note-\(previousDay)").exists)
 #if os(macOS)
-        let visibleTarget = boundary.frame.intersection(feed.frame).intersection(app.frame)
+        let visibleTarget = boundary.frame.intersection(feed.frame).intersection(windowFrame)
         XCTAssertGreaterThanOrEqual(visibleTarget.width, 44)
         XCTAssertGreaterThanOrEqual(visibleTarget.height, 44,
                                     "The day-pull target must be visible above the composer before dragging")
-        let pull = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
-            dx: visibleTarget.midX - app.frame.minX, dy: visibleTarget.midY - app.frame.minY))
+        let pull = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: visibleTarget.midX - windowFrame.minX, dy: visibleTarget.midY - windowFrame.minY))
 #else
         let visibleTarget = boundary.frame.intersection(feed.frame).intersection(app.frame)
         XCTAssertGreaterThanOrEqual(visibleTarget.width, 44)

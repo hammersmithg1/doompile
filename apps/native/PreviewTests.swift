@@ -219,6 +219,47 @@ final class PreviewTests: XCTestCase {
         reveal(captureRow, in: feed)
         XCTAssertEqual(captureRow.label, thought, "The exact quick capture must survive app restart")
         capture("preview-daily-dark")
+#if os(macOS)
+        let boundary = app.buttons["previous-day"]
+        XCTAssertTrue(boundary.waitForExistence(timeout: 10))
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        let windowFrame = window.frame
+        XCTAssertTrue(!windowFrame.isEmpty &&
+                      [windowFrame.minX, windowFrame.minY, windowFrame.width, windowFrame.height].allSatisfy { $0.isFinite },
+                      "The Mac pull must use a finite, visible window frame")
+        for _ in 0..<5 {
+            if boundary.exists && boundary.isHittable {
+                let visible = boundary.frame.intersection(feed.frame).intersection(windowFrame)
+                if visible.width >= 44 && visible.height >= 44 { break }
+            }
+            feed.scroll(byDeltaX: 0, deltaY: -180)
+        }
+        require(boundary, "the visible previous-day pull target")
+        let visibleTarget = boundary.frame.intersection(feed.frame).intersection(windowFrame)
+        XCTAssertGreaterThanOrEqual(visibleTarget.width, 44)
+        XCTAssertGreaterThanOrEqual(visibleTarget.height, 44,
+                                    "The day-pull target must be visible above the composer before dragging")
+        let pull = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: visibleTarget.midX - windowFrame.minX, dy: visibleTarget.midY - windowFrame.minY))
+        let calendar = Calendar(identifier: .gregorian)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = calendar
+        formatter.dateFormat = "yyyy-MM-dd"
+        let previousDate = calendar.date(byAdding: .day, value: -1, to: formatter.date(from: day)!)!
+        let previousDay = formatter.string(from: previousDate)
+        XCTAssertFalse(control("daily-open-note-\(previousDay)").exists)
+        let geometry = XCTAttachment(string: "window=\(windowFrame); feed=\(feed.frame); boundary=\(boundary.frame); visible=\(visibleTarget)")
+        geometry.name = "preview-daily-pull-geometry"
+        geometry.lifetime = .keepAlways
+        add(geometry)
+        capture("preview-daily-boundary-ready-dark")
+        pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 0, dy: -145)), withVelocity: .slow, thenHoldForDuration: 0.7)
+        XCTAssertTrue(control("daily-open-note-\(previousDay)").waitForExistence(timeout: 15),
+                      "The committed pull must append yesterday's actual daily note")
+        capture("preview-daily-boundary-ended-dark")
+#endif
     }
 
     func testEditorPreview() {
