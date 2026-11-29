@@ -88,6 +88,40 @@ final class PreviewTests: XCTestCase {
     }
 
 #if os(iOS)
+    private func waitForClearedNativeDraft(_ identifier: String, _ description: String,
+                                           file: StaticString = #filePath, line: UInt = #line) {
+        var lastValue = "<not sampled>"
+        var lastPlaceholder = "<not sampled>"
+        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            // UIKit can finish rapid deletion after XCTest reports the event idle.
+            let current = self.control(identifier)
+            guard current.exists else { return false }
+            let value = current.value
+            let placeholder = current.placeholderValue
+            lastValue = String(reflecting: value as? String)
+            lastPlaceholder = String(reflecting: placeholder)
+            guard let text = value as? String else { return value == nil }
+            return text.isEmpty || (placeholder != nil && text == placeholder)
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [cleared], timeout: 8)
+        if result != .completed {
+            let current = control(identifier)
+            let exists = current.exists
+            let freshValue = exists ? String(reflecting: current.value as? String) : "<missing>"
+            let freshPlaceholder = exists ? String(reflecting: current.placeholderValue) : "<missing>"
+            let diagnostics = XCTAttachment(string:
+                "identifier=\(identifier)\nlast value=\(lastValue)\nlast placeholder=\(lastPlaceholder)\n" +
+                "fresh value=\(freshValue)\nfresh placeholder=\(freshPlaceholder)\n\(app.debugDescription)")
+            diagnostics.name = "native-draft-not-cleared-\(identifier)"
+            diagnostics.lifetime = .keepAlways
+            add(diagnostics)
+            capture("native-draft-not-cleared-\(identifier)")
+        }
+        XCTAssertEqual(result, .completed,
+                       "\(description); last value=\(lastValue), placeholder=\(lastPlaceholder)",
+                       file: file, line: line)
+    }
+
     private func dismissKeyboardIntroduction() {
         let introduction = app.staticTexts.matching(NSPredicate(
             format: "label CONTAINS[c] %@ OR (label CONTAINS[c] %@ AND label CONTAINS[c] %@)",
@@ -178,6 +212,36 @@ final class PreviewTests: XCTestCase {
         let day = dayKey()
         capture("preview-daily-empty-light")
 
+#if os(iOS)
+        let taskText = "Собрать идеи для интерфейса"
+        control("add-task-\(day)").tap()
+        let taskField = control("daily-task-input")
+        require(taskField, "the native task input")
+        dismissKeyboardIntroduction()
+        taskField.typeText(taskText)
+        XCTAssertEqual(taskField.value as? String, taskText,
+                       "Rapid typing must preserve the exact task text before saving")
+        capture("preview-daily-task-input-typed-light")
+        taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: taskText.count))
+        waitForClearedNativeDraft("daily-task-input", "Deleting a native draft must clear it")
+        let emojiDraft = "🧩 Идея для интерфейса"
+        taskField.typeText(emojiDraft)
+        XCTAssertEqual(taskField.value as? String, emojiDraft,
+                       "Rapid native input must preserve emoji and Cyrillic together")
+        capture("preview-daily-task-input-emoji-light")
+        taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: emojiDraft.count))
+        waitForClearedNativeDraft("daily-task-input", "Deleting an emoji draft must clear it")
+        capture("preview-daily-task-input-cleared-light")
+        taskField.typeText(taskText)
+        XCTAssertEqual(taskField.value as? String, taskText)
+        require(control("save-daily-task"), "the task Save button")
+        control("save-daily-task").tap()
+        let savedTask = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", taskText)).firstMatch
+        require(savedTask, "the saved task with its exact text")
+        capture("preview-daily-task-saved-light")
+#endif
+
         let composer = control("daily-composer")
         require(composer, "the quick capture input")
         composer.tap()
@@ -209,13 +273,21 @@ final class PreviewTests: XCTestCase {
         capture("preview-daily-light")
         reveal(dailyHeader, in: feed)
         dailyHeader.tap()
+#if os(iOS)
+        assertDocument(taskText + "\n" + thought)
+#else
         assertDocument(thought)
+#endif
         require(command("Добавить блок"), "the full note toolbar")
         waitForSaved()
         capture("preview-daily-document-light")
 
         app.terminate()
         launch(dark: true)
+#if os(iOS)
+        require(savedTask, "the saved task after restarting")
+        XCTAssertEqual(savedTask.label, taskText, "The exact native task must survive app restart")
+#endif
         reveal(captureRow, in: feed)
         XCTAssertEqual(captureRow.label, thought, "The exact quick capture must survive app restart")
         capture("preview-daily-dark")

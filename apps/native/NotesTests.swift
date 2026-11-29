@@ -304,6 +304,40 @@ final class NotesTests: XCTestCase {
         XCTFail("The feed must reach its true, settled scroll end before testing a day pull")
     }
 
+    private func waitForClearedNativeDraft(_ identifier: String, _ description: String,
+                                           file: StaticString = #filePath, line: UInt = #line) {
+        var lastValue = "<not sampled>"
+        var lastPlaceholder = "<not sampled>"
+        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            // UIKit can finish rapid deletion after XCTest reports the event idle.
+            let current = self.control(identifier)
+            guard current.exists else { return false }
+            let value = current.value
+            let placeholder = current.placeholderValue
+            lastValue = String(reflecting: value as? String)
+            lastPlaceholder = String(reflecting: placeholder)
+            guard let text = value as? String else { return value == nil }
+            return text.isEmpty || (placeholder != nil && text == placeholder)
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [cleared], timeout: 8)
+        if result != .completed {
+            let current = control(identifier)
+            let exists = current.exists
+            let freshValue = exists ? String(reflecting: current.value as? String) : "<missing>"
+            let freshPlaceholder = exists ? String(reflecting: current.placeholderValue) : "<missing>"
+            let diagnostics = XCTAttachment(string:
+                "identifier=\(identifier)\nlast value=\(lastValue)\nlast placeholder=\(lastPlaceholder)\n" +
+                "fresh value=\(freshValue)\nfresh placeholder=\(freshPlaceholder)\n\(app.debugDescription)")
+            diagnostics.name = "native-draft-not-cleared-\(identifier)"
+            diagnostics.lifetime = .keepAlways
+            add(diagnostics)
+            capture("native-draft-not-cleared-\(identifier)")
+        }
+        XCTAssertEqual(result, .completed,
+                       "\(description); last value=\(lastValue), placeholder=\(lastPlaceholder)",
+                       file: file, line: line)
+    }
+
     private func dismissKeyboardIntroduction() {
         // A fresh Simulator can show QuickPath onboarding instead of keys.
         // It accepts part of XCTest's typeText stream, so dismiss that system
@@ -550,18 +584,15 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(taskField.value as? String, taskText,
                        "Rapid typing must preserve the exact task text before saving")
         taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: taskText.count))
-        let clearedTask = taskField.value as? String
-        XCTAssertTrue(clearedTask == nil || clearedTask == "" || clearedTask == taskField.placeholderValue,
-                      "Deleting a native draft must clear it")
+        waitForClearedNativeDraft("daily-task-input", "Deleting a native draft must clear it")
         let emojiDraft = "🧩 Идея для интерфейса"
         taskField.typeText(emojiDraft)
         XCTAssertEqual(taskField.value as? String, emojiDraft,
                        "Rapid native input must preserve emoji and Cyrillic together")
         capture("daily-task-input-emoji-light")
         taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: emojiDraft.count))
-        let clearedEmoji = taskField.value as? String
-        XCTAssertTrue(clearedEmoji == nil || clearedEmoji == "" || clearedEmoji == taskField.placeholderValue,
-                      "Deleting an emoji draft must clear it")
+        waitForClearedNativeDraft("daily-task-input", "Deleting an emoji draft must clear it")
+        capture("daily-task-input-cleared-light")
         taskField.typeText(taskText)
         XCTAssertEqual(taskField.value as? String, taskText)
 #endif
