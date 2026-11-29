@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>DoompileBuildCommit</key>
-	<string>9356fdabcd78</string>
+	<string>88af7da93aec</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>ru</string>
 	<key>CFBundleExecutable</key>
@@ -39,6 +39,12 @@
 				<string>doompile</string>
 			</array>
 		</dict>
+	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Doompile записывает голосовые заметки и встречи по вашей команде.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>

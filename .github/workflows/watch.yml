@@ -1,0 +1,51 @@
+name: Apple Watch
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: watch-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  watch:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      DOOMPILE_PUBLIC_URL: ${{ vars.DOOMPILE_PUBLIC_URL }}
+      DOOMPILE_PREVIOUS_PUBLIC_URL: ${{ vars.DOOMPILE_PREVIOUS_PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: |
+          if [ -d /Applications/Xcode_26.2.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer
+          elif [ -d /Applications/Xcode_26.1.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.1.app/Contents/Developer
+          fi
+          xcodebuild -version
+      - name: Generate the standalone Watch targets
+        run: python3 apps/ios/generate_project.py
+      - name: Test the real Watch recording interface
+        timeout-minutes: 15
+        run: |
+          python3 .agents/ci/watch_preview.py
+      - name: Export Watch captures and diagnostics
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/Watch-Recording.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Watch-Recording.xcresult" --output-path "$RUNNER_TEMP/Watch-Recording-attachments"
+            xcrun xcresulttool export diagnostics --path "$RUNNER_TEMP/Watch-Recording.xcresult" --output-path "$RUNNER_TEMP/Watch-Recording-diagnostics"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: watch-recording-review
+          path: |
+            ${{ runner.temp }}/Watch-Recording.xcresult
+            ${{ runner.temp }}/Watch-Recording-attachments
+            ${{ runner.temp }}/Watch-Recording-diagnostics
+            ${{ runner.temp }}/Watch-Recording.json
+          retention-days: 7

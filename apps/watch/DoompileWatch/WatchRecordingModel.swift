@@ -1,0 +1,85 @@
+import Foundation
+import Combine
+import WatchConnectivity
+import WatchKit
+
+final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
+    static let shared = WatchRecordingModel()
+    @Published private(set) var recording: [String: Any]?
+    @Published private(set) var pending: [[String: Any]] = []
+    @Published private(set) var error: String?
+    @Published private(set) var starting = false
+    private let store = AudioRecordingStore.shared
+    private var session: WCSession?
+    private var recordingRequested = false
+    private override init() {
+        super.init()
+        store.onChange = { [weak self] in
+            guard let self else { return }
+            let ended = self.recording != nil && self.store.snapshot() == nil
+            self.refresh()
+            if ended { self.queueFinished() }
+        }
+        refresh()
+        if WCSession.isSupported() { let value = WCSession.default; value.delegate = self; session = value; value.activate() }
+    }
+    private func refresh() { recording = store.snapshot(); pending = store.pending() }
+    func begin() {
+        guard recording == nil, !starting else { return }
+        starting = true; error = nil
+        var options: [String: Any] = ["id": UUID().uuidString.lowercased(), "kind": "meeting", "dailyDate": AudioRecordingStore.localDate()]
+        store.account.forEach { options[$0.key] = $0.value }
+        store.start(options) { result in
+            self.starting = false
+            switch result {
+            case .success: WKInterfaceDevice.current().play(.start)
+            case .failure(let error): self.error = error.localizedDescription; WKInterfaceDevice.current().play(.failure)
+            }
+            self.refresh()
+        }
+    }
+    func finish() {
+        do { _ = try store.stop(); WKInterfaceDevice.current().play(.stop); refresh() }
+        catch { self.error = error.localizedDescription }
+    }
+    func retryTransfers() { error = nil; queueFinished(force: true) }
+    func becameActive() { refresh(); queueFinished() }
+    func requestStart() { recordingRequested = true }
+    func consumeStartRequest() { guard recordingRequested else { return }; recordingRequested = false; begin() }
+    var hasUnassigned: Bool { pending.contains { ($0["userId"] as? String ?? "").isEmpty } }
+    private func queueFinished(force: Bool = false) {
+        #if !targetEnvironment(simulator)
+        guard let session, session.activationState == .activated else { return }
+        let outstanding = Set(session.outstandingFileTransfers.compactMap { $0.file.metadata?["id"] as? String })
+        for var item in store.pending() {
+            guard let id = item["id"] as? String, item["playable"] as? Bool != false, !outstanding.contains(id) else { continue }
+            let sent = item["sentAt"] as? Double ?? 0
+            if !force && Date().timeIntervalSince1970 - sent < 60 { continue }
+            session.transferFile(store.fileURL(id), metadata: item)
+            item["sentAt"] = Date().timeIntervalSince1970
+            try? store.persist(item)
+        }
+        refresh()
+        #endif
+    }
+    func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        DispatchQueue.main.async {
+            if let error { self.error = error.localizedDescription }
+            self.applyAccount(session.receivedApplicationContext)
+            self.queueFinished()
+        }
+    }
+    private func applyAccount(_ context: [String: Any]) {
+        guard let userId = context["userId"] as? String, let origin = context["apiOrigin"] as? String else { return }
+        store.configureAccount(userId, apiOrigin: origin)
+    }
+    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) { DispatchQueue.main.async { self.applyAccount(applicationContext) } }
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        guard userInfo["type"] as? String == "recordingAcknowledged", let id = userInfo["id"] as? String else { return }
+        DispatchQueue.main.async { self.store.removeAcknowledgedWatchFile(id); self.refresh() }
+    }
+    func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        guard let error else { return }
+        DispatchQueue.main.async { self.error = "Не удалось передать запись. Она сохранена на часах. \(error.localizedDescription)"; self.refresh() }
+    }
+}

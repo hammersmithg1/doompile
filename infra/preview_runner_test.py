@@ -38,7 +38,7 @@ class PreviewRunnerTests(unittest.TestCase):
                      'apps/macos/update_configuration.py', 'apps/macos/Doompile/DoompileApp.swift',
                      'apps/macos/Doompile/Assets.xcassets/Contents.json',
                      'apps/macos/Doompile.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved',
-                     'packages/design/BrandAssets.xcassets/Contents.json'):
+                     'packages/design/BrandAssets.xcassets/Contents.json', 'packages/design/tokens.json'):
             self.write(name, name)
         self.finger_patch = patch.object(preview, 'fingerprint', side_effect=lambda root, target: self.fingerprint(target))
         self.finger_patch.start()

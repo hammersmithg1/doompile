@@ -86,6 +86,8 @@ def native_inputs(root, target, driver):
         f'apps/{target}/Podfile', f'apps/{target}/Podfile.lock',
         f'apps/{target}/generate_project.py',
     )]
+    if target == 'ios':
+        required.append(root / 'packages/design/tokens.json')
     driver = root / driver
     required.append(driver)
     if target == 'macos':
@@ -98,10 +100,14 @@ def native_inputs(root, target, driver):
               if path.suffix in ('.swift', '.mm', '.m', '.h', '.c', '.cpp', '.py', '.rb')]
     host = [path for path in files_under(root / f'apps/{target}/Doompile')
             if path.name not in ('Info.plist', 'Info-Release.plist', 'App.entitlements')]
+    # The independent Watch UI test runner is not compiled into the iPhone shell.
+    watch = [path for folder in ('DoompileWatch', 'DoompileWatchWidgets')
+             for path in files_under(root / 'apps/watch' / folder)
+             if path.name != 'Info.plist'] if target == 'ios' else []
     assets = files_under(root / 'packages/design/BrandAssets.xcassets')
     if not assets:
         raise ValueError('Generated BrandAssets.xcassets are required for native preview')
-    return input_hashes(root, required + native + host + assets)
+    return input_hashes(root, required + native + host + watch + assets)
 
 
 def command_output(command):

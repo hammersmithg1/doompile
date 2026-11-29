@@ -11,6 +11,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private var reactFactory: RCTReactNativeFactory?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        DoompileWatchTransport.shared.start()
         let delegate = ReactDelegate()
         delegate.dependencyProvider = RCTAppDependencyProvider()
         let factory = RCTReactNativeFactory(delegate: delegate)

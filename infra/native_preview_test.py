@@ -135,6 +135,25 @@ class NativePreviewTests(unittest.TestCase):
                 self.assertNotEqual(before, self.fingerprint()['key'])
                 path.write_text(original)
 
+    def test_watch_inputs_and_watch_theme_invalidate_only_the_ios_shell(self):
+        ios = self.fingerprint()['key']
+        mac = self.fingerprint('macos')['key']
+        for name in ('apps/watch/DoompileWatch/DoompileWatchApp.swift',
+                     'apps/watch/DoompileWatchWidgets/MeetingRecordingWidget.swift',
+                     'apps/watch/DoompileWatch/Assets.xcassets/Contents.json'):
+            with self.subTest(name=name):
+                path = self.write(name, 'Watch native source')
+                self.assertNotEqual(ios, self.fingerprint()['key'])
+                self.assertEqual(mac, self.fingerprint('macos')['key'])
+                path.unlink()
+        self.write('apps/watch/WatchUITests.swift', 'independent Watch test selector')
+        self.assertEqual(ios, self.fingerprint()['key'])
+        self.write('apps/watch/DoompileWatch/Info.plist', 'generated commit metadata')
+        self.assertEqual(ios, self.fingerprint()['key'])
+        self.write('packages/design/tokens.json', 'new Watch accent')
+        self.assertNotEqual(ios, self.fingerprint()['key'])
+        self.assertEqual(mac, self.fingerprint('macos')['key'])
+
     def test_fingerprint_is_relocatable_and_includes_toolchain_and_instance(self):
         before = self.fingerprint()
         other = Path(self.temporary.name) / 'another-checkout'

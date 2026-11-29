@@ -15,14 +15,19 @@ on:
       - 'AGENTS.md'
       - 'README.md'
   workflow_dispatch:
+    inputs:
+      watch_only:
+        description: Validate only the standalone Apple Watch app
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: web-${{ github.ref }}
+  group: web-${{ github.ref }}-${{ inputs.watch_only && 'watch' || 'full' }}
   cancel-in-progress: true
 jobs:
   check:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: ${{ !inputs.watch_only && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +49,7 @@ jobs:
           retention-days: 7
 
   ui:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: ${{ !inputs.watch_only && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -67,19 +72,24 @@ jobs:
             playwright-report
           retention-days: 7
   ios:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: ${{ !inputs.watch_only && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/ios.yml
   macos:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: ${{ !inputs.watch_only && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/macos.yml
+  watch:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    permissions:
+      contents: read
+    uses: ./.github/workflows/watch.yml
   release-ios:
-    needs: [check, ui, ios, macos]
+    needs: [check, ui, ios, macos, watch]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DOOMPILE_TESTFLIGHT_AUTO_UPLOAD == 'true'
     permissions:
       contents: read
@@ -94,7 +104,7 @@ jobs:
       DOOMPILE_TS_CLIENT_ID: ${{ secrets.DOOMPILE_TS_CLIENT_ID }}
       DOOMPILE_TS_AUDIENCE: ${{ secrets.DOOMPILE_TS_AUDIENCE }}
   release-macos:
-    needs: [check, ui, ios, macos]
+    needs: [check, ui, ios, macos, watch]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DOOMPILE_MACOS_RELEASE_ENABLED == 'true'
     permissions:
       contents: read
@@ -108,7 +118,7 @@ jobs:
       DOOMPILE_TS_CLIENT_ID: ${{ secrets.DOOMPILE_TS_CLIENT_ID }}
       DOOMPILE_TS_AUDIENCE: ${{ secrets.DOOMPILE_TS_AUDIENCE }}
   delivery-web:
-    needs: [check, ui, ios, macos]
+    needs: [check, ui, ios, macos, watch]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.DOOMPILE_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5

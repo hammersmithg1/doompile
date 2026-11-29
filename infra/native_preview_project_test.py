@@ -1,10 +1,11 @@
 import importlib.util
 import os
 from pathlib import Path
+import plistlib
 import tempfile
 import unittest
 from unittest.mock import patch
-
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('preview_project_generator', ROOT / 'apps/native/generate_project.py')
@@ -13,23 +14,54 @@ spec.loader.exec_module(generator)
 
 
 class PreviewProjectTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / 'apps/ios/Doompile').mkdir(parents=True)
+        (self.root / 'packages/design/dist').mkdir(parents=True)
+        (self.root / 'packages/design/dist/app-1024.png').write_bytes(b'icon')
+        (self.root / 'packages/design/tokens.json').write_text('{"colors":{"lime":["#cff641","#cff641"]}}')
+        (self.root / 'package.json').write_text('{"version":"2.0.0"}')
+        patches = [patch.object(generator, 'REPO', self.root), patch.dict(os.environ, {
+            'DOOMPILE_BUILD_COMMIT': 'test', 'DOOMPILE_PUBLIC_URL': '',
+            'DOOMPILE_PREVIOUS_PUBLIC_URL': '', 'DOOMPILE_PREVIEW_UI_TESTS': '1',
+        })]
+        for item in patches:
+            item.start(); self.addCleanup(item.stop)
+
     def test_preview_driver_is_opt_in_and_release_keeps_full_driver(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / 'apps/ios/Doompile').mkdir(parents=True)
-            (root / 'package.json').write_text('{"version":"2.0.0"}')
-            with patch.object(generator, 'REPO', root), patch.dict(os.environ, {
-                'DOOMPILE_BUILD_COMMIT': 'test', 'DOOMPILE_PUBLIC_URL': '',
-                'DOOMPILE_PREVIOUS_PUBLIC_URL': '', 'DOOMPILE_PREVIEW_UI_TESTS': '1',
-            }):
-                generator.generate('ios')
-                project = root / 'apps/ios/Doompile.xcodeproj/project.pbxproj'
-                self.assertIn('../native/PreviewTests.swift', project.read_text())
-                self.assertNotIn('../native/NotesTests.swift', project.read_text())
-                os.environ.pop('DOOMPILE_PREVIEW_UI_TESTS')
-                generator.generate('ios')
-                self.assertIn('../native/NotesTests.swift', project.read_text())
-                self.assertNotIn('../native/PreviewTests.swift', project.read_text())
+        generator.generate('ios')
+        project = self.root / 'apps/ios/Doompile.xcodeproj/project.pbxproj'
+        self.assertIn('../native/PreviewTests.swift', project.read_text())
+        self.assertNotIn('../native/NotesTests.swift', project.read_text())
+        os.environ.pop('DOOMPILE_PREVIEW_UI_TESTS')
+        generator.generate('ios')
+        self.assertIn('../native/NotesTests.swift', project.read_text())
+        self.assertNotIn('../native/PreviewTests.swift', project.read_text())
+
+    def test_watch_companion_widget_and_real_ui_test_are_distinct_targets(self):
+        generator.generate('ios')
+        source = (self.root / 'apps/ios/Doompile.xcodeproj/project.pbxproj').read_text()
+        for name in ('DoompileWatch', 'DoompileWatchWidgets', 'DoompileWatchUITests'):
+            self.assertIn('name = "' + name + '";', source)
+        self.assertIn('productType = "com.apple.product-type.app-extension"', source)
+        self.assertIn('name = "Embed Watch Content"', source)
+        self.assertIn('name = "Embed Watch Widgets"', source)
+        scheme = ElementTree.parse(self.root / 'apps/ios/Doompile.xcodeproj/xcshareddata/xcschemes/DoompileWatch.xcscheme')
+        self.assertEqual(scheme.find('.//TestableReference/BuildableReference').attrib['BlueprintName'], 'DoompileWatchUITests')
+        self.assertEqual(scheme.find('.//BuildActionEntry/BuildableReference').attrib['BlueprintName'], 'DoompileWatch')
+        phone = plistlib.loads((self.root / 'apps/ios/Doompile/Info.plist').read_bytes())
+        watch = plistlib.loads((self.root / 'apps/watch/DoompileWatch/Info.plist').read_bytes())
+        widget = plistlib.loads((self.root / 'apps/watch/DoompileWatchWidgets/Info.plist').read_bytes())
+        self.assertEqual(phone['UIBackgroundModes'], ['audio'])
+        self.assertTrue(phone['NSMicrophoneUsageDescription'])
+        self.assertTrue(watch['WKApplication'])
+        self.assertTrue(watch['WKRunsIndependentlyOfCompanionApp'])
+        self.assertEqual(watch['WKCompanionAppBundleIdentifier'], 'app.doompile')
+        self.assertEqual(watch['UIBackgroundModes'], ['audio'])
+        self.assertEqual(widget['NSExtension']['NSExtensionPointIdentifier'], 'com.apple.widgetkit-extension')
+        self.assertNotIn('NSMicrophoneUsageDescription', widget)
 
 
 if __name__ == '__main__':

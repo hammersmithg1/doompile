@@ -19,6 +19,8 @@
 @property (nonatomic, assign) BOOL embedded;
 @property (nonatomic, assign) BOOL active;
 @property (nonatomic, copy) NSString *visibleViewport;
+@property (nonatomic, copy) NSString *mediaState;
+@property (nonatomic, copy) RCTDirectEventBlock onMediaAction;
 @property (nonatomic, copy) RCTDirectEventBlock onDocumentChange;
 @property (nonatomic, copy) RCTDirectEventBlock onHeightChange;
 @property (nonatomic, copy) RCTDirectEventBlock onScrollAttempt;
@@ -38,6 +40,8 @@
 - (void)armReadyWatchdog;
 - (void)markBridgeReady;
 - (void)applyVisibleViewport;
+- (void)applyMediaState;
+- (NSString *)mediaStateJSON;
 - (void)applyActivity;
 - (void)recoverBeforeEditingForEvent:(NSString *)event;
 - (void)handleNavigationFailure:(WKNavigation *)navigation webView:(WKWebView *)webView error:(NSError *)error;
@@ -126,6 +130,8 @@
   WKUserContentController *controller = _webView.configuration.userContentController;
   [controller removeAllUserScripts];
   [controller addUserScript:[[WKUserScript alloc] initWithSource:bridge injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+  NSString *initialMedia = [NSString stringWithFormat:@"window.__DOOMPILE_MEDIA_STATE__=%@;", [self mediaStateJSON]];
+  [controller addUserScript:[[WKUserScript alloc] initWithSource:initialMedia injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
   _currentNavigation = [_webView loadHTMLString:_html ?: @"" baseURL:nil];
   [self armReadyWatchdog];
 }
@@ -156,6 +162,7 @@
     NSLog(@"[DPEditor] bridge-ready");
     [self applyActivity];
     [self applyVisibleViewport];
+    [self applyMediaState];
     if (self.onReady) self.onReady(@{});
   }
 }
@@ -235,6 +242,26 @@
   [self armReadyWatchdog];
 }
 #endif
+- (NSString *)mediaStateJSON
+{
+  NSData *data = [_mediaState ?: @"{}" dataUsingEncoding:NSUTF8StringEncoding];
+  id state = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  if (![state isKindOfClass:NSDictionary.class]) return @"{}";
+  NSData *serialized = [NSJSONSerialization dataWithJSONObject:state options:0 error:nil];
+  return [[NSString alloc] initWithData:serialized encoding:NSUTF8StringEncoding] ?: @"{}";
+}
+- (void)setMediaState:(NSString *)mediaState
+{
+  if ([_mediaState isEqualToString:mediaState]) return;
+  _mediaState = [mediaState copy];
+  [self applyMediaState];
+}
+- (void)applyMediaState
+{
+  if (!_webView || !_bridgeReady) return;
+  NSString *script = [NSString stringWithFormat:@"window.__DOOMPILE_MEDIA_STATE__=%@;window.dispatchEvent(new CustomEvent('doompile-media-state',{detail:window.__DOOMPILE_MEDIA_STATE__}));", [self mediaStateJSON]];
+  [_webView evaluateJavaScript:script completionHandler:nil];
+}
 - (void)setEmbedded:(BOOL)embedded
 {
   _embedded = embedded;
@@ -251,6 +278,10 @@
   NSData *data = [envelope[@"payload"] dataUsingEncoding:NSUTF8StringEncoding];
   NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   if (![payload isKindOfClass:NSDictionary.class]) return;
+  if ([@[@"meeting-record", @"audio-playback", @"note-open"] containsObject:payload[@"type"]]) {
+    if (_active && self.onMediaAction) self.onMediaAction(@{@"message": envelope[@"payload"]});
+    return;
+  }
   if ([payload[@"type"] isEqual:@"ready"]) {
     [self markBridgeReady];
     return;
@@ -351,6 +382,8 @@ RCT_EXPORT_VIEW_PROPERTY(dark, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(embedded, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(active, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(visibleViewport, NSString)
+RCT_EXPORT_VIEW_PROPERTY(mediaState, NSString)
+RCT_EXPORT_VIEW_PROPERTY(onMediaAction, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onDocumentChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onHeightChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onScrollAttempt, RCTDirectEventBlock)
