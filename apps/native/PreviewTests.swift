@@ -297,7 +297,11 @@ final class PreviewTests: XCTestCase {
                 format: "label == %@ OR label == %@ OR label == %@ OR label == %@",
                 "Allow", "OK", "Разрешить", "ОК")).firstMatch
             guard allow.exists else { return false }
+#if os(macOS)
+            allow.click()
+#else
             allow.tap()
+#endif
             return true
         }
         defer { removeUIInterruptionMonitor(permission) }
@@ -313,9 +317,18 @@ final class PreviewTests: XCTestCase {
         let tapPoint = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
 #if os(macOS)
         tapPoint.click()
-        // A subsequent real interaction lets XCTest service the TCC prompt.
-        // The accepted short tap must still be discarded after permission resolves.
-        control("nav-daily").tap()
+        // The TCC dialog arrives asynchronously after the click. Polling app
+        // state alone does not invoke an interruption monitor; interact only
+        // after the modal has disabled the app. Already granted access needs no
+        // dialog. The accepted short tap must still be discarded afterwards.
+        let permissionShown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !self.app.isEnabled
+        }, object: nil)
+        _ = XCTWaiter.wait(for: [permissionShown], timeout: 5)
+        if !app.isEnabled {
+            capture("preview-meeting-mac-microphone-permission")
+            control("nav-daily").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        }
 #else
         tapPoint.tap()
 #endif
@@ -368,6 +381,7 @@ final class PreviewTests: XCTestCase {
         }
         let beforeBackground = recordedSeconds()
         XCTAssertGreaterThanOrEqual(beforeBackground, 0, "The meeting must expose its actual recorder duration")
+        let backgroundWallStart = ProcessInfo.processInfo.systemUptime
         XCUIDevice.shared.press(.home)
         let backgroundAt = ProcessInfo.processInfo.systemUptime
         let backgroundInterval = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -377,9 +391,10 @@ final class PreviewTests: XCTestCase {
         app.activate()
         require(control("stop-meeting"), "the same latched recording after returning from the background")
         let advanced = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in recordedSeconds() > beforeBackground }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 5), .completed,
-                       "The native recorder duration must advance across a real background transition")
-        capture("preview-meeting-background-resumed-light")
+        let backgroundResult = XCTWaiter.wait(for: [advanced], timeout: 5)
+        let returnedClock = recordedSeconds()
+        let backgroundWallToStop = ProcessInfo.processInfo.systemUptime - backgroundWallStart
+        capture("preview-meeting-background-returned-light")
 #endif
         control("stop-meeting").tap()
         waitForRecordingIdle()
@@ -394,6 +409,28 @@ final class PreviewTests: XCTestCase {
 
         let notes = command("Заметки встречи")
         require(notes, "the real editable meeting body in WKWebView", timeout: 45)
+#if os(iOS)
+        // Finalize the actual native file before preserving the strict clock
+        // assertion. Its saved block duration distinguishes a stale UI/bridge
+        // clock from an audio timeline that stopped in the background.
+        let finalizedProgress = command("Воспроизведение записи")
+        XCTAssertTrue(finalizedProgress.waitForExistence(timeout: 5), "The saved native clip must expose its duration")
+        let backgroundDiagnostic = "beforeClock=\(beforeBackground); returnedClock=\(returnedClock); wallToStop=\(backgroundWallToStop); savedProgress=\(String(describing: finalizedProgress.value)); savedProgressBounds=\(finalizedProgress.frame); appState=\(app.state.rawValue); keyboard=\(app.keyboards.firstMatch.exists)"
+        print("Background continuity diagnostic: \(backgroundDiagnostic)")
+        let continuity = XCTAttachment(string: backgroundDiagnostic)
+        continuity.name = "preview-meeting-background-file-diagnostic"
+        continuity.lifetime = .keepAlways
+        add(continuity)
+        if backgroundResult != .completed {
+            capture("preview-meeting-background-finalized-diagnostic-light")
+            let hierarchy = XCTAttachment(string: app.debugDescription)
+            hierarchy.name = "preview-meeting-background-finalized-accessibility"
+            hierarchy.lifetime = .keepAlways
+            add(hierarchy)
+        }
+        XCTAssertEqual(backgroundResult, .completed,
+                       "The native recorder duration must advance across a real background transition")
+#endif
         notes.tap()
         let thought = "Проверить протокол."
 #if os(iOS)
