@@ -354,3 +354,52 @@ platform hosts, сборка и доставка совпадают с `1f41728`
 Daily preview продолжает проверку нового бюджета 180 с и перезапуска. Его общий
 успех до завершения не заявляется. Пакет готов к одному новому выпускному CI;
 публикация требует успешных обязательных проверок и проверки выбранного staging.
+
+## Фактический выпуск
+
+Готовый main-кандидат `571a2bb` прошёл
+[CI 46270113274](https://github.com/hammersmithg1/doompile/actions/runs/46270113274):
+общая проверка, browser UI, **Mac 8/8**, **iOS 7/7**. Полный Mac дополнительно
+проверил универсальную сборку Intel/Apple Silicon и механизм подписанного
+обновления. Просмотрены свежие Native Mac Restore/light-theme и девять iOS
+состояний: Unicode/пустое поле, task, caret, инбокс, dark persistence и toolbar.
+Замечаний нет.
+[Mac-проверка](../../.agents/local/final-release/macos/46270113274/validation-review.json),
+[iOS-проверка](../../.agents/local/final-release/ios/46270113274/validation.json),
+[свежие iOS captures](../../.agents/local/final-release/ios/46270113274/capture-review.json).
+
+В production перенесён тот же проверенный staging-образ:
+`sha256:fe3c979027221da14fea9f6a6d6cf863e8f607aada04c8749918b760f8e08d2e`,
+release `r20261129t135601z-571a2bb770ba`. До переключения сохранён и проверен backup;
+после — фактический image ID, public/local health, `/doompile` и все девять JS/CSS
+ресурсов. Таймер доставки включён. Все три delivery receipt обработаны;
+нативные symbols и manifests сохранены сервером.
+[Production](../../.agents/local/final-release/production-verification.json),
+[ресурсы](../../.agents/local/final-release/production-assets.json),
+[доставка](../../.agents/local/final-release/delivery-verification.json).
+
+iOS **29.1** подтверждён App Store Connect как `VALID` и `IN_BETA_TESTING` для
+того же `571a2bb`. Mac **40.46270113274.1** проверен с публичного URL: ZIP скачан,
+его длина/целостность, embedded commit, Ed25519-подпись и прежний ключ установленных
+клиентов совпали. Использована существующая personal/Sparkle-ветка публикации.
+[TestFlight](../../.agents/local/final-release/ios/46270113274/availability-proof.json),
+[публичный Mac и health](../../.agents/local/final-release/availability.json).
+
+После выпуска отдельно исправляется только preview-tooling. Новых изменений
+интерфейса, приложения, подписи или доставки нет. Холодная системная подсказка
+клавиатуры и задержка AX были воспроизведены на кадрах; ожидание WK-документа
+согласовано с полным драйвером (45 с), точный native-value проверяется свежим
+запросом (8 с), ввод не повторяется. Независимые NativeTask и Daily/Editor теперь
+разделены, каждый использует собственный UUID. Workflow строго требует фактическое
+число успешных тестов для выбранного сценария. Выбор
+и отклонение неполных результатов проверены инфраструктурными тестами и actionlint.
+Эти тестовые исправления проверяются только runner из прежней оболочки;
+пользовательскому приложению повторный выпуск не нужен.
+
+Первый совмещённый iOS-проход `3467085` выполнил **3/3 без ошибок**: Daily 127,199 с,
+Editor 55,203 с, NativeTask 81,736 с. Подготовка XCTest до suite заняла 444 с;
+общий лимит 12 минут остановил финализацию xcresult. Экспорт этого неуспешного job
+не засчитывается. Чтобы сохранить общий лимит, стандартный `both` снова выбирает
+только Daily+Editor, а отдельный native-input probe доступен через iOS `task`.
+Код пройденных Swift-проверок сохраняется; уточняются только выбор и проверка
+числа кейсов. Независимые remote-сценарии могут выполняться параллельно.

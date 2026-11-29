@@ -11,10 +11,11 @@ import unittest
 
 WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/native-preview.yml'
 CASES = {
-    ('ios', 'daily'): ['testDailyPreview', 'testNativeTaskInputPreview'],
-    ('ios', 'both'): ['testDailyPreview', 'testNativeTaskInputPreview', 'testEditorPreview'],
+    ('ios', 'daily'): ['testDailyPreview'],
+    ('ios', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('ios', 'editor'): ['testEditorPreview'],
     ('ios', 'navigation'): ['testNavigationPreview'],
+    ('ios', 'task'): ['testNativeTaskInputPreview'],
     ('macos', 'daily'): ['testDailyPreview'],
     ('macos', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('macos', 'editor'): ['testEditorPreview'],
@@ -25,9 +26,10 @@ CASES = {
 class NativePreviewWorkflowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.source = WORKFLOW.read_text()
         step = re.search(
             r'- name: Exercise selected native UI without compiling\n.*?        run: \|\n(.*?)(?=\n      - )',
-            WORKFLOW.read_text(), re.S,
+            cls.source, re.S,
         )
         if step is None:
             raise AssertionError('The preview exercise step is missing')
@@ -35,6 +37,52 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         recording = script.index('if [ "$PREVIEW_PLATFORM" = ios ]; then\n  xcrun simctl io')
         cls.selection = script[:recording]
         cls.result_guard = script[script.index('python3 - "$PREVIEW_OUTPUT/tests.json"'):]
+        options = re.search(
+            r'- name: Validate preview options\n        run: \|\n(.*?)(?=\n      - )',
+            cls.source, re.S,
+        )
+        if options is None:
+            raise AssertionError('The early preview option guard is missing')
+        cls.option_guard = textwrap.dedent(options[1])
+        cls.guard_position = options.start()
+
+    def check_options(self, requested_platform, platform, scenario):
+        return subprocess.run(
+            ['bash', '-e', '-c', self.option_guard],
+            env={**os.environ, 'PREVIEW_REQUESTED_PLATFORM': requested_platform,
+                 'PREVIEW_PLATFORM': platform, 'PREVIEW_SCENARIO': scenario,
+                 'PREVIEW_RUNNER_SEED_KEY': '', 'PREVIEW_SEED_RUN': ''},
+            capture_output=True, text=True,
+        )
+
+    def test_supported_scenarios_pass_the_early_guard(self):
+        for platform, scenario in CASES:
+            with self.subTest(platform=platform, scenario=scenario):
+                result = self.check_options(platform, platform, scenario)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        for platform in ('ios', 'macos'):
+            result = self.check_options('both', platform, 'both')
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unsupported_task_targets_fail_before_native_cache_access(self):
+        self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@v4'))
+        for requested, actual in (('macos', 'macos'), ('both', 'ios'),
+                                  ('both', 'macos'), ('ios', 'macos')):
+            with self.subTest(requested=requested, actual=actual):
+                result = self.check_options(requested, actual, 'task')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('The task scenario requires platform ios.', result.stderr)
+
+    def test_independent_scenarios_have_non_cancelling_slots(self):
+        concurrency = re.search(r'\nconcurrency:\n(.*?)(?=\njobs:)', self.source, re.S)
+        self.assertIsNotNone(concurrency)
+        self.assertIn('cancel-in-progress: false', concurrency[1])
+        group = re.search(r'  group: (.+)', concurrency[1])[1]
+        self.assertIn('${{ github.ref }}', group)
+        self.assertIn('${{ inputs.platform }}', group)
+        both = group.replace('${{ inputs.scenario }}', 'both')
+        task = group.replace('${{ inputs.scenario }}', 'task')
+        self.assertNotEqual(both, task)
 
     def test_each_surface_runs_only_its_requested_scenarios(self):
         for (platform, scenario), methods in CASES.items():

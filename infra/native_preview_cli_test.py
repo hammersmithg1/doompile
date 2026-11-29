@@ -10,6 +10,21 @@ spec.loader.exec_module(cli)
 
 
 class PreviewCLITests(unittest.TestCase):
+    def test_task_scenario_requires_ios(self):
+        cli.validate_scenario_options('ios', 'task')
+        for platform in ('both', 'ios', 'macos'):
+            for scenario in ('both', 'daily', 'editor', 'navigation'):
+                cli.validate_scenario_options(platform, scenario)
+
+    @patch.object(cli, 'output')
+    @patch.object(cli, 'gh_json')
+    def test_unsupported_task_scenario_stops_before_any_external_call(self, gh, output):
+        for platform in ('both', 'macos'):
+            with self.subTest(platform=platform), self.assertRaisesRegex(ValueError, '--platform ios'):
+                cli.dispatch('main', platform, 'task')
+        gh.assert_not_called()
+        output.assert_not_called()
+
     def test_runner_refresh_requires_exact_single_platform_key(self):
         cli.validate_seed_options('ios', None, 'a' * 64)
         for platform, seed, key in [('both', None, 'a' * 64), ('ios', 123, 'a' * 64),

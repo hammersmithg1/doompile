@@ -12,7 +12,7 @@ on:
       scenario:
         description: Short isolated UI scenario
         type: choice
-        options: [both, daily, editor, navigation]
+        options: [both, daily, editor, navigation, task]
         default: both
       request_id:
         description: Optional dispatch identifier for the server CLI
@@ -36,7 +36,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: native-preview-${{ github.ref }}-${{ inputs.platform }}
+  group: native-preview-${{ github.ref }}-${{ inputs.platform }}-${{ inputs.scenario }}
   cancel-in-progress: false
 
 jobs:
@@ -83,10 +83,12 @@ jobs:
       - name: Identify native inputs
         id: fingerprint
         run: python3 .agents/ci/native_preview.py fingerprint "$PREVIEW_PLATFORM" --github-output
-      - name: Validate explicit runner refresh options
+      - name: Validate preview options
         run: |
           python3 - <<'PY'
           import os, re
+          if os.environ['PREVIEW_SCENARIO'] == 'task' and (os.environ['PREVIEW_REQUESTED_PLATFORM'] != 'ios' or os.environ['PREVIEW_PLATFORM'] != 'ios'):
+              raise SystemExit('The task scenario requires platform ios.')
           key = os.environ['PREVIEW_RUNNER_SEED_KEY']
           if key and (not re.fullmatch('[0-9a-f]{64}', key) or os.environ['PREVIEW_SEED_RUN'] or os.environ['PREVIEW_REQUESTED_PLATFORM'] == 'both'):
               raise SystemExit('Runner refresh requires an exact SHA-256 cache key, one platform, and no seed_run.')
@@ -205,9 +207,9 @@ jobs:
           filters=()
           if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = daily ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testDailyPreview")
-            if [ "$PREVIEW_PLATFORM" = ios ]; then
-              filters+=("-only-testing:DoompileUITests/PreviewTests/testNativeTaskInputPreview")
-            fi
+          fi
+          if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = task ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testNativeTaskInputPreview")
           fi
           if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = editor ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testEditorPreview")
@@ -228,12 +230,10 @@ jobs:
             -parallel-testing-enabled NO "${filters[@]}" > "$PREVIEW_OUTPUT/test.log" 2>&1
           xcrun xcresulttool get test-results summary --path "$PREVIEW_OUTPUT/Preview.xcresult" \
             > "$PREVIEW_OUTPUT/tests.json"
-          python3 - "$PREVIEW_OUTPUT/tests.json" "$PREVIEW_SCENARIO" "$PREVIEW_PLATFORM" <<'PY'
+          python3 - "$PREVIEW_OUTPUT/tests.json" "$PREVIEW_SCENARIO" <<'PY'
           import json, sys
           summary = json.load(open(sys.argv[1]))
           expected = 2 if sys.argv[2] == 'both' else 1
-          if sys.argv[3] == 'ios' and sys.argv[2] in ('daily', 'both'):
-              expected += 1
           if summary.get('passedTests') != expected or summary.get('totalTestCount') != expected:
               raise SystemExit(f'Expected {expected} passed preview tests; got {summary}')
           PY
