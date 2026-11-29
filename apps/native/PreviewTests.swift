@@ -33,6 +33,12 @@ final class PreviewTests: XCTestCase {
     override func tearDown() {
         if (testRun?.failureCount ?? 0) > 0, app.state == .runningForeground {
             capture("preview-failure")
+#if os(macOS)
+            let fullScreen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            fullScreen.name = "preview-failure-system-screen"
+            fullScreen.lifetime = .keepAlways
+            add(fullScreen)
+#endif
             let tree = XCTAttachment(string: app.debugDescription)
             tree.name = "preview-failure-accessibility"
             tree.lifetime = .keepAlways
@@ -46,6 +52,17 @@ final class PreviewTests: XCTestCase {
             app.launch()
             XCTAssertTrue(control("nav-daily").waitForExistence(timeout: 15),
                           "The review reset must finish before disposing the native recording dataset")
+            waitForRecordingIdle()
+            XCTAssertFalse(control("recording-result").exists,
+                           "The reset must leave no retained recording result or recovery error")
+            XCTAssertEqual(app.buttons.matching(NSPredicate(format:
+                "identifier BEGINSWITH %@", "daily-capture-")).count, 0,
+                           "The same-owner reset must remove this case's daily captures")
+            control("nav-notes").tap()
+            require(control("create-note"), "the empty own-note tree after the guarded reset")
+            XCTAssertEqual(app.buttons.matching(NSPredicate(format:
+                "identifier MATCHES %@", "note-[0-9a-f-]{36}")).count, 0,
+                           "The same-owner reset must remove this case's own notes")
             app.terminate()
         }
         let timing = XCTAttachment(string: String(format: "Elapsed: %.2f seconds", Date().timeIntervalSince(startedAt)))
@@ -102,6 +119,85 @@ final class PreviewTests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+
+#if os(macOS)
+    private func handleMacMicrophoneDialog() -> Bool {
+        let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screen.name = "preview-mac-microphone-system-screen"
+        screen.lifetime = .keepAlways
+        add(screen)
+        let frame = app.windows.firstMatch.frame
+        let ownPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "app.doompile.macos").map(\.processIdentifier))
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var lines = ["Target app window=\(frame)"]
+        var candidates: [String: CGFloat] = [:]
+        for window in windows {
+            let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1
+            let owner = NSRunningApplication(processIdentifier: pid)
+            let bundle = owner?.bundleIdentifier ?? "<none>"
+            let name = window[kCGWindowOwnerName as String] as? String ?? "<none>"
+            let bounds = window[kCGWindowBounds as String] as? [String: Any] ?? [:]
+            let rect = CGRect(x: (bounds["X"] as? NSNumber)?.doubleValue ?? 0,
+                              y: (bounds["Y"] as? NSNumber)?.doubleValue ?? 0,
+                              width: (bounds["Width"] as? NSNumber)?.doubleValue ?? 0,
+                              height: (bounds["Height"] as? NSNumber)?.doubleValue ?? 0)
+            let title = window[kCGWindowName as String] as? String ?? "<redacted>"
+            lines.append("pid=\(pid), bundle=\(bundle), owner=\(name), bounds=\(rect), title=\(title)")
+            if !ownPIDs.contains(pid), rect.width >= 80, rect.height >= 80,
+               rect.intersects(frame), let identifier = owner?.bundleIdentifier {
+                candidates[identifier] = min(candidates[identifier] ?? .greatestFiniteMagnitude, rect.width * rect.height)
+            }
+        }
+        for running in NSWorkspace.shared.runningApplications {
+            let bundle = running.bundleIdentifier ?? "<none>"
+            let name = running.localizedName ?? "<none>"
+            lines.append("Registered pid=\(running.processIdentifier), bundle=\(bundle), name=\(name)")
+        }
+        let details = lines.joined(separator: "\n")
+        print("Actual Mac microphone window owners:\n\(details)")
+        let owners = XCTAttachment(string: details)
+        owners.name = "preview-mac-permission-window-owners"
+        owners.lifetime = .keepAlways
+        add(owners)
+        // Inspect at most four actual on-screen owners, smallest window first.
+        // Never launch or activate helper apps, and never guess a bundle ID.
+        for identifier in candidates.keys.sorted(by: { candidates[$0]! < candidates[$1]! }).prefix(4) {
+            let proxy = XCUIApplication(bundleIdentifier: identifier)
+            guard proxy.state != .notRunning else { continue }
+            let hierarchy = proxy.debugDescription
+            print("Discovered Mac dialog owner \(identifier):\n\(hierarchy)")
+            let tree = XCTAttachment(string: identifier + "\n" + hierarchy)
+            tree.name = "preview-mac-permission-owner-" + identifier
+            tree.lifetime = .keepAlways
+            add(tree)
+            // Match the permission text and its button inside the same actual
+            // dialog, sheet or window. An owner's unrelated Allow button must
+            // never be selected from its application-wide accessibility tree.
+            let containers = proxy.dialogs.allElementsBoundByIndex + proxy.alerts.allElementsBoundByIndex +
+                proxy.sheets.allElementsBoundByIndex + proxy.windows.allElementsBoundByIndex
+            for container in containers.prefix(12) {
+                guard container.exists, container.frame.intersects(frame) else { continue }
+                let text = ([container.label] + container.staticTexts.allElementsBoundByIndex.flatMap {
+                    [$0.label, $0.value as? String ?? ""]
+                }).joined(separator: "\n")
+                guard text.localizedCaseInsensitiveContains("Doompile"),
+                      text.localizedCaseInsensitiveContains("microphone") || text.localizedCaseInsensitiveContains("микрофон") else { continue }
+                let allowed = container.buttons.matching(NSPredicate(
+                    format: "label == %@ OR label == %@", "Allow", "Разрешить"))
+                guard allowed.count == 1 else { continue }
+                let allow = allowed.firstMatch
+                guard allow.isEnabled, allow.isHittable else { continue }
+                print("Approve actual microphone dialog: owner=\(identifier), container=\(text), button=\(allow.debugDescription)")
+                allow.click()
+                let unblocked = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.app.isEnabled }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [unblocked], timeout: 5), .completed,
+                               "The actual microphone consent must unblock Doompile")
+                return true
+            }
+        }
+        return false
+    }
+#endif
 
     private func enter(_ text: String, in field: XCUIElement) {
 #if os(macOS)
@@ -213,16 +309,6 @@ final class PreviewTests: XCTestCase {
                        "Native microphone/recording failed; inspect the failure screenshot and accessibility tree", file: file, line: line)
     }
 
-    private func deleteVisibleNote() {
-        let remove = control("delete-note")
-        if !remove.exists || !remove.isHittable {
-            require(control("note-more"), "the current note actions")
-            control("note-more").tap()
-        }
-        require(remove, "Delete note in the current note actions")
-        remove.tap()
-    }
-
     func testMeetingRecordingPreview() throws {
         // One independent case on each surface. Real AVAudioRecorder is required:
         // denied permission or missing Simulator hardware must fail, never fake a pass.
@@ -330,12 +416,14 @@ final class PreviewTests: XCTestCase {
         _ = XCTWaiter.wait(for: [permissionShown], timeout: 5)
         if !app.isEnabled {
             capture("preview-meeting-mac-microphone-permission")
+            let approvedByOwner = handleMacMicrophoneDialog()
             let permissionTarget = control("nav-daily")
-            permissionTarget.click()
-            if !permissionHandlerInvoked || !app.isEnabled {
+            if !approvedByOwner { permissionTarget.click() }
+            if !approvedByOwner && (!permissionHandlerInvoked || !app.isEnabled) {
                 print("Mac permission interaction: handler=\(permissionHandlerInvoked), enabled=\(app.isEnabled), nav=\(permissionTarget.debugDescription), alerts=\(app.alerts.debugDescription), app=\(app.debugDescription)")
                 capture("preview-meeting-mac-permission-after-interaction")
             }
+            XCTAssertTrue(app.isEnabled, "The discovered microphone permission must be approved before recording")
         }
 #else
         tapPoint.tap()
@@ -547,21 +635,9 @@ final class PreviewTests: XCTestCase {
         command("Приостановить запись встречи").tap()
         capture("preview-meeting-notes-persisted-dark")
 
-        // Remove only this case's two notes through the real UI. Its review
-        // account and recordings are isolated from every other preview case.
-        deleteVisibleNote()
-        require(control("nav-daily"), "Daily Inbox after deleting the test meeting")
-        control("nav-daily").tap()
-        let daily = control("daily-open-note-\(day)")
-        reveal(daily, in: feed)
-        daily.tap()
-        requireDocument("the disposable full daily note")
-        deleteVisibleNote()
-        require(control("nav-daily"), "Daily Inbox after deleting the test daily note")
-        control("nav-daily").tap()
-        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in captures.count == 0 }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 8), .completed,
-                       "The focused case must remove its own daily capture data")
+        // tearDown relaunches with the same UUID-scoped guarded reset, deletes
+        // both notes and their native audio, and verifies the empty UI. Avoid
+        // duplicating that cleanup with two more editor/menu traversals here.
     }
 
     private func dayKey() -> String {
