@@ -415,3 +415,11 @@ Editor 55,203 с, NativeTask 81,736 с. Подготовка XCTest до suite �
 по затронутому поведению; `both` сохранён как явный расширенный запуск.
 Правки defaults проверены 15 инфраструктурными тестами и actionlint.
 [Фактический iOS input, captures и provenance](../../.agents/local/final-release/ios/46277265627/review.json).
+
+Финальные экспорты перенесены в `main` (`1fc452f`) через явные успешные seed-runs:
+Mac `46279555421` — **1/1 за 3:03**, iOS `46279453506` — **1/1 за 9:59**.
+Обе проверки пропустили компиляцию приложения и runner; provenance совпал,
+кэш основной ветки сохранён. Эти правки инструментов не требуют нового выпуска
+уже доставленного приложения.
+[Mac main](../../.agents/local/final-release/macos/1fc452f-main-warmup-review.json),
+[iOS main](../../.agents/local/final-release/ios/46279453506/review.json).
