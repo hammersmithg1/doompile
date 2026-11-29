@@ -235,8 +235,7 @@ final class PreviewTests: XCTestCase {
             let local = FileManager.default.temporaryDirectory.appendingPathComponent("preview-browser-\(UUID().uuidString).m4a")
             try FileManager.default.copyItem(at: fixture, to: local)
             defer { try? FileManager.default.removeItem(at: local) }
-            // Diagnose the actual alternate playback path before retaining the
-            // strict production-backend assertion below. Readiness alone is
+            // Exercise the production playback backend. Readiness alone is
             // insufficient: the real local fixture must advance while playing.
 #if os(iOS)
             let probeSession = AVAudioSession.sharedInstance()
@@ -276,9 +275,9 @@ final class PreviewTests: XCTestCase {
             player.pause()
             let itemError = playerItem.error?.localizedDescription ?? "none"
             let diagnostic = "AVURLAsset duration=\(assetDuration), playable=\(assetPlayable), load=\(loadedResult.rawValue), error=\(assetError); AVPlayerItem status=\(itemStatus.rawValue), duration=\(itemDuration), ready=\(readyResult.rawValue), error=\(itemError); AVPlayer position=\(playedSeconds), advanced=\(advancedResult.rawValue)"
-            print("Browser codec diagnostic: \(diagnostic)")
+            print("Browser codec compatibility: \(diagnostic)")
             let playbackDiagnostic = XCTAttachment(string: diagnostic)
-            playbackDiagnostic.name = "preview-browser-avplayer-diagnostic"
+            playbackDiagnostic.name = "preview-browser-native-codec-compatibility"
             playbackDiagnostic.lifetime = .keepAlways
             add(playbackDiagnostic)
             player.replaceCurrentItem(with: nil)
@@ -292,15 +291,6 @@ final class PreviewTests: XCTestCase {
             XCTAssertLessThan(itemDuration, 5, "The 2.299-second fixture must have a plausible player duration")
             XCTAssertEqual(advancedResult, .completed, "AVPlayer must actually play the fixture, not merely prepare")
             XCTAssertGreaterThan(playedSeconds, 0.5, "The actual playback position must advance")
-            let compatibility = try AVAudioPlayer(contentsOf: local)
-            XCTAssertTrue(compatibility.prepareToPlay(), "Core AV must decode the browser-produced recording before release")
-            XCTAssertGreaterThan(compatibility.duration, 0.5, "The decoded browser recording must contain actual audio frames")
-            XCTAssertLessThan(compatibility.duration, 5, "The 2.299-second browser recording must not decode to a bogus duration")
-            let decoded = XCTAttachment(string: "browser-compat.mp4 copied as .m4a · AVAudioPlayer duration=\(compatibility.duration), channels=\(compatibility.numberOfChannels)")
-            decoded.name = "preview-browser-native-codec-compatibility"
-            decoded.lifetime = .keepAlways
-            add(decoded)
-            compatibility.stop()
         }
         let permission = addUIInterruptionMonitor(withDescription: "Microphone permission") { alert in
             let allow = alert.buttons.matching(NSPredicate(
@@ -467,8 +457,48 @@ final class PreviewTests: XCTestCase {
         assertMeetingNotes()
         let retainedAudio = command("Воспроизвести запись встречи")
         require(retainedAudio, "the retained native meeting recording")
+        func playbackSeconds() -> Int {
+            let progress = self.command("Воспроизведение записи")
+            let value = progress.value
+            var text = (value as? String ?? "").components(separatedBy: " из ").first ?? ""
+            if !text.contains(":") {
+                let elapsed = self.app.webViews.staticTexts.matching(NSPredicate(
+                    format: "label MATCHES %@", "[0-9]+:[0-9]+ / [0-9]+:[0-9]+")).firstMatch
+                if elapsed.exists { text = elapsed.label.components(separatedBy: " / ").first ?? "" }
+            }
+            let pieces = text.split(separator: ":").compactMap { Int($0) }
+            if pieces.count == 2 { return pieces[0] * 60 + pieces[1] }
+            // Some WebKit AX versions expose a numeric progress value instead
+            // of aria-valuetext. Only zero has an unambiguous shared meaning.
+            if let number = value as? NSNumber, number.doubleValue == 0 { return 0 }
+            return -1
+        }
+        func waitForPlayback(_ description: String, timeout: TimeInterval = 8, _ condition: @escaping () -> Bool) {
+            let expected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: timeout), .completed, description)
+        }
         retainedAudio.tap()
         require(command("Приостановить запись встречи"), "actual native playback of the retained meeting file")
+        waitForPlayback("The native playback position must really advance") { playbackSeconds() >= 1 }
+        command("Приостановить запись встречи").tap()
+        require(retainedAudio, "the paused native recording")
+        let pausedAt = playbackSeconds()
+        XCTAssertGreaterThanOrEqual(pausedAt, 1, "Pausing must retain the nonzero playhead")
+        let pauseStarted = ProcessInfo.processInfo.systemUptime
+        waitForPlayback("Observe a real pause interval", timeout: 3) {
+            ProcessInfo.processInfo.systemUptime - pauseStarted >= 1.2
+        }
+        XCTAssertEqual(playbackSeconds(), pausedAt, "The paused native playhead must stay still")
+        retainedAudio.tap()
+        require(command("Приостановить запись встречи"), "resuming the paused native recording")
+        waitForPlayback("Resume must advance from the retained position") { playbackSeconds() > pausedAt }
+        waitForPlayback("Natural end must clear the native player and reset its position", timeout: 15) {
+            retainedAudio.exists && playbackSeconds() == 0
+        }
+        capture("preview-meeting-playback-ended-dark")
+        retainedAudio.tap()
+        require(command("Приостановить запись встречи"), "replaying the naturally ended native recording")
+        waitForPlayback("Replay must really start and advance again") { playbackSeconds() >= 1 }
         command("Приостановить запись встречи").tap()
         capture("preview-meeting-notes-persisted-dark")
 

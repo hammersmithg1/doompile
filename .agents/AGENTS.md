@@ -27,6 +27,8 @@ Full candidate CI is explicit: dispatch the Doompile workflow for the ready bran
 
 Use the short feedback loop by default for UI work: a private live web preview while editing, then `scripts/native-preview.py` for the affected Apple platform and scenario; see [native preview](../docs/native-preview.md). It bundles current JS/editor sources, reuses the verified native shell and collects actual native captures. Do not start full native builds or release workflows after each layout, copy or animation edit. Native input changes invalidate the shell; finish that change batch before building it once. For a reviewed shell needed on `main`, use `--export-shell` and an explicit successful `--seed-run` to transfer it instead of compiling identical native inputs again. These focused checks do not replace the ready candidate's required validation, design review or release gates.
 
+Use the default lightweight native-preview evidence for routine review: captures, video, test.log and provenance. Request `--full-diagnostics` only when the omitted build or device diagnostics are needed. Preserve the exported shell artifacts for Actions seed transfer; visual review does not require downloading them to the devbox.
+
 Freeze live UI inputs during automated interaction and motion captures; hot reload can interrupt the state being measured. Give parallel agents separate test configurations and output directories, and serialize browser-heavy review passes on a small devbox.
 
 Focused UI tests must create and clean up their own required data. Run them against an isolated empty dataset so existing preview notes cannot hide dependencies between tests.

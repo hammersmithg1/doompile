@@ -14,7 +14,22 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     private var recorder: AVAudioRecorder?
     private var preparing = false
     private var startGeneration = 0
+    #if os(watchOS)
     private var player: AVAudioPlayer?
+    #else
+    private var player: AVPlayer?
+    private var playbackItemEpoch = 0
+    private var playbackItemObservation: NSKeyValueObservation?
+    private var playbackPlayerObservation: NSKeyValueObservation?
+    private var playbackDurationObservation: NSKeyValueObservation?
+    private var playbackControlObservation: NSKeyValueObservation?
+    private var playbackEndObservation: NSObjectProtocol?
+    private var playbackFailureObservation: NSObjectProtocol?
+    private var playbackTimeout: DispatchWorkItem?
+    private var playbackDurationFallback = 0
+    private var pendingPlayback: (generation: Int, account: [String: String], started: Bool, seeking: Bool,
+                                  completion: (Result<[String: Any], Error>) -> Void)?
+    #endif
     private var playbackID: String?
     private var playbackGeneration = 0
     private var playbackDownload: URLSessionDownloadTask?
@@ -77,7 +92,13 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     private func failure(_ message: String) -> NSError { NSError(domain: "DoompileRecording", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     private func notify() { onChange?() }
     var playback: [String: Any] {
-        ["id": playbackID ?? "", "status": player?.isPlaying == true ? "playing" : player == nil ? "stopped" : "paused", "positionMs": Int((player?.currentTime ?? 0) * 1000), "durationMs": Int((player?.duration ?? 0) * 1000)]
+        #if os(watchOS)
+        return ["id": playbackID ?? "", "status": player?.isPlaying == true ? "playing" : player == nil ? "stopped" : "paused", "positionMs": Int((player?.currentTime ?? 0) * 1000), "durationMs": Int((player?.duration ?? 0) * 1000)]
+        #else
+        return ["id": playbackID ?? "", "status": player?.timeControlStatus == .playing ? "playing" : player == nil ? "stopped" : "paused",
+                "positionMs": Self.playbackMilliseconds(player?.currentTime().seconds ?? 0),
+                "durationMs": Self.playbackMilliseconds(player?.currentItem?.duration.seconds ?? .nan, fallback: playbackDurationFallback)]
+        #endif
     }
     func state() -> [String: Any] {
         let value: Any = snapshot().map { $0 as Any } ?? NSNull()
@@ -101,7 +122,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     func start(_ options: [String: Any], completion: @escaping (Result<[String: Any], Error>) -> Void) {
         guard current == nil, !preparing else { completion(.failure(failure("Запись уже идёт"))); return }
         guard let id = options["id"] as? String, Self.validID(id), metadata(id) == nil else { completion(.failure(failure("Некорректный или уже использованный идентификатор записи"))); return }
-        invalidatePlaybackDownload()
+        pause()
         startGeneration += 1
         let generation = startGeneration
         preparing = true
@@ -229,7 +250,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
                 startGeneration += 1; preparing = false
                 if current != nil { try? stop(interruption: "Запись завершена при смене аккаунта. Сохранена записанная часть.") }
             }
-            player?.stop(); player = nil; playbackID = nil
+            clearPlayback()
             if current == nil && !preparing { deactivate() }
         }
         account = next
@@ -315,13 +336,19 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     }
     private func invalidatePlaybackDownload() {
         playbackGeneration += 1; playbackDownload?.cancel(); playbackDownload = nil
+        #if !os(watchOS)
+        // A pending AVPlayer may already be waiting to start. Cancel that
+        // automatic start as well as its download/readiness completion.
+        if pendingPlayback != nil { player?.pause() }
+        finishPendingPlayback()
+        #endif
     }
     func play(_ id: String, remote: URL?, headers: [String: String], completion: @escaping (Result<[String: Any], Error>) -> Void) {
         guard current == nil, !preparing else { completion(.failure(failure("Сначала завершите запись"))); return }
         guard Self.validID(id), ownedByCurrentAccount(id) else { completion(.failure(failure("Аудио принадлежит другому аккаунту или не выбрано для импорта"))); return }
         invalidatePlaybackDownload()
         let local = fileURL(id)
-        if files.fileExists(atPath: local.path) { do { try beginPlayback(id, url: local); completion(.success(playback)) } catch { completion(.failure(error)) }; return }
+        if files.fileExists(atPath: local.path) { beginPlayback(id, url: local, completion: completion); return }
         guard let remote, Self.allowedURL(remote) else { completion(.failure(failure("Аудио недоступно на этом устройстве"))); return }
         let playbackAccount = account, generation = playbackGeneration
         var request = URLRequest(url: remote)
@@ -329,7 +356,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         let task = network.downloadTask(with: request) { temporary, response, error in
             guard error == nil, let temporary, let response = response as? HTTPURLResponse, response.statusCode == 200 else {
                 DispatchQueue.main.async {
-                    guard self.playbackGeneration == generation else { completion(.success(self.playback)); return }
+                    guard self.playbackGeneration == generation, self.account == playbackAccount, self.current == nil, !self.preparing else { completion(.success(self.playback)); return }
                     self.playbackDownload = nil
                     completion(.failure(error ?? self.failure("Не удалось загрузить аудио")))
                 }
@@ -339,7 +366,13 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
             // Move it before hopping to main, where recording/account state lives.
             let staging = self.directory.appendingPathComponent("download-" + UUID().uuidString).appendingPathExtension("m4a")
             do { try self.files.moveItem(at: temporary, to: staging) }
-            catch { DispatchQueue.main.async { completion(.failure(error)) }; return }
+            catch {
+                DispatchQueue.main.async {
+                    guard self.playbackGeneration == generation, self.account == playbackAccount, self.current == nil, !self.preparing else { completion(.success(self.playback)); return }
+                    completion(.failure(error))
+                }
+                return
+            }
             DispatchQueue.main.async {
                 defer { try? self.files.removeItem(at: staging) }
                 guard self.playbackGeneration == generation, self.account == playbackAccount, self.current == nil, !self.preparing else { completion(.success(self.playback)); return }
@@ -348,28 +381,172 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
                     if !self.files.fileExists(atPath: local.path) { try self.files.moveItem(at: staging, to: local) }
                     let item: [String: Any] = ["id": id, "kind": "voice", "source": "remote", "status": "ready", "startedAt": Self.timestamp(), "dailyDate": Self.localDate(), "durationMs": 0, "mimeType": "audio/mp4", "fileURI": local.absoluteString, "bytes": (try? self.files.attributesOfItem(atPath: local.path)[.size]) ?? 0, "imported": true, "uploaded": true, "playable": true, "userId": playbackAccount["userId"] ?? "", "apiOrigin": playbackAccount["apiOrigin"] ?? ""]
                     try self.persist(item)
-                    try self.beginPlayback(id, url: local); completion(.success(self.playback))
+                    self.beginPlayback(id, url: local, completion: completion)
                 } catch { completion(.failure(error)) }
             }
         }
         playbackDownload = task; task.resume()
     }
-    private func beginPlayback(_ id: String, url: URL) throws {
-        guard current == nil, !preparing else { throw failure("Сначала завершите запись") }
-        #if os(iOS) || os(watchOS)
-        try AVAudioSession.sharedInstance().setCategory(.playback)
-        try AVAudioSession.sharedInstance().setActive(true)
-        #endif
-        if playbackID == id, let player {
-            guard player.play() else { throw failure("Не удалось продолжить воспроизведение") }
-            notify(); return
+    private func beginPlayback(_ id: String, url: URL, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        guard current == nil, !preparing else { completion(.success(playback)); return }
+        #if os(watchOS)
+        // Watch recordings are native AAC; AVPlayer is unavailable on watchOS.
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback)
+            try AVAudioSession.sharedInstance().setActive(true)
+            if playbackID == id, let player {
+                guard player.play() else { throw failure("Не удалось продолжить воспроизведение") }
+            } else {
+                clearPlayback()
+                let value = try AVAudioPlayer(contentsOf: url); value.delegate = self
+                guard value.prepareToPlay(), value.play() else { throw failure("Не удалось воспроизвести аудио") }
+                player = value; playbackID = id
+            }
+            notify(); completion(.success(playback))
+        } catch { completion(.failure(error)) }
+        #else
+        if playbackID != id || player?.status == .failed || player?.currentItem?.status == .failed || player?.currentItem == nil {
+            clearPlayback()
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            let item = AVPlayerItem(asset: asset)
+            let value = AVPlayer(playerItem: item)
+            value.automaticallyWaitsToMinimizeStalling = false
+            player = value; playbackID = id
+            observePlayback(value, item: item, epoch: playbackItemEpoch)
         }
-        player?.stop()
-        let value = try AVAudioPlayer(contentsOf: url); value.delegate = self
-        guard value.prepareToPlay(), value.play() else { throw failure("Не удалось воспроизвести аудио") }
-        player = value; playbackID = id; notify()
+        playbackDurationFallback = (metadata(id)?["durationMs"] as? NSNumber)?.intValue ?? 0
+        pendingPlayback = (playbackGeneration, account, false, false, completion)
+        let generation = playbackGeneration, epoch = playbackItemEpoch
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingPlayback?.generation == generation else { return }
+            if self.player?.timeControlStatus == .playing { self.finishPendingPlayback() }
+            else { self.failPlayback(self.failure("Не удалось подготовить аудиозапись к воспроизведению"), epoch: epoch) }
+        }
+        playbackTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: timeout)
+        if let value = player, let item = value.currentItem,
+           item.duration.seconds.isFinite, item.duration.seconds > 0,
+           value.currentTime().seconds >= item.duration.seconds - 0.01 {
+            pendingPlayback?.seeking = true
+            value.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak value] finished in
+                DispatchQueue.main.async {
+                    guard let self, self.playbackItemEpoch == epoch, self.player === value,
+                          self.pendingPlayback?.generation == generation else { return }
+                    self.pendingPlayback?.seeking = false
+                    if finished { self.startPreparedPlayback() }
+                    else { self.failPlayback(self.failure("Не удалось начать запись сначала"), epoch: epoch) }
+                }
+            }
+        } else { startPreparedPlayback() }
+        #endif
     }
-    func pause() { invalidatePlaybackDownload(); player?.pause(); if current == nil { deactivate() }; notify() }
+    private func clearPlayback() {
+        #if os(watchOS)
+        player?.stop(); player = nil; playbackID = nil
+        #else
+        playbackItemEpoch += 1
+        playbackItemObservation?.invalidate(); playbackItemObservation = nil
+        playbackPlayerObservation?.invalidate(); playbackPlayerObservation = nil
+        playbackDurationObservation?.invalidate(); playbackDurationObservation = nil
+        playbackControlObservation?.invalidate(); playbackControlObservation = nil
+        if let token = playbackEndObservation { NotificationCenter.default.removeObserver(token) }
+        if let token = playbackFailureObservation { NotificationCenter.default.removeObserver(token) }
+        playbackEndObservation = nil; playbackFailureObservation = nil
+        player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
+        playbackID = nil; playbackDurationFallback = 0
+        #endif
+    }
+    #if !os(watchOS)
+    private static func playbackMilliseconds(_ seconds: Double, fallback: Int = 0) -> Int {
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max / 1000) else { return max(0, fallback) }
+        return Int(seconds * 1000)
+    }
+    private func finishPendingPlayback(error: Error? = nil) {
+        let pending = pendingPlayback
+        pendingPlayback = nil
+        playbackTimeout?.cancel(); playbackTimeout = nil
+        guard let pending else { return }
+        if let error, pending.generation == playbackGeneration, pending.account == account, current == nil, !preparing {
+            pending.completion(.failure(error))
+        } else { pending.completion(.success(playback)) }
+    }
+    private func failPlayback(_ error: Error, epoch: Int) {
+        guard playbackItemEpoch == epoch else { return }
+        clearPlayback()
+        finishPendingPlayback(error: error)
+        deactivate(); notify()
+    }
+    private func startPreparedPlayback() {
+        guard let pending = pendingPlayback, !pending.started, !pending.seeking else { return }
+        guard pending.generation == playbackGeneration, pending.account == account, current == nil, !preparing else {
+            player?.pause(); finishPendingPlayback(); return
+        }
+        guard let player, let item = player.currentItem else { return }
+        guard item.status == .readyToPlay else { return }
+        // Duration can finish loading just after readiness. Its KVO callback
+        // retries this path; the existing one-shot timeout bounds invalid files.
+        guard item.duration.seconds.isFinite, item.duration.seconds > 0 else { return }
+        do {
+            // This is the final fence before mutating the recording session.
+            // No download/KVO/seek callback may switch it during a capture.
+            pendingPlayback?.started = true
+            #if os(iOS)
+            try AVAudioSession.sharedInstance().setCategory(.playback)
+            try AVAudioSession.sharedInstance().setActive(true)
+            #endif
+            player.playImmediately(atRate: 1)
+            if player.timeControlStatus == .playing { finishPendingPlayback() }
+            notify()
+        } catch { failPlayback(error, epoch: playbackItemEpoch) }
+    }
+    private func observePlayback(_ value: AVPlayer, item: AVPlayerItem, epoch: Int) {
+        // Initial KVO callbacks are deferred until all tokens/pending state are
+        // installed. Item identity survives pause/resume; request tokens do not.
+        playbackItemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self, weak item] _, _ in
+            DispatchQueue.main.async {
+                guard let self, let item, self.playbackItemEpoch == epoch, self.player?.currentItem === item else { return }
+                if item.status == .failed { self.failPlayback(item.error ?? self.failure("Не удалось воспроизвести аудио"), epoch: epoch) }
+                else { self.startPreparedPlayback() }
+            }
+        }
+        playbackPlayerObservation = value.observe(\.status, options: [.initial, .new]) { [weak self, weak value] _, _ in
+            DispatchQueue.main.async {
+                guard let self, let value, self.playbackItemEpoch == epoch, self.player === value else { return }
+                if value.status == .failed { self.failPlayback(value.error ?? self.failure("Не удалось воспроизвести аудио"), epoch: epoch) }
+            }
+        }
+        playbackDurationObservation = item.observe(\.duration, options: [.new]) { [weak self, weak item] _, _ in
+            DispatchQueue.main.async {
+                guard let self, let item, self.playbackItemEpoch == epoch, self.player?.currentItem === item else { return }
+                self.startPreparedPlayback()
+            }
+        }
+        playbackControlObservation = value.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self, weak value] _, _ in
+            DispatchQueue.main.async {
+                guard let self, let value, self.playbackItemEpoch == epoch, self.player === value else { return }
+                guard self.current == nil, !self.preparing else { value.pause(); self.notify(); return }
+                if value.timeControlStatus == .playing { self.finishPendingPlayback() }
+                self.notify()
+            }
+        }
+        playbackEndObservation = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
+            // This observer already runs on main. An extra hop could let a new
+            // same-item play/seek begin before this prior cycle's end clears it.
+            guard let self, let item, self.playbackItemEpoch == epoch, self.player?.currentItem === item,
+                  self.pendingPlayback?.seeking != true else { return }
+            let duration = item.duration.seconds, position = self.player?.currentTime().seconds ?? .nan
+            guard duration.isFinite, duration > 0, position.isFinite, position >= duration - 0.01 else { return }
+            self.clearPlayback(); self.finishPendingPlayback(); self.deactivate(); self.notify()
+        }
+        playbackFailureObservation = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
+            DispatchQueue.main.async {
+                guard let self, let item, self.playbackItemEpoch == epoch, self.player?.currentItem === item else { return }
+                self.failPlayback(item.error ?? self.failure("Воспроизведение аудио прервано"), epoch: epoch)
+            }
+        }
+    }
+    #endif
+    func pause() { invalidatePlaybackDownload(); player?.pause(); deactivate(); notify() }
     static func allowedURL(_ url: URL) -> Bool { url.scheme == "https" || (url.scheme == "http" && ["127.0.0.1", "localhost", "::1"].contains(url.host ?? "")) }
     func upload(_ id: String, url: URL, headers: [String: String], completion: @escaping (Result<Any, Error>) -> Void) {
         guard Self.validID(id), ownedByCurrentAccount(id), Self.allowedURL(url), metadata(id)?["status"] as? String != "recording", files.fileExists(atPath: fileURL(id).path) else { completion(.failure(failure("Запись недоступна для загрузки"))); return }
@@ -383,6 +560,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         }.resume()
     }
     private func deactivate() {
+        guard current == nil, !preparing else { return }
         #if os(iOS) || os(watchOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
@@ -392,17 +570,28 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt, type == AVAudioSession.InterruptionType.began.rawValue else { return }
         DispatchQueue.main.async {
             if self.current != nil { try? self.stop(interruption: "Запись прервана звонком или другим аудиоприложением. Сохранена записанная часть.") }
-            self.player?.pause(); self.notify()
+            self.pause()
         }
     }
-    @objc private func mediaServicesReset(_ notification: Notification) { DispatchQueue.main.async { if self.current != nil { try? self.stop(interruption: "Аудиосистема перезапущена. Сохранена записанная часть.") } } }
+    @objc private func mediaServicesReset(_ notification: Notification) {
+        DispatchQueue.main.async {
+            self.invalidatePlaybackDownload()
+            if self.current != nil { try? self.stop(interruption: "Аудиосистема перезапущена. Сохранена записанная часть.") }
+            self.clearPlayback(); self.deactivate(); self.notify()
+        }
+    }
     #endif
     func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
         guard self.recorder === recorder else { return }
         try? stop(interruption: flag ? "Запись остановлена системой. Сохранена записанная часть." : "Ошибка аудиозаписи. Сохранена доступная часть.")
     }
     func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) { if self.recorder === recorder { try? stop(interruption: "Не удалось продолжить запись. Сохранена доступная часть.") } }
-    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) { self.player = nil; playbackID = nil; deactivate(); notify() }
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        #if os(watchOS)
+        guard self.player === player else { return }
+        clearPlayback(); deactivate(); notify()
+        #endif
+    }
 }
 
 /// Credentials may follow same-origin redirects only; they never leave the API
