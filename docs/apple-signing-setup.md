@@ -7,11 +7,13 @@ Signing uses an operator's Apple Developer team. Keep its material in the signin
 | APPLE_TEAM_ID | Signing team |
 | APP_STORE_CONNECT_KEY_ID, APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_P8_BASE64 | Team API key |
 | IOS_DISTRIBUTION_P12_BASE64, IOS_DISTRIBUTION_P12_PASSWORD | iOS certificate and password for manual signing |
-| IOS_PROFILE_APP_BASE64 | Profile for the iOS application target |
+| IOS_PROFILE_APP_BASE64 | App Store profile for iOS `app.doompile` |
+| IOS_PROFILE_WATCH_APP_BASE64 | App Store profile for Watch `app.doompile.watchkitapp` in manual signing mode |
+| IOS_PROFILE_WATCH_WIDGET_BASE64 | App Store profile for WidgetKit `app.doompile.watchkitapp.widgets` in manual signing mode |
 | MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD | Optional Developer ID material for notarized downloads |
 | DOOMPILE_MACOS_UPDATE_PRIVATE_KEY | Sparkle Ed25519 seed |
 
-Reuse the existing app identifiers and signing team. Extensions and their separate profiles are no longer part of the product. Enable Associated Domains for HTTPS note links. Configure the site's DOOMPILE_APPLE_APP_IDS and the build's DOOMPILE_PUBLIC_URL. Supply the existing feed URL and matching public key through DOOMPILE_MACOS_UPDATE_FEED_URL and DOOMPILE_MACOS_UPDATE_PUBLIC_KEY. Use the same key for future updates to installed copies.
+Reuse the existing iOS `app.doompile` and macOS `app.doompile.macos` identities and signing team. The Watch companion adds `app.doompile.watchkitapp` and its WidgetKit extension `app.doompile.watchkitapp.widgets`; the phone application embeds both in its archive. Automatic Xcode signing provisions all three iOS/Watch identifiers. Manual signing requires three distinct App Store profiles from the same team and distribution certificate. Only the phone profile needs the existing App Group and shared Keychain access; Watch transfers files with Watch Connectivity and stores no authentication token. Safari and Share/Action extensions remain retired and their old profiles are not release inputs. Enable Associated Domains for HTTPS note links. Configure the site's DOOMPILE_APPLE_APP_IDS and the build's DOOMPILE_PUBLIC_URL. Supply the existing feed URL and matching public key through DOOMPILE_MACOS_UPDATE_FEED_URL and DOOMPILE_MACOS_UPDATE_PUBLIC_KEY. Use the same key for future updates to installed copies.
 
 The signing workflows join Tailscale using a workload identity restricted to the repository ID and refs/heads/main. The template at .agents/ci/tailscale.example.json describes the required tag, setec grant and subject claims. Configure the identity at the provider. Set the bootstrap inputs DOOMPILE_TS_AUDIENCE, DOOMPILE_TS_CLIENT_ID and DOOMPILE_CI_SETEC_URL as GitHub secrets so Actions masks their values in logs. Repository variables can specify DOOMPILE_CI_TAILSCALE_TAG and DOOMPILE_CI_SETEC_DEVICE. The runner reads Apple and Sparkle signing material from its setec scope.
 

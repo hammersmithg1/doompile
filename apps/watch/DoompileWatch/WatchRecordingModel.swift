@@ -88,10 +88,14 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
         for var item in store.pending() {
             guard let id = item["id"] as? String, item["playable"] as? Bool != false, !outstanding.contains(id) else { continue }
             let sent = item["sentAt"] as? Double ?? 0
-            if !force && Date().timeIntervalSince1970 - sent < 60 { continue }
-            session.transferFile(store.fileURL(id), metadata: item)
+            // A successful transport already placed the file on the phone.
+            // Keep the Watch copy for the later note ACK, without retransmitting
+            // the whole meeting every time the wearer raises their wrist.
+            if !force && (item["deliveryState"] as? String == "delivered" || Date().timeIntervalSince1970 - sent < 60) { continue }
             item["sentAt"] = Date().timeIntervalSince1970
-            try? store.persist(item)
+            item["deliveryState"] = "queued"; item.removeValue(forKey: "deliveryError")
+            do { try store.persist(item); session.transferFile(store.fileURL(id), metadata: item) }
+            catch { self.error = "Не удалось подготовить передачу. Оригинал остался на часах." }
         }
         refresh()
         #endif
@@ -110,15 +114,47 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
     }
     private func applyAccount(_ context: [String: Any]) {
         guard let userId = context["userId"] as? String, let origin = context["apiOrigin"] as? String else { return }
-        store.configureAccount(userId, apiOrigin: origin)
+        store.configureAccount(userId, apiOrigin: origin, preservingRecording: true)
     }
-    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) { DispatchQueue.main.async { self.applyAccount(applicationContext); self.completeConnectivityIfReady() } }
+    #if DEBUG
+    /// Test dependency injection for an arriving account context while the real
+    /// microphone stays active. This does not simulate a WCSession file transfer.
+    func applyReviewAccountURL(_ url: URL) -> Bool {
+        guard url.scheme == "doompile-watch", url.host == "review-account",
+              ProcessInfo.processInfo.arguments.contains("--doompile-watch-review"),
+              let key = ProcessInfo.processInfo.environment["DOOMPILE_WATCH_REVIEW_KEY"], UUID(uuidString: key) != nil,
+              let owner = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "owner" })?.value,
+              UUID(uuidString: owner) != nil else { return false }
+        applyAccount(["userId": owner.lowercased(), "apiOrigin": "https://watch-review.invalid"])
+        return true
+    }
+    #endif
+    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) { DispatchQueue.main.async { self.applyAccount(applicationContext); self.queueFinished(); self.completeConnectivityIfReady() } }
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        guard userInfo["type"] as? String == "recordingAcknowledged", let id = userInfo["id"] as? String else { return }
-        DispatchQueue.main.async { self.store.removeAcknowledgedWatchFile(id); self.refresh(); self.completeConnectivityIfReady() }
+        DispatchQueue.main.async {
+            defer { self.completeConnectivityIfReady() }
+            guard let id = userInfo["id"] as? String else { return }
+            if userInfo["type"] as? String == "recordingAcknowledged" {
+                self.store.removeAcknowledgedWatchFile(id); self.refresh()
+            } else if userInfo["type"] as? String == "recordingTransferFailed", var item = self.store.metadata(id) {
+                item["deliveryState"] = "failed"; item["deliveryError"] = true
+                try? self.store.persist(item)
+                self.error = "iPhone не удалось сохранить запись. Откройте Doompile на iPhone и повторите передачу. Оригинал остался на часах."
+                self.refresh()
+            }
+        }
     }
     func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
-        guard let error else { return }
-        DispatchQueue.main.async { self.error = "Не удалось передать запись. Она сохранена на часах. \(error.localizedDescription)"; self.refresh() }
+        DispatchQueue.main.async {
+            defer { self.completeConnectivityIfReady() }
+            guard let id = fileTransfer.file.metadata?["id"] as? String, var item = self.store.metadata(id) else { return }
+            if let error {
+                item["deliveryState"] = "failed"
+                self.error = "Не удалось передать запись. Она сохранена на часах. \(error.localizedDescription)"
+            } else if item["deliveryError"] as? Bool != true {
+                item["deliveryState"] = "delivered"
+            }
+            try? self.store.persist(item); self.refresh()
+        }
     }
 }

@@ -8,6 +8,9 @@ struct DoompileWatchApp: App {
         WindowGroup {
             RecordingView(model: model)
                 .onOpenURL { url in
+                    #if DEBUG
+                    if model.applyReviewAccountURL(url) { return }
+                    #endif
                     guard url.scheme == "doompile-watch", url.host == "record" else { return }
                     model.requestStart()
                     if scenePhase == .active { model.consumeStartRequest() }

@@ -106,6 +106,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         let generation = startGeneration
         preparing = true
         let kind = options["kind"] as? String == "meeting" ? "meeting" : "voice"
+        let ownerSnapshot = account
         let begin = {
             guard self.startGeneration == generation else { completion(.failure(self.failure("Запуск записи отменён"))); return }
             do {
@@ -113,6 +114,10 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
                 #if os(iOS) || os(watchOS)
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.record, mode: .default)
+                #if os(iOS)
+                // Capture gestures use taptic feedback after recording starts.
+                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                #endif
                 try session.setActive(true)
                 #endif
                 let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16000.0, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000, AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue]
@@ -127,7 +132,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
                 #endif
                 for key in ["userId", "apiOrigin", "noteId", "meetingId"] {
                     if let value = options[key] as? String { item[key] = value }
-                    else if let value = self.account[key] { item[key] = value }
+                    else if let value = ownerSnapshot[key] { item[key] = value }
                 }
                 item["uploaded"] = false
                 guard recorder.prepareToRecord() else { throw self.failure("Не удалось подготовить микрофон") }
@@ -216,13 +221,16 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         guard ownedByCurrentAccount(id), var item = metadata(id), item["status"] as? String != "recording" else { throw failure("Запись не найдена или ещё идёт") }
         item["uploaded"] = true; try persist(item); notify()
     }
-    func configureAccount(_ userId: String, apiOrigin: String) {
+    func configureAccount(_ userId: String, apiOrigin: String, preservingRecording: Bool = false) {
         let next = userId.isEmpty ? [:] : ["userId": userId, "apiOrigin": apiOrigin]
         if next != account {
-            startGeneration += 1; preparing = false
             invalidatePlaybackDownload()
-            if current != nil { try? stop(interruption: "Запись завершена при смене аккаунта. Сохранена записанная часть.") }
+            if !preservingRecording {
+                startGeneration += 1; preparing = false
+                if current != nil { try? stop(interruption: "Запись завершена при смене аккаунта. Сохранена записанная часть.") }
+            }
             player?.stop(); player = nil; playbackID = nil
+            if current == nil && !preparing { deactivate() }
         }
         account = next
         defaults.set(account, forKey: "DoompileRecordingAccount")
@@ -238,11 +246,26 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         guard let size = (try source.resourceValues(forKeys: [.fileSizeKey])).fileSize, size > 0, size <= 512 * 1024 * 1024 else { throw failure("Некорректный размер записи с часов") }
         if metadata(id) != nil { return } // Idempotent retry; never overwrite a phone-owned file.
         let target = fileURL(id)
-        try files.copyItem(at: source, to: target)
+        let staging = directory.appendingPathComponent(".incoming-" + UUID().uuidString).appendingPathExtension("m4a")
+        defer { try? files.removeItem(at: staging) }
+        try files.copyItem(at: source, to: staging)
+        // A terminated receive may leave a partial file without its journal.
+        // Preserve that orphan and let the still-retained Watch original repair
+        // the canonical copy, instead of failing every subsequent retry.
+        var recovered: URL?
+        if files.fileExists(atPath: target.path) {
+            let backup = directory.appendingPathComponent(".recovered-" + UUID().uuidString).appendingPathExtension("m4a")
+            try files.moveItem(at: target, to: backup); recovered = backup
+        }
         var item = original
         item["source"] = "watch"; item["fileURI"] = target.absoluteString; item["bytes"] = size; item["imported"] = false; item["uploaded"] = false
         if item["status"] as? String == "recording" { item["status"] = "interrupted" }
-        do { try persist(item) } catch { try? files.removeItem(at: target); throw error }
+        do { try files.moveItem(at: staging, to: target); try persist(item) }
+        catch {
+            try? files.removeItem(at: target)
+            if let recovered { try? files.moveItem(at: recovered, to: target) }
+            throw error
+        }
         #if os(iOS)
         try files.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: target.path)
         #endif

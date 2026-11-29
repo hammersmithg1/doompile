@@ -50,6 +50,15 @@ class WatchWorkflowTests(unittest.TestCase):
         # Delivery also requires successful non-Watch needs, all skipped above.
         self.assertTrue(all(not self.condition(name, watch_only=True) for name in ('check', 'ui', 'ios', 'macos')))
 
+    def test_watch_validation_compiles_device_only_transport_without_signing(self):
+        source = (ROOT / '.github/workflows/watch.yml').read_text()
+        self.assertIn("-destination 'generic/platform=watchOS'", source)
+        self.assertIn('-sdk watchos', source)
+        self.assertIn('CODE_SIGNING_ALLOWED=NO build', source)
+        self.assertLess(source.index('Compile physical Watch variants'), source.index('Test the real Watch recording interface'))
+        self.assertNotIn('apps/native/prepare.py', source)
+        self.assertNotIn('pod install', source)
+
     def test_watch_simulator_selection_uses_only_available_watch_runtimes(self):
         payload = {'runtimes': [
             {'identifier': 'old', 'name': 'watchOS 10.5', 'version': '10.5', 'isAvailable': True},

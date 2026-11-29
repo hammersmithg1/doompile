@@ -36,7 +36,13 @@ final class DoompileWatchTransport: NSObject, WCSessionDelegate {
             do {
                 try self.store.receive(file.fileURL, metadata: metadata)
                 if let id = metadata["id"] as? String { self.acknowledge(id) }
-            } catch { /* The Watch retains its original until durable acknowledgement. */ }
+            } catch {
+                // Transport delivery is not an acknowledgement of durable local
+                // storage. Let the Watch retain its original and show a retry.
+                if let id = metadata["id"] as? String, AudioRecordingStore.validID(id), session.activationState == .activated {
+                    session.transferUserInfo(["type": "recordingTransferFailed", "id": id])
+                }
+            }
         }
         if Thread.isMainThread { receive() } else { DispatchQueue.main.sync(execute: receive) }
     }

@@ -28,6 +28,12 @@ jobs:
           xcodebuild -version
       - name: Generate the standalone Watch targets
         run: python3 apps/ios/generate_project.py
+      - name: Compile physical Watch variants without signing
+        timeout-minutes: 5
+        run: |
+          xcodebuild -project apps/ios/Doompile.xcodeproj -scheme DoompileWatch \
+            -configuration Release -sdk watchos -destination 'generic/platform=watchOS' \
+            -derivedDataPath "$RUNNER_TEMP/Watch-Device" CODE_SIGNING_ALLOWED=NO build
       - name: Test the real Watch recording interface
         timeout-minutes: 15
         run: |

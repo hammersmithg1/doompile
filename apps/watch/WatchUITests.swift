@@ -23,6 +23,16 @@ final class WatchUITests: XCTestCase {
         XCTAssertTrue(start.isHittable)
         XCTAssertTrue(app.staticTexts["Запись сохранится на часах. iPhone может быть не рядом."].exists)
         capture("watch-idle", app: app)
+        app.terminate()
+        app.open(URL(string: "doompile-watch://record")!)
+        let finish = app.buttons["watch-finish-recording"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 20), "The complication URL must cold-launch the app and start the real microphone recorder.")
+        capture("watch-complication-recording", app: app)
+        finish.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        app.terminate(); app.launch()
+        XCTAssertTrue(start.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["На часах: 1"].exists, "Deep-link launch must retain the same isolated recording dataset.")
     }
     func testRecordAndFinish() throws {
         let app = application()
@@ -50,6 +60,8 @@ final class WatchUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(finish.frame.minY, viewport.minY)
         XCTAssertLessThanOrEqual(finish.frame.maxY, viewport.maxY, "The complete Stop button must stay inside the visible Watch viewport.")
         capture("watch-recording", app: app)
+        app.open(URL(string: "doompile-watch://review-account?owner=" + UUID().uuidString.lowercased())!)
+        XCTAssertTrue(finish.waitForExistence(timeout: 10), "Receiving the first phone account context must not stop an unassigned meeting recording.")
         Thread.sleep(forTimeInterval: 2)
         finish.tap()
         XCTAssertTrue(start.waitForExistence(timeout: 15))
@@ -59,6 +71,10 @@ final class WatchUITests: XCTestCase {
         XCTAssertTrue(value.hasSuffix("готово"), "The finalized AAC file must be readable by AVAudioPlayer.")
         XCTAssertGreaterThanOrEqual(Int(value.split(separator: " ").first ?? "") ?? 0, 2, "The finalized recording must contain the actual captured duration.")
         capture("watch-recording-saved", app: app)
+        let unassigned = app.staticTexts["Аккаунт для записи можно выбрать на iPhone."]
+        for _ in 0..<3 where !unassigned.exists { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(unassigned.exists, "An arriving account context must not retroactively claim the recording.")
+        capture("watch-unassigned-after-context", app: app)
         app.terminate(); app.launch()
         XCTAssertTrue(start.waitForExistence(timeout: 20))
         XCTAssertTrue(app.staticTexts["На часах: 1"].exists)
