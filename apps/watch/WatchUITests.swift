@@ -138,16 +138,34 @@ final class WatchUITests: XCTestCase {
             captureSystem("measured-edit-before-tap", system: system, app: app, includeAX: false)
             system.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 105, dy: 237)).tap()
         }
-        captureSystem("native-edit-mode", system: system, app: app)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        captureSystem("native-edit-mode", system: system, app: app, includeAX: false)
         let addLabels = ["Add Widget", "Add Widgets", "Add", "+", "Добавить виджет", "Добавить"]
-        if let add = systemControl(system, labels: addLabels, timeout: 2) { tapSystemControl(add) }
+        if let add = systemControl(system, labels: addLabels, timeout: 0.8) {
+            tapSystemControl(add)
+        } else {
+            // Actual run 46323943611 / 409A716F PNG: native Your Widgets
+            // plus center (105.5,112.5)pt, authorized as (105,112.5).
+            let frame = system.frame
+            XCTAssertEqual(frame.minX, 0, accuracy: 0.5); XCTAssertEqual(frame.minY, 0, accuracy: 0.5)
+            XCTAssertEqual(frame.width, 211, accuracy: 0.5); XCTAssertEqual(frame.height, 257, accuracy: 0.5)
+            XCTAssertEqual(app.state, .notRunning); XCTAssertEqual(system.state, .runningForeground)
+            captureSystem("measured-plus-before-tap", system: system, app: app, includeAX: false)
+            system.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 105, dy: 112.5)).tap()
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         captureSystem("native-widget-picker", system: system, app: app)
         var ownApp = systemControl(system, labels: ["Doompile"], timeout: 1)
-        for _ in 0..<3 where ownApp == nil {
-            if let allApps = systemControl(system, labels: ["All Apps", "Apps", "Все приложения"], timeout: 0.3) {
-                tapSystemControl(allApps)
-            } else { system.windows.firstMatch.swipeUp() }
+        if ownApp == nil, let allApps = systemControl(system, labels: ["All Apps", "Apps", "Все приложения"], timeout: 0.3) {
+            tapSystemControl(allApps)
             ownApp = systemControl(system, labels: ["Doompile"], timeout: 0.5)
+        }
+        let semanticPicker = systemControl(system, labels: ["Widgets", "Widget Gallery", "All Apps", "Виджеты"], timeout: 0.3) != nil
+        if semanticPicker {
+            for _ in 0..<3 where ownApp == nil {
+                system.windows.firstMatch.swipeUp()
+                ownApp = systemControl(system, labels: ["Doompile"], timeout: 0.5)
+            }
         }
         guard let ownApp else {
             captureSystem("missing-own-app-in-picker", system: system, app: app)
