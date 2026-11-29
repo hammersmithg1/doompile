@@ -116,8 +116,7 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   const composer = page.getByTestId('daily-composer');
   await expect(composer).toBeVisible();
   await expect(page.getByTestId('send-capture')).toBeHidden();
-  await expect(page.getByTestId('voice-placeholder')).toBeVisible();
-  await expect(page.getByTestId('voice-placeholder')).toBeDisabled();
+  await expect(page.getByTestId('record-microphone')).toBeVisible();
   await expect(page.getByTestId('attach-placeholder')).toBeDisabled();
   const embeddedFrame = page.getByTestId(`daily-day-${day}`).locator('iframe');
   const bodyEditor = page.getByTestId(`daily-day-${day}`).frameLocator('iframe').getByRole('textbox', { name: 'Текст заметки' });
@@ -148,11 +147,11 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(composer).toHaveCSS('height', '140px');
   await composer.fill('');
   await expect(composer).toHaveCSS('height', '44px');
-  await expect(page.getByTestId('voice-placeholder')).toBeVisible();
+  await expect(page.getByTestId('record-microphone')).toBeVisible();
   await capture(page, info, 'daily-composer-cleared');
   await composer.fill('Идея для заметки\nСохранить мысль без переключения экрана.');
   await expect(page.getByTestId('send-capture')).toBeVisible();
-  await expect(page.getByTestId('voice-placeholder')).toBeHidden();
+  await expect(page.getByTestId('record-microphone')).toBeHidden();
   await capture(page, info, 'daily-composer-typing');
   await page.getByTestId('send-capture').click();
   await expect(composer).toHaveValue('');
