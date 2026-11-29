@@ -10,6 +10,13 @@ spec.loader.exec_module(cli)
 
 
 class PreviewCLITests(unittest.TestCase):
+    def test_runner_refresh_requires_exact_single_platform_key(self):
+        cli.validate_seed_options('ios', None, 'a' * 64)
+        for platform, seed, key in [('both', None, 'a' * 64), ('ios', 123, 'a' * 64),
+                                    ('ios', None, '../cache'), ('ios', None, 'A' * 64)]:
+            with self.subTest(platform=platform, seed=seed, key=key), self.assertRaises(ValueError):
+                cli.validate_seed_options(platform, seed, key)
+
     @patch.object(cli, 'gh_json')
     def test_collection_rejects_unrelated_workflows(self, gh):
         gh.side_effect = [{'nameWithOwner': 'owner/repo'}, {'path': '.github/workflows/web.yml'}]

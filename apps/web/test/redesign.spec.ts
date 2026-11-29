@@ -176,30 +176,10 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
     await expect(page.getByTestId(`daily-open-note-${addDays(day, -1)}`)).toHaveCount(0);
     await pull(145, 'day-boundary-pull-ready');
   } else {
-    await boundary.hover();
-    await page.mouse.wheel(0, 40);
-    await expect(page.getByTestId(`daily-open-note-${addDays(day, -1)}`)).toHaveCount(0);
-    await capture(page, info, 'day-boundary-pull-intermediate');
-    // A wheel event inside the editor does not bubble to its parent document;
-    // its bridge must forward the intent while normal scroll chaining stays on.
-    const editorBox = (await page.getByTestId(`daily-day-${day}`).locator('iframe').boundingBox())!;
-    const feedBox = (await feed.boundingBox())!;
-    const y = Math.max(editorBox.y + 8, feedBox.y + 8);
-    expect(y).toBeLessThan(Math.min(editorBox.y + editorBox.height, feedBox.y + feedBox.height));
-    await page.mouse.move(editorBox.x + editorBox.width / 2, y);
-    // Keep the real wheel input above. Send the continuous bridge burst from
-    // the browser so a slow protocol roundtrip cannot turn it into seven
-    // separate gestures; rAF and all application clocks remain unmodified.
-    const gaps = await bodyEditor.evaluate(async () => {
-      const times: number[] = [];
-      for (let attempt = 0; attempt < 7; attempt++) {
-        times.push(performance.now());
-        window.dispatchEvent(new WheelEvent('wheel', { deltaY: 80, bubbles: true, cancelable: true }));
-        if (attempt < 6) await new Promise(resolve => setTimeout(resolve, 55));
-      }
-      return times.slice(1).map((time, index) => time - times[index]);
-    });
-    expect(Math.max(...gaps)).toBeLessThan(220);
+    // The accessible action continues this data/persistence scenario. Actual
+    // wheel input and its cadence are verified in an isolated clock context.
+    await capture(page, info, 'day-boundary-accessible-control');
+    await boundary.click();
   }
   await expect(page.getByTestId(`daily-open-note-${addDays(day, -1)}`)).toBeInViewport();
   await capture(page, info, 'day-boundary-previous-day');
@@ -221,8 +201,61 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await capture(page, info, 'profile-settings-light');
 });
 
+test('desktop wheel bridge requires continuous effort before adding the previous day', async ({ page, browserName }, info) => {
+  test.skip(browserName !== 'chromium' || info.project.name === 'iphone', 'Desktop Chromium supplies real wheel input; phone drag is covered separately.');
+  const day = '2034-02-14';
+  const previous = addDays(day, -1);
+  const id = dailyNoteId(day);
+  const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+  await page.request.post('/api/auth/development');
+  const existing = (await (await page.request.get('/api/v2/notes')).json()).notes.find((note: { id: string }) => note.id === id);
+  expect((await page.request.put(`/api/v2/notes/${id}`, { data: {
+    note: {
+      id, title: 'Проверка дневной прокрутки', preview: '',
+      content: { type: 'doc', attrs: { editorVersion: 2, dailyDate: day }, content:
+        Array.from({ length: 12 }, (_, index) => paragraph(`${index + 1}. Сохранить мысль и продолжить работу с дневной заметкой.`)),
+      },
+      createdAt: `${day}T08:00:00.000Z`, updatedAt: `${day}T10:00:00.000Z`, revision: 0, deletedAt: null,
+    },
+    baseRevision: existing?.revision ?? 0,
+  } })).ok()).toBeTruthy();
+  // This test has its own fresh browser context. No navigation/motion test
+  // inherits these mocked timers or mixes them with the Date-only helper.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install({ time: new Date(`${day}T12:00:00`) });
+  await page.clock.resume();
+  await page.goto('/doompile');
+  await expect(page.getByTestId('daily-composer')).toBeVisible({ timeout: 45000 });
+  const frame = page.getByTestId(`daily-day-${day}`).locator('iframe');
+  await expect(frame.contentFrame().getByRole('textbox', { name: 'Текст заметки' })).toContainText('12. Сохранить мысль');
+  const feed = page.getByTestId('daily-scroll');
+  const boundary = page.getByTestId('previous-day');
+  await boundary.scrollIntoViewIfNeeded();
+  await feed.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect.poll(() => feed.evaluate(element => element.scrollTop + element.clientHeight >= element.scrollHeight - 8)).toBe(true);
+  const editorBox = (await frame.boundingBox())!;
+  const feedBox = (await feed.boundingBox())!;
+  const top = Math.max(editorBox.y, feedBox.y), bottom = Math.min(editorBox.y + editorBox.height, feedBox.y + feedBox.height);
+  expect(bottom - top).toBeGreaterThan(1);
+  await page.mouse.move(editorBox.x + editorBox.width / 2, (top + bottom) / 2);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  await page.mouse.wheel(0, 40);
+  await page.clock.runFor(100);
+  await expect(page.getByTestId(`daily-open-note-${previous}`)).toHaveCount(0);
+  await capture(page, info, 'wheel-gentle-no-day-change');
+  await page.clock.runFor(400);
+  for (let attempt = 0; attempt < 7; attempt++) {
+    await page.mouse.wheel(0, 80);
+    await page.clock.runFor(60);
+  }
+  await page.clock.runFor(400);
+  await expect(page.getByTestId(`daily-open-note-${previous}`)).toBeInViewport();
+  await expect(page.locator('[data-testid^="daily-day-"]')).toHaveCount(2);
+  await capture(page, info, 'wheel-previous-day');
+});
+
 async function expectSettledMobilePage(page: Page, name: 'notes' | 'daily' | 'tasks' | 'profile') {
-  const panes = page.locator('[data-testid^="mobile-page-"]');
+  const panes = page.locator('[data-testid^="mobile-page-"]:visible');
   const active = page.getByTestId(`mobile-page-${name}`);
   await expect(panes).toHaveCount(1);
   await expect(active).toBeInViewport({ ratio: 1 });
@@ -230,6 +263,12 @@ async function expectSettledMobilePage(page: Page, name: 'notes' | 'daily' | 'ta
     const rect = element.getBoundingClientRect();
     return Math.max(Math.abs(rect.left), Math.abs(rect.right - window.innerWidth));
   })).toBeLessThan(1);
+  const inactive = page.locator(`[data-testid^="mobile-page-"]:not([data-testid="mobile-page-${name}"])`);
+  for (const pane of await inactive.all()) {
+    await expect(pane).toBeHidden();
+    await expect(pane).toHaveAttribute('aria-hidden', 'true');
+    await expect(pane).toHaveAttribute('inert', '');
+  }
 }
 
 test('mobile navigation settles slides, retains drafts and restores pages after search', async ({ page }, info) => {
@@ -240,11 +279,18 @@ test('mobile navigation settles slides, retains drafts and restores pages after 
   await expect(page.getByTestId('daily-composer')).toBeVisible({ timeout: 45000 });
   await expectSettledMobilePage(page, 'daily');
   const composer = page.getByTestId('daily-composer');
+  await expect(composer).toBeEditable();
+  const dailyFrame = page.getByTestId('mobile-page-daily').locator('iframe[title="Заметка дня"]');
+  await expect(dailyFrame.contentFrame().locator('.tiptap')).toHaveAttribute('contenteditable', 'true');
+  await dailyFrame.evaluate(element => element.setAttribute('data-test-instance', 'retained-daily-editor'));
+  await dailyFrame.contentFrame().locator('html').evaluate(element => element.setAttribute('data-test-instance', 'retained-daily-document'));
   const draft = 'Черновик перед поиском и переключением вкладок';
   await composer.fill(draft);
   await page.getByTestId('nav-notes').click();
   await capture(page, info, 'mobile-slide-to-notes');
   await expectSettledMobilePage(page, 'notes');
+  await expect(dailyFrame).toHaveAttribute('aria-hidden', 'true');
+  await expect(dailyFrame.contentFrame().locator('.tiptap')).toHaveAttribute('contenteditable', 'false');
   const myNotes = page.getByRole('button', { name: 'Мои заметки', exact: true });
   if (await myNotes.getAttribute('aria-expanded') !== 'false') await myNotes.click();
   await expect(myNotes).toHaveAttribute('aria-expanded', 'false');
@@ -267,6 +313,9 @@ test('mobile navigation settles slides, retains drafts and restores pages after 
   await page.getByTestId('nav-daily').click();
   await expectSettledMobilePage(page, 'daily');
   await expect(composer).toHaveValue(draft);
+  await expect(dailyFrame).toHaveAttribute('data-test-instance', 'retained-daily-editor');
+  await expect(dailyFrame.contentFrame().locator('html')).toHaveAttribute('data-test-instance', 'retained-daily-document');
+  await expect(dailyFrame.contentFrame().locator('.tiptap')).toHaveAttribute('contenteditable', 'true');
 
   // Pointer input during an in-flight transition must end on the last route.
   await page.getByTestId('nav-notes').click();
@@ -280,6 +329,9 @@ test('mobile navigation settles slides, retains drafts and restores pages after 
   await expect(page.getByTestId('nav-profile')).not.toBeInViewport();
   await expect(composer).toHaveValue(draft);
   await revealProfile(page, info);
+  await page.getByTestId('nav-profile').click();
+  await expectSettledMobilePage(page, 'profile');
+  await expect(page.getByTestId('theme-toggle')).toBeVisible();
   await page.getByTestId('nav-notes').click();
   await expectSettledMobilePage(page, 'notes');
   await expect(page.getByTestId('nav-profile')).not.toBeInViewport();

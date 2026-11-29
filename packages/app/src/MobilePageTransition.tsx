@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Animated, Easing, Platform, StyleSheet, View } from "react-native";
+import { Animated, Easing, Platform, StyleSheet, View, type ViewStyle } from "react-native";
 import type { AppPage } from "./navigation";
 import { webA11y } from "./Ui";
 import { useReducedMotion } from "./useReducedMotion";
 
 const order: AppPage[] = ["profile", "notes", "daily", "tasks"];
-type Scene = { page: AppPage; position: Animated.Value };
+type Scene = { page: AppPage; position: Animated.Value; visible: boolean };
 type Transition = {
   token: number;
   page: AppPage;
@@ -31,7 +31,7 @@ export function MobilePageTransition({
   const reduced = useReducedMotion();
   const [width, setWidth] = useState(0);
   const [scenes, setScenes] = useState<Scene[]>(() => [
-    { page, position: new Animated.Value(0) },
+    { page, position: new Animated.Value(0), visible: true },
   ]);
   const scenesRef = useRef(scenes);
   const previous = useRef(page);
@@ -49,23 +49,30 @@ export function MobilePageTransition({
     const oldPage = previous.current;
     const direction = order.indexOf(page) >= order.indexOf(oldPage) ? 1 : -1;
     let incoming = scenesRef.current.find((scene) => scene.page === page);
-    if (!incoming)
-      incoming = { page, position: new Animated.Value(direction * width) };
+    const retained = incoming
+      ? scenesRef.current
+      : [...scenesRef.current, { page, position: new Animated.Value(0), visible: true }];
+    incoming = retained.find((scene) => scene.page === page)!;
     const outgoing = scenesRef.current.find(
       (scene) => scene.page === oldPage && scene.page !== page,
     );
     const animate = !interrupted && !reduced && width > 0 && Boolean(outgoing);
     // Retargeting a partly visible incoming page can leave both retained
     // pages offscreen. A rapid sequence settles directly on its last choice.
-    if (!animate) incoming.position.setValue(0);
-    const next = animate && outgoing ? [outgoing, incoming] : [incoming];
+    incoming.position.setValue(animate ? direction * width : 0);
+    // Daily owns a bundled editor. Keep visited pages mounted so returning
+    // does not parse its iframe again while the slide is playing.
+    const next = retained.map((scene) => ({
+      ...scene,
+      visible: scene.page === page || (animate && scene.page === oldPage),
+    }));
     scenesRef.current = next;
     previous.current = page;
     pending.current = {
       token,
       page,
       scenes: next,
-      incoming,
+      incoming: next.find((scene) => scene.page === page)!,
       direction,
       width,
       animate,
@@ -87,8 +94,12 @@ export function MobilePageTransition({
       if (!current()) return;
       pending.current = null;
       transition.incoming.position.setValue(0);
-      scenesRef.current = [transition.incoming];
-      setScenes([transition.incoming]);
+      const settled = transition.scenes.map((scene) => ({
+        ...scene,
+        visible: scene.page === transition.page,
+      }));
+      scenesRef.current = settled;
+      setScenes(settled);
     };
     if (!transition.animate) {
       complete();
@@ -99,7 +110,7 @@ export function MobilePageTransition({
     // StrictMode mount cleanup detaches values and cancels an earlier start.
     const frame = requestAnimationFrame(() => {
       if (!current()) return;
-      started = transition.scenes.map((scene) =>
+      started = transition.scenes.filter((scene) => scene.visible).map((scene) =>
         Animated.timing(scene.position, {
           toValue:
             scene.page === transition.page
@@ -127,7 +138,7 @@ export function MobilePageTransition({
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
     >
       {scenes.map((scene) => {
-        const active = scene.page === page && interactive;
+        const active = scene.visible && scene.page === page && interactive;
         return (
           <Animated.View
             key={scene.page}
@@ -139,6 +150,9 @@ export function MobilePageTransition({
             {...(Platform.OS === "web" ? { inert: !active } : {})}
             style={[
               StyleSheet.absoluteFillObject,
+              !scene.visible && styles.hidden,
+              Platform.OS === "web" && !scene.visible && webHidden,
+              { zIndex: scene.visible ? 1 : 0 },
               { transform: [{ translateX: scene.position }] },
             ]}
           >
@@ -152,4 +166,8 @@ export function MobilePageTransition({
 
 const styles = StyleSheet.create({
   viewport: { flex: 1, minHeight: 0, overflow: "hidden" },
+  hidden: { opacity: 0 },
 });
+// Keep the editor's viewport intact while excluding inactive web scenes from
+// focus and visibility. Native WKWebViews also need their full layout bounds.
+const webHidden = { visibility: "hidden" } as unknown as ViewStyle;

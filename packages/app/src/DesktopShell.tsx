@@ -10,6 +10,7 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  type ViewProps,
   type ViewStyle,
 } from "react-native";
 import type { AppColors } from "./theme";
@@ -272,7 +273,9 @@ export function DesktopShell({
       }),
     [],
   );
-  const webResizing = Platform.OS === "web" ? {
+  // React Native Web forwards DOM pointer events here; the shared ViewProps
+  // describe native pointer events, which do not expose DOM pointer capture.
+  const webResizing: ViewProps = Platform.OS === "web" ? ({
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
       if (event.button !== 0 || !event.isPrimary) return;
       event.preventDefault();
@@ -295,7 +298,7 @@ export function DesktopShell({
       if (event.currentTarget.hasPointerCapture(event.pointerId))
         event.currentTarget.releasePointerCapture(event.pointerId);
     },
-  } : resizing.panHandlers;
+  } as unknown as ViewProps) : resizing.panHandlers;
   const selectPage = (page: AppPage) => {
     search.current?.blur();
     Keyboard.dismiss();

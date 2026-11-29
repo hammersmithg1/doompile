@@ -26,6 +26,10 @@ on:
         description: Optional successful Native preview run containing exported shells
         type: string
         default: ''
+      runner_seed_key:
+        description: Optional exact cached shell key; rebuild only a changed XCTest driver
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -57,9 +61,12 @@ jobs:
       PREVIEW_PRODUCTS: ${{ github.workspace }}/.agents/local/preview-products
       PREVIEW_DERIVED: ${{ github.workspace }}/.agents/local/preview-derived
       PREVIEW_SEED: ${{ github.workspace }}/.agents/local/preview-seed
+      PREVIEW_RUNNER_SEED: ${{ github.workspace }}/.agents/local/preview-runner-seed
       PREVIEW_PLATFORM: ${{ matrix.platform }}
+      PREVIEW_REQUESTED_PLATFORM: ${{ inputs.platform }}
       PREVIEW_SCENARIO: ${{ inputs.scenario }}
       PREVIEW_SEED_RUN: ${{ inputs.seed_run }}
+      PREVIEW_RUNNER_SEED_KEY: ${{ inputs.runner_seed_key }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,6 +83,14 @@ jobs:
       - name: Identify native inputs
         id: fingerprint
         run: python3 .agents/ci/native_preview.py fingerprint "$PREVIEW_PLATFORM" --github-output
+      - name: Validate explicit runner refresh options
+        run: |
+          python3 - <<'PY'
+          import os, re
+          key = os.environ['PREVIEW_RUNNER_SEED_KEY']
+          if key and (not re.fullmatch('[0-9a-f]{64}', key) or os.environ['PREVIEW_SEED_RUN'] or os.environ['PREVIEW_REQUESTED_PLATFORM'] == 'both'):
+              raise SystemExit('Runner refresh requires an exact SHA-256 cache key, one platform, and no seed_run.')
+          PY
       - name: Start preview destination
         run: |
           if [ "$PREVIEW_PLATFORM" = ios ]; then
@@ -91,6 +106,12 @@ jobs:
         with:
           path: ${{ env.PREVIEW_CACHE }}
           key: ${{ steps.fingerprint.outputs.key }}
+      - uses: actions/cache/restore@v4
+        id: runner_seed
+        if: steps.shell.outputs.cache-hit != 'true' && inputs.runner_seed_key != ''
+        with:
+          path: ${{ env.PREVIEW_CACHE }}
+          key: ${{ inputs.runner_seed_key }}
       - name: Verify explicitly selected shell seed
         id: seed
         if: steps.shell.outputs.cache-hit != 'true' && inputs.seed_run != ''
@@ -124,15 +145,30 @@ jobs:
       - run: npm ci
       - run: npm run shared:check
       - uses: actions/cache@v4
-        if: steps.shell.outputs.cache-hit != 'true' && inputs.seed_run == ''
+        if: steps.shell.outputs.cache-hit != 'true' && inputs.seed_run == '' && inputs.runner_seed_key == ''
         with:
           path: |
             ~/Library/Caches/CocoaPods
             ~/.cocoapods
           key: ${{ runner.os }}-pods-${{ matrix.platform }}-${{ hashFiles(format('apps/{0}/Podfile', matrix.platform), format('apps/{0}/Podfile.lock', matrix.platform)) }}
+      - name: Rebuild only the XCTest runner against the verified app
+        id: runner_refresh
+        if: steps.shell.outputs.cache-hit != 'true' && inputs.runner_seed_key != ''
+        env:
+          RUNNER_SEED_HIT: ${{ steps.runner_seed.outputs.cache-hit }}
+        run: |
+          test "$RUNNER_SEED_HIT" = true
+          test -f "$PREVIEW_CACHE/manifest.json"
+          test ! -e "$PREVIEW_RUNNER_SEED"
+          mv "$PREVIEW_CACHE" "$PREVIEW_RUNNER_SEED"
+          python3 .agents/ci/preview_runner.py refresh "$PREVIEW_PLATFORM" \
+            --cache-dir "$PREVIEW_RUNNER_SEED" --output-dir "$PREVIEW_CACHE" \
+            --work-dir "$RUNNER_TEMP/preview-runner-build" --destination "$PREVIEW_DESTINATION" \
+            --report "$PREVIEW_OUTPUT/runner-refresh.json" \
+            > "$PREVIEW_OUTPUT/runner-build.log" 2>&1
       - name: Build native shell and preview driver on cache miss
         id: cold
-        if: steps.shell.outputs.cache-hit != 'true' && inputs.seed_run == ''
+        if: steps.shell.outputs.cache-hit != 'true' && inputs.seed_run == '' && inputs.runner_seed_key == ''
         run: |
           python3 apps/native/prepare.py "$PREVIEW_PLATFORM"
           python3 apps/native/verify_ui_driver.py "$PREVIEW_PLATFORM"
@@ -210,10 +246,36 @@ jobs:
           CACHE_HIT: ${{ steps.shell.outputs.cache-hit }}
           NATIVE_BUILD_STARTED: ${{ steps.cold.outputs.started }}
           NATIVE_BUILD_OUTCOME: ${{ steps.cold.outcome }}
+          RUNNER_BUILD_OUTCOME: ${{ steps.runner_refresh.outcome }}
         run: |
+          for name in runner-build.log runner-sign.log; do
+            if [ -f "$RUNNER_TEMP/preview-runner-build/$name" ]; then
+              cp "$RUNNER_TEMP/preview-runner-build/$name" "$PREVIEW_OUTPUT/compiled-$name"
+            fi
+          done
+          capture_export=missing
           if [ -d "$PREVIEW_OUTPUT/Preview.xcresult" ]; then
-            xcrun xcresulttool export attachments --path "$PREVIEW_OUTPUT/Preview.xcresult" \
-              --output-path "$PREVIEW_OUTPUT/captures"
+            if xcrun xcresulttool export attachments --path "$PREVIEW_OUTPUT/Preview.xcresult" \
+              --output-path "$PREVIEW_OUTPUT/captures"; then
+              capture_export=success
+            else
+              capture_export=failed
+            fi
+          fi
+          export PREVIEW_CAPTURE_EXPORT_OUTCOME="$capture_export"
+          if [ "${{ steps.hydrate.outcome }}" = success ] && { [ "${{ job.status }}" != success ] || [ "$capture_export" = failed ]; }; then
+            if [ "$PREVIEW_PLATFORM" = ios ]; then
+              xcrun simctl spawn "$PREVIEW_SIMULATOR" log show --last 15m --style compact \
+                --predicate 'eventMessage CONTAINS "[DPEditor]"' > "$PREVIEW_OUTPUT/webview.log" 2>&1 || true
+            else
+              /usr/bin/log show --last 15m --style compact \
+                --predicate 'process == "Doompile" AND eventMessage CONTAINS "[DPEditor]"' \
+                > "$PREVIEW_OUTPUT/webview.log" 2>&1 || true
+            fi
+            if [ -d "$PREVIEW_OUTPUT/Preview.xcresult" ]; then
+              xcrun xcresulttool export diagnostics --path "$PREVIEW_OUTPUT/Preview.xcresult" \
+                --output-path "$PREVIEW_OUTPUT/diagnostics" || true
+            fi
           fi
           python3 - <<'PY'
           import json, os
@@ -224,6 +286,11 @@ jobs:
               'GITHUB_SHA', 'GITHUB_RUN_ID', 'PREVIEW_PLATFORM', 'PREVIEW_SCENARIO', 'CACHE_HIT')}
           evidence['native_build_performed'] = os.environ.get('NATIVE_BUILD_STARTED') == 'true'
           evidence['native_build_outcome'] = os.environ.get('NATIVE_BUILD_OUTCOME', '')
+          runner_report = output / 'runner-refresh.json'
+          refresh = json.loads(runner_report.read_text()) if runner_report.exists() else {}
+          evidence['runner_build_performed'] = refresh.get('runnerBuild') is True
+          evidence['runner_build_outcome'] = os.environ.get('RUNNER_BUILD_OUTCOME', '')
+          evidence['capture_export_outcome'] = os.environ.get('PREVIEW_CAPTURE_EXPORT_OUTCOME', '')
           (output / 'run.json').write_text(json.dumps(evidence, indent=2) + '\n')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
               summary.write(f"### {evidence['PREVIEW_PLATFORM']} preview\n")
@@ -236,6 +303,7 @@ jobs:
           name: native-preview-${{ matrix.platform }}
           path: |
             ${{ env.PREVIEW_OUTPUT }}/captures
+            ${{ env.PREVIEW_OUTPUT }}/diagnostics
             ${{ env.PREVIEW_OUTPUT }}/*.json
             ${{ env.PREVIEW_OUTPUT }}/*.mp4
             ${{ env.PREVIEW_OUTPUT }}/*.log

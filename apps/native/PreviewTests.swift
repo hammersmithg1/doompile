@@ -392,7 +392,7 @@ final class PreviewTests: XCTestCase {
         require(control("create-note"), "Notes after the page slide")
         capture("preview-navigation-notes-light")
         control("nav-tasks").tap()
-        require(app.staticTexts["Список задач появится здесь позже."], "Tasks after the page slide")
+        require(app.staticTexts["Список задач появится здесь позже."].firstMatch, "Tasks after the page slide")
         capture("preview-navigation-tasks-light")
         control("nav-daily").tap()
         require(control("daily-composer"), "Daily after the return slide")

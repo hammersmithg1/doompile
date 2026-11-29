@@ -7,6 +7,7 @@ script. This command never commits, pushes, merges, signs, or publishes an app.
 import argparse
 from datetime import datetime
 import json
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -23,7 +24,16 @@ def gh_json(*arguments):
     return json.loads(output(['gh', *arguments]))
 
 
-def dispatch(ref, platform, scenario, *, seed_run=None, export_shell=False):
+def validate_seed_options(platform, seed_run, runner_seed_key):
+    if runner_seed_key:
+        if not re.fullmatch(r'[0-9a-f]{64}', runner_seed_key):
+            raise ValueError('--runner-seed-key must be an exact SHA-256 cache key.')
+        if seed_run or platform == 'both':
+            raise ValueError('--runner-seed-key requires one platform and cannot be combined with --seed-run.')
+
+
+def dispatch(ref, platform, scenario, *, seed_run=None, export_shell=False, runner_seed_key=None):
+    validate_seed_options(platform, seed_run, runner_seed_key)
     if output(['git', 'status', '--porcelain', '--untracked-files=no']):
         raise ValueError('Commit tracked changes before previewing; the runner tests the pushed commit.')
     repository = gh_json('repo', 'view', '--json', 'nameWithOwner')['nameWithOwner']
@@ -37,6 +47,8 @@ def dispatch(ref, platform, scenario, *, seed_run=None, export_shell=False):
                     '-f', f'request_id={request}']
     if seed_run:
         arguments.extend(['-f', f'seed_run={seed_run}'])
+    if runner_seed_key:
+        arguments.extend(['-f', f'runner_seed_key={runner_seed_key}'])
     if export_shell:
         arguments.extend(['-f', 'export_shell=true'])
     subprocess.run(arguments, cwd=ROOT, check=True)
@@ -99,17 +111,20 @@ def main():
     parser.add_argument('--output', type=Path)
     parser.add_argument('--export-shell', action='store_true', help='Export this successful shell for explicit cross-branch reuse')
     parser.add_argument('--seed-run', type=int, help='Seed an empty cache from an explicitly selected successful exported preview')
+    parser.add_argument('--runner-seed-key', help='Reuse an exact verified app cache and compile only a changed XCTest runner')
     args = parser.parse_args()
     try:
         if args.seed_run is not None and args.seed_run <= 0:
             raise ValueError('--seed-run must be a positive run ID.')
-        if args.run and (args.seed_run or args.export_shell):
-            raise ValueError('--seed-run and --export-shell apply to a new dispatch, not --run.')
+        if args.run and (args.seed_run or args.export_shell or args.runner_seed_key):
+            raise ValueError('Seed and export options apply to a new dispatch, not --run.')
+        validate_seed_options(args.platform, args.seed_run, args.runner_seed_key)
         ref = args.ref or output(['git', 'branch', '--show-current'])
         if not ref and not args.run:
             raise ValueError('Detached checkout: pass --ref for a pushed branch.')
         run_id = args.run or dispatch(ref, args.platform, args.scenario,
-                                     seed_run=args.seed_run, export_shell=args.export_shell)
+                                     seed_run=args.seed_run, export_shell=args.export_shell,
+                                     runner_seed_key=args.runner_seed_key)
         require_preview_run(run_id)
         run = gh_json('run', 'view', str(run_id), '--json', 'url,status')
         print(run['url'], flush=True)

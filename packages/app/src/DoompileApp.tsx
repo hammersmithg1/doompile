@@ -483,7 +483,11 @@ export function DoompileApp(props: DoompileAppProps) {
                 pointerEvents={active && !searchOpen ? "auto" : "none"}
                 accessibilityElementsHidden={!active || searchOpen} importantForAccessibility={active && !searchOpen ? "auto" : "no-hide-descendants"}
                 {...webA11y({ hidden: !active || searchOpen })}>
-                <View style={[s.document, history && s.hiddenPane]}>
+                <View style={[s.document, history && s.hiddenPane]}
+                  pointerEvents={history ? "none" : "auto"}
+                  accessibilityElementsHidden={Boolean(history)}
+                  importantForAccessibility={history ? "no-hide-descendants" : "auto"}
+                  {...webA11y({ hidden: Boolean(history) })}>
                   {props.renderEditor({ noteId: note.id, dark, autoFocus: fresh && active, active: active && !history && !searchOpen, desktop: true })}
                 </View>
                 {history ? props.renderHistory!({ dark }) : null}
@@ -633,8 +637,14 @@ const s = StyleSheet.create({
   editorStatus: { marginLeft: "auto", marginRight: 6, flexDirection: "row", alignItems: "center", gap: 8 },
   status: { flexDirection: "row", alignItems: "center", gap: 7, flexShrink: 1 },
   document: { flex: 1, minHeight: 0 },
-  documentPane: { flex: 1, minHeight: 0 },
-  hiddenPane: { display: "none" },
+  // Keep retained WKWebView hosts mounted with the full workspace frame.
+  // Inactive native layers yield pointer and accessibility focus above.
+  documentPane: Platform.OS === "macos"
+    ? { ...StyleSheet.absoluteFillObject, minHeight: 0 }
+    : { flex: 1, minHeight: 0 },
+  hiddenPane: Platform.OS === "macos"
+    ? { ...StyleSheet.absoluteFillObject, opacity: 0 }
+    : { display: "none" },
   searchOverlay: { ...StyleSheet.absoluteFillObject },
   menu: {
     position: "absolute",
