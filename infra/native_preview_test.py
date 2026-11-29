@@ -30,7 +30,7 @@ class NativePreviewTests(unittest.TestCase):
         self.environment = {'DOOMPILE_PREVIEW_UI_TESTS': '1'}
         for name in ('package.json', 'package-lock.json', 'react-native.config.js',
                      '.agents/ci/native_preview.py', 'infra/apple_links.py',
-                     'apps/native/PreviewTests.swift', 'apps/native/generate_project.py',
+                     'apps/native/PreviewTests.swift', 'apps/native/generate_project.py', 'apps/native/fixtures/browser-compat.mp4',
                      'apps/native/patch_ios_runtime.py', 'apps/native/patch_macos_runtime.py',
                      'apps/native/DPEditor.mm', 'apps/native/NotesStorage.mm',
                      'apps/native/integrate.rb', 'apps/macos/update_configuration.py',
@@ -151,6 +151,9 @@ class NativePreviewTests(unittest.TestCase):
         self.write('apps/watch/DoompileWatch/Info.plist', 'generated commit metadata')
         self.assertEqual(ios, self.fingerprint()['key'])
         self.write('packages/design/tokens.json', 'new Watch accent')
+        self.assertEqual(ios, self.fingerprint()['key'])
+        self.assertEqual(mac, self.fingerprint('macos')['key'])
+        self.write('apps/watch/DoompileWatch/Assets.xcassets/RecordingAccent.colorset/Contents.json', 'generated new Watch accent')
         self.assertNotEqual(ios, self.fingerprint()['key'])
         self.assertEqual(mac, self.fingerprint('macos')['key'])
 

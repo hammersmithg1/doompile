@@ -21,7 +21,9 @@ class PreviewProjectTests(unittest.TestCase):
         (self.root / 'apps/ios/Doompile').mkdir(parents=True)
         (self.root / 'packages/design/dist').mkdir(parents=True)
         (self.root / 'packages/design/dist/app-1024.png').write_bytes(b'icon')
-        (self.root / 'packages/design/tokens.json').write_text('{"colors":{"lime":["#cff641","#cff641"]}}')
+        for asset in ('Contents.json', 'AppIcon.appiconset/Contents.json', 'AppIcon.appiconset/app-1024.png', 'RecordingAccent.colorset/Contents.json'):
+            path = self.root / 'apps/watch/DoompileWatch/Assets.xcassets' / asset
+            path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(b'generated asset')
         (self.root / 'package.json').write_text('{"version":"2.0.0"}')
         patches = [patch.object(generator, 'REPO', self.root), patch.dict(os.environ, {
             'DOOMPILE_BUILD_COMMIT': 'test', 'DOOMPILE_PUBLIC_URL': '',
@@ -34,11 +36,13 @@ class PreviewProjectTests(unittest.TestCase):
         generator.generate('ios')
         project = self.root / 'apps/ios/Doompile.xcodeproj/project.pbxproj'
         self.assertIn('../native/PreviewTests.swift', project.read_text())
+        self.assertIn('../native/fixtures/browser-compat.mp4', project.read_text())
         self.assertNotIn('../native/NotesTests.swift', project.read_text())
         os.environ.pop('DOOMPILE_PREVIEW_UI_TESTS')
         generator.generate('ios')
         self.assertIn('../native/NotesTests.swift', project.read_text())
         self.assertNotIn('../native/PreviewTests.swift', project.read_text())
+        self.assertNotIn('../native/fixtures/browser-compat.mp4', project.read_text())
 
     def test_watch_companion_widget_and_real_ui_test_are_distinct_targets(self):
         generator.generate('ios')

@@ -20,7 +20,10 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
             guard let self else { return }
             let ended = self.recording != nil && self.store.snapshot() == nil
             self.refresh()
-            if ended { self.queueFinished() }
+            if ended {
+                self.error = self.pending.last?["error"] as? String
+                self.queueFinished()
+            }
         }
         refresh()
         if WCSession.isSupported() {
@@ -72,6 +75,11 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
     func becameActive() { refresh(); queueFinished() }
     func requestStart() { recordingRequested = true }
     func consumeStartRequest() { guard recordingRequested else { return }; recordingRequested = false; begin() }
+    var lastSavedDescription: String {
+        guard let item = pending.last else { return "" }
+        guard item["playable"] as? Bool != false else { return "Файл не завершён" }
+        return "\(max(0, item["durationMs"] as? Int ?? 0) / 1000) с, готово"
+    }
     var hasUnassigned: Bool { pending.contains { ($0["userId"] as? String ?? "").isEmpty } }
     private func queueFinished(force: Bool = false) {
         #if !targetEnvironment(simulator)

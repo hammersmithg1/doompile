@@ -31,7 +31,7 @@ class PreviewRunnerTests(unittest.TestCase):
         self.toolchain = {'xcode': 'Xcode 26.2', 'sdkBuild': 'same SDK', 'macOSBuild': 'same host'}
         for name in ('package.json', 'package-lock.json', 'react-native.config.js',
                      '.agents/ci/native_preview.py', 'infra/apple_links.py',
-                     runner.DRIVER, 'apps/native/NotesTests.swift', 'apps/native/DPEditor.mm', 'apps/native/generate_project.py',
+                     runner.DRIVER, 'apps/native/NotesTests.swift', runner.AUDIO_FIXTURE, 'apps/native/DPEditor.mm', 'apps/native/generate_project.py',
                      'apps/ios/Podfile', 'apps/ios/Podfile.lock', 'apps/ios/generate_project.py',
                      'apps/ios/Doompile/AppDelegate.swift', 'apps/ios/Doompile/Assets.xcassets/Contents.json',
                      'apps/macos/Podfile', 'apps/macos/Podfile.lock', 'apps/macos/generate_project.py',
@@ -350,6 +350,19 @@ class PreviewRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Missing independent XCTest executable'):
             runner.runner_layout(products, 'ios', data)
 
+    def test_runner_refresh_allows_only_the_exact_codec_fixture_path(self):
+        old = self.fingerprint('ios')
+        cache = self.make_cache()
+        self.write(runner.AUDIO_FIXTURE, 'different actual browser codec fixture')
+        current = self.fingerprint('ios')
+        parent = runner.validate_parent('ios', cache, current)
+        self.assertEqual(parent['key'], old['key'])
+        altered = json.loads(json.dumps(current))
+        altered['identity']['inputs']['apps/native/fixtures/another.mp4'] = 'a' * 64
+        altered['key'] = preview.digest_json(altered['identity'])
+        with self.assertRaisesRegex(ValueError, 'non-test native'):
+            runner.validate_parent('ios', cache, altered)
+
     def test_generated_project_is_single_ui_target_without_app_or_pods(self):
         for target in ('ios', 'macos'):
             with self.subTest(target=target):
@@ -361,6 +374,9 @@ class PreviewRunnerTests(unittest.TestCase):
                 self.assertIn('com.apple.product-type.bundle.ui-testing', text)
                 self.assertIn('"17.0"' if target == 'ios' else '"14.0"', text)
                 self.assertEqual((project.parent / 'PreviewTests.swift').read_text(), (self.root / runner.DRIVER).read_text())
+                self.assertEqual((project.parent / 'browser-compat.mp4').read_bytes(), (self.root / runner.AUDIO_FIXTURE).read_bytes())
+                self.assertIn('isa = PBXResourcesBuildPhase;', text)
+                self.assertIn('browser-compat.mp4', text)
                 scheme = ET.parse(project / 'xcshareddata/xcschemes/DoompileUITests.xcscheme').getroot()
                 self.assertEqual(scheme.find('BuildAction').attrib['buildImplicitDependencies'], 'NO')
                 self.assertTrue(all(ref.attrib['BlueprintName'] == runner.TARGET for ref in scheme.iter('BuildableReference')))

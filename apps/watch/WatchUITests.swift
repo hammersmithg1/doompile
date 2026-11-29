@@ -41,11 +41,23 @@ final class WatchUITests: XCTestCase {
         let finish = app.buttons["watch-finish-recording"]
         if !finish.waitForExistence(timeout: 3) { app.tap() }
         XCTAssertTrue(finish.waitForExistence(timeout: 20), "The real AVAudioRecorder must start; a simulated recording is not accepted.")
+        let window = app.windows.firstMatch
+        let viewport = window.exists ? window.frame : app.frame
+        let geometry = XCTAttachment(string: "viewport=\(viewport); finish=\(finish.frame)")
+        geometry.name = "watch-finish-geometry"; geometry.lifetime = .keepAlways; add(geometry)
+        XCTAssertTrue(viewport.height.isFinite && viewport.height > 0)
+        XCTAssertGreaterThanOrEqual(finish.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(finish.frame.minY, viewport.minY)
+        XCTAssertLessThanOrEqual(finish.frame.maxY, viewport.maxY, "The complete Stop button must stay inside the visible Watch viewport.")
         capture("watch-recording", app: app)
         Thread.sleep(forTimeInterval: 2)
         finish.tap()
         XCTAssertTrue(start.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.staticTexts["На часах: 1"].waitForExistence(timeout: 10))
+        let saved = app.staticTexts["На часах: 1"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let value = saved.value as? String ?? ""
+        XCTAssertTrue(value.hasSuffix("готово"), "The finalized AAC file must be readable by AVAudioPlayer.")
+        XCTAssertGreaterThanOrEqual(Int(value.split(separator: " ").first ?? "") ?? 0, 2, "The finalized recording must contain the actual captured duration.")
         capture("watch-recording-saved", app: app)
         app.terminate(); app.launch()
         XCTAssertTrue(start.waitForExistence(timeout: 20))

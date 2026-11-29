@@ -268,6 +268,23 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         guard let item = metadata(id) else { return !files.fileExists(atPath: fileURL(id).path) }
         return !(account["userId"] ?? "").isEmpty && item["userId"] as? String == account["userId"] && item["apiOrigin"] as? String == account["apiOrigin"]
     }
+    #if DEBUG
+    func resetReviewRecordings(_ ownerID: String) throws {
+        let environment = ProcessInfo.processInfo.environment, arguments = ProcessInfo.processInfo.arguments
+        guard UUID(uuidString: ownerID) != nil,
+              environment["DOOMPILE_UI_TESTING"] == "1",
+              environment["DOOMPILE_REVIEW_STORAGE_KEY"]?.lowercased().hasSuffix(":" + ownerID.lowercased()) == true,
+              arguments.contains("--doompile-review"), arguments.contains("--doompile-reset") else { throw failure("Очистка доступна только отдельному UI preview") }
+        if current?["userId"] as? String == ownerID { try cancel() }
+        if account["userId"] == ownerID { pause() }
+        for url in (try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) where url.pathExtension == "json" {
+            guard let item = metadata(url.deletingPathExtension().lastPathComponent), item["userId"] as? String == ownerID, let id = item["id"] as? String, Self.validID(id) else { continue }
+            if files.fileExists(atPath: fileURL(id).path) { try files.removeItem(at: fileURL(id)) }
+            try files.removeItem(at: url)
+        }
+        notify()
+    }
+    #endif
     func exportURL(_ id: String) throws -> URL {
         guard Self.validID(id), ownedByCurrentAccount(id), current?["id"] as? String != id,
               metadata(id) != nil, files.fileExists(atPath: fileURL(id).path) else { throw failure("Файл записи недоступен") }

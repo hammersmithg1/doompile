@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import plistlib
-import shutil
 import subprocess
 import sys
 
@@ -74,7 +73,7 @@ def generate(platform):
     def configs(target, settings):
         values = []
         for name in ['Debug', 'Release']:
-            build = {**settings, 'ONLY_ACTIVE_ARCH': 'YES' if name == 'Debug' else 'NO', 'SWIFT_OPTIMIZATION_LEVEL': q('-Onone' if name == 'Debug' else '-O'), 'DEBUG_INFORMATION_FORMAT': q('dwarf-with-dsym'), 'SWIFT_ACTIVE_COMPILATION_CONDITIONS': q('DEBUG $(inherited)' if name == 'Debug' else '$(inherited)')}
+            build = {**settings, 'ONLY_ACTIVE_ARCH': 'YES' if name == 'Debug' else 'NO', 'SWIFT_OPTIMIZATION_LEVEL': q('-Onone' if name == 'Debug' else '-O'), 'DEBUG_INFORMATION_FORMAT': q('dwarf-with-dsym'), 'SWIFT_ACTIVE_COMPILATION_CONDITIONS': q('DEBUG $(inherited)' if name == 'Debug' else '$(inherited)'), 'GCC_PREPROCESSOR_DEFINITIONS': q('DEBUG=1 $(inherited)' if name == 'Debug' else '$(inherited)')}
             values.append(obj('config:' + target + name, 'XCBuildConfiguration', buildSettings='{' + ' '.join(k + ' = ' + v + ';' for k, v in build.items()) + '}', name=q(name)))
         return obj('configs:' + target, 'XCConfigurationList', buildConfigurations=arr(values), defaultConfigurationIsVisible='0', defaultConfigurationName=q('Release'))
 
@@ -122,18 +121,10 @@ def generate(platform):
     app_dependencies, watch_targets, watch_products = [], [], []
     if not mac:
         watch_root = REPO / 'apps/watch'
-        icon_dir = watch_root / 'DoompileWatch/Assets.xcassets/AppIcon.appiconset'
-        icon_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(REPO / 'packages/design/dist/app-1024.png', icon_dir / 'app-1024.png')
-        (icon_dir.parent / 'Contents.json').write_text(json.dumps({'info': {'author': 'xcode', 'version': 1}}, indent=2) + '\n')
-        (icon_dir / 'Contents.json').write_text(json.dumps({'images': [{'filename': 'app-1024.png', 'idiom': 'universal', 'platform': 'watchos', 'size': '1024x1024'}], 'info': {'author': 'xcode', 'version': 1}}, indent=2) + '\n')
-        colors = json.loads((REPO / 'packages/design/tokens.json').read_text())['colors']
-        accent = colors['lime'][1].lstrip('#')
-        components = {name: str(int(accent[index:index + 2], 16) / 255) for name, index in [('red', 0), ('green', 2), ('blue', 4)]}
-        components['alpha'] = '1.0'
-        color_dir = icon_dir.parent / 'RecordingAccent.colorset'
-        color_dir.mkdir(exist_ok=True)
-        (color_dir / 'Contents.json').write_text(json.dumps({'colors': [{'color': {'color-space': 'srgb', 'components': components}, 'idiom': 'universal'}], 'info': {'author': 'xcode', 'version': 1}}, indent=2) + '\n')
+        watch_catalog = watch_root / 'DoompileWatch/Assets.xcassets'
+        for asset in ('Contents.json', 'AppIcon.appiconset/Contents.json', 'AppIcon.appiconset/app-1024.png', 'RecordingAccent.colorset/Contents.json'):
+            if not (watch_catalog / asset).is_file():
+                raise ValueError('Missing generated Watch asset; run npm run shared:generate: ' + asset)
         (watch_root / 'DoompileWatchWidgets').mkdir(parents=True, exist_ok=True)
         version = json.loads((REPO / 'package.json').read_text())['version']
         watch_info = {
@@ -195,7 +186,10 @@ def generate(platform):
     ui_settings = {'PRODUCT_BUNDLE_IDENTIFIER': q(bundle + '.uitests'), 'PRODUCT_NAME': q('$(TARGET_NAME)'), 'GENERATE_INFOPLIST_FILE': 'YES', 'SWIFT_VERSION': '5.0', 'TEST_TARGET_NAME': q('Doompile'), 'CODE_SIGN_STYLE': q('Automatic'), **{k:v for k,v in deployment.items() if k != 'PROVISIONING_PROFILE_SPECIFIER'}}
     proxy = obj('proxy:ui', 'PBXContainerItemProxy', containerPortal=ident('project'), proxyType='1', remoteGlobalIDString=app, remoteInfo=q('Doompile'))
     dependency = obj('dependency:ui', 'PBXTargetDependency', target=app, targetProxy=proxy)
-    ui = obj('target:ui', 'PBXNativeTarget', buildConfigurationList=configs('ui', ui_settings), buildPhases=arr([phase('sources:ui', 'PBXSourcesBuildPhase', [ui_source]), phase('frameworks:ui', 'PBXFrameworksBuildPhase', [])]), buildRules='()', dependencies=arr([dependency]), name=q('DoompileUITests'), productName=q('DoompileUITests'), productReference=ui_product, productType=q('com.apple.product-type.bundle.ui-testing'))
+    ui_phases = [phase('sources:ui', 'PBXSourcesBuildPhase', [ui_source]), phase('frameworks:ui', 'PBXFrameworksBuildPhase', [])]
+    if preview_tests:
+        ui_phases.append(phase('resources:ui', 'PBXResourcesBuildPhase', [file('../native/fixtures/browser-compat.mp4', 'file')]))
+    ui = obj('target:ui', 'PBXNativeTarget', buildConfigurationList=configs('ui', ui_settings), buildPhases=arr(ui_phases), buildRules='()', dependencies=arr([dependency]), name=q('DoompileUITests'), productName=q('DoompileUITests'), productReference=ui_product, productType=q('com.apple.product-type.bundle.ui-testing'))
     products = obj('products', 'PBXGroup', children=arr([app_product, ui_product] + watch_products), name=q('Products'), sourceTree=q('<group>'))
     main = obj('main', 'PBXGroup', children=arr(files + [products]), sourceTree=q('<group>'))
     project_settings = {'CLANG_ENABLE_MODULES': 'YES', 'CLANG_ENABLE_OBJC_ARC': 'YES', 'CLANG_CXX_LANGUAGE_STANDARD': q('c++20'), **{k:v for k,v in deployment.items() if k not in ['PROVISIONING_PROFILE_SPECIFIER', 'TARGETED_DEVICE_FAMILY']}}

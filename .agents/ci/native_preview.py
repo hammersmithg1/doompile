@@ -86,8 +86,7 @@ def native_inputs(root, target, driver):
         f'apps/{target}/Podfile', f'apps/{target}/Podfile.lock',
         f'apps/{target}/generate_project.py',
     )]
-    if target == 'ios':
-        required.append(root / 'packages/design/tokens.json')
+    required.append(root / 'apps/native/fixtures/browser-compat.mp4')
     driver = root / driver
     required.append(driver)
     if target == 'macos':

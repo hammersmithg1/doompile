@@ -1,0 +1,21 @@
+{
+  "mimeType": "audio/mp4;codecs=opus",
+  "bytes": 10474,
+  "sha256": "ce4f7aeb9d0cb9d6180f2acd0873b37913f6fbb989157e786b77f59df5384c1d",
+  "probe": {
+    "programs": [],
+    "streams": [
+      {
+        "codec_name": "opus",
+        "codec_type": "audio",
+        "sample_rate": "48000",
+        "channels": 1
+      }
+    ],
+    "format": {
+      "duration": "2.299021"
+    }
+  },
+  "method": "Actual Chromium MediaRecorder from mono AudioContext destination; no transcoding",
+  "purpose": "PreviewTests-only codec interoperability; not microphone recording evidence"
+}

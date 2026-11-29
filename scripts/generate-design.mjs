@@ -155,6 +155,20 @@ put(
   "apps/ios/Doompile/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
   raster(appRasterSVG, 1024),
 );
+const watchCatalog = "apps/watch/DoompileWatch/Assets.xcassets";
+put(`${watchCatalog}/AppIcon.appiconset/app-1024.png`, outputs.get("packages/design/dist/app-1024.png"));
+put(`${watchCatalog}/Contents.json`, JSON.stringify({ info: { author: "xcode", version: 1 } }, null, 2) + "\n");
+put(`${watchCatalog}/AppIcon.appiconset/Contents.json`, JSON.stringify({
+  images: [{ filename: "app-1024.png", idiom: "universal", platform: "watchos", size: "1024x1024" }],
+  info: { author: "xcode", version: 1 },
+}, null, 2) + "\n");
+put(`${watchCatalog}/RecordingAccent.colorset/Contents.json`, JSON.stringify({
+  colors: [{ color: { "color-space": "srgb", components: {
+    ...Object.fromEntries(["red", "green", "blue"].map((name, index) => [name, String(parseInt(tokens.colors.lime[1].slice(1 + index * 2, 3 + index * 2), 16) / 255)])),
+    alpha: "1.0",
+  } }, idiom: "universal" }],
+  info: { author: "xcode", version: 1 },
+}, null, 2) + "\n");
 put(
   "apps/ios/Doompile/Assets.xcassets/LaunchBackground.colorset/Contents.json",
   JSON.stringify(

@@ -17,6 +17,9 @@ RCT_EXTERN_METHOD(configureAccount:(NSString *)userId apiOrigin:(NSString *)apiO
 RCT_EXTERN_METHOD(claim:(NSString *)identifier userId:(NSString *)userId apiOrigin:(NSString *)apiOrigin resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(upload:(NSString *)identifier url:(NSString *)url headers:(NSDictionary *)headers resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(play:(NSString *)identifier url:(NSString *)url headers:(NSDictionary *)headers resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+#if DEBUG
+RCT_EXTERN_METHOD(resetReviewRecordings:(NSString *)ownerID resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+#endif
 RCT_EXTERN_METHOD(exportRecording:(NSString *)identifier resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(pause:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 @end

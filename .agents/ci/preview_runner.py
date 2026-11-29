@@ -2,7 +2,7 @@
 """Refresh only the independent XCTest runner in a verified preview shell.
 
 The parent cache remains immutable. Its native inputs must match the current
-checkout exactly except for the two explicit XCTest source files. The selected
+checkout exactly except for the two explicit XCTest sources and one preview audio fixture. The selected
 driver remains PreviewTests.swift; NotesTests.swift is absent from this build.
 The standalone project has no app target, CocoaPods integration, or app-target
 dependency.
@@ -25,6 +25,8 @@ preview = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(preview)
 DRIVER = 'apps/native/PreviewTests.swift'
 TEST_SOURCES = frozenset((DRIVER, 'apps/native/NotesTests.swift'))
+AUDIO_FIXTURE = 'apps/native/fixtures/browser-compat.mp4'
+TEST_INPUTS = TEST_SOURCES | {AUDIO_FIXTURE}
 TARGET = 'DoompileUITests'
 WORK_MARKER = '.doompile-preview-runner-work.json'
 
@@ -50,17 +52,18 @@ def validate_parent(target, directory, current):
             raise ValueError('Runner refresh requires the selected preview driver and platform')
         if value.get('configuration') != 'Debug':
             raise ValueError('Runner refresh supports Debug preview shells only')
-        if not isinstance(value.get('inputs'), dict) or not TEST_SOURCES.issubset(value['inputs']):
-            raise ValueError('Runner refresh identity is missing an explicit XCTest source input')
+        if not isinstance(value.get('inputs'), dict) or not TEST_INPUTS.issubset(value['inputs']):
+            raise ValueError('Runner refresh identity is missing an explicit XCTest source or preview fixture input')
     # native_inputs fingerprints every shared Swift file, including the full
     # NotesTests driver that the preview generator never compiles. Exempt only
-    # these two sources; generator/toolchain hashes still prove the same graph.
-    old_native = {**identity, 'inputs': {key: value for key, value in identity['inputs'].items() if key not in TEST_SOURCES}}
-    new_native = {**new_identity, 'inputs': {key: value for key, value in new_identity['inputs'].items() if key not in TEST_SOURCES}}
+    # these sources and the exact preview-only audio fixture; generator/toolchain
+    # hashes still prove the same application graph.
+    old_native = {**identity, 'inputs': {key: value for key, value in identity['inputs'].items() if key not in TEST_INPUTS}}
+    new_native = {**new_identity, 'inputs': {key: value for key, value in new_identity['inputs'].items() if key not in TEST_INPUTS}}
     if old_native != new_native:
         raise ValueError('Runner refresh rejects changes to non-test native inputs or toolchain')
-    if all(identity['inputs'][path] == new_identity['inputs'][path] for path in TEST_SOURCES):
-        raise ValueError('Runner refresh requires a changed XCTest source input')
+    if all(identity['inputs'][path] == new_identity['inputs'][path] for path in TEST_INPUTS):
+        raise ValueError('Runner refresh requires a changed XCTest source or explicit preview fixture input')
     return metadata
 
 
@@ -118,6 +121,7 @@ def generate_project(root, target, directory):
     """A one-target UI-testing project with Target Application=None."""
     directory.mkdir(parents=True, exist_ok=False)
     shutil.copyfile(root / DRIVER, directory / 'PreviewTests.swift')
+    shutil.copyfile(root / AUDIO_FIXTURE, directory / 'browser-compat.mp4')
     objects = {}
     def ident(name):
         return hashlib.sha1(('preview-runner:' + target + ':' + name).encode()).hexdigest()[:24].upper()
@@ -150,6 +154,9 @@ def generate_project(root, target, directory):
                   files=arr([build_source]), runOnlyForDeploymentPostprocessing='0')
     frameworks = obj('frameworks', 'PBXFrameworksBuildPhase', buildActionMask='2147483647',
                      files='()', runOnlyForDeploymentPostprocessing='0')
+    fixture = obj('fixture', 'PBXFileReference', lastKnownFileType=q('file'), path=q('browser-compat.mp4'), sourceTree=q('<group>'))
+    build_fixture = obj('build-fixture', 'PBXBuildFile', fileRef=fixture)
+    resources = obj('resources', 'PBXResourcesBuildPhase', buildActionMask='2147483647', files=arr([build_fixture]), runOnlyForDeploymentPostprocessing='0')
     product = obj('product', 'PBXFileReference', explicitFileType=q('wrapper.cfbundle'), includeInIndex='0',
                   path=q(TARGET + '.xctest'), sourceTree=q('BUILT_PRODUCTS_DIR'))
     bundle = ('app.doompile' if target == 'ios' else 'app.doompile.macos') + '.uitests'
@@ -158,9 +165,9 @@ def generate_project(root, target, directory):
              buildConfigurationList=configs('target', {'PRODUCT_NAME': q('$(TARGET_NAME)'),
                                                       'PRODUCT_BUNDLE_IDENTIFIER': q(bundle),
                                                       'GENERATE_INFOPLIST_FILE': 'YES', 'CODE_SIGN_STYLE': q('Automatic')}),
-             buildPhases=arr([sources, frameworks]), buildRules='()', dependencies='()')
+             buildPhases=arr([sources, frameworks, resources]), buildRules='()', dependencies='()')
     products = obj('products', 'PBXGroup', children=arr([product]), name=q('Products'), sourceTree=q('<group>'))
-    main = obj('main', 'PBXGroup', children=arr([source, products]), sourceTree=q('<group>'))
+    main = obj('main', 'PBXGroup', children=arr([source, fixture, products]), sourceTree=q('<group>'))
     project = obj('project', 'PBXProject', attributes='{LastUpgradeCheck = 2620;}',
                   buildConfigurationList=configs('project', {}), compatibilityVersion=q('Xcode 14.0'),
                   developmentRegion=q('en'), hasScannedForEncodings='0', knownRegions='(en, Base,)',

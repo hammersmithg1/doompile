@@ -26,7 +26,7 @@ private struct RecordingView: View {
     private let lime = Color("RecordingAccent")
     var body: some View {
         ScrollView {
-            VStack(spacing: 12) {
+            VStack(spacing: model.recording == nil ? 12 : 8) {
                 HStack(spacing: 5) { Image(systemName: "calendar"); Text("Встреча").font(.headline) }
                     .foregroundStyle(.secondary)
                 if let recording = model.recording {
@@ -38,9 +38,6 @@ private struct RecordingView: View {
                             .accessibilityLabel("Длительность записи")
                     }
                     Text("Можно опустить руку").font(.footnote).foregroundStyle(.secondary)
-                    Button(action: model.finish) { Label("Завершить", systemImage: "stop.fill").frame(maxWidth: .infinity) }
-                        .tint(lime).foregroundStyle(.black).buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("watch-finish-recording")
                 } else {
                     Button(action: model.begin) {
                         VStack(spacing: 8) { Image(systemName: "mic.fill").font(.system(size: 35)); Text(model.starting ? "Подключение…" : "Записать встречу").font(.headline).multilineTextAlignment(.center) }
@@ -49,7 +46,7 @@ private struct RecordingView: View {
                     .tint(lime).foregroundStyle(.black).buttonStyle(.borderedProminent).disabled(model.starting)
                     .accessibilityIdentifier("watch-start-recording")
                     if !model.pending.isEmpty {
-                        Text("На часах: \(model.pending.count)").font(.footnote).foregroundStyle(.secondary)
+                        Text("На часах: \(model.pending.count)").font(.footnote).foregroundStyle(.secondary).accessibilityValue(model.lastSavedDescription)
                         Text("Записи сохранятся здесь до подтверждения iPhone.").font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Button("Повторить передачу", action: model.retryTransfers).font(.footnote)
                     } else {
@@ -63,6 +60,18 @@ private struct RecordingView: View {
             .padding(.horizontal, 5)
         }
         .background(Color.black)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if model.recording != nil {
+                Button(action: model.finish) {
+                    Label("Завершить", systemImage: "stop.fill")
+                        .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(.black).background(lime, in: Capsule())
+                }
+                .buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 4)
+                .background(Color.black)
+                .accessibilityIdentifier("watch-finish-recording")
+            }
+        }
         .onAppear { model.becameActive() }
     }
 }
