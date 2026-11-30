@@ -1,5 +1,6 @@
 """Watch-only dispatch must not build or release the other application targets."""
 import importlib.util
+import hashlib
 from pathlib import Path
 import re
 import json
@@ -145,6 +146,41 @@ class WatchPreviewDriverTests(unittest.TestCase):
             path.unlink()
             with self.assertRaises(FileNotFoundError): preview.app_privacy(app)
 
+    def test_compiled_intent_metadata_proves_recording_action_and_rejects_actual_90626_description(self):
+        action = {'identifier': 'StartMeetingRecordingIntent', 'openAppWhenRun': True,
+                  'title': {'key': 'Записать встречу'},
+                  'descriptionMetadata': {'descriptionText': {'key': 'Начать запись встречи микрофоном часов.'}}}
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory); path = app/'Metadata.appintents/extract.actionsdata'; path.parent.mkdir()
+            def write(value):
+                data = json.dumps({'actions': {'StartMeetingRecordingIntent': value}}, ensure_ascii=False).encode()
+                path.write_bytes(data); return data
+            data = write(action)
+            proof = preview.app_intents_metadata(app)
+            self.assertEqual(proof['fileSHA256'], hashlib.sha256(data).hexdigest())
+            self.assertEqual(proof['description'], action['descriptionMetadata']['descriptionText']['key'])
+            self.assertTrue(proof['openAppWhenRun']); self.assertTrue(proof['reservedAppleWordAbsent'])
+            for reserved in ['Apple', 'APPLE', 'aPpLe', 'AppleWatch']:
+                # This exact compiled description was rejected by Apple 90626.
+                bad = {**action, 'descriptionMetadata': {'descriptionText': {'key': f'Начать запись встречи микрофоном {reserved} Watch.'}}}
+                write(bad)
+                with self.subTest(reserved=reserved), self.assertRaisesRegex(ValueError, '90626'):
+                    preview.app_intents_metadata(app)
+            for change in [{'identifier': 'OtherIntent'}, {'openAppWhenRun': False},
+                           {'title': {'key': ''}}, {'descriptionMetadata': {'descriptionText': {'key': '  '}}}]:
+                write({**action, **change})
+                with self.subTest(change=change), self.assertRaises(ValueError): preview.app_intents_metadata(app)
+
+    def test_compiled_intent_metadata_is_required_and_size_bounded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory); path = app/'Metadata.appintents/extract.actionsdata'; path.parent.mkdir()
+            with self.assertRaises(FileNotFoundError): preview.app_intents_metadata(app)
+            for data in [b'{broken', b'[]', b'{}']:
+                path.write_bytes(data)
+                with self.subTest(data=data), self.assertRaises(ValueError): preview.app_intents_metadata(app)
+            path.write_bytes(b'x'*(1024*1024+1))
+            with self.assertRaisesRegex(ValueError, '1 MiB'): preview.app_intents_metadata(app)
+
     def test_preflight_retains_actual_help_before_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             def help_result(*arguments, **kwargs):
@@ -272,9 +308,10 @@ class WatchPreviewDriverTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0, stdout='{}', stderr='')
             def url_types(bundle): events.append('URL:' + str(bundle)); return []
             def privacy(bundle): events.append('privacy:' + str(bundle)); return {}
+            def intents(bundle): events.append('intents:' + str(bundle)); return {'fileSHA256': 'same-compiled-metadata'}
             def warm(folder, binary):
                 self.assertEqual(binary, output/'WatchOCR')
-                self.assertEqual(events[-2:], ['URL:' + str(app), 'privacy:' + str(app)])
+                self.assertEqual(events[-3:], ['URL:' + str(app), 'privacy:' + str(app), 'intents:' + str(app)])
                 events.append('fixtures'); raise ValueError('actual fixture failure')
             with patch.dict(preview.os.environ, {'RUNNER_TEMP': directory}), \
                     patch.object(preview, 'verify_host_help', return_value={}), \
@@ -284,6 +321,7 @@ class WatchPreviewDriverTests(unittest.TestCase):
                     patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
                     patch.object(preview, 'app_url_types', side_effect=url_types), \
                     patch.object(preview, 'app_privacy', side_effect=privacy), \
+                    patch.object(preview, 'app_intents_metadata', side_effect=intents), \
                     patch.object(preview, 'system_inventory', return_value='actual.inventory.Shell'), \
                     patch.object(preview, 'prepare_xctestrun', return_value=(output/'run.xctestrun', 'actual.runner', app)), \
                     patch.object(preview.OCR, 'run_tests') as run_tests:

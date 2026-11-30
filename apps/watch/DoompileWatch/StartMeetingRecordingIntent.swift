@@ -2,7 +2,7 @@ import AppIntents
 
 struct StartMeetingRecordingIntent: AppIntent {
     static var title: LocalizedStringResource = "Записать встречу"
-    static var description = IntentDescription("Начать запись встречи микрофоном Apple Watch.")
+    static var description = IntentDescription("Начать запись встречи микрофоном часов.")
     static var openAppWhenRun: Bool = true
     @MainActor func perform() async throws -> some IntentResult {
         WatchRecordingModel.shared.begin()

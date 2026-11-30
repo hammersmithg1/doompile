@@ -196,6 +196,31 @@ def app_url_types(app):
     return types
 
 
+def app_intents_metadata(app):
+    """Inspect actual compiler output for the known Apple 90626 constraint."""
+    path = app / 'Metadata.appintents/extract.actionsdata'
+    with path.open('rb') as stream:
+        data = stream.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024:
+        raise ValueError('Watch AppIntent metadata exceeds 1 MiB')
+    metadata = json.loads(data)
+    actions = metadata.get('actions') if isinstance(metadata, dict) else None
+    intent = actions.get('StartMeetingRecordingIntent') if isinstance(actions, dict) else None
+    if not isinstance(intent, dict) or intent.get('identifier') != 'StartMeetingRecordingIntent' or intent.get('openAppWhenRun') is not True:
+        raise ValueError('Watch recording AppIntent identity/openAppWhenRun is missing')
+    title = intent.get('title')
+    description = intent.get('descriptionMetadata')
+    description = description.get('descriptionText') if isinstance(description, dict) else None
+    description = description.get('key') if isinstance(description, dict) else None
+    if not isinstance(title, dict) or title.get('key') != 'Записать встречу' or not isinstance(description, str) or not description.strip():
+        raise ValueError('Watch recording AppIntent title/description is missing')
+    if 'apple' in description.casefold():
+        raise ValueError('Watch AppIntent description contains the Apple-reserved word (90626)')
+    return {'fileSHA256': hashlib.sha256(data).hexdigest(), 'identifier': intent['identifier'],
+            'title': title['key'], 'description': description, 'openAppWhenRun': True,
+            'reservedAppleWordAbsent': True}
+
+
 def app_privacy(app):
     """Verify the actual executable bundle owns its required-reason manifest."""
     path = app / 'PrivacyInfo.xcprivacy'
@@ -348,6 +373,7 @@ def main():
             app = products / 'Debug-watchsimulator/DoompileWatch.app'
             evidence['builtURLTypes'] = app_url_types(app)
             evidence['builtPrivacyManifest'] = app_privacy(app)
+            evidence['builtAppIntentMetadata'] = app_intents_metadata(app)
             simctl('install', device, str(app), timeout=30)
             system_bundle = system_inventory(simctl('listapps', device, timeout=15).stdout, output,
                                              next(value for value in payload['runtimes'] if value['identifier'] == runtime))
@@ -361,6 +387,9 @@ def main():
                 raise ValueError('Missing actual installed Watch application container')
             evidence['installedURLTypes'] = app_url_types(installed)
             evidence['installedPrivacyManifest'] = app_privacy(installed)
+            evidence['installedAppIntentMetadata'] = app_intents_metadata(installed)
+            if evidence['builtAppIntentMetadata']['fileSHA256'] != evidence['installedAppIntentMetadata']['fileSHA256']:
+                raise ValueError('Installed Watch AppIntent metadata differs from the actual build')
             evidence['watchUITestCompiledForWatchSimulator'] = True
             selected_tests = ('testSmartStackWidgetColdLaunch',) if WIDGET_DISCOVERY_ONLY else PRODUCT_TESTS
             evidence['selectedTests'] = list(selected_tests)
