@@ -37,7 +37,8 @@ jobs:
       - name: Test the real Watch recording interface
         timeout-minutes: 15
         run: |
-          python3 .agents/ci/watch_preview.py
+          set -o pipefail
+          python3 .agents/ci/watch_preview.py 2>&1 | tee "$RUNNER_TEMP/test.log"
       - name: Export Watch captures and diagnostics
         if: always()
         run: |
@@ -45,6 +46,24 @@ jobs:
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Watch-Recording.xcresult" --output-path "$RUNNER_TEMP/Watch-Recording-attachments"
             xcrun xcresulttool export diagnostics --path "$RUNNER_TEMP/Watch-Recording.xcresult" --output-path "$RUNNER_TEMP/Watch-Recording-diagnostics"
           fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: watch-recording-evidence
+          path: |
+            ${{ runner.temp }}/Watch-OCR/**/*.png
+            ${{ runner.temp }}/Watch-OCR/**/*.json
+            ${{ runner.temp }}/Watch-OCR/**/*.txt
+            ${{ runner.temp }}/Watch-Recording-attachments/*.png
+            ${{ runner.temp }}/Watch-Recording-attachments/*.txt
+            ${{ runner.temp }}/Watch-Recording-attachments/manifest.json
+            ${{ runner.temp }}/Watch-Recording.json
+            ${{ runner.temp }}/Watch-Driver-Help.txt
+            ${{ runner.temp }}/Watch-System-Inventory.json
+            ${{ runner.temp }}/Watch-System-Inventory.raw.txt
+            ${{ runner.temp }}/test.log
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:

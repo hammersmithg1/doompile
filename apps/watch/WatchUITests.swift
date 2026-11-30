@@ -199,14 +199,31 @@ final class WatchUITests: XCTestCase {
             frame = try ocrFrame("gallery", system: system, app: app)
         }
         guard selected else { throw ocrFailure("Doompile was not found in bounded real gallery scrolls") }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
         frame = try ocrFrame("own-gallery", system: system, app: app)
+        let addLabels = ["Add Widget", "Add", "Добавить виджет", "Добавить"]
+        let configurationLabels = ["Запись встречи", "Записать встречу"]
         for _ in 0..<3 where !hasOCR(frame, labels: ["Your Widgets"]) {
             guard hasOCR(frame, labels: ["Doompile", "Запись встречи", "Записать встречу"]) else { throw ocrFailure("Actual own-widget gallery anchor is missing") }
-            if try ocrMatch(frame, labels: ["Add Widget", "Add", "Добавить виджет", "Добавить"]) != nil {
-                try tapOCR(frame, labels: ["Add Widget", "Add", "Добавить виджет", "Добавить"], system: system, app: app)
-            } else {
-                try tapOCR(frame, labels: ["Запись встречи", "Записать встречу"], system: system, app: app)
+            // Run46329852402 reached this screen while navigation was still
+            // moving and the preview was only grey loading bars. A header is
+            // evidence of navigation, never a substitute for a real control.
+            for _ in 0..<3 where !hasOCR(frame, labels: addLabels + configurationLabels + ["Your Widgets"]) {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+                frame = try ocrFrame("own-gallery", system: system, app: app)
             }
+            if hasOCR(frame, labels: ["Your Widgets"]) { break }
+            guard hasOCR(frame, labels: addLabels + configurationLabels) else {
+                captureSystem("own-widget-controls-not-ready", system: system, app: app)
+                throw ocrFailure("Actual own-widget controls did not render in bounded OCR waits")
+            }
+            captureSystem("actual-own-widget-before-add", system: system, app: app, includeAX: false)
+            if try ocrMatch(frame, labels: addLabels) != nil {
+                try tapOCR(frame, labels: addLabels, system: system, app: app)
+            } else {
+                try tapOCR(frame, labels: configurationLabels, system: system, app: app)
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
             frame = try ocrFrame("own-gallery", system: system, app: app)
         }
         guard hasOCR(frame, labels: ["Your Widgets"]) else { throw ocrFailure("Actual widget editor did not return after installation") }
