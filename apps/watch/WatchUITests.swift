@@ -258,31 +258,60 @@ final class WatchUITests: XCTestCase {
             captureSystem("missing-watch-face", system: system, app: app)
             XCTFail("Native watch face was not found; no widget proof."); return
         }
-        system.windows.firstMatch.swipeUp()
-        captureSystem("smart-stack-before-edit", system: system, app: app, includeAX: false)
-        if let edit = systemControl(system, labels: ["Edit", "Изменить"], timeout: 3) {
-            tapSystemControl(edit)
-        } else {
-            // Measured from actual source e53e532 / run 46322783144,
-            // AAA910C2 PNG: Edit center (105,237) in 211x257 points.
-            let frame = system.frame
-            XCTAssertEqual(frame.minX, 0, accuracy: 0.5); XCTAssertEqual(frame.minY, 0, accuracy: 0.5)
-            XCTAssertEqual(frame.width, 211, accuracy: 0.5); XCTAssertEqual(frame.height, 257, accuracy: 0.5)
+        var openedEditor = false
+        for attempt in 0..<3 {
+            // The prior window.swipeUp was a no-op on the actual Numerals Duo
+            // face (run 46326871618). Retry only from that observable face.
+            guard face.exists else {
+                captureSystem("unexpected-state-before-edge-up", system: system, app: app)
+                throw ocrFailure("Smart Stack was not established and the native watch face disappeared")
+            }
             XCTAssertEqual(app.state, .notRunning); XCTAssertEqual(system.state, .runningForeground)
-            captureSystem("measured-edit-before-tap", system: system, app: app, includeAX: false)
-            system.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 105, dy: 237)).tap()
+            let viewport = system.frame
+            XCTAssertEqual(viewport.minX, 0, accuracy: 0.5); XCTAssertEqual(viewport.minY, 0, accuracy: 0.5)
+            XCTAssertEqual(viewport.width, 211, accuracy: 0.5); XCTAssertEqual(viewport.height, 257, accuracy: 0.5)
+            captureSystem("watch-face-before-edge-up-\(attempt)", system: system, app: app, includeAX: false)
+            let origin = system.coordinate(withNormalizedOffset: .zero)
+            origin.withOffset(CGVector(dx: 105.5, dy: 249)).press(forDuration: 0.05,
+                thenDragTo: origin.withOffset(CGVector(dx: 105.5, dy: 60)))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+            if let edit = systemControl(system, labels: ["Edit", "Изменить"], timeout: 0.3) {
+                captureSystem("actual-smart-stack-edit", system: system, app: app, includeAX: false)
+                tapSystemControl(edit); openedEditor = true; break
+            }
+            let stack = try ocrFrame("smart-stack", system: system, app: app)
+            if try ocrMatch(stack, labels: ["Edit", "Изменить"]) != nil {
+                captureSystem("actual-ocr-smart-stack-edit", system: system, app: app, includeAX: false)
+                try tapOCR(stack, labels: ["Edit", "Изменить"], system: system, app: app)
+                openedEditor = true; break
+            }
+            guard face.exists else {
+                captureSystem("unrecognized-stack-after-edge-up", system: system, app: app)
+                throw ocrFailure("The native gesture left the watch face without an actual Edit control")
+            }
         }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        guard openedEditor else { throw ocrFailure("Bounded bottom-edge gestures did not open Smart Stack Edit") }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        var editor = try ocrFrame("edit-stack", system: system, app: app)
+        for _ in 0..<2 where !hasOCR(editor, labels: ["Your Widgets"]) {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            editor = try ocrFrame("edit-stack", system: system, app: app)
+        }
+        guard hasOCR(editor, labels: ["Your Widgets"]) else {
+            captureSystem("missing-your-widgets-before-plus", system: system, app: app)
+            throw ocrFailure("Actual Your Widgets editor must be established before Plus")
+        }
         captureSystem("native-edit-mode", system: system, app: app, includeAX: false)
         let addLabels = ["Add Widget", "Add Widgets", "Add", "+", "Добавить виджет", "Добавить"]
-        if let add = systemControl(system, labels: addLabels, timeout: 0.8) {
+        if let add = systemControl(system, labels: addLabels, timeout: 0.3) {
             tapSystemControl(add)
         } else {
+            let freshEditor = try ocrFrame("edit-stack", system: system, app: app)
+            guard hasOCR(freshEditor, labels: ["Your Widgets"]), Date().timeIntervalSince(freshEditor.time) < 5 else {
+                throw ocrFailure("Fresh actual Your Widgets guard failed; measured Plus must not be tapped")
+            }
             // Actual run 46323943611 / 409A716F PNG: native Your Widgets
             // plus center (105.5,112.5)pt, authorized as (105,112.5).
-            let frame = system.frame
-            XCTAssertEqual(frame.minX, 0, accuracy: 0.5); XCTAssertEqual(frame.minY, 0, accuracy: 0.5)
-            XCTAssertEqual(frame.width, 211, accuracy: 0.5); XCTAssertEqual(frame.height, 257, accuracy: 0.5)
             XCTAssertEqual(app.state, .notRunning); XCTAssertEqual(system.state, .runningForeground)
             captureSystem("measured-plus-before-tap", system: system, app: app, includeAX: false)
             system.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 105, dy: 112.5)).tap()

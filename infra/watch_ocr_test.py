@@ -46,6 +46,7 @@ class WatchOCRTests(unittest.TestCase):
     def test_authenticated_owned_frame_gets_cached_actual_ocr_only_once(self):
         with tempfile.TemporaryDirectory() as directory:
             service, request, image = self.fixture(directory)
+            request['stage'] = 'smart-stack'
             result = self.result(image)
             with patch.object(ocr, 'recognize', return_value=result) as recognize:
                 first = service.process(request, image)

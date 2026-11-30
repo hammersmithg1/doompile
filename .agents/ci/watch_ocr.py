@@ -11,7 +11,7 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-STAGES = frozenset(('gallery', 'own-gallery', 'edit-stack', 'installed-stack'))
+STAGES = frozenset(('smart-stack', 'gallery', 'own-gallery', 'edit-stack', 'installed-stack'))
 
 
 def identity(value):
