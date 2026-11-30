@@ -202,26 +202,26 @@ final class WatchUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
         frame = try ocrFrame("own-gallery", system: system, app: app)
         let addLabels = ["Add Widget", "Add", "Добавить виджет", "Добавить"]
-        let configurationLabels = ["Запись встречи", "Записать встречу"]
+        let recordingLabel = "Записать встречу" // The separate configuration caption is only an anchor.
         for _ in 0..<3 where !hasOCR(frame, labels: ["Your Widgets"]) {
             guard hasOCR(frame, labels: ["Doompile", "Запись встречи", "Записать встречу"]) else { throw ocrFailure("Actual own-widget gallery anchor is missing") }
             // Run46329852402 reached this screen while navigation was still
             // moving and the preview was only grey loading bars. A header is
             // evidence of navigation, never a substitute for a real control.
-            for _ in 0..<3 where !hasOCR(frame, labels: addLabels + configurationLabels + ["Your Widgets"]) {
+            for _ in 0..<3 where !hasOCR(frame, labels: addLabels + [recordingLabel, "Your Widgets"]) {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.3))
                 frame = try ocrFrame("own-gallery", system: system, app: app)
             }
             if hasOCR(frame, labels: ["Your Widgets"]) { break }
-            guard hasOCR(frame, labels: addLabels + configurationLabels) else {
+            guard hasOCR(frame, labels: addLabels + [recordingLabel]) else {
                 captureSystem("own-widget-controls-not-ready", system: system, app: app)
                 throw ocrFailure("Actual own-widget controls did not render in bounded OCR waits")
             }
             captureSystem("actual-own-widget-before-add", system: system, app: app, includeAX: false)
-            if try ocrMatch(frame, labels: addLabels) != nil {
-                try tapOCR(frame, labels: addLabels, system: system, app: app)
+            if let add = try addLabels.first(where: { try ocrMatch(frame, labels: [$0]) != nil }) {
+                try tapOCR(frame, labels: [add], system: system, app: app)
             } else {
-                try tapOCR(frame, labels: configurationLabels, system: system, app: app)
+                try tapOCR(frame, labels: [recordingLabel], system: system, app: app)
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.6))
             frame = try ocrFrame("own-gallery", system: system, app: app)
