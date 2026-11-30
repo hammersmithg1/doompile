@@ -142,6 +142,10 @@ else
   auth_args=()
 fi
 
+# A failed archive/upload must never retain an earlier upload or availability proof.
+mkdir -p apps/ios/build/release
+rm -f apps/ios/build/release/TestFlight-upload.json apps/ios/build/release/TestFlight-availability.json
+
 # A rerun gets a distinct valid CFBundleVersion instead of retrying an already-uploaded number.
 build_number="${DOOMPILE_IOS_BUILD_NUMBER:-${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}}"
 xcodebuild -workspace apps/ios/Doompile.xcworkspace -scheme Doompile \

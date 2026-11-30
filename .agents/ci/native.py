@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Native release entry point; invoke through the canonical setec wrapper."""
 import importlib.util
+import hashlib
 import json
 from datetime import datetime, timezone
 import os
+import re
 import socket
 from pathlib import Path
 import subprocess
@@ -77,7 +79,12 @@ def main():
         raise SystemExit('Expected ios, macos-personal or macos-notarized')
     subprocess.run(command, cwd=ROOT, env=environment, check=True)
     if kind == 'ios':
-        availability = wait_for_testflight(api, number)
+        release = ROOT/'apps/ios/build/release'
+        manifest_bytes = (release/'release.json').read_bytes()
+        manifest = json.loads(manifest_bytes)
+        receipt = json.loads((release/'TestFlight-upload.json').read_text())
+        upload_uuid = validated_upload_uuid(receipt, manifest_bytes, number, environment.get('GITHUB_SHA'))
+        availability = wait_for_testflight(api, number, upload_uuid, manifest['version'])
         availability.update(commit=environment.get('GITHUB_SHA', ''), platform='ios', schema=1)
         output = ROOT/'apps/ios/build/release/TestFlight-availability.json'
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -85,12 +92,74 @@ def main():
         print('Confirmed TestFlight availability receipt: '+str(output.relative_to(ROOT)), flush=True)
 
 
-def wait_for_testflight(api, number, *, timeout=1200, poll_interval=20, now=time.monotonic, sleep=time.sleep):
+def validated_upload_uuid(receipt, manifest_bytes, number, commit=None):
+    manifest = json.loads(manifest_bytes)
+    identifier = receipt.get('deliveryUUID') if isinstance(receipt, dict) else None
+    if (not isinstance(identifier, str) or not re.fullmatch(
+            r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', identifier)
+            or identifier.replace('-', '') == '0' * 32
+            or type(receipt.get('schema')) is not int or receipt['schema'] != 1 or receipt.get('platform') != 'ios'
+            or not isinstance(manifest, dict)
+            or manifest.get('platform') != 'ios' or manifest.get('build') != number
+            or not isinstance(manifest.get('version'), str) or not manifest['version']
+            or not re.fullmatch(r'[0-9a-f]{40}', manifest.get('commit', ''))
+            or commit is not None and manifest['commit'] != commit
+            or receipt.get('buildNumber') != number or receipt.get('version') != manifest['version']
+            or receipt.get('commit') != manifest['commit']
+            or receipt.get('manifestSHA256') != hashlib.sha256(manifest_bytes).hexdigest()):
+        raise SystemExit('The exact iOS upload receipt is missing, stale or invalid')
+    return identifier
+
+
+def upload_progress(api, identifier, number, version):
+    try:
+        response = api.request('/v1/buildUploads/'+identifier+'?include=build')
+    except RuntimeError as error:
+        # The known upload can briefly be absent before Apple's ingestion API
+        # exposes it. Do not hide authentication, network or other API errors.
+        if str(error).startswith('App Store Connect HTTP 404 '):
+            return None
+        raise
+    resource = response.get('data') if isinstance(response, dict) else None
+    if not isinstance(resource, dict) or not isinstance(resource.get('attributes'), dict):
+        raise SystemExit('App Store Connect returned a malformed upload')
+    attributes = resource['attributes']
+    state = attributes.get('state', {})
+    if (resource.get('type') != 'buildUploads' or resource.get('id') != identifier
+            or attributes.get('cfBundleVersion') != number
+            or attributes.get('cfBundleShortVersionString') != version or attributes.get('platform') != 'IOS'
+            or not isinstance(state, dict) or not isinstance(state.get('state'), str)
+            or not re.fullmatch(r'[A-Z_]{1,64}', state['state'])):
+        raise SystemExit('App Store Connect returned a different or malformed upload')
+    print('App Store Connect upload '+number+': '+state['state'], flush=True)
+    if state['state'] == 'FAILED':
+        # Apple descriptions can include paths or other private metadata. Keep
+        # the actionable validation codes without printing the raw response.
+        errors = state.get('errors', [])
+        codes = [str(item.get('code', '')) for item in errors if isinstance(item, dict)] if isinstance(errors, list) else []
+        codes = [code for code in codes if re.fullmatch(r'[0-9]{1,10}', code)][:16]
+        raise SystemExit('Apple rejected upload for iOS build '+number+'; codes: '+(','.join(codes) or 'withheld'))
+    if state['state'] != 'COMPLETE':
+        return None
+    build = resource.get('relationships', {}).get('build', {}).get('data')
+    if build is None:
+        return None
+    if (not isinstance(build, dict) or build.get('type') != 'builds'
+            or not isinstance(build.get('id'), str) or not re.fullmatch(r'[A-Za-z0-9-]{1,100}', build['id'])):
+        raise SystemExit('App Store Connect returned a malformed upload build relationship')
+    return build['id']
+
+
+def wait_for_testflight(api, number, upload_uuid, version, *, timeout=1200, poll_interval=20, now=time.monotonic, sleep=time.sleep):
     """Return evidence only when the exact uploaded build is available to testers."""
     deadline = now()+timeout
     while now()<deadline:
         api.access_token.cache_clear()
-        found = next((b for b in api.builds().get('data',[]) if b['attributes']['version']==number), None)
+        build_id = upload_progress(api, upload_uuid, number, version)
+        if build_id is None:
+            sleep(poll_interval)
+            continue
+        found = next((b for b in api.builds().get('data',[]) if b['id'] == build_id and b['attributes']['version']==number), None)
         state = found['attributes']['processingState'] if found else 'WAITING_FOR_APPLE'
         print('App Store Connect '+number+': '+state, flush=True)
         if state == 'VALID':
@@ -100,6 +169,7 @@ def wait_for_testflight(api, number, *, timeout=1200, poll_interval=20, now=time
             if beta_state == 'IN_BETA_TESTING':
                 return {
                     'buildNumber': number, 'buildId': found['id'],
+                    'deliveryUUID': upload_uuid,
                     'processingState': state, 'internalBuildState': beta_state,
                     'verifiedAt': datetime.now(timezone.utc).isoformat(),
                 }
