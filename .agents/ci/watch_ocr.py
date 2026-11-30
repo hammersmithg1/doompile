@@ -107,16 +107,31 @@ class OCRService:
         self.binary, self.evidence, self.simctl = binary, evidence, simctl
         self.folder = None
         self.cache = {}
+        self.lookup = {'attempts': 0, 'timeouts': 0, 'lastError': None, 'located': False}
 
     def locate(self):
-        value = self.simctl('get_app_container', self.device, self.runner, 'data', check=False, timeout=5)
-        if value.returncode != 0:
-            return False
-        container = Path(value.stdout.strip())
-        if not container.is_absolute() or not container.is_dir() or self.device.lower() not in {part.lower() for part in container.parts}:
-            raise ValueError('OCR runner container is outside the owned Simulator')
-        self.folder = container / 'Documents/DoompileWatchOCR'
-        return True
+        self.lookup['attempts'] += 1
+        try:
+            try:
+                value = self.simctl('get_app_container', self.device, self.runner, 'data', check=False, timeout=5)
+            except subprocess.TimeoutExpired:
+                # simctl can stall while XCTest installs its runner. Keep the
+                # same per-command limit and the caller's existing 90s deadline.
+                self.lookup['timeouts'] += 1
+                self.lookup['lastError'] = 'get_app_container timed out after 5 seconds'
+                return False
+            if value.returncode != 0:
+                self.lookup['lastError'] = ('get_app_container returned ' + str(value.returncode) + ': ' + value.stderr)[:1024]
+                return False
+            container = Path(value.stdout.strip())
+            if not container.is_absolute() or not container.is_dir() or self.device.lower() not in {part.lower() for part in container.parts}:
+                self.lookup['lastError'] = 'OCR runner container is outside the owned Simulator'
+                raise ValueError(self.lookup['lastError'])
+            self.folder = container / 'Documents/DoompileWatchOCR'
+            self.lookup['located'] = True
+            return True
+        finally:
+            (self.evidence / 'runner-container-lookup.json').write_text(json.dumps(self.lookup, indent=2) + '\n')
 
     def process(self, request, image):
         allowed = {'schema', 'nonce', 'requestID', 'stage', 'imageName', 'imageSHA256', 'capturedAt', 'pointFrame'}
@@ -200,6 +215,8 @@ def run_tests(command, service):
             if time.monotonic() - start > 360:
                 raise TimeoutError('Bounded Watch OCR test runtime exceeded')
             if service.folder is None and time.monotonic() >= lookup:
+                if time.monotonic() - start >= 90:
+                    raise TimeoutError('Actual owned Watch OCR runner container was not installed')
                 service.locate(); lookup = time.monotonic() + 1
                 if service.folder is None and time.monotonic() - start > 90:
                     raise TimeoutError('Actual owned Watch OCR runner container was not installed')

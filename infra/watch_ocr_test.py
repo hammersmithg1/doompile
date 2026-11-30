@@ -1,13 +1,14 @@
 import hashlib
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 import time
 from types import SimpleNamespace
 import unittest
 import uuid
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SPEC = importlib.util.spec_from_file_location('ocr_host', Path(__file__).resolve().parents[1] / '.agents/ci/watch_ocr.py')
 ocr = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(ocr)
@@ -74,6 +75,44 @@ class WatchOCRTests(unittest.TestCase):
                 self.assertFalse(response['ok']); self.assertIn('actual Vision error', response['error'])
                 self.assertEqual(service.process(request, image), response)
             self.assertEqual(recognize.call_count, 1)
+
+    def test_transient_container_timeout_retries_until_actual_owned_runner_appears(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service, _, _ = self.fixture(directory)
+            container = Path(directory)/service.device; container.mkdir()
+            service.simctl = Mock(side_effect=[subprocess.TimeoutExpired('simctl', 5),
+                SimpleNamespace(returncode=1, stdout='', stderr='not installed yet'),
+                SimpleNamespace(returncode=0, stdout=str(container), stderr='')])
+            clock = [0.0]
+            process = Mock(returncode=0)
+            process.poll.side_effect = lambda: 0 if service.folder is not None else None
+            def advance(seconds): clock[0] += 1
+            with patch.object(ocr.subprocess, 'Popen', return_value=process), \
+                    patch.object(ocr.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(ocr.time, 'sleep', side_effect=advance):
+                self.assertEqual(ocr.run_tests(['fixed-xcodebuild'], service), 0)
+            self.assertEqual(service.simctl.call_count, 3)
+            self.assertTrue(all(call.kwargs['timeout'] == 5 for call in service.simctl.call_args_list))
+            self.assertEqual(service.folder, container/'Documents/DoompileWatchOCR')
+            proof = json.loads((Path(directory)/'runner-container-lookup.json').read_text())
+            self.assertEqual(proof['timeouts'], 1); self.assertEqual(proof['attempts'], 3)
+            self.assertTrue(proof['located']); process.terminate.assert_not_called()
+
+    def test_repeated_container_timeouts_stop_at_original_discovery_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service, _, _ = self.fixture(directory)
+            service.simctl = Mock(side_effect=subprocess.TimeoutExpired('simctl', 5))
+            clock = [0.0]; process = Mock(); process.poll.return_value = None
+            def advance(seconds): clock[0] += 30
+            with patch.object(ocr.subprocess, 'Popen', return_value=process), \
+                    patch.object(ocr.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(ocr.time, 'sleep', side_effect=advance):
+                with self.assertRaisesRegex(TimeoutError, 'runner container was not installed'):
+                    ocr.run_tests(['fixed-xcodebuild'], service)
+            self.assertEqual(clock[0], 90); self.assertEqual(service.simctl.call_count, 3)
+            process.terminate.assert_called_once(); process.wait.assert_called_once_with(timeout=10)
+            proof = json.loads((Path(directory)/'runner-container-lookup.json').read_text())
+            self.assertEqual(proof['timeouts'], 3); self.assertFalse(proof['located'])
 
     def test_public_preflight_fixtures_preserve_real_source_provenance(self):
         manifest_path = ocr.ROOT/'.agents/ci/watch-ocr-fixtures/provenance.json'
