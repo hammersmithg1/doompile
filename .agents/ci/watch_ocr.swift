@@ -80,7 +80,25 @@ func readPNG(_ path: String) throws -> Data {
 }
 
 @available(macOS 12.0, *)
-func recognize(_ data: Data) throws -> Result {
+func configuredRequest() throws -> VNRecognizeTextRequest {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = false
+    let supported = try request.supportedRecognitionLanguages()
+    func language(_ base: String, preferred: String) -> String? {
+        if supported.contains(preferred) { return preferred }
+        return supported.sorted().first { $0.lowercased().split(separator: "-").first == Substring(base) }
+    }
+    let languages = [language("en", preferred: "en-US"), language("ru", preferred: "ru-RU")].compactMap { $0 }
+    guard !languages.isEmpty else {
+        throw Failure(code: "languages", message: "The installed Vision revision supports neither English nor Russian.")
+    }
+    request.recognitionLanguages = languages
+    return request
+}
+
+@available(macOS 12.0, *)
+func recognize(_ data: Data, using request: VNRecognizeTextRequest) throws -> Result {
     guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
           let sourceType = CGImageSourceGetType(source), sourceType as String == UTType.png.identifier,
           CGImageSourceGetCount(source) == 1,
@@ -96,19 +114,6 @@ func recognize(_ data: Data) throws -> Result {
           image.width == width, image.height == height else {
         throw Failure(code: "orientation", message: "Input must be an upright, decodable screenshot without rotation metadata.")
     }
-    let request = VNRecognizeTextRequest()
-    request.recognitionLevel = .accurate
-    request.usesLanguageCorrection = false
-    let supported = try request.supportedRecognitionLanguages()
-    func language(_ base: String, preferred: String) -> String? {
-        if supported.contains(preferred) { return preferred }
-        return supported.sorted().first { $0.lowercased().split(separator: "-").first == Substring(base) }
-    }
-    let languages = [language("en", preferred: "en-US"), language("ru", preferred: "ru-RU")].compactMap { $0 }
-    guard !languages.isEmpty else {
-        throw Failure(code: "languages", message: "The installed Vision revision supports neither English nor Russian.")
-    }
-    request.recognitionLanguages = languages
     try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request])
     let results = request.results ?? []
     guard results.count <= 256 else {
@@ -134,7 +139,7 @@ func recognize(_ data: Data) throws -> Result {
     }
     return Result(image: ImageInfo(pixelWidth: width, pixelHeight: height, bytes: data.count,
         sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()),
-        recognitionLanguages: languages, visionRevision: request.revision, observations: observations)
+        recognitionLanguages: request.recognitionLanguages, visionRevision: request.revision, observations: observations)
 }
 
 @available(macOS 12.0, *)
@@ -192,22 +197,87 @@ func writeOverlay(_ path: String, sourceData: Data, result: Result) throws {
     try file.write(contentsOf: Data(referencing: encoded))
 }
 
+struct WorkerRequest: Decodable {
+    let schema: Int
+    let id: String
+    let input: String
+    let overlay: String
+}
+struct WorkerResponse: Encodable {
+    let schema = 1
+    let id: String
+    let processID = ProcessInfo.processInfo.processIdentifier
+    let result: Result
+}
+final class BoundedLines {
+    private var pending = Data()
+    func next() throws -> Data? {
+        while true {
+            if let end = pending.firstIndex(of: 10) {
+                guard end <= 8192 else { throw Failure(code: "worker-frame", message: "Worker input exceeded 8 KiB.") }
+                let line = pending.prefix(upTo: end)
+                pending.removeSubrange(...end)
+                return Data(line)
+            }
+            guard pending.count <= 8192 else { throw Failure(code: "worker-frame", message: "Worker input exceeded 8 KiB.") }
+            let chunk = try FileHandle.standardInput.read(upToCount: 4096) ?? Data()
+            if chunk.isEmpty {
+                guard pending.isEmpty else { throw Failure(code: "worker-frame", message: "Truncated worker input.") }
+                return nil
+            }
+            pending.append(chunk)
+        }
+    }
+}
+@available(macOS 12.0, *)
+func runWorker() throws {
+    // This same request/language configuration is warmed by real fixtures and
+    // retained for live frames. There is no per-frame process/model startup.
+    let request = try configuredRequest()
+    let reader = BoundedLines()
+    var seen = Set<String>()
+    while let line = try reader.next() {
+        try autoreleasepool {
+            guard let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  Set(object.keys) == Set(["schema", "id", "input", "overlay"]) else {
+                throw Failure(code: "worker-schema", message: "Invalid worker request fields.")
+            }
+            let value = try JSONDecoder().decode(WorkerRequest.self, from: line)
+            guard value.schema == 1, let uuid = UUID(uuidString: value.id),
+                  uuid.uuidString.lowercased() == value.id, seen.count < 64,
+                  seen.insert(value.id).inserted else {
+                throw Failure(code: "worker-id", message: "Invalid, duplicate or excessive worker request ID.")
+            }
+            let data = try readPNG(value.input)
+            let result = try recognize(data, using: request)
+            try writeOverlay(value.overlay, sourceData: data, result: result)
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            let output = try encoder.encode(WorkerResponse(id: value.id, result: result))
+            guard output.count <= 262144 else { throw Failure(code: "worker-output", message: "Worker response exceeded 256 KiB.") }
+            FileHandle.standardOutput.write(output + Data([10]))
+        }
+    }
+}
+
 do {
     guard #available(macOS 12.0, *) else {
         throw Failure(code: "platform", message: "This host OCR helper requires macOS 12 or later.")
     }
-    guard (2...3).contains(CommandLine.arguments.count) else {
-        throw Failure(code: "usage", message: "Usage: WatchOCR /absolute/input.png [/absolute/new-overlay.png]")
+    if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--worker" {
+        try runWorker()
+    } else {
+        guard (2...3).contains(CommandLine.arguments.count) else {
+            throw Failure(code: "usage", message: "Usage: WatchOCR /absolute/input.png [/absolute/new-overlay.png], or --worker")
+        }
+        let data = try readPNG(CommandLine.arguments[1])
+        let result = try recognize(data, using: configuredRequest())
+        if CommandLine.arguments.count == 3 {
+            try writeOverlay(CommandLine.arguments[2], sourceData: data, result: result)
+        }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let output = try encoder.encode(result)
+        FileHandle.standardOutput.write(output + Data([10]))
     }
-    let data = try readPNG(CommandLine.arguments[1])
-    let result = try recognize(data)
-    if CommandLine.arguments.count == 3 {
-        try writeOverlay(CommandLine.arguments[2], sourceData: data, result: result)
-    }
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    let output = try encoder.encode(result)
-    FileHandle.standardOutput.write(output + Data([10]))
 } catch {
     let failure = error as? Failure
     let native = error as NSError

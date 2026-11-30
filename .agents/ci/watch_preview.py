@@ -297,10 +297,11 @@ def main():
                 'unverifiedCoverage': ['Generic default-app URL routing', 'Incoming account-context application during recording', 'Physical paired-device transfer/battery behavior', 'Real Smart Stack widget cold tap'],
                 'limitation': 'WCSession.transferFile requires paired physical devices; Simulator is not a transfer test.'}
     device = None
+    ocr_worker = None
     status = 1
     try:
         evidence['hostContracts'] = verify_host_help(output)
-        ocr_binary, ocr_evidence, ocr_proof = OCR.preflight(output)
+        ocr_worker, ocr_evidence, ocr_proof = OCR.preflight(output)
         evidence['ocrHostPreflight'] = ocr_proof
         payload = json.loads(simctl('list', '--json').stdout)
         kind, runtime = watch_template(payload)
@@ -343,7 +344,7 @@ def main():
                        '-destination', 'platform=watchOS Simulator,id=' + device, '-resultBundlePath', str(result),
                        '-parallel-testing-enabled', 'NO',
                        *['-only-testing:DoompileWatchUITests/WatchUITests/' + name for name in selected_tests]]
-            service = OCR.OCRService(device, runner_bundle, scope, ocr_binary, ocr_evidence, simctl)
+            service = OCR.OCRService(device, runner_bundle, scope, ocr_worker, ocr_evidence, simctl)
             try:
                 status = OCR.run_tests(command, service)
             finally:
@@ -352,6 +353,14 @@ def main():
         evidence['driverError'] = str(error)
         status = 1
     finally:
+        if ocr_worker is not None:
+            try:
+                ocr_worker.close()
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                evidence['ocrWorkerCleanupError'] = type(error).__name__
+                status = 1
+            finally:
+                evidence['ocrWorker'] = ocr_worker.proof()
         if device is not None:
             try:
                 simctl('shutdown', device, check=False, timeout=20)

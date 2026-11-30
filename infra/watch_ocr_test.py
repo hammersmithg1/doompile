@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import time
@@ -113,6 +114,102 @@ class WatchOCRTests(unittest.TestCase):
             process.terminate.assert_called_once(); process.wait.assert_called_once_with(timeout=10)
             proof = json.loads((Path(directory)/'runner-container-lookup.json').read_text())
             self.assertEqual(proof['timeouts'], 3); self.assertFalse(proof['located'])
+
+    def protocol_worker(self, directory, mode='good'):
+        # A real child process tests framing/lifecycle only; no fake Vision/UI proof.
+        root = Path(directory); executable = root/'worker.py'
+        executable.write_text('#!' + sys.executable + '\n' + """import hashlib,json,os,sys,time
+from pathlib import Path
+mode = """ + repr(mode) + """
+for line in sys.stdin:
+    request=json.loads(line)
+    if mode=='timeout': time.sleep(3)
+    if mode=='death': sys.exit(3)
+    if mode=='malformed': print('{bad-json}',flush=True); continue
+    if mode=='oversized': print('x'*262146,flush=True); continue
+    if mode=='stderr': os.write(2,b'x'*100000)
+    image=Path(request['input']); data=image.read_bytes()
+    Path(request['overlay']).write_bytes(b'protocol-overlay-only')
+    result={'schema':1,'coordinateSystem':'normalized-bottom-left',
+      'image':{'pixelWidth':422,'pixelHeight':514,'orientation':'up','bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()},
+      'recognitionLanguages':['en-US'],'observations':[]}
+    response={'schema':1,'id':request['id'],'processID':os.getpid(),'result':result}
+    if mode=='wrong-id': response['id']='00000000-0000-0000-0000-000000000000'
+    if mode=='wrong-pid': response['processID']+=1
+    encoded=json.dumps(response)+'\\n'
+    if mode=='partial':
+      mid=len(encoded)//2;sys.stdout.write(encoded[:mid]);sys.stdout.flush();time.sleep(.01);sys.stdout.write(encoded[mid:]);sys.stdout.flush()
+    else: sys.stdout.write(encoded);sys.stdout.flush()
+if mode=='eof3': sys.exit(3)
+""")
+        executable.chmod(0o700)
+        image=root/'actual-protocol-input.png'; image.write_bytes(b'unit-protocol-frame')
+        return ocr.VisionWorker(executable,root),image
+
+    def test_prewarm_and_live_requests_share_one_process_and_match_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worker,image=self.protocol_worker(directory, 'partial'); root=Path(directory)
+            try:
+                pid=worker.process.pid
+                for index in range(2):
+                    result=worker.recognize(image,root/f'overlay-{index}.png',root/f'result-{index}.json',timeout=2)
+                    self.assertEqual(result['image']['sha256'],hashlib.sha256(image.read_bytes()).hexdigest())
+                    self.assertEqual(worker.process.pid,pid)
+                self.assertEqual(len(worker.requests),2)
+                self.assertNotEqual(worker.requests[0]['id'],worker.requests[1]['id'])
+            finally: worker.close()
+            self.assertIsNotNone(worker.process.poll()); self.assertTrue(worker.closed)
+            self.assertEqual(json.loads((root/'worker.json').read_text())['processID'],pid)
+
+    def test_worker_timeout_terminates_and_cannot_reuse_a_late_response(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worker,image=self.protocol_worker(directory,'timeout');root=Path(directory)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                worker.recognize(image,root/'overlay.png',root/'result.json',timeout=.05)
+            self.assertTrue(worker.closed);self.assertIsNotNone(worker.process.poll())
+            with self.assertRaises(ValueError):
+                worker.recognize(image,root/'overlay2.png',root/'result2.json',timeout=.05)
+
+    def test_worker_malformed_mismatched_oversized_or_dead_responses_fail_closed(self):
+        for mode in ('malformed','wrong-id','wrong-pid','oversized','death'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                worker,image=self.protocol_worker(directory,mode);root=Path(directory)
+                with self.assertRaises(ValueError):
+                    worker.recognize(image,root/'overlay.png',root/'result.json',timeout=2)
+                self.assertTrue(worker.closed);self.assertIsNotNone(worker.process.poll())
+
+    def test_worker_nonzero_exit_after_valid_response_is_rejected_during_close(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worker,image=self.protocol_worker(directory,'eof3');root=Path(directory)
+            worker.recognize(image,root/'overlay.png',root/'result.json',timeout=2)
+            with self.assertRaisesRegex(ValueError,'exited nonzero'):
+                worker.close()
+            self.assertEqual(worker.process.returncode,3)
+            self.assertIn('nonzero',worker.proof()['cleanupError'])
+
+    def test_worker_rechecks_late_stderr_failure_and_drain_completion(self):
+        for fault in ('late-stderr','reader-alive'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                worker,image=self.protocol_worker(directory);root=Path(directory)
+                worker.recognize(image,root/'overlay.png',root/'result.json',timeout=2)
+                original_wait=worker.process.wait
+                def waited(*args,**kwargs):
+                    result=original_wait(*args,**kwargs)
+                    if fault=='late-stderr': worker.stderr_error='late-unit-failure'
+                    return result
+                with patch.object(worker.process,'wait',side_effect=waited), \
+                        patch.object(worker.stderr_thread,'is_alive',return_value=fault=='reader-alive'):
+                    with self.assertRaisesRegex(ValueError,'stderr'):
+                        worker.close()
+                self.assertIsNotNone(worker.process.poll())
+
+    def test_worker_stderr_is_drained_without_exceeding_retained_byte_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worker,image=self.protocol_worker(directory,'stderr');root=Path(directory)
+            try: worker.recognize(image,root/'overlay.png',root/'result.json',timeout=2)
+            finally: worker.close()
+            self.assertEqual((root/'worker-stderr.txt').stat().st_size,65536)
+            self.assertTrue(worker.proof()['stderrTruncated'])
 
     def test_public_preflight_fixtures_preserve_real_source_provenance(self):
         manifest_path = ocr.ROOT/'.agents/ci/watch-ocr-fixtures/provenance.json'

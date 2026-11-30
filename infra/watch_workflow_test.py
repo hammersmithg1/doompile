@@ -190,7 +190,7 @@ class WatchPreviewDriverTests(unittest.TestCase):
                 if arguments[0] == 'shutdown':
                     raise preview.subprocess.TimeoutExpired('simctl shutdown', 20)
                 return SimpleNamespace(returncode=0, stdout='')
-            with patch.dict(preview.os.environ, {'RUNNER_TEMP': directory}), patch.object(preview, 'verify_host_help', return_value={}), patch.object(preview.OCR, 'preflight', return_value=(Path(directory)/'OCR', Path(directory), {})), patch.object(preview, 'simctl', side_effect=simulate) as command, patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(returncode=1)):
+            with patch.dict(preview.os.environ, {'RUNNER_TEMP': directory}), patch.object(preview, 'verify_host_help', return_value={}), patch.object(preview.OCR, 'preflight', return_value=(SimpleNamespace(close=lambda: None, proof=lambda: {}), Path(directory), {})), patch.object(preview, 'simctl', side_effect=simulate) as command, patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(returncode=1)):
                 self.assertEqual(preview.main(), 1)
             mutations = [call.args for call in command.call_args_list if call.args[0] in ('boot', 'shutdown', 'delete')]
             self.assertEqual(mutations, [('boot', device), ('shutdown', device), ('delete', device)])

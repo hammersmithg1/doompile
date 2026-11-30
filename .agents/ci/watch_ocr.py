@@ -6,6 +6,8 @@ import os
 import stat
 from pathlib import Path
 import shutil
+import select
+import threading
 import subprocess
 import time
 import uuid
@@ -52,59 +54,164 @@ def checked_result(result, image):
     return result
 
 
-def recognize(binary, image, overlay, output_json, *, timeout=5):
-    process = subprocess.run([str(binary), str(image), str(overlay)], capture_output=True, text=True, timeout=timeout)
-    if process.returncode != 0:
-        output_json.write_text(json.dumps({'error': process.stderr[:4096], 'returnCode': process.returncode}) + '\n')
-        raise ValueError('Actual host Vision OCR failed: ' + process.stderr[:1024])
-    output_json.write_text(process.stdout)
-    result = checked_result(json.loads(process.stdout), image)
-    if not overlay.is_file():
-        raise ValueError('Actual OCR overlay was not created')
-    return result
+class VisionWorker:
+    """One bounded, serial host process, warmed before creating the Simulator."""
+    def __init__(self, binary, evidence):
+        self.binary, self.evidence = Path(binary), Path(evidence)
+        self.process = subprocess.Popen([str(binary), '--worker'], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        os.set_blocking(self.process.stdin.fileno(), False)
+        self.closed = False
+        self.buffer = b''
+        self.requests = []
+        self.stderr_bytes = 0
+        self.stderr_error = None
+        self.cleanup_error = None
+        self.stderr_thread = threading.Thread(target=self._stderr, daemon=True)
+        self.stderr_thread.start()
 
+    def _stderr(self):
+        try:
+            with (self.evidence / 'worker-stderr.txt').open('xb') as output:
+                while True:
+                    chunk = os.read(self.process.stderr.fileno(), 4096)
+                    if not chunk: break
+                    remaining = max(0, 65536 - self.stderr_bytes)
+                    if remaining: output.write(chunk[:remaining]); output.flush()
+                    self.stderr_bytes += len(chunk)
+        except OSError as error:
+            self.stderr_error = type(error).__name__
+            if self.process.poll() is None: self.process.kill()
+
+    def proof(self):
+        return {'processID': self.process.pid, 'persistent': True, 'closed': self.closed,
+                'requestCount': len(self.requests), 'requests': self.requests,
+                'stderrBytes': self.stderr_bytes, 'stderrTruncated': self.stderr_bytes > 65536,
+                'stderrError': self.stderr_error, 'cleanupError': self.cleanup_error, 'returnCode': self.process.poll()}
+
+    def _save(self):
+        (self.evidence / 'worker.json').write_text(json.dumps(self.proof(), indent=2) + '\n')
+
+    def close(self, *, failed=False):
+        if self.closed: return
+        self.closed = True
+        try:
+            self.process.stdin.close()
+            if failed and self.process.poll() is None: self.process.terminate()
+            try: self.process.wait(timeout=0.2 if failed else 2)
+            except subprocess.TimeoutExpired:
+                self.cleanup_error = 'Worker did not stop at its cleanup deadline'
+                self.process.kill(); self.process.wait(timeout=0.2)
+        finally:
+            self.stderr_thread.join(timeout=0.2 if failed else 1)
+            # Shutdown can fail only after the final valid response (for
+            # example EOF exit3). Validate final state, not a pre-EOF snapshot.
+            if self.stderr_thread.is_alive(): self.cleanup_error = 'Worker stderr reader did not finish'
+            if self.stderr_error: self.cleanup_error = 'Worker stderr drain failed: ' + self.stderr_error
+            if self.process.poll() is None: self.cleanup_error = 'Worker is still running after cleanup'
+            elif self.process.returncode != 0 and not failed:
+                self.cleanup_error = 'Worker exited nonzero during shutdown: ' + str(self.process.returncode)
+            for pipe in (self.process.stdout, self.process.stderr): pipe.close()
+            self._save()
+        if self.cleanup_error and not failed: raise ValueError(self.cleanup_error)
+
+    def recognize(self, image, overlay, output_json, *, timeout=5, request_id=None):
+        key = request_id or str(uuid.uuid4())
+        start = time.monotonic()
+        try:
+            if (self.closed or self.process.poll() is not None or self.stderr_error or not identity(key) or
+                    len(self.requests) >= 64 or self.buffer or select.select([self.process.stdout], [], [], 0)[0]):
+                raise ValueError('Vision worker is closed, failed, or has unsolicited output')
+            payload = (json.dumps({'schema': 1, 'id': key, 'input': str(image.absolute()),
+                                  'overlay': str(overlay.absolute())}) + '\n').encode()
+            if len(payload) > 8192: raise ValueError('Vision worker input exceeds its bound')
+            deadline = start + timeout
+            sent = 0
+            while sent < len(payload):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([], [self.process.stdin], [], remaining)[1]:
+                    raise subprocess.TimeoutExpired([str(self.binary), '--worker'], timeout)
+                sent += os.write(self.process.stdin.fileno(), payload[sent:])
+            while b'\n' not in self.buffer:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([self.process.stdout], [], [], remaining)[0]:
+                    raise subprocess.TimeoutExpired([str(self.binary), '--worker'], timeout)
+                chunk = os.read(self.process.stdout.fileno(), 4096)
+                if not chunk: raise ValueError('Vision worker terminated before its response')
+                self.buffer += chunk
+                if len(self.buffer) > 262145: raise ValueError('Vision worker response exceeds 256 KiB')
+            line, trailing = self.buffer.split(b'\n', 1)
+            self.buffer = b''
+            if trailing: raise ValueError('Vision worker emitted unsolicited response bytes')
+            envelope = json.loads(line)
+            if (not isinstance(envelope, dict) or set(envelope) != {'schema', 'id', 'processID', 'result'} or
+                    type(envelope['schema']) is not int or envelope['schema'] != 1 or envelope['id'] != key or
+                    type(envelope['processID']) is not int or envelope['processID'] != self.process.pid):
+                raise ValueError('Vision worker response identity/schema mismatch')
+            result = checked_result(envelope['result'], image)
+            if not overlay.is_file(): raise ValueError('Actual OCR overlay was not created')
+            output_json.write_text(json.dumps(result) + '\n')
+            self.requests.append({'id': key, 'elapsedMs': round((time.monotonic()-start)*1000, 3), 'ok': True})
+            self._save()
+            return result
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            self.requests.append({'id': key, 'elapsedMs': round((time.monotonic()-start)*1000, 3),
+                                  'ok': False, 'errorType': type(error).__name__})
+            output_json.write_text(json.dumps({'errorType': type(error).__name__, 'id': key,
+                                               'processID': self.process.pid}) + '\n')
+            self.close(failed=True)
+            raise
+
+
+def recognize(worker, image, overlay, output_json, *, timeout=5, request_id=None):
+    return worker.recognize(image, overlay, output_json, timeout=timeout, request_id=request_id)
 
 def preflight(output):
     evidence = output / 'Watch-OCR'; evidence.mkdir(exist_ok=True)
     binary = output / 'WatchOCR'
     source = ROOT / '.agents/ci/watch_ocr.swift'
     subprocess.run(['xcrun', '--sdk', 'macosx', 'swiftc', '-O', str(source), '-o', str(binary)], check=True, timeout=90)
-    manifest = json.loads((ROOT / '.agents/ci/watch-ocr-fixtures/provenance.json').read_text())
-    results = []
-    if not isinstance(manifest.get('fixtures'), list) or not manifest['fixtures']:
-        raise ValueError('Real OCR preflight fixtures are required')
-    for fixture in manifest['fixtures']:
-        image = evidence / ('preflight-' + fixture['file'])
-        original = ROOT / '.agents/ci/watch-ocr-fixtures' / fixture['file']
-        if original.name != fixture['file'] or hashlib.sha256(original.read_bytes()).hexdigest() != fixture['sha256']:
-            raise ValueError('Real OCR preflight capture provenance mismatch')
-        shutil.copyfile(original, image)
-        result = recognize(binary, image, evidence / (image.stem + '-overlay.png'), evidence / (image.stem + '.json'), timeout=15)
-        info = result['image']
-        if any(info[key] != fixture[key] for key in ('pixelWidth', 'pixelHeight')):
-            raise ValueError('Actual OCR preflight capture dimensions changed')
-        supported = any(value.split('-')[0] == fixture.get('expectedLanguage', 'en') for value in result['recognitionLanguages'])
-        matches = [value for value in result['observations'] if normalize(value['text']) == normalize(fixture['expectedText']) and value['confidence'] >= fixture['minConfidence']]
-        if supported and len(matches) != 1:
-            raise ValueError('Actual Vision preflight did not uniquely recognize ' + fixture['expectedText'])
-        if not supported and fixture.get('expectedLanguage') != 'ru':
-            raise ValueError('English OCR support is required')
-        results.append({'fixture': fixture['file'], 'expectedLanguage': fixture.get('expectedLanguage'), 'supported': supported, 'matched': len(matches) == 1,
-                        'recognitionLanguages': result['recognitionLanguages'], 'matches': matches, 'image': info})
-    if not any(item['expectedLanguage'] == 'en' and item['supported'] and item['matched'] for item in results):
-        raise ValueError('At least one actual English label must pass OCR preflight')
-    proof = {'helperSHA256': hashlib.sha256(source.read_bytes()).hexdigest(), 'compiledOnMacHost': True,
-             'realCapturePreflight': results, 'coordinateSystem': 'normalized-bottom-left'}
-    (evidence / 'preflight.json').write_text(json.dumps(proof, indent=2) + '\n')
-    return binary, evidence, proof
+    worker = VisionWorker(binary, evidence)
+    try:
+        manifest = json.loads((ROOT / '.agents/ci/watch-ocr-fixtures/provenance.json').read_text())
+        results = []
+        if not isinstance(manifest.get('fixtures'), list) or not manifest['fixtures']:
+            raise ValueError('Real OCR preflight fixtures are required')
+        for fixture in manifest['fixtures']:
+            image = evidence / ('preflight-' + fixture['file'])
+            original = ROOT / '.agents/ci/watch-ocr-fixtures' / fixture['file']
+            if original.name != fixture['file'] or hashlib.sha256(original.read_bytes()).hexdigest() != fixture['sha256']:
+                raise ValueError('Real OCR preflight capture provenance mismatch')
+            shutil.copyfile(original, image)
+            result = recognize(worker, image, evidence / (image.stem + '-overlay.png'), evidence / (image.stem + '.json'), timeout=15)
+            info = result['image']
+            if any(info[key] != fixture[key] for key in ('pixelWidth', 'pixelHeight')):
+                raise ValueError('Actual OCR preflight capture dimensions changed')
+            supported = any(value.split('-')[0] == fixture.get('expectedLanguage', 'en') for value in result['recognitionLanguages'])
+            matches = [value for value in result['observations'] if normalize(value['text']) == normalize(fixture['expectedText']) and value['confidence'] >= fixture['minConfidence']]
+            if supported and len(matches) != 1:
+                raise ValueError('Actual Vision preflight did not uniquely recognize ' + fixture['expectedText'])
+            if not supported and fixture.get('expectedLanguage') != 'ru':
+                raise ValueError('English OCR support is required')
+            results.append({'fixture': fixture['file'], 'expectedLanguage': fixture.get('expectedLanguage'), 'supported': supported, 'matched': len(matches) == 1,
+                            'recognitionLanguages': result['recognitionLanguages'], 'matches': matches, 'image': info})
+        if not any(item['expectedLanguage'] == 'en' and item['supported'] and item['matched'] for item in results):
+            raise ValueError('At least one actual English label must pass OCR preflight')
+        proof = {'workerProcessID': worker.process.pid, 'sameWorkerForLiveFrames': True, 'helperSHA256': hashlib.sha256(source.read_bytes()).hexdigest(), 'compiledOnMacHost': True,
+                 'realCapturePreflight': results, 'coordinateSystem': 'normalized-bottom-left'}
+        (evidence / 'preflight.json').write_text(json.dumps(proof, indent=2) + '\n')
+        return worker, evidence, proof
+    except BaseException:
+        worker.close(failed=True)
+        raise
 
 
 class OCRService:
-    def __init__(self, device, runner, nonce, binary, evidence, simctl):
+    def __init__(self, device, runner, nonce, worker, evidence, simctl):
         if not identity(nonce):
             raise ValueError('OCR needs a per-run nonce')
         self.device, self.runner, self.nonce = device, runner, nonce
-        self.binary, self.evidence, self.simctl = binary, evidence, simctl
+        self.worker, self.evidence, self.simctl = worker, evidence, simctl
         self.folder = None
         self.cache = {}
         self.lookup = {'attempts': 0, 'timeouts': 0, 'lastError': None, 'located': False}
@@ -168,7 +275,7 @@ class OCRService:
         (self.evidence / (key + '-request.json')).write_text(json.dumps(request, indent=2) + '\n')
         response = {'schema': 1, 'nonce': self.nonce, 'requestID': key, 'stage': request['stage'], 'ok': False}
         try:
-            result = recognize(self.binary, stored, self.evidence / (key + '-overlay.png'), self.evidence / (key + '-ocr.json'))
+            result = recognize(self.worker, stored, self.evidence / (key + '-overlay.png'), self.evidence / (key + '-ocr.json'), request_id=key)
             if result['image']['pixelWidth'] != 422 or result['image']['pixelHeight'] != 514:
                 raise ValueError('Actual OCR pixels do not match both Watch point scales')
             response.update(ok=True, result=result)
