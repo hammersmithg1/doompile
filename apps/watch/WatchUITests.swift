@@ -76,8 +76,13 @@ final class WatchUITests: XCTestCase {
     private func normalized(_ text: String) -> String { text.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
     private func ocrFailure(_ message: String) -> NSError { NSError(domain: "WatchOCR", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     @MainActor private func ocrFrame(_ stage: String, system: XCUIApplication, app: XCUIApplication) throws -> OCRFrame {
-        XCTAssertEqual(app.state, .notRunning); XCTAssertEqual(system.state, .runningForeground)
-        let viewport = system.frame
+        let persistedApp = stage == "persisted-app"
+        if persistedApp {
+            XCTAssertEqual(app.state, .runningForeground)
+        } else {
+            XCTAssertEqual(app.state, .notRunning); XCTAssertEqual(system.state, .runningForeground)
+        }
+        let viewport = persistedApp ? app.frame : system.frame
         XCTAssertEqual(viewport.minX, 0, accuracy: 0.5); XCTAssertEqual(viewport.minY, 0, accuracy: 0.5)
         XCTAssertEqual(viewport.width, 211, accuracy: 0.5); XCTAssertEqual(viewport.height, 257, accuracy: 0.5)
         guard let nonce = ProcessInfo.processInfo.environment["DOOMPILE_WATCH_OCR_NONCE"], UUID(uuidString: nonce) != nil else { throw ocrFailure("Missing host OCR nonce") }
@@ -383,7 +388,28 @@ final class WatchUITests: XCTestCase {
         capture("watch-widget-recording-saved", app: app)
         app.terminate(); app.launch()
         XCTAssertTrue(start.waitForExistence(timeout: 15)); assertSavedCapture(app)
-        capture("watch-widget-recording-persisted", app: app)
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 3))
+        var persistedPainted = false
+        for _ in 0..<3 {
+            // AX can be ready while watchOS still displays its launch spinner.
+            // Read the actual compositor image using the proven host OCR.
+            let persisted = try ocrFrame("persisted-app", system: system, app: app)
+            if Date().timeIntervalSince(persisted.time) < 5,
+               try ocrMatch(persisted, labels: ["Записать встречу"]) != nil,
+               try ocrMatch(persisted, labels: ["На часах: 1"]) != nil {
+                let evidence = XCTAttachment(string: "Actual persisted app painted: OCR id=\(persisted.id), SHA=\(persisted.hash), viewport=\(persisted.viewport); unique Start and pending1 labels >=0.75. No UI action was performed by this OCR stage.")
+                evidence.name = "watch-widget-persisted-paint-proof"; evidence.lifetime = .keepAlways; add(evidence)
+                persistedPainted = true; break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        }
+        guard persistedPainted else {
+            captureSystem("persisted-app-not-painted", system: system, app: app)
+            throw ocrFailure("Persisted app did not paint both real labels in bounded OCR frames")
+        }
+        XCTAssertEqual(app.state, .runningForeground)
+        let persistedImage = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        persistedImage.name = "watch-widget-recording-persisted"; persistedImage.lifetime = .keepAlways; add(persistedImage)
         let proof = XCTAttachment(string: "Actual native Smart Stack widget tap from a terminated app reached real AVAudioRecorder, finalized playable AAC >=2s, pending1, and retained it after normal restart. Run remains diagnostic-only pending capture review.")
         proof.name = "watch-widget-actual-path-proof"; proof.lifetime = .keepAlways; add(proof)
         XCTFail("DIAGNOSTICS ONLY: review actual widget picker/cold-recording captures before enabling the product gate.")

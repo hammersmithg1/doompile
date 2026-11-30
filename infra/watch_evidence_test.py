@@ -120,6 +120,30 @@ class WatchEvidenceTests(unittest.TestCase):
         self.assertFalse((self.root/'out').exists())
         self.assertFalse(list(self.root.glob('.watch-evidence-*')))
 
+    def test_attachment_mp4_is_preserved_with_producer_flags_and_existing_caps(self):
+        name = 'Watch-Recording-attachments/CDFADAE8-recording.mp4'
+        video = b'synthetic-MP4-transport-fixture\x00\x01\x02'
+        data = self.archive(extras=[(name, video, stat.S_IFREG | 0o600)])
+        result = self.extract(data)
+        self.assertEqual((self.root/'out'/name).read_bytes(), video)
+        self.assertTrue(result['diagnosticsOnly'])
+        self.assertFalse(result['releaseProof'])
+        self.assertEqual(evidence.MAX_ARCHIVE, 32 * 1024 ** 2)
+        member = zipfile.ZipInfo(name)
+        member.file_size = evidence.MAX_FILE + 1
+        with self.assertRaisesRegex(ValueError, 'size bound'):
+            evidence.member_path(member)
+
+    def test_attachment_mp4_crc_damage_fails_atomically_with_matching_outer_sha(self):
+        video = b'synthetic-MP4-CRC-fixture\x00\x01\x02'
+        data = self.archive(extras=[('Watch-Recording-attachments/native-video.mp4', video, stat.S_IFREG | 0o600)])
+        damaged = bytearray(data)
+        damaged[damaged.index(video)] ^= 1
+        with self.assertRaises(zipfile.BadZipFile):
+            self.extract(bytes(damaged))
+        self.assertFalse((self.root/'out').exists())
+        self.assertFalse(list(self.root.glob('.watch-evidence-*')))
+
     def test_summary_source_or_diagnostic_release_claim_mismatch_fails_atomically(self):
         for summary in [{**self.summary, 'source': 'b' * 40}, {**self.summary, 'releaseProof': True},
                         {**self.summary, 'platform': 'ios'}, {**self.summary, 'diagnosticsOnly': None}]:
@@ -169,6 +193,7 @@ class WatchEvidenceTests(unittest.TestCase):
         self.assertLess(source.index(light), source.index(full))
         for path in ['Watch-OCR/**/*.png', 'Watch-OCR/**/*.json', 'Watch-OCR/**/*.txt',
                      'Watch-Recording-attachments/*.png', 'Watch-Recording-attachments/*.txt',
+                     'Watch-Recording-attachments/*.mp4',
                      'Watch-Recording-attachments/manifest.json', 'Watch-Recording.json', 'test.log']:
             self.assertIn('/' + path, light)
         self.assertIn('if: always()', light)

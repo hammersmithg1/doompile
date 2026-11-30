@@ -56,6 +56,7 @@ jobs:
             ${{ runner.temp }}/Watch-OCR/**/*.txt
             ${{ runner.temp }}/Watch-Recording-attachments/*.png
             ${{ runner.temp }}/Watch-Recording-attachments/*.txt
+            ${{ runner.temp }}/Watch-Recording-attachments/*.mp4
             ${{ runner.temp }}/Watch-Recording-attachments/manifest.json
             ${{ runner.temp }}/Watch-Recording.json
             ${{ runner.temp }}/Watch-Driver-Help.txt

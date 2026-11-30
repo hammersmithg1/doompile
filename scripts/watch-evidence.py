@@ -117,7 +117,7 @@ def member_path(member):
     elif parts[0] == 'Watch-OCR':
         allowed = member.is_dir() or Path(name).suffix in ('.png', '.json', '.txt')
     elif parts[0] == 'Watch-Recording-attachments':
-        allowed = len(parts) == 2 and (Path(name).suffix in ('.png', '.txt') or parts[1] == 'manifest.json')
+        allowed = len(parts) == 2 and (Path(name).suffix in ('.png', '.txt', '.mp4') or parts[1] == 'manifest.json')
     else:
         allowed = False
     mode = stat.S_IFMT(member.external_attr >> 16)
