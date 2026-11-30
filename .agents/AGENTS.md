@@ -29,11 +29,13 @@ Use the short feedback loop by default for UI work: a private live web preview w
 
 Use the default lightweight native-preview evidence for routine review: captures, video, test.log and provenance. Request `--full-diagnostics` only when the omitted build or device diagnostics are needed. Preserve the exported shell artifacts for Actions seed transfer; visual review does not require downloading them to the devbox.
 
+`native-preview.py` covers iOS and macOS. For Watch, use the targeted `watch_only=true` workflow and collect `watch-recording-evidence` with `scripts/watch-evidence.py`, selecting the exact run and commit. The collector verifies the attempt, SHA and ZIP CRC. Download the full Watch archive only for missing diagnostics; preserve the producer's `diagnosticsOnly` and `releaseProof` flags.
+
 Freeze live UI inputs during automated interaction and motion captures; hot reload can interrupt the state being measured. Give parallel agents separate test configurations and output directories, and serialize browser-heavy review passes on a small devbox.
 
 Focused UI tests must create and clean up their own required data. Run them against an isolated empty dataset so existing preview notes cannot hide dependencies between tests.
 
-When correcting a UI test driver, replay the failing sequence and its preceding states in the focused preview, including hot theme changes and app restarts when relevant. Check the actual caret, bounds and pixel-crop dimensions before interpreting a failure. Set a scenario's time allowance from measured execution time within the existing overall cap.
+When correcting a UI test driver, replay the failing sequence and its preceding states in the focused preview, including hot theme changes and app restarts when relevant. Check the actual caret, bounds and pixel-crop dimensions before interpreting a failure. For a black or blank capture, compare the original file's SHA and decoded pixels before deciding to run another check. Set a scenario's time allowance from measured execution time within the existing overall cap.
 
 Choose one affected preview scenario for the normal short loop: `daily` (the default), `editor`, `navigation`, or iOS-only `task`. Run the native-input probe with `--platform ios --scenario task`. Use `--scenario both` explicitly for broader Daily and Editor coverage; cold XCTest startup can exhaust the overall cap even when app and runner compilation are skipped. Do not raise that cap or rebuild an unchanged app to compensate.
 
