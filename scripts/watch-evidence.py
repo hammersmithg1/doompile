@@ -61,8 +61,11 @@ def select_artifact(run, attempt, artifacts, repository_id, run_id, commit):
     require(attempt.get('id') == run_id and attempt.get('run_attempt') == run['run_attempt'] and
             attempt.get('head_sha') == commit, 'Selected attempt identity mismatch.')
     started = timestamp(attempt.get('run_started_at'))
-    matches = [row for row in artifacts if row.get('name') == ARTIFACT and row.get('expired') is False]
-    require(len(matches) == 1, 'Expected one available watch-recording-evidence artifact; no large fallback is automatic.')
+    available = [row for row in artifacts if row.get('name') == ARTIFACT and row.get('expired') is False]
+    # GitHub retains same-name artifacts from earlier attempts. Bind candidates
+    # to this explicit attempt before requiring uniqueness; never guess newest.
+    matches = [row for row in available if timestamp(row.get('created_at')) >= started]
+    require(len(matches) == 1, 'Expected one current-attempt watch-recording-evidence artifact; no large fallback is automatic.')
     artifact = matches[0]
     owner = artifact.get('workflow_run', {})
     require(owner.get('id') == run_id and owner.get('repository_id') == repository_id and
@@ -73,7 +76,6 @@ def select_artifact(run, attempt, artifacts, repository_id, run_id, commit):
             'Invalid or oversized evidence artifact.')
     require(isinstance(artifact.get('digest'), str) and re.fullmatch(r'sha256:[0-9a-f]{64}', artifact['digest']),
             'Evidence artifact requires a GitHub SHA-256 digest.')
-    require(timestamp(artifact.get('created_at')) >= started, 'Evidence artifact predates the selected run attempt.')
     return artifact
 
 

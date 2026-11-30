@@ -97,6 +97,40 @@ class WatchEvidenceTests(unittest.TestCase):
         fresh = {**self.metadata, 'created_at': '2026-11-30T00:03:00Z'}
         self.assertEqual(evidence.select_artifact(current, attempt, [fresh], 7, 123, self.commit), fresh)
 
+    def test_rerun_filters_retained_earlier_artifacts_before_requiring_one(self):
+        current = {**self.run, 'run_attempt': 2}
+        attempt = {**current, 'run_started_at': '2026-11-30T00:02:00Z'}
+        fresh = {**self.metadata, 'id': 9, 'created_at': attempt['run_started_at']}
+        for rows in [[self.metadata, fresh], [fresh, self.metadata]]:
+            with self.subTest(order=[row['id'] for row in rows]):
+                self.assertEqual(evidence.select_artifact(current, attempt, rows, 7, 123, self.commit), fresh)
+
+    def test_rerun_never_guesses_between_two_current_artifacts(self):
+        current = {**self.run, 'run_attempt': 2}
+        attempt = {**current, 'run_started_at': '2026-11-30T00:02:00Z'}
+        fresh = {**self.metadata, 'id': 9, 'created_at': '2026-11-30T00:03:00Z'}
+        newer = {**fresh, 'id': 10, 'created_at': '2026-11-30T00:04:00Z'}
+        with self.assertRaisesRegex(ValueError, 'one current-attempt'):
+            evidence.select_artifact(current, attempt, [self.metadata, fresh, newer], 7, 123, self.commit)
+
+    def test_rerun_filter_keeps_timestamp_owner_source_and_digest_guards(self):
+        current = {**self.run, 'run_attempt': 2}
+        attempt = {**current, 'run_started_at': '2026-11-30T00:02:00Z'}
+        fresh = {**self.metadata, 'id': 9, 'created_at': '2026-11-30T00:03:00Z'}
+        cases = [
+            [self.metadata, {**fresh, 'created_at': None}],
+            [self.metadata, {**fresh, 'created_at': '2026-11-30T00:03:00'}],
+            [{**self.metadata, 'created_at': None}, fresh],
+            [self.metadata, {**fresh, 'digest': ''}],
+        ]
+        for field, value in [('id', 124), ('repository_id', 9), ('head_repository_id', 9), ('head_sha', 'b' * 40)]:
+            invalid = copy.deepcopy(fresh)
+            invalid['workflow_run'][field] = value
+            cases.append([self.metadata, invalid])
+        for rows in cases:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                evidence.select_artifact(current, attempt, rows, 7, 123, self.commit)
+
     def test_extract_preserves_paths_and_discovery_failure_semantics(self):
         result = self.extract(self.data)
         self.assertTrue(result['diagnosticsOnly'])
