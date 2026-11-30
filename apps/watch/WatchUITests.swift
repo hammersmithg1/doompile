@@ -38,7 +38,7 @@ final class WatchUITests: XCTestCase {
         let running = system.state != .notRunning
         let frame = running ? String(describing: system.frame) : "unavailable"
         let tree = running && includeAX ? system.debugDescription : "Full AX omitted for this settled image/state capture."
-        let ax = XCTAttachment(string: "DIAGNOSTICS ONLY; no widget launch proof. phase=\(phase), system=\(ProcessInfo.processInfo.environment["DOOMPILE_WATCH_SYSTEM_BUNDLE"] ?? ""), systemState=\(system.state.rawValue), appState=\(app.state.rawValue), systemFrame=\(frame)\n" + tree)
+        let ax = XCTAttachment(string: "Actual system UI evidence; a stage capture alone is not widget launch proof. phase=\(phase), system=\(ProcessInfo.processInfo.environment["DOOMPILE_WATCH_SYSTEM_BUNDLE"] ?? ""), systemState=\(system.state.rawValue), appState=\(app.state.rawValue), systemFrame=\(frame)\n" + tree)
         ax.name = "watch-widget-discovery-ax-" + phase; ax.lifetime = .keepAlways; add(ax)
     }
     @MainActor private func systemControl(_ system: XCUIApplication, labels: [String], timeout: TimeInterval = 1.5) -> XCUIElement? {
@@ -410,8 +410,7 @@ final class WatchUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
         let persistedImage = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         persistedImage.name = "watch-widget-recording-persisted"; persistedImage.lifetime = .keepAlways; add(persistedImage)
-        let proof = XCTAttachment(string: "Actual native Smart Stack widget tap from a terminated app reached real AVAudioRecorder, finalized playable AAC >=2s, pending1, and retained it after normal restart. Run remains diagnostic-only pending capture review.")
+        let proof = XCTAttachment(string: "Actual native Smart Stack widget tap from a terminated app reached real AVAudioRecorder, finalized playable AAC >=2s, pending1, and retained it after normal restart. The actual persisted compositor frame was also verified with unique Start and pending1 labels.")
         proof.name = "watch-widget-actual-path-proof"; proof.lifetime = .keepAlways; add(proof)
-        XCTFail("DIAGNOSTICS ONLY: review actual widget picker/cold-recording captures before enabling the product gate.")
     }
 }

@@ -126,6 +126,25 @@ class WatchPreviewDriverTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'metadata identity'):
                 preview.app_url_types(app)
 
+    def test_actual_bundle_privacy_requires_semantic_source_and_owned_defaults_reason(self):
+        expected = plistlib.loads((ROOT / 'apps/watch/DoompileWatch/PrivacyInfo.xcprivacy').read_bytes())
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            path = app / 'PrivacyInfo.xcprivacy'
+            # Xcode may convert an XML source plist to a binary resource.
+            path.write_bytes(plistlib.dumps(expected, fmt=plistlib.FMT_BINARY))
+            proof = preview.app_privacy(app)
+            self.assertTrue(proof['semanticMatchesSource'])
+            self.assertEqual(proof['userDefaultsReasons'], ['CA92.1'])
+            for invalid in [{}, {'NSPrivacyAccessedAPITypes': []}, {'NSPrivacyAccessedAPITypes': 'invalid'},
+                            {'NSPrivacyAccessedAPITypes': [{'NSPrivacyAccessedAPIType': 'NSPrivacyAccessedAPICategoryUserDefaults',
+                                                           'NSPrivacyAccessedAPITypeReasons': ['wrong-reason']}]}]:
+                path.write_bytes(plistlib.dumps(invalid))
+                with self.subTest(manifest=invalid), self.assertRaisesRegex(ValueError, 'CA92.1'):
+                    preview.app_privacy(app)
+            path.unlink()
+            with self.assertRaises(FileNotFoundError): preview.app_privacy(app)
+
     def test_preflight_retains_actual_help_before_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             def help_result(*arguments, **kwargs):
@@ -249,7 +268,7 @@ class WatchPreviewDriverTests(unittest.TestCase):
             self.assertIn('bounded size', json.loads((output / 'Watch-System-Inventory.json').read_text())['runtimeDiscoveryError'])
             self.assertEqual((app / 'Info.plist').stat().st_size, 65537)
 
-    def test_discovery_does_not_claim_widget_proof_or_trigger_the_start_button(self):
+    def test_product_driver_requires_widget_activation_without_start_fallback(self):
         source = (ROOT / 'apps/watch/WatchUITests.swift').read_text()
         self.assertEqual(set(re.findall(r'func (test\w+)\(', source)), set(preview.PRODUCT_TESTS))
         self.assertNotIn('XCTSkip', source); self.assertNotIn('app.open(', source)
@@ -305,10 +324,10 @@ class WatchPreviewDriverTests(unittest.TestCase):
         self.assertIn('guard persistedPainted else', widget)
         self.assertIn('persistedImage.name = "watch-widget-recording-persisted"', widget)
         self.assertNotIn('.activate()', widget)
-        self.assertIn('XCTFail("DIAGNOSTICS ONLY:', widget)
+        self.assertNotIn('XCTFail("DIAGNOSTICS ONLY:', widget)
         self.assertIn('XCUIDevice.shared.press(.home)', widget)
         self.assertIn('XCUIScreen.main.screenshot()', source)
-        self.assertTrue(preview.WIDGET_DISCOVERY_ONLY)
+        self.assertFalse(preview.WIDGET_DISCOVERY_ONLY)
         self.assertNotIn('com.apple.Carousel', source)
         host = (ROOT / '.agents/ci/watch_preview.py').read_text()
         self.assertIn("simctl('delete', device, check=False, timeout=20)", host)

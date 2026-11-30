@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Test manual Watch recording and actual native Smart Stack widget activation.
 
-Every case uses a newly-created, owned Simulator. The host never launches a URL or injects app behavior. System UI discovery
-is explicitly diagnostic until a real widget tap proves cold recording.
+Both cases use a newly-created, owned Simulator. The host never launches a URL
+or injects app behavior. Two strict passes are required for product evidence.
 """
 import json
 import importlib.util
@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlparse
 
 APP_BUNDLE = 'app.doompile.watchkitapp'
 PRODUCT_TESTS = ('testManualRecordAndFinish', 'testSmartStackWidgetColdLaunch')
-WIDGET_DISCOVERY_ONLY = True
+WIDGET_DISCOVERY_ONLY = False
 OCR_SPEC = importlib.util.spec_from_file_location('watch_ocr_host', Path(__file__).with_name('watch_ocr.py'))
 OCR = importlib.util.module_from_spec(OCR_SPEC)
 OCR_SPEC.loader.exec_module(OCR)
@@ -171,6 +171,25 @@ def app_url_types(app):
     return types
 
 
+def app_privacy(app):
+    """Verify the actual executable bundle owns its required-reason manifest."""
+    path = app / 'PrivacyInfo.xcprivacy'
+    data = path.read_bytes()
+    manifest = plistlib.loads(data)
+    expected = plistlib.loads((Path(__file__).resolve().parents[2] /
+        'apps/watch/DoompileWatch/PrivacyInfo.xcprivacy').read_bytes())
+    entries = manifest.get('NSPrivacyAccessedAPITypes', []) if isinstance(manifest, dict) else []
+    if not isinstance(entries, list):
+        raise ValueError('Actual Watch privacy API declarations must be a list containing CA92.1')
+    defaults = [entry for entry in entries if isinstance(entry, dict) and
+                entry.get('NSPrivacyAccessedAPIType') == 'NSPrivacyAccessedAPICategoryUserDefaults']
+    if (len(defaults) != 1 or defaults[0].get('NSPrivacyAccessedAPITypeReasons') != ['CA92.1'] or
+            manifest != expected):
+        raise ValueError('Actual Watch privacy manifest is missing the app-owned UserDefaults CA92.1 declaration')
+    return {'fileSHA256': hashlib.sha256(data).hexdigest(), 'semanticMatchesSource': True,
+            'userDefaultsReasons': defaults[0]['NSPrivacyAccessedAPITypeReasons']}
+
+
 def runtime_shell_metadata(runtime, applications):
     """Read bounded public bundle metadata inside the selected Watch runtime."""
     if not isinstance(runtime, dict) or not runtime.get('isAvailable') or not runtime.get('name', '').startswith('watchOS'):
@@ -275,7 +294,7 @@ def main():
     evidence = {'platform': 'watchos', 'source': os.environ.get('GITHUB_SHA'), 'result': 'failed',
                 'physicalDeviceTransferTested': False, 'requiredProductTests': list(PRODUCT_TESTS),
                 'diagnosticsOnly': WIDGET_DISCOVERY_ONLY, 'releaseProof': False,
-                'unverifiedCoverage': ['Generic default-app URL routing', 'Incoming account-context application during recording', 'Real Smart Stack widget cold tap'],
+                'unverifiedCoverage': ['Generic default-app URL routing', 'Incoming account-context application during recording', 'Physical paired-device transfer/battery behavior', 'Real Smart Stack widget cold tap'],
                 'limitation': 'WCSession.transferFile requires paired physical devices; Simulator is not a transfer test.'}
     device = None
     status = 1
@@ -303,6 +322,7 @@ def main():
             products = derived / 'Build/Products'
             app = products / 'Debug-watchsimulator/DoompileWatch.app'
             evidence['builtURLTypes'] = app_url_types(app)
+            evidence['builtPrivacyManifest'] = app_privacy(app)
             simctl('install', device, str(app), timeout=30)
             system_bundle = system_inventory(simctl('listapps', device, timeout=15).stdout, output,
                                              next(value for value in payload['runtimes'] if value['identifier'] == runtime))
@@ -315,6 +335,7 @@ def main():
             if not installed.is_absolute() or not installed.is_dir():
                 raise ValueError('Missing actual installed Watch application container')
             evidence['installedURLTypes'] = app_url_types(installed)
+            evidence['installedPrivacyManifest'] = app_privacy(installed)
             evidence['watchUITestCompiledForWatchSimulator'] = True
             selected_tests = ('testSmartStackWidgetColdLaunch',) if WIDGET_DISCOVERY_ONLY else PRODUCT_TESTS
             evidence['selectedTests'] = list(selected_tests)
@@ -357,6 +378,9 @@ def main():
     if WIDGET_DISCOVERY_ONLY:
         status = 1
     evidence['releaseProof'] = status == 0
+    if evidence['releaseProof']:
+        evidence['unverifiedCoverage'].remove('Real Smart Stack widget cold tap')
+        evidence['verifiedCoverage'] = ['Manual recording/finalized AAC/restart', 'Real Smart Stack widget cold recording/finalized AAC/painted restart']
     evidence['result'] = 'passed' if status == 0 else 'failed'
     (output / 'Watch-Recording.json').write_text(json.dumps(evidence, indent=2) + '\n')
     return status

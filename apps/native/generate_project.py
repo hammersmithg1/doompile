@@ -171,7 +171,7 @@ def generate(platform):
             'ASSETCATALOG_COMPILER_APPICON_NAME': q('AppIcon'), 'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_WATCH_APP)')}
         watch_sources = [file('../native/AudioRecordingStore.swift', 'sourcecode.swift')]
         watch_sources += [file('../watch/DoompileWatch/' + name, 'sourcecode.swift') for name in ['DoompileWatchApp.swift', 'WatchRecordingModel.swift', 'StartMeetingRecordingIntent.swift']]
-        watch_resources = [file('../watch/DoompileWatch/Assets.xcassets', 'folder.assetcatalog')]
+        watch_resources = [file('../watch/DoompileWatch/Assets.xcassets', 'folder.assetcatalog'), file('../watch/DoompileWatch/PrivacyInfo.xcprivacy', 'text.xml')]
         watch = obj('target:watch', 'PBXNativeTarget', buildConfigurationList=configs('watch', watch_settings), buildPhases=arr([phase('sources:watch', 'PBXSourcesBuildPhase', watch_sources), phase('frameworks:watch', 'PBXFrameworksBuildPhase', []), phase('resources:watch', 'PBXResourcesBuildPhase', watch_resources), embed_widget]), buildRules='()', dependencies=arr([widget_dependency]), name=q('DoompileWatch'), productName=q('DoompileWatch'), productReference=watch_product, productType=q('com.apple.product-type.application'))
         watch_proxy = obj('proxy:watch', 'PBXContainerItemProxy', containerPortal=ident('project'), proxyType='1', remoteGlobalIDString=watch, remoteInfo=q('DoompileWatch'))
         app_dependencies.append(obj('dependency:watch', 'PBXTargetDependency', target=watch, targetProxy=watch_proxy))
