@@ -55,7 +55,7 @@ def checked_result(result, image):
 
 
 class VisionWorker:
-    """One bounded, serial host process, warmed before creating the Simulator."""
+    """One bounded, serial host process, warmed immediately before the UI tests."""
     def __init__(self, binary, evidence):
         self.binary, self.evidence = Path(binary), Path(evidence)
         self.process = subprocess.Popen([str(binary), '--worker'], stdin=subprocess.PIPE,
@@ -166,11 +166,18 @@ class VisionWorker:
 def recognize(worker, image, overlay, output_json, *, timeout=5, request_id=None):
     return worker.recognize(image, overlay, output_json, timeout=timeout, request_id=request_id)
 
-def preflight(output):
-    evidence = output / 'Watch-OCR'; evidence.mkdir(exist_ok=True)
+def compile_helper(output):
+    """Compile the real helper before device mutation, without starting Vision."""
     binary = output / 'WatchOCR'
     source = ROOT / '.agents/ci/watch_ocr.swift'
     subprocess.run(['xcrun', '--sdk', 'macosx', 'swiftc', '-O', str(source), '-o', str(binary)], check=True, timeout=90)
+    return binary
+
+
+def preflight(output, binary):
+    """Warm one worker on real fixtures, then retain it for the live UI frames."""
+    evidence = output / 'Watch-OCR'; evidence.mkdir(exist_ok=True)
+    source = ROOT / '.agents/ci/watch_ocr.swift'
     worker = VisionWorker(binary, evidence)
     try:
         manifest = json.loads((ROOT / '.agents/ci/watch-ocr-fixtures/provenance.json').read_text())

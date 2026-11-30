@@ -12,6 +12,7 @@ from pathlib import Path
 import plistlib
 import re
 import subprocess
+import time
 import uuid
 from urllib.parse import unquote, urlparse
 
@@ -60,6 +61,30 @@ def valid_uuid(value):
 
 def simctl(*arguments, check=True, timeout=15):
     return subprocess.run(['xcrun', 'simctl', *arguments], check=check, timeout=timeout, capture_output=True, text=True)
+
+
+def lifecycle_command(evidence, stage, device, *arguments, check=True, timeout=15):
+    """Retain bounded actual boot/cleanup output, including timed-out byte output."""
+    started = time.monotonic()
+    record = {'stage': stage, 'device': device, 'timeoutSeconds': timeout}
+    def output(name, value):
+        raw = value if isinstance(value, bytes) else (value or '').encode('utf-8')
+        record[name] = raw[:8192].decode('utf-8', errors='replace')
+        record[name + 'Bytes'] = len(raw)
+        record[name + 'Truncated'] = len(raw) > 8192
+    try:
+        result = simctl(stage, device, *arguments, check=check, timeout=timeout)
+        record.update({'outcome': 'completed', 'returnCode': result.returncode})
+        output('stdout', result.stdout); output('stderr', result.stderr)
+        return result
+    except (OSError, subprocess.SubprocessError) as error:
+        record.update({'outcome': 'timeout' if isinstance(error, subprocess.TimeoutExpired) else 'error',
+                       'errorType': type(error).__name__, 'returnCode': getattr(error, 'returncode', None)})
+        output('stdout', getattr(error, 'stdout', None)); output('stderr', getattr(error, 'stderr', None))
+        raise
+    finally:
+        record['elapsedMs'] = round((time.monotonic() - started) * 1000, 3)
+        evidence.setdefault('simulatorLifecycle', []).append(record)
 
 
 def verify_host_help(output):
@@ -301,8 +326,7 @@ def main():
     status = 1
     try:
         evidence['hostContracts'] = verify_host_help(output)
-        ocr_worker, ocr_evidence, ocr_proof = OCR.preflight(output)
-        evidence['ocrHostPreflight'] = ocr_proof
+        ocr_binary = OCR.compile_helper(output)
         payload = json.loads(simctl('list', '--json').stdout)
         kind, runtime = watch_template(payload)
         scope = str(uuid.uuid4())
@@ -311,8 +335,8 @@ def main():
             raise ValueError('simctl did not return a new owned Simulator UUID')
         device = created
         evidence.update({'simulator': device, 'ownedSimulator': True, 'runtime': runtime, 'deviceType': kind})
-        simctl('boot', device)
-        simctl('bootstatus', device, '-b', timeout=120)
+        lifecycle_command(evidence, 'boot', device)
+        lifecycle_command(evidence, 'bootstatus', device, '-b', timeout=120)
         derived = output / 'Watch-DerivedData'
         common = ['xcodebuild', '-project', 'apps/ios/Doompile.xcodeproj', '-scheme', 'DoompileWatch',
                   '-configuration', 'Debug', '-destination', 'platform=watchOS Simulator,id=' + device,
@@ -344,6 +368,10 @@ def main():
                        '-destination', 'platform=watchOS Simulator,id=' + device, '-resultBundlePath', str(result),
                        '-parallel-testing-enabled', 'NO',
                        *['-only-testing:DoompileWatchUITests/WatchUITests/' + name for name in selected_tests]]
+            # Keep simulator startup/build worker-free. Warm the same process
+            # on real fixtures only once the actual installed app is verified.
+            ocr_worker, ocr_evidence, ocr_proof = OCR.preflight(output, ocr_binary)
+            evidence['ocrHostPreflight'] = ocr_proof
             service = OCR.OCRService(device, runner_bundle, scope, ocr_worker, ocr_evidence, simctl)
             try:
                 status = OCR.run_tests(command, service)
@@ -363,7 +391,7 @@ def main():
                 evidence['ocrWorker'] = ocr_worker.proof()
         if device is not None:
             try:
-                simctl('shutdown', device, check=False, timeout=20)
+                lifecycle_command(evidence, 'shutdown', device, check=False, timeout=20)
             except (OSError, subprocess.SubprocessError) as error:
                 evidence['shutdownError'] = str(error)
             try:

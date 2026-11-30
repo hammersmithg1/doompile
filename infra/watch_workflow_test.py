@@ -189,14 +189,113 @@ class WatchPreviewDriverTests(unittest.TestCase):
                     return SimpleNamespace(returncode=0, stdout=device)
                 if arguments[0] == 'shutdown':
                     raise preview.subprocess.TimeoutExpired('simctl shutdown', 20)
-                return SimpleNamespace(returncode=0, stdout='')
-            with patch.dict(preview.os.environ, {'RUNNER_TEMP': directory}), patch.object(preview, 'verify_host_help', return_value={}), patch.object(preview.OCR, 'preflight', return_value=(SimpleNamespace(close=lambda: None, proof=lambda: {}), Path(directory), {})), patch.object(preview, 'simctl', side_effect=simulate) as command, patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(returncode=1)):
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+            with patch.dict(preview.os.environ, {'RUNNER_TEMP': directory}), patch.object(preview, 'verify_host_help', return_value={}), patch.object(preview.OCR, 'compile_helper', return_value=Path(directory)/'WatchOCR'), patch.object(preview.OCR, 'preflight') as warm, patch.object(preview, 'simctl', side_effect=simulate) as command, patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(returncode=1)):
                 self.assertEqual(preview.main(), 1)
+                warm.assert_not_called()
             mutations = [call.args for call in command.call_args_list if call.args[0] in ('boot', 'shutdown', 'delete')]
             self.assertEqual(mutations, [('boot', device), ('shutdown', device), ('delete', device)])
             evidence = json.loads((Path(directory) / 'Watch-Recording.json').read_text())
             self.assertTrue(evidence['ownedSimulatorDeleted'])
             self.assertEqual(evidence['result'], 'failed')
+            self.assertEqual(evidence['simulatorLifecycle'][-1]['outcome'], 'timeout')
+
+    def startup_inventory(self):
+        return {'runtimes': [{'identifier': 'runtime', 'name': 'watchOS 26.2', 'version': '26.2', 'isAvailable': True}],
+                'devices': {'runtime': [{'udid': 'borrowed-watch', 'name': 'Apple Watch Ultra 3', 'isAvailable': True,
+                                         'deviceTypeIdentifier': 'watch-type'}]},
+                'devicetypes': [{'identifier': 'watch-type'}]}
+
+    def test_real_helper_compilation_failure_never_creates_device_or_starts_vision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(preview.os.environ, {'RUNNER_TEMP': directory}), \
+                    patch.object(preview, 'verify_host_help', return_value={}), \
+                    patch.object(preview.OCR, 'compile_helper', side_effect=preview.subprocess.CalledProcessError(1, 'swiftc')), \
+                    patch.object(preview.OCR, 'preflight') as warm, patch.object(preview, 'simctl') as command:
+                self.assertEqual(preview.main(), 1)
+            warm.assert_not_called(); command.assert_not_called()
+            self.assertFalse(json.loads((Path(directory)/'Watch-Recording.json').read_text())['releaseProof'])
+
+    def test_boot_timeout_retains_bounded_bytes_and_cleans_only_owned_device_without_vision(self):
+        device = str(uuid.uuid4()); events = []
+        failure = preview.subprocess.TimeoutExpired('simctl bootstatus', 120,
+                    output=b'Waiting for Data Migration\n' + b'x'*9000, stderr=b'actual boot stderr\xff')
+        with tempfile.TemporaryDirectory() as directory:
+            def compile_helper(output): events.append('compile'); return output/'WatchOCR'
+            def simulate(*arguments, **kwargs):
+                events.append(arguments[0])
+                if arguments[0] == 'list': return SimpleNamespace(stdout=json.dumps(self.startup_inventory()))
+                if arguments[0] == 'create': return SimpleNamespace(stdout=device)
+                if arguments[0] == 'bootstatus':
+                    self.assertEqual(kwargs['timeout'], 120); raise failure
+                return SimpleNamespace(returncode=0, stdout='actual ' + arguments[0], stderr='')
+            with patch.dict(preview.os.environ, {'RUNNER_TEMP': directory}), \
+                    patch.object(preview, 'verify_host_help', return_value={}), \
+                    patch.object(preview.OCR, 'compile_helper', side_effect=compile_helper), \
+                    patch.object(preview.OCR, 'preflight') as warm, patch.object(preview, 'simctl', side_effect=simulate) as command:
+                self.assertEqual(preview.main(), 1)
+            self.assertEqual(events, ['compile', 'list', 'create', 'boot', 'bootstatus', 'shutdown', 'delete'])
+            warm.assert_not_called()
+            evidence = json.loads((Path(directory)/'Watch-Recording.json').read_text())
+            actual = evidence['simulatorLifecycle'][1]
+            self.assertEqual(actual['stage'], 'bootstatus'); self.assertEqual(actual['device'], device)
+            self.assertEqual(actual['outcome'], 'timeout'); self.assertEqual(actual['timeoutSeconds'], 120)
+            self.assertIsNone(actual['returnCode']); self.assertGreaterEqual(actual['elapsedMs'], 0)
+            self.assertTrue(actual['stdout'].startswith('Waiting for Data Migration\n'))
+            self.assertEqual(len(actual['stdout']), 8192); self.assertTrue(actual['stdoutTruncated'])
+            self.assertEqual(actual['stdoutBytes'], len(failure.stdout)); self.assertIn('actual boot stderr', actual['stderr'])
+            self.assertEqual(evidence['driverError'], str(failure)); self.assertTrue(evidence['ownedSimulatorDeleted'])
+            self.assertEqual(command.call_args_list[-1].args, ('delete', device))
+
+    def test_lifecycle_nonzero_preserves_actual_text_and_original_error(self):
+        evidence = {}; device = str(uuid.uuid4())
+        failure = preview.subprocess.CalledProcessError(7, 'simctl boot', output='boot refused', stderr='actual stderr')
+        with patch.object(preview, 'simctl', side_effect=failure):
+            with self.assertRaises(preview.subprocess.CalledProcessError) as caught:
+                preview.lifecycle_command(evidence, 'boot', device)
+        self.assertIs(caught.exception, failure)
+        actual = evidence['simulatorLifecycle'][0]
+        self.assertEqual(actual['returnCode'], 7); self.assertEqual(actual['outcome'], 'error')
+        self.assertEqual(actual['stdout'], 'boot refused'); self.assertEqual(actual['stderr'], 'actual stderr')
+
+    def test_fixture_preflight_runs_after_verified_install_and_failure_still_deletes_owned_device(self):
+        device = str(uuid.uuid4()); events = []
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory); app = output/'Watch-DerivedData/Build/Products/Debug-watchsimulator/DoompileWatch.app'
+            app.mkdir(parents=True)
+            def compile_helper(folder): events.append('compile'); return folder/'WatchOCR'
+            def simulate(*arguments, **kwargs):
+                events.append(arguments[0])
+                if arguments[0] == 'list': return SimpleNamespace(stdout=json.dumps(self.startup_inventory()))
+                if arguments[0] == 'create': return SimpleNamespace(stdout=device)
+                if arguments[0] == 'get_app_container': return SimpleNamespace(stdout=str(app))
+                return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+            def url_types(bundle): events.append('URL:' + str(bundle)); return []
+            def privacy(bundle): events.append('privacy:' + str(bundle)); return {}
+            def warm(folder, binary):
+                self.assertEqual(binary, output/'WatchOCR')
+                self.assertEqual(events[-2:], ['URL:' + str(app), 'privacy:' + str(app)])
+                events.append('fixtures'); raise ValueError('actual fixture failure')
+            with patch.dict(preview.os.environ, {'RUNNER_TEMP': directory}), \
+                    patch.object(preview, 'verify_host_help', return_value={}), \
+                    patch.object(preview.OCR, 'compile_helper', side_effect=compile_helper), \
+                    patch.object(preview.OCR, 'preflight', side_effect=warm), \
+                    patch.object(preview, 'simctl', side_effect=simulate), \
+                    patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+                    patch.object(preview, 'app_url_types', side_effect=url_types), \
+                    patch.object(preview, 'app_privacy', side_effect=privacy), \
+                    patch.object(preview, 'system_inventory', return_value='actual.inventory.Shell'), \
+                    patch.object(preview, 'prepare_xctestrun', return_value=(output/'run.xctestrun', 'actual.runner', app)), \
+                    patch.object(preview.OCR, 'run_tests') as run_tests:
+                self.assertEqual(preview.main(), 1)
+            self.assertLess(events.index('compile'), events.index('create'))
+            self.assertLess(events.index('bootstatus'), events.index('install'))
+            self.assertLess(events.index('install'), events.index('fixtures'))
+            self.assertEqual(events[-3:], ['fixtures', 'shutdown', 'delete'])
+            run_tests.assert_not_called()
+            evidence = json.loads((output/'Watch-Recording.json').read_text())
+            self.assertEqual(evidence['driverError'], 'actual fixture failure')
+            self.assertTrue(evidence['ownedSimulatorDeleted']); self.assertFalse(evidence['releaseProof'])
 
     def test_two_named_product_cases_must_pass_without_skips_or_expected_failures(self):
         complete = {'passedTests': 2, 'totalTestCount': 2, 'failedTests': 0, 'skippedTests': 0, 'expectedFailures': 0}
