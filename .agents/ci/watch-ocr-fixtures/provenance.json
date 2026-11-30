@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "status": "Real immutable screenshots; OCR helper not compiled or run on macOS yet. No OCR success claimed.",
+  "overlayAnnotations": "Zero-based indices refer to observations; PNG source is never modified.",
+  "fixtures": [
+    {
+      "file": "featured.png",
+      "expectedText": "Featured",
+      "minConfidence": 0.75,
+      "expectedLanguage": "en",
+      "languageRequirement": "Check expectedText only when its language is supported; absence must be recorded as unsupported, never as OCR success.",
+      "pixelWidth": 422,
+      "pixelHeight": 514,
+      "pointWidth": 211,
+      "pointHeight": 257,
+      "sha256": "e8b143d94e454994e90ed7ea03451d7135f9e3e82b696d26a90c67a254f991f5",
+      "source": {
+        "run": 46324847229,
+        "commit": "a6d0ce57ccbce567a7d6e58763e774f40110b8d1",
+        "attachment": "8161DB15-B2D2-4C87-97D2-3CF170853ADA.png"
+      },
+      "visuallyReviewed": true,
+      "requiredForPreflight": true,
+      "verifyWhenLanguageAvailable": true
+    },
+    {
+      "file": "recording-saved.png",
+      "expectedText": "Записать встречу",
+      "minConfidence": 0.75,
+      "expectedLanguage": "ru",
+      "languageRequirement": "Check expectedText only when its language is supported; absence must be recorded as unsupported, never as OCR success.",
+      "pixelWidth": 422,
+      "pixelHeight": 514,
+      "pointWidth": 211,
+      "pointHeight": 257,
+      "sha256": "38db0eae06711cb33b86fe2d92199919ff8219952bbee97b8268e7ab796068fa",
+      "source": {
+        "run": 46320219954,
+        "commit": "ff4f85f5242c797a82f5891359d9e7d9309c78dd",
+        "attachment": "5EB5C96F-F9A2-403E-B71D-00A921B6BE3E.png"
+      },
+      "visuallyReviewed": true,
+      "requiredForPreflight": false,
+      "verifyWhenLanguageAvailable": true
+    }
+  ],
+  "requiredPreflightLanguages": [
+    "en"
+  ],
+  "languagePolicy": "English targets are required for this picker; record unsupported Russian explicitly and use only independently verified Latin targets when appropriate. No unsupported-language fixture may be reported as an OCR pass.",
+  "primarySources": [
+    "https://developer.apple.com/documentation/vision/vnrecognizetextrequest",
+    "https://developer.apple.com/documentation/vision/recognizing-text-in-images",
+    "https://developer.apple.com/documentation/vision/vndetectedobjectobservation/boundingbox"
+  ]
+}

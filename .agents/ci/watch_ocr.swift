@@ -1,0 +1,222 @@
+// Host-only public Vision helper, initially prepared without a macOS SDK.
+// Mandatory host compilation and real-image preflight must pass before live UI.
+// Optional overlay annotations are zero-based indices into observations.
+import Foundation
+import Darwin
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+import CryptoKit
+import Vision
+import CoreText
+
+struct Failure: Error {
+    let code: String
+    let message: String
+}
+struct Box: Encodable {
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+}
+struct Observation: Encodable {
+    let text: String
+    let confidence: Double
+    let normalizedBox: Box
+}
+struct ImageInfo: Encodable {
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let bytes: Int
+    let sha256: String
+    let orientation = "up"
+}
+struct Result: Encodable {
+    let schema = 1
+    let coordinateSystem = "normalized-bottom-left"
+    let image: ImageInfo
+    let recognitionLevel = "accurate"
+    let languageCorrection = false
+    let recognitionLanguages: [String]
+    let visionRevision: Int
+    let observations: [Observation]
+}
+
+let maxBytes = 4 * 1024 * 1024
+let maxSide = 2048
+
+@available(macOS 12.0, *)
+func readPNG(_ path: String) throws -> Data {
+    guard path.hasPrefix("/") else {
+        throw Failure(code: "path", message: "Input must be an absolute local PNG path.")
+    }
+    // O_NOFOLLOW rejects a symbolic-link leaf atomically; no path is executed.
+    let descriptor = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard descriptor >= 0 else {
+        throw Failure(code: "open", message: "Cannot open input as a non-symlink local file.")
+    }
+    let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    defer { try? file.close() }
+    var metadata = stat()
+    guard fstat(descriptor, &metadata) == 0,
+          (metadata.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+          metadata.st_size > 0, metadata.st_size <= off_t(maxBytes) else {
+        throw Failure(code: "file", message: "Input must be a regular file of 1 byte through 4 MiB.")
+    }
+    var data = Data()
+    while data.count <= maxBytes {
+        let chunk = try file.read(upToCount: min(65536, maxBytes + 1 - data.count)) ?? Data()
+        if chunk.isEmpty { break }
+        data.append(chunk)
+    }
+    guard data.count <= maxBytes else {
+        throw Failure(code: "size", message: "Input exceeded 4 MiB while reading.")
+    }
+    guard data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else {
+        throw Failure(code: "format", message: "Input does not have a PNG signature.")
+    }
+    return data
+}
+
+@available(macOS 12.0, *)
+func recognize(_ data: Data) throws -> Result {
+    guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+          let sourceType = CGImageSourceGetType(source), sourceType as String == UTType.png.identifier,
+          CGImageSourceGetCount(source) == 1,
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+          let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+          width > 0, height > 0, width <= maxSide, height <= maxSide else {
+        throw Failure(code: "image", message: "Input must be a single PNG frame of at most 2048 by 2048 pixels.")
+    }
+    let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+    guard orientation == 1,
+          let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),
+          image.width == width, image.height == height else {
+        throw Failure(code: "orientation", message: "Input must be an upright, decodable screenshot without rotation metadata.")
+    }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = false
+    let supported = try request.supportedRecognitionLanguages()
+    func language(_ base: String, preferred: String) -> String? {
+        if supported.contains(preferred) { return preferred }
+        return supported.sorted().first { $0.lowercased().split(separator: "-").first == Substring(base) }
+    }
+    let languages = [language("en", preferred: "en-US"), language("ru", preferred: "ru-RU")].compactMap { $0 }
+    guard !languages.isEmpty else {
+        throw Failure(code: "languages", message: "The installed Vision revision supports neither English nor Russian.")
+    }
+    request.recognitionLanguages = languages
+    try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request])
+    let results = request.results ?? []
+    guard results.count <= 256 else {
+        throw Failure(code: "observations", message: "More than 256 text observations; reject this frame.")
+    }
+    var observations: [Observation] = []
+    var textBytes = 0
+    for value in results {
+        guard let candidate = value.topCandidates(1).first else { continue }
+        let box = value.boundingBox
+        let numbers = [box.origin.x, box.origin.y, box.width, box.height]
+        guard numbers.allSatisfy({ $0.isFinite }), box.width > 0, box.height > 0,
+              box.minX >= 0, box.minY >= 0, box.maxX <= 1, box.maxY <= 1,
+              candidate.confidence.isFinite, candidate.confidence >= 0, candidate.confidence <= 1 else {
+            throw Failure(code: "bounds", message: "Vision returned invalid confidence or non-unit/finite bounds.")
+        }
+        textBytes += candidate.string.utf8.count
+        guard candidate.string.utf8.count <= 4096, textBytes <= 32768 else {
+            throw Failure(code: "text", message: "Recognized text exceeded the bounded output size.")
+        }
+        observations.append(Observation(text: candidate.string, confidence: Double(candidate.confidence),
+            normalizedBox: Box(x: Double(box.minX), y: Double(box.minY), width: Double(box.width), height: Double(box.height))))
+    }
+    return Result(image: ImageInfo(pixelWidth: width, pixelHeight: height, bytes: data.count,
+        sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()),
+        recognitionLanguages: languages, visionRevision: request.revision, observations: observations)
+}
+
+@available(macOS 12.0, *)
+func writeOverlay(_ path: String, sourceData: Data, result: Result) throws {
+    guard path.hasPrefix("/"), URL(fileURLWithPath: path).pathExtension.lowercased() == "png" else {
+        throw Failure(code: "overlay-path", message: "Overlay output must be an absolute, new PNG path.")
+    }
+    let width = result.image.pixelWidth, height = result.image.pixelHeight
+    guard let source = CGImageSourceCreateWithData(sourceData as CFData, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+        throw Failure(code: "overlay-image", message: "Cannot prepare a source-image overlay canvas.")
+    }
+    canvas.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+    let annotation = CGColor(srgbRed: 1, green: 0.3, blue: 0, alpha: 1)
+    canvas.setStrokeColor(annotation)
+    canvas.setLineWidth(2)
+    canvas.textMatrix = .identity
+    let fontSize: CGFloat = 14
+    let font = CTFontCreateWithName("Menlo-Bold" as CFString, fontSize, nil)
+    for (index, value) in result.observations.enumerated() {
+        let box = value.normalizedBox
+        let rect = CGRect(x: CGFloat(box.x) * CGFloat(width), y: CGFloat(box.y) * CGFloat(height),
+            width: CGFloat(box.width) * CGFloat(width), height: CGFloat(box.height) * CGFloat(height))
+        canvas.stroke(rect)
+        let attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): annotation,
+        ]
+        let text = NSAttributedString(string: String(index), attributes: attributes)
+        let line = CTLineCreateWithAttributedString(text as CFAttributedString)
+        canvas.textPosition = CGPoint(x: max(0, min(rect.minX, CGFloat(width) - 28)),
+                                      y: max(0, min(rect.maxY + 3, CGFloat(height) - fontSize - 2)))
+        CTLineDraw(line, canvas)
+    }
+    let encoded = NSMutableData()
+    guard let overlay = canvas.makeImage(),
+          let destination = CGImageDestinationCreateWithData(encoded as CFMutableData, UTType.png.identifier as CFString, 1, nil) else {
+        throw Failure(code: "overlay-encode", message: "Cannot prepare the PNG overlay encoder.")
+    }
+    CGImageDestinationAddImage(destination, overlay, nil)
+    guard CGImageDestinationFinalize(destination), encoded.length <= 16 * 1024 * 1024 else {
+        throw Failure(code: "overlay-size", message: "Cannot encode a bounded PNG overlay.")
+    }
+    // Refuse an existing file, symlink or hard link, including the source PNG.
+    // The caller must additionally keep this new path inside its owned output.
+    let descriptor = Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+    guard descriptor >= 0 else {
+        throw Failure(code: "overlay-open", message: "Overlay output must not already exist or be a symlink.")
+    }
+    let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    defer { try? file.close() }
+    try file.write(contentsOf: Data(referencing: encoded))
+}
+
+do {
+    guard #available(macOS 12.0, *) else {
+        throw Failure(code: "platform", message: "This host OCR helper requires macOS 12 or later.")
+    }
+    guard (2...3).contains(CommandLine.arguments.count) else {
+        throw Failure(code: "usage", message: "Usage: WatchOCR /absolute/input.png [/absolute/new-overlay.png]")
+    }
+    let data = try readPNG(CommandLine.arguments[1])
+    let result = try recognize(data)
+    if CommandLine.arguments.count == 3 {
+        try writeOverlay(CommandLine.arguments[2], sourceData: data, result: result)
+    }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    let output = try encoder.encode(result)
+    FileHandle.standardOutput.write(output + Data([10]))
+} catch {
+    let failure = error as? Failure
+    let native = error as NSError
+    let body: [String: Any] = ["schema": 1, "error": [
+        "code": failure?.code ?? "platform",
+        "message": failure?.message ?? "Host image/Vision operation failed (\(native.domain), \(native.code))."
+    ]]
+    if let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) {
+        FileHandle.standardError.write(data + Data([10]))
+    }
+    Darwin.exit(1)
+}

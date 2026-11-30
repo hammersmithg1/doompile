@@ -66,6 +66,7 @@ class WatchWorkflowTests(unittest.TestCase):
         self.assertIn('${{ runner.temp }}/Watch-Driver-Help.txt', source)
         self.assertIn('${{ runner.temp }}/Watch-System-Inventory.json', source)
         self.assertIn('${{ runner.temp }}/Watch-System-Inventory.raw.txt', source)
+        self.assertIn('${{ runner.temp }}/Watch-OCR', source)
 
     def test_watch_simulator_selection_uses_only_available_watch_runtimes(self):
         payload = {'runtimes': [
@@ -94,7 +95,7 @@ class WatchPreviewDriverTests(unittest.TestCase):
             preview.watch_template(payload)
 
     def test_built_runner_identity_and_owned_simulator_environment(self):
-        device, system_bundle = str(uuid.uuid4()), 'actual.inventory.Shell'
+        device, system_bundle, nonce = str(uuid.uuid4()), 'actual.inventory.Shell', str(uuid.uuid4())
         with tempfile.TemporaryDirectory() as directory:
             products = Path(directory)
             host = products / 'Debug-watchsimulator/WatchUITests-Runner.app'; host.mkdir(parents=True)
@@ -109,11 +110,11 @@ class WatchPreviewDriverTests(unittest.TestCase):
                 'UITargetAppPath': '__TESTROOT__/Debug-watchsimulator/DoompileWatch.app',
                 'TestingEnvironmentVariables': {'EXISTING': 'preserved'},
             }}))
-            result, actual_id, actual_app = preview.prepare_xctestrun(products, device, system_bundle)
+            result, actual_id, actual_app = preview.prepare_xctestrun(products, device, system_bundle, nonce)
             self.assertEqual(actual_id, runner_id); self.assertEqual(actual_app, app)
             environment = plistlib.loads(result.read_bytes())['WatchUITests']['TestingEnvironmentVariables']
             self.assertEqual(environment, {'EXISTING': 'preserved', 'DOOMPILE_WATCH_REVIEW_OWNED_DEVICE': device,
-                                           'DOOMPILE_WATCH_SYSTEM_BUNDLE': system_bundle})
+                                           'DOOMPILE_WATCH_SYSTEM_BUNDLE': system_bundle, 'DOOMPILE_WATCH_OCR_NONCE': nonce})
 
     def test_built_and_installed_metadata_come_from_actual_bundle_info(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -170,7 +171,7 @@ class WatchPreviewDriverTests(unittest.TestCase):
                 if arguments[0] == 'shutdown':
                     raise preview.subprocess.TimeoutExpired('simctl shutdown', 20)
                 return SimpleNamespace(returncode=0, stdout='')
-            with patch.dict(preview.os.environ, {'RUNNER_TEMP': directory}), patch.object(preview, 'verify_host_help', return_value={}), patch.object(preview, 'simctl', side_effect=simulate) as command, patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(returncode=1)):
+            with patch.dict(preview.os.environ, {'RUNNER_TEMP': directory}), patch.object(preview, 'verify_host_help', return_value={}), patch.object(preview.OCR, 'preflight', return_value=(Path(directory)/'OCR', Path(directory), {})), patch.object(preview, 'simctl', side_effect=simulate) as command, patch.object(preview.subprocess, 'run', return_value=SimpleNamespace(returncode=1)):
                 self.assertEqual(preview.main(), 1)
             mutations = [call.args for call in command.call_args_list if call.args[0] in ('boot', 'shutdown', 'delete')]
             self.assertEqual(mutations, [('boot', device), ('shutdown', device), ('delete', device)])
@@ -259,16 +260,20 @@ class WatchPreviewDriverTests(unittest.TestCase):
         self.assertIn('app.launchArguments = []; app.launchEnvironment = [:]', widget)
         after_bootstrap = widget.split('app.launch()', 1)[1]
         self.assertIn('app.terminate()', after_bootstrap)
-        before_actual_tap = after_bootstrap.split('tapSystemControl(widget)', 1)[0]
+        before_actual_tap = after_bootstrap.split('try finishOCRWidgetInstallation', 1)[0]
         self.assertNotIn('app.launch()', before_actual_tap.split('app.terminate()', 1)[1])
         self.assertIn('systemControl(system, labels: ["Edit", "Изменить"]', widget)
         self.assertIn('CGVector(dx: 105, dy: 237)', widget)
         self.assertIn('CGVector(dx: 105, dy: 112.5)', widget)
-        self.assertIn('if semanticPicker {', widget)
+        self.assertIn('Actual native gallery heading was not recognized', source)
         self.assertIn('measured-plus-before-tap', widget)
         self.assertIn('XCTAssertEqual(frame.width, 211', widget)
         self.assertIn('XCTAssertEqual(frame.height, 257', widget)
-        self.assertIn('never use a gallery preview as cold-tap proof', widget)
+        self.assertIn('try finishOCRWidgetInstallation(system: system, app: app)', widget)
+        self.assertIn('Your Widgets', source)
+        self.assertIn('Fresh OCR target disappeared', source)
+        self.assertIn('currentSHA=', source)
+        self.assertIn('Date().timeIntervalSince(fresh.time) < 5', source)
         self.assertIn('app.wait(for: .runningForeground', widget)
         self.assertIn('watch-widget-recording-persisted', widget)
         self.assertNotIn('.activate()', widget)

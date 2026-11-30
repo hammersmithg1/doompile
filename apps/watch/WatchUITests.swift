@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 
 final class WatchUITests: XCTestCase {
     private var permissionMonitor: NSObjectProtocol?
@@ -57,6 +58,139 @@ final class WatchUITests: XCTestCase {
         let proof = XCTAttachment(string: "Actual native control: label=\(element.label), identifier=\(element.identifier), frame=\(element.frame)")
         proof.name = "watch-widget-native-control"; proof.lifetime = .keepAlways; add(proof)
         element.tap()
+    }
+    private struct OCRWord {
+        let text: String
+        let confidence: Double
+        let box: CGRect
+    }
+    private struct OCRFrame {
+        let id: String
+        let hash: String
+        let time: Date
+        let stage: String
+        let viewport: CGRect
+        let words: [OCRWord]
+        let languages: [String]
+    }
+    private func normalized(_ text: String) -> String { text.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
+    private func ocrFailure(_ message: String) -> NSError { NSError(domain: "WatchOCR", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+    @MainActor private func ocrFrame(_ stage: String, system: XCUIApplication, app: XCUIApplication) throws -> OCRFrame {
+        XCTAssertEqual(app.state, .notRunning); XCTAssertEqual(system.state, .runningForeground)
+        let viewport = system.frame
+        XCTAssertEqual(viewport.minX, 0, accuracy: 0.5); XCTAssertEqual(viewport.minY, 0, accuracy: 0.5)
+        XCTAssertEqual(viewport.width, 211, accuracy: 0.5); XCTAssertEqual(viewport.height, 257, accuracy: 0.5)
+        guard let nonce = ProcessInfo.processInfo.environment["DOOMPILE_WATCH_OCR_NONCE"], UUID(uuidString: nonce) != nil else { throw ocrFailure("Missing host OCR nonce") }
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("DoompileWatchOCR", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let id = UUID().uuidString.lowercased()
+        let png = XCUIScreen.main.screenshot().pngRepresentation
+        let captured = Date()
+        let hash = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
+        let name = "frame-" + id + ".png"
+        try png.write(to: folder.appendingPathComponent(name), options: .atomic)
+        let request: [String: Any] = ["schema": 1, "nonce": nonce, "requestID": id, "stage": stage,
+            "imageName": name, "imageSHA256": hash, "capturedAt": captured.timeIntervalSince1970,
+            "pointFrame": ["x": viewport.minX, "y": viewport.minY, "width": viewport.width, "height": viewport.height]]
+        try JSONSerialization.data(withJSONObject: request).write(to: folder.appendingPathComponent("request-" + id + ".json"), options: .atomic)
+        let response = folder.appendingPathComponent("response-" + id + ".json")
+        let deadline = Date().addingTimeInterval(7)
+        while Date() < deadline {
+            if FileManager.default.fileExists(atPath: response.path) {
+                guard let envelope = try JSONSerialization.jsonObject(with: Data(contentsOf: response)) as? [String: Any],
+                      envelope["schema"] as? Int == 1, envelope["nonce"] as? String == nonce,
+                      envelope["requestID"] as? String == id, envelope["stage"] as? String == stage else { throw ocrFailure("Foreign/stale OCR response") }
+                guard envelope["ok"] as? Bool == true, let result = envelope["result"] as? [String: Any] else { throw ocrFailure(envelope["error"] as? String ?? "Host OCR failed") }
+                guard result["coordinateSystem"] as? String == "normalized-bottom-left",
+                      let image = result["image"] as? [String: Any], image["sha256"] as? String == hash,
+                      image["pixelWidth"] as? Int == 422, image["pixelHeight"] as? Int == 514,
+                      image["bytes"] as? Int == png.count, image["orientation"] as? String == "up",
+                      let observations = result["observations"] as? [[String: Any]], observations.count <= 256 else { throw ocrFailure("OCR image identity/dimensions mismatch") }
+                var words: [OCRWord] = []
+                for item in observations {
+                    guard let text = item["text"] as? String, let confidence = item["confidence"] as? Double,
+                          let box = item["normalizedBox"] as? [String: Double],
+                          let x = box["x"], let y = box["y"], let w = box["width"], let h = box["height"],
+                          [x,y,w,h,confidence].allSatisfy({ $0.isFinite }), x >= 0, y >= 0, w > 0, h > 0,
+                          x+w <= 1.000001, y+h <= 1.000001, confidence >= 0, confidence <= 1 else { throw ocrFailure("Invalid actual OCR observation") }
+                    words.append(OCRWord(text: text, confidence: confidence, box: CGRect(x: x, y: y, width: w, height: h)))
+                }
+                return OCRFrame(id: id, hash: hash, time: captured, stage: stage, viewport: viewport,
+                                words: words, languages: result["recognitionLanguages"] as? [String] ?? [])
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        throw ocrFailure("Bounded actual OCR response timed out")
+    }
+    private func ocrMatch(_ frame: OCRFrame, labels: [String]) throws -> OCRWord? {
+        let allowed = Set(labels.map { normalized($0) })
+        let values = frame.words.filter { $0.confidence >= 0.75 && allowed.contains(normalized($0.text)) }
+        guard values.count <= 1 else { throw ocrFailure("Ambiguous exact OCR target in actual frame") }
+        return values.first
+    }
+    private func point(_ word: OCRWord, frame: OCRFrame) -> CGPoint {
+        CGPoint(x: frame.viewport.minX + word.box.midX * frame.viewport.width,
+                y: frame.viewport.minY + (1-word.box.midY) * frame.viewport.height)
+    }
+    private func hasOCR(_ frame: OCRFrame, labels: [String]) -> Bool {
+        frame.words.contains { word in word.confidence >= 0.75 && labels.contains { normalized($0) == normalized(word.text) } }
+    }
+    @MainActor private func tapOCR(_ frame: OCRFrame, labels: [String], system: XCUIApplication, app: XCUIApplication) throws {
+        guard let first = try ocrMatch(frame, labels: labels) else { throw ocrFailure("Exact OCR target missing") }
+        let fresh = try ocrFrame(frame.stage, system: system, app: app)
+        guard let second = try ocrMatch(fresh, labels: labels) else { throw ocrFailure("Fresh OCR target disappeared") }
+        let a = point(first, frame: frame), b = point(second, frame: fresh)
+        guard normalized(first.text) == normalized(second.text), abs(a.x-b.x) <= 2, abs(a.y-b.y) <= 2,
+              Date().timeIntervalSince(fresh.time) < 5, b.x > 0, b.x < 211, b.y > 40, b.y < 257 else { throw ocrFailure("OCR target moved, is stale, or is outside content") }
+        XCTAssertEqual(app.state, .notRunning); XCTAssertEqual(system.state, .runningForeground)
+        let proof = XCTAttachment(string: "ACTUAL OCR text=\(second.text), confidence=\(second.confidence), stage=\(fresh.stage), firstID=\(frame.id), firstSHA=\(frame.hash), currentID=\(fresh.id), currentSHA=\(fresh.hash), normalizedBottomLeftBox=\(second.box), actualViewport=\(fresh.viewport), actualPoint=\(b). Fresh real frame agreement <=2pt; host overlays retained.")
+        proof.name = "watch-widget-actual-ocr-tap"; proof.lifetime = .keepAlways; add(proof)
+        system.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: b.x, dy: b.y)).tap()
+    }
+    @MainActor private func finishOCRWidgetInstallation(system: XCUIApplication, app: XCUIApplication) throws {
+        var frame = try ocrFrame("gallery", system: system, app: app)
+        guard hasOCR(frame, labels: ["Featured", "Widgets", "All Apps", "All Widgets"]) else { throw ocrFailure("Actual native gallery heading was not recognized") }
+        var selected = false
+        for _ in 0..<6 {
+            if try ocrMatch(frame, labels: ["Doompile"]) != nil {
+                try tapOCR(frame, labels: ["Doompile"], system: system, app: app); selected = true; break
+            }
+            if try ocrMatch(frame, labels: ["All Apps", "All Widgets"]) != nil {
+                try tapOCR(frame, labels: ["All Apps", "All Widgets"], system: system, app: app)
+            } else { system.windows.firstMatch.swipeUp() }
+            frame = try ocrFrame("gallery", system: system, app: app)
+        }
+        guard selected else { throw ocrFailure("Doompile was not found in bounded real gallery scrolls") }
+        frame = try ocrFrame("own-gallery", system: system, app: app)
+        for _ in 0..<3 where !hasOCR(frame, labels: ["Your Widgets"]) {
+            guard hasOCR(frame, labels: ["Doompile", "Запись встречи", "Записать встречу"]) else { throw ocrFailure("Actual own-widget gallery anchor is missing") }
+            if try ocrMatch(frame, labels: ["Add Widget", "Add", "Добавить виджет", "Добавить"]) != nil {
+                try tapOCR(frame, labels: ["Add Widget", "Add", "Добавить виджет", "Добавить"], system: system, app: app)
+            } else {
+                try tapOCR(frame, labels: ["Запись встречи", "Записать встречу"], system: system, app: app)
+            }
+            frame = try ocrFrame("own-gallery", system: system, app: app)
+        }
+        guard hasOCR(frame, labels: ["Your Widgets"]) else { throw ocrFailure("Actual widget editor did not return after installation") }
+        let settled = try ocrFrame("edit-stack", system: system, app: app)
+        guard hasOCR(settled, labels: ["Your Widgets"]), Date().timeIntervalSince(settled.time) < 5 else { throw ocrFailure("Fresh installed-widget editor anchor disappeared") }
+        captureSystem("actual-ocr-widget-editor", system: system, app: app, includeAX: false)
+        // Actual 409A716F native Your Widgets checkmark center, authorized by root.
+        XCTAssertEqual(app.state, .notRunning); XCTAssertEqual(system.frame.width, 211, accuracy: 0.5)
+        XCTAssertEqual(system.frame.height, 257, accuracy: 0.5)
+        system.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 35, dy: 38)).tap()
+        var stack = try ocrFrame("installed-stack", system: system, app: app)
+        for _ in 0..<3 where !hasOCR(stack, labels: ["Doompile"]) {
+            system.windows.firstMatch.swipeUp()
+            stack = try ocrFrame("installed-stack", system: system, app: app)
+        }
+        guard !hasOCR(stack, labels: ["Featured", "Your Widgets", "Add Widget", "All Apps"]),
+              let own = try ocrMatch(stack, labels: ["Doompile"]), point(own, frame: stack).y > 60 else { throw ocrFailure("Actual installed Smart Stack card was not uniquely established") }
+        if stack.languages.contains(where: { $0.hasPrefix("ru") }) {
+            guard hasOCR(stack, labels: ["Записать встречу"]) else { throw ocrFailure("Actual recording widget text was not recognized") }
+        }
+        captureSystem("actual-widget-before-cold-tap", system: system, app: app, includeAX: false)
+        try tapOCR(stack, labels: ["Doompile"], system: system, app: app)
     }
     private func assertRecording(_ app: XCUIApplication) -> XCUIElement {
         let finish = app.buttons["watch-finish-recording"]
@@ -155,50 +289,7 @@ final class WatchUITests: XCTestCase {
         }
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         captureSystem("native-widget-picker", system: system, app: app)
-        var ownApp = systemControl(system, labels: ["Doompile"], timeout: 1)
-        if ownApp == nil, let allApps = systemControl(system, labels: ["All Apps", "Apps", "Все приложения"], timeout: 0.3) {
-            tapSystemControl(allApps)
-            ownApp = systemControl(system, labels: ["Doompile"], timeout: 0.5)
-        }
-        let semanticPicker = systemControl(system, labels: ["Widgets", "Widget Gallery", "All Apps", "Виджеты"], timeout: 0.3) != nil
-        if semanticPicker {
-            for _ in 0..<3 where ownApp == nil {
-                system.windows.firstMatch.swipeUp()
-                ownApp = systemControl(system, labels: ["Doompile"], timeout: 0.5)
-            }
-        }
-        guard let ownApp else {
-            captureSystem("missing-own-app-in-picker", system: system, app: app)
-            XCTFail("Actual native picker has no unique visible Doompile entry; inspect captured AX."); return
-        }
-        tapSystemControl(ownApp)
-        captureSystem("own-widget-gallery", system: system, app: app, includeAX: false)
-        if let add = systemControl(system, labels: addLabels, timeout: 1) {
-            tapSystemControl(add)
-        } else if let configuration = systemControl(system, labels: ["Запись встречи"], timeout: 1) {
-            tapSystemControl(configuration)
-            if let add = systemControl(system, labels: addLabels, timeout: 1) { tapSystemControl(add) }
-        }
-        var finishedEditing = false
-        if let done = systemControl(system, labels: ["Done", "Готово"], timeout: 1) {
-            tapSystemControl(done); finishedEditing = true
-        }
-        guard finishedEditing || systemControl(system, labels: ["Edit", "Изменить"], timeout: 1) != nil else {
-            captureSystem("unconfirmed-smart-stack-after-picker", system: system, app: app)
-            XCTFail("Picker did not return to the actual Smart Stack; never use a gallery preview as cold-tap proof."); return
-        }
-        XCTAssertEqual(app.state, .notRunning, "Native widget installation must not launch the application.")
-        var widget = systemControl(system, labels: ["Записать встречу в Doompile", "Записать встречу"], timeout: 2)
-        for _ in 0..<2 where widget == nil {
-            system.windows.firstMatch.swipeUp()
-            widget = systemControl(system, labels: ["Записать встречу в Doompile", "Записать встречу"], timeout: 0.5)
-        }
-        captureSystem("actual-widget-before-cold-tap", system: system, app: app)
-        guard let widget else {
-            XCTFail("No unique installed recording widget is visible/hittable; no cold-launch proof."); return
-        }
-        XCTAssertEqual(app.state, .notRunning)
-        tapSystemControl(widget)
+        try finishOCRWidgetInstallation(system: system, app: app)
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "The actual native widget must activate its containing app.")
         let finish = assertRecording(app)
         capture("watch-widget-recording", app: app)

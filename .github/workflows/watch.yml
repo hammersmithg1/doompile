@@ -57,4 +57,5 @@ jobs:
             ${{ runner.temp }}/Watch-Driver-Help.txt
             ${{ runner.temp }}/Watch-System-Inventory.json
             ${{ runner.temp }}/Watch-System-Inventory.raw.txt
+            ${{ runner.temp }}/Watch-OCR
           retention-days: 7

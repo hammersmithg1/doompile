@@ -5,6 +5,7 @@ Every case uses a newly-created, owned Simulator. The host never launches a URL 
 is explicitly diagnostic until a real widget tap proves cold recording.
 """
 import json
+import importlib.util
 import hashlib
 import os
 from pathlib import Path
@@ -18,6 +19,9 @@ from urllib.parse import unquote, urlparse
 APP_BUNDLE = 'app.doompile.watchkitapp'
 PRODUCT_TESTS = ('testManualRecordAndFinish', 'testSmartStackWidgetColdLaunch')
 WIDGET_DISCOVERY_ONLY = True
+OCR_SPEC = importlib.util.spec_from_file_location('watch_ocr_host', Path(__file__).with_name('watch_ocr.py'))
+OCR = importlib.util.module_from_spec(OCR_SPEC)
+OCR_SPEC.loader.exec_module(OCR)
 
 
 def select_watch(payload):
@@ -114,7 +118,7 @@ def complete_watch_summary(summary):
             summary.get('expectedFailures', 0) == 0)
 
 
-def prepare_xctestrun(products, device, system_bundle):
+def prepare_xctestrun(products, device, system_bundle, ocr_nonce):
     runs = list(products.glob('*.xctestrun'))
     if len(runs) != 1:
         raise ValueError('Expected exactly one built Watch xctestrun')
@@ -149,7 +153,7 @@ def prepare_xctestrun(products, device, system_bundle):
         raise ValueError('Unexpected built Watch app/runner bundle identities')
     target.setdefault('TestingEnvironmentVariables', {}).update({
         'DOOMPILE_WATCH_REVIEW_OWNED_DEVICE': device,
-        'DOOMPILE_WATCH_SYSTEM_BUNDLE': system_bundle,
+        'DOOMPILE_WATCH_SYSTEM_BUNDLE': system_bundle, 'DOOMPILE_WATCH_OCR_NONCE': ocr_nonce,
     })
     destination = products / 'Watch-System-Driver.xctestrun'
     destination.write_bytes(plistlib.dumps(data))
@@ -277,6 +281,8 @@ def main():
     status = 1
     try:
         evidence['hostContracts'] = verify_host_help(output)
+        ocr_binary, ocr_evidence, ocr_proof = OCR.preflight(output)
+        evidence['ocrHostPreflight'] = ocr_proof
         payload = json.loads(simctl('list', '--json').stdout)
         kind, runtime = watch_template(payload)
         scope = str(uuid.uuid4())
@@ -301,7 +307,7 @@ def main():
             system_bundle = system_inventory(simctl('listapps', device, timeout=15).stdout, output,
                                              next(value for value in payload['runtimes'] if value['identifier'] == runtime))
             evidence['systemBundleIdentifier'] = system_bundle
-            run, runner_bundle, checked_app = prepare_xctestrun(products, device, system_bundle)
+            run, runner_bundle, checked_app = prepare_xctestrun(products, device, system_bundle, scope)
             if checked_app != app.resolve():
                 raise ValueError('Widget UI runner targets a different built app')
             evidence['runnerBundleIdentifier'] = runner_bundle
@@ -316,7 +322,11 @@ def main():
                        '-destination', 'platform=watchOS Simulator,id=' + device, '-resultBundlePath', str(result),
                        '-parallel-testing-enabled', 'NO',
                        *['-only-testing:DoompileWatchUITests/WatchUITests/' + name for name in selected_tests]]
-            status = subprocess.run(command, timeout=360).returncode
+            service = OCR.OCRService(device, runner_bundle, scope, ocr_binary, ocr_evidence, simctl)
+            try:
+                status = OCR.run_tests(command, service)
+            finally:
+                evidence['actualOCRRequests'] = len(service.cache)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         evidence['driverError'] = str(error)
         status = 1
