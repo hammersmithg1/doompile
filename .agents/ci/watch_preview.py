@@ -93,7 +93,7 @@ def sdk_system_api(output):
     declarations = []
     for base in (platform / 'Developer/Library/Frameworks', sdk / 'Developer/Library/Frameworks'):
         for framework in ('XCUIAutomation.framework', 'XCTest.framework'):
-            for name, symbol in (('XCUIDevice.h', 'XCUIDeviceButtonHome'), ('XCUIScreen.h', 'mainScreen')):
+            for name, symbol in (('XCUIDevice.h', 'XCUIDeviceButtonHome'), ('XCUIScreen.h', 'mainScreen'), ('XCUICoordinate.h', 'thenHoldForDuration')):
                 header = base / framework / 'Headers' / name
                 if not header.is_file():
                     continue

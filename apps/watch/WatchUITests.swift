@@ -136,28 +136,66 @@ final class WatchUITests: XCTestCase {
         frame.words.contains { word in word.confidence >= 0.75 && labels.contains { normalized($0) == normalized(word.text) } }
     }
     @MainActor private func tapOCR(_ frame: OCRFrame, labels: [String], system: XCUIApplication, app: XCUIApplication) throws {
-        guard let first = try ocrMatch(frame, labels: labels) else { throw ocrFailure("Exact OCR target missing") }
-        let fresh = try ocrFrame(frame.stage, system: system, app: app)
-        guard let second = try ocrMatch(fresh, labels: labels) else { throw ocrFailure("Fresh OCR target disappeared") }
-        let a = point(first, frame: frame), b = point(second, frame: fresh)
-        guard normalized(first.text) == normalized(second.text), abs(a.x-b.x) <= 2, abs(a.y-b.y) <= 2,
-              Date().timeIntervalSince(fresh.time) < 5, b.x > 0, b.x < 211, b.y > 40, b.y < 257 else { throw ocrFailure("OCR target moved, is stale, or is outside content") }
+        var candidate = frame
+        for _ in 0..<3 {
+            guard let first = try ocrMatch(candidate, labels: labels) else { break }
+            let fresh = try ocrFrame(candidate.stage, system: system, app: app)
+            if let second = try ocrMatch(fresh, labels: labels) {
+                let a = point(first, frame: candidate), b = point(second, frame: fresh)
+                if normalized(first.text) == normalized(second.text), abs(a.x-b.x) <= 2, abs(a.y-b.y) <= 2,
+                   Date().timeIntervalSince(fresh.time) < 5, b.x > 0, b.x < 211, b.y > 40, b.y < 257 {
+                    XCTAssertEqual(app.state, .notRunning); XCTAssertEqual(system.state, .runningForeground)
+                    let proof = XCTAttachment(string: "ACTUAL OCR text=\(second.text), confidence=\(second.confidence), stage=\(fresh.stage), firstID=\(candidate.id), firstSHA=\(candidate.hash), currentID=\(fresh.id), currentSHA=\(fresh.hash), normalizedBottomLeftBox=\(second.box), actualViewport=\(fresh.viewport), actualPoint=\(b). Fresh real frame agreement <=2pt; host overlays retained.")
+                    proof.name = "watch-widget-actual-ocr-tap"; proof.lifetime = .keepAlways; add(proof)
+                    system.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: b.x, dy: b.y)).tap()
+                    return
+                }
+            }
+            candidate = fresh
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        // Callers may perform a bounded native gallery search, never tap the
+        // stale coordinate. Schema/auth/ambiguous-target errors remain fatal.
+        throw NSError(domain: "WatchOCRTarget", code: 2,
+            userInfo: [NSLocalizedDescriptionKey: "Exact OCR target did not remain stable in bounded fresh frames"])
+    }
+    @MainActor private func scrollSystemContent(up: Bool, system: XCUIApplication, app: XCUIApplication) {
         XCTAssertEqual(app.state, .notRunning); XCTAssertEqual(system.state, .runningForeground)
-        let proof = XCTAttachment(string: "ACTUAL OCR text=\(second.text), confidence=\(second.confidence), stage=\(fresh.stage), firstID=\(frame.id), firstSHA=\(frame.hash), currentID=\(fresh.id), currentSHA=\(fresh.hash), normalizedBottomLeftBox=\(second.box), actualViewport=\(fresh.viewport), actualPoint=\(b). Fresh real frame agreement <=2pt; host overlays retained.")
-        proof.name = "watch-widget-actual-ocr-tap"; proof.lifetime = .keepAlways; add(proof)
-        system.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: b.x, dy: b.y)).tap()
+        let viewport = system.frame
+        XCTAssertEqual(viewport.minX, 0, accuracy: 0.5); XCTAssertEqual(viewport.minY, 0, accuracy: 0.5)
+        XCTAssertEqual(viewport.width, 211, accuracy: 0.5); XCTAssertEqual(viewport.height, 257, accuracy: 0.5)
+        let origin = system.coordinate(withNormalizedOffset: .zero)
+        // A normal window.swipeUp kept flinging beyond the actual Doompile row
+        // (run46328808187); a short slow drag holds its endpoint before release.
+        origin.withOffset(CGVector(dx: 105.5, dy: up ? 220 : 100)).press(forDuration: 0.05,
+            thenDragTo: origin.withOffset(CGVector(dx: 105.5, dy: up ? 100 : 220)),
+            withVelocity: .slow, thenHoldForDuration: 0.3)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
     }
     @MainActor private func finishOCRWidgetInstallation(system: XCUIApplication, app: XCUIApplication) throws {
         var frame = try ocrFrame("gallery", system: system, app: app)
         guard hasOCR(frame, labels: ["Featured", "Widgets", "All Apps", "All Widgets"]) else { throw ocrFailure("Actual native gallery heading was not recognized") }
         var selected = false
+        var previousScrollUp = true
         for _ in 0..<6 {
-            if try ocrMatch(frame, labels: ["Doompile"]) != nil {
-                try tapOCR(frame, labels: ["Doompile"], system: system, app: app); selected = true; break
+            if let own = try ocrMatch(frame, labels: ["Doompile"]) {
+                if point(own, frame: frame).y < 75 {
+                    scrollSystemContent(up: false, system: system, app: app); previousScrollUp = false
+                } else {
+                    do {
+                        try tapOCR(frame, labels: ["Doompile"], system: system, app: app)
+                        selected = true; break
+                    } catch let error as NSError where error.domain == "WatchOCRTarget" && error.code == 2 {
+                        // The actual row moved after our last scroll; reverse
+                        // that controlled scroll and reacquire real text.
+                        previousScrollUp.toggle()
+                        scrollSystemContent(up: previousScrollUp, system: system, app: app)
+                    }
+                }
+            } else {
+                // All Apps is an observed list heading, not a proven button.
+                scrollSystemContent(up: true, system: system, app: app); previousScrollUp = true
             }
-            if try ocrMatch(frame, labels: ["All Apps", "All Widgets"]) != nil {
-                try tapOCR(frame, labels: ["All Apps", "All Widgets"], system: system, app: app)
-            } else { system.windows.firstMatch.swipeUp() }
             frame = try ocrFrame("gallery", system: system, app: app)
         }
         guard selected else { throw ocrFailure("Doompile was not found in bounded real gallery scrolls") }
@@ -181,7 +219,7 @@ final class WatchUITests: XCTestCase {
         system.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 35, dy: 38)).tap()
         var stack = try ocrFrame("installed-stack", system: system, app: app)
         for _ in 0..<3 where !hasOCR(stack, labels: ["Doompile"]) {
-            system.windows.firstMatch.swipeUp()
+            scrollSystemContent(up: true, system: system, app: app)
             stack = try ocrFrame("installed-stack", system: system, app: app)
         }
         guard !hasOCR(stack, labels: ["Featured", "Your Widgets", "Add Widget", "All Apps"]),
