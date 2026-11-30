@@ -220,22 +220,44 @@ final class BoundedLines {
                 return Data(line)
             }
             guard pending.count <= 8192 else { throw Failure(code: "worker-frame", message: "Worker input exceeded 8 KiB.") }
-            let chunk = try FileHandle.standardInput.read(upToCount: 4096) ?? Data()
-            if chunk.isEmpty {
+            // A short NDJSON request must complete while stdin stays OPEN.
+            // FileHandle may fill to count/EOF; POSIX read returns available bytes.
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            let count = chunk.withUnsafeMutableBytes { Darwin.read(STDIN_FILENO, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw Failure(code: "worker-read", message: "Worker input read failed.")
+            }
+            if count == 0 {
                 guard pending.isEmpty else { throw Failure(code: "worker-frame", message: "Truncated worker input.") }
                 return nil
             }
-            pending.append(chunk)
+            pending.append(contentsOf: chunk.prefix(count))
         }
+    }
+}
+func workerTrace(_ phase: String, started: Date, id: String? = nil, inputBytes: Int? = nil) {
+    // Only bounded phase/identity/timing metadata, never file paths or OCR text.
+    var value: [String: Any] = ["workerPhase": phase,
+        "processID": ProcessInfo.processInfo.processIdentifier,
+        "elapsedMs": Int(Date().timeIntervalSince(started) * 1000)]
+    if let id { value["id"] = id }
+    if let inputBytes { value["inputBytes"] = inputBytes }
+    if let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), data.count <= 512 {
+        FileHandle.standardError.write(data + Data([10]))
     }
 }
 @available(macOS 12.0, *)
 func runWorker() throws {
     // This same request/language configuration is warmed by real fixtures and
     // retained for live frames. There is no per-frame process/model startup.
+    let started = Date()
+    workerTrace("start", started: started)
     let request = try configuredRequest()
+    workerTrace("configured", started: started)
     let reader = BoundedLines()
     var seen = Set<String>()
+    workerTrace("read-loop", started: started)
     while let line = try reader.next() {
         try autoreleasepool {
             guard let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
@@ -248,9 +270,13 @@ func runWorker() throws {
                   seen.insert(value.id).inserted else {
                 throw Failure(code: "worker-id", message: "Invalid, duplicate or excessive worker request ID.")
             }
+            workerTrace("request-received", started: started, id: value.id, inputBytes: line.count)
             let data = try readPNG(value.input)
+            workerTrace("recognize-start", started: started, id: value.id)
             let result = try recognize(data, using: request)
+            workerTrace("recognize-end", started: started, id: value.id)
             try writeOverlay(value.overlay, sourceData: data, result: result)
+            workerTrace("overlay-end", started: started, id: value.id)
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             let output = try encoder.encode(WorkerResponse(id: value.id, result: result))
             guard output.count <= 262144 else { throw Failure(code: "worker-output", message: "Worker response exceeded 256 KiB.") }
