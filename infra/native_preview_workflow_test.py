@@ -49,12 +49,15 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         cls.option_guard = textwrap.dedent(options[1])
         cls.guard_position = options.start()
 
-    def check_options(self, requested_platform, platform, scenario):
+    def check_options(self, requested_platform, platform, scenario, *, runner_seed_key='',
+                      runner_seed_storage_key='', seed_run=''):
         return subprocess.run(
             ['bash', '-e', '-c', self.option_guard],
             env={**os.environ, 'PREVIEW_REQUESTED_PLATFORM': requested_platform,
                  'PREVIEW_PLATFORM': platform, 'PREVIEW_SCENARIO': scenario,
-                 'PREVIEW_RUNNER_SEED_KEY': '', 'PREVIEW_SEED_RUN': ''},
+                 'PREVIEW_RUNNER_SEED_KEY': runner_seed_key,
+                 'PREVIEW_RUNNER_SEED_STORAGE_KEY': runner_seed_storage_key,
+                 'PREVIEW_SEED_RUN': seed_run},
             capture_output=True, text=True,
         )
 
@@ -68,6 +71,34 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 with self.subTest(requested='both', platform=platform, scenario=scenario):
                     result = self.check_options('both', platform, scenario)
                     self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_runner_storage_alias_requires_an_explicit_valid_single_platform_seed(self):
+        key, storage = 'a' * 64, 'b' * 64
+        for platform, scenario in (('ios', 'safari'), ('macos', 'daily')):
+            with self.subTest(platform=platform):
+                result = self.check_options(platform, platform, scenario,
+                                            runner_seed_key=key, runner_seed_storage_key=storage)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        cases = [
+            ('ios', 'ios', '', storage, ''),
+            ('ios', 'ios', key, 'b' * 63, ''),
+            ('ios', 'ios', key, 'B' * 64, ''),
+            ('ios', 'ios', key, storage + '\n', ''),
+            ('ios', 'ios', 'bad', storage, ''),
+            ('both', 'ios', key, storage, ''),
+            ('ios', 'macos', key, storage, ''),
+            ('ios', 'ios', key, storage, '123'),
+        ]
+        for requested, actual, selected_key, storage_key, seed_run in cases:
+            with self.subTest(requested=requested, actual=actual, key=selected_key,
+                              storage=storage_key, seed_run=seed_run):
+                result = self.check_options(requested, actual, 'daily',
+                                            runner_seed_key=selected_key,
+                                            runner_seed_storage_key=storage_key, seed_run=seed_run)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('runner', result.stderr.lower())
+        self.assertLess(self.guard_position, self.source.index('- name: Normalize generated native inputs'))
+        self.assertLess(self.guard_position, self.source.index('- name: Identify native inputs'))
 
     def test_light_evidence_keeps_capture_layout_and_full_diagnostics_remain_available(self):
         uploads = re.findall(r'- uses: actions/upload-artifact@v4\n(.*?)(?=\n      - |\Z)', self.source, re.S)

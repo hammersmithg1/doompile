@@ -50,7 +50,7 @@ class PreviewCLITests(unittest.TestCase):
                 self.assertEqual(cli.main(), 0)
                 dispatch.assert_called_once_with(
                     'review', platform, scenario,
-                    seed_run=None, export_shell=False, runner_seed_key=None,
+                    seed_run=None, export_shell=False, runner_seed_key=None, runner_seed_storage_key=None,
                 )
 
     def test_task_scenario_requires_ios(self):
@@ -76,6 +76,34 @@ class PreviewCLITests(unittest.TestCase):
                                     ('ios', None, '../cache'), ('ios', None, 'A' * 64)]:
             with self.subTest(platform=platform, seed=seed, key=key), self.assertRaises(ValueError):
                 cli.validate_seed_options(platform, seed, key)
+
+    @patch.object(cli, 'output')
+    @patch.object(cli, 'gh_json')
+    def test_legacy_storage_locator_never_replaces_the_verified_seed(self, gh, output):
+        cli.validate_seed_options('ios', None, 'a' * 64, 'b' * 64)
+        for platform, seed, identity, storage in [
+            ('ios', None, None, 'b' * 64), ('ios', None, 'a' * 64, '../cache'),
+            ('ios', None, 'a' * 64, 'B' * 64), ('both', None, 'a' * 64, 'b' * 64),
+            ('ios', 123, 'a' * 64, 'b' * 64),
+        ]:
+            with self.subTest(platform=platform, storage=storage), self.assertRaises(ValueError):
+                cli.dispatch('review', platform, 'daily', seed_run=seed,
+                             runner_seed_key=identity, runner_seed_storage_key=storage)
+        gh.assert_not_called()
+        output.assert_not_called()
+
+    def test_cli_passes_storage_locator_alongside_exact_seed(self):
+        with patch.object(sys, 'argv', [
+            'native-preview.py', '--ref', 'review', '--no-wait', '--platform', 'ios',
+            '--runner-seed-key', 'a' * 64, '--runner-seed-storage-key', 'b' * 64,
+        ]), patch.object(cli, 'dispatch', return_value=123) as dispatch, \
+                patch.object(cli, 'require_preview_run', return_value='owner/repo'), \
+                patch.object(cli, 'gh_json', return_value={'url': 'https://example.invalid/run/123', 'status': 'completed'}), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(), 0)
+        dispatch.assert_called_once_with('review', 'ios', 'daily', seed_run=None,
+                                         export_shell=False, runner_seed_key='a' * 64,
+                                         runner_seed_storage_key='b' * 64)
 
     @patch.object(cli, 'gh_json')
     def test_collection_rejects_unrelated_workflows(self, gh):

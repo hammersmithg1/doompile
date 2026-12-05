@@ -25,12 +25,15 @@ def gh_json(*arguments):
     return json.loads(output(['gh', *arguments]))
 
 
-def validate_seed_options(platform, seed_run, runner_seed_key):
+def validate_seed_options(platform, seed_run, runner_seed_key, runner_seed_storage_key=None):
     if runner_seed_key:
         if not re.fullmatch(r'[0-9a-f]{64}', runner_seed_key):
             raise ValueError('--runner-seed-key must be an exact SHA-256 cache key.')
         if seed_run or platform == 'both':
             raise ValueError('--runner-seed-key requires one platform and cannot be combined with --seed-run.')
+    if runner_seed_storage_key:
+        if not runner_seed_key or not re.fullmatch(r'[0-9a-f]{64}', runner_seed_storage_key):
+            raise ValueError('--runner-seed-storage-key requires --runner-seed-key and an exact SHA-256 storage key.')
 
 
 def validate_scenario_options(platform, scenario):
@@ -38,9 +41,10 @@ def validate_scenario_options(platform, scenario):
         raise ValueError(f'--scenario {scenario} requires --platform ios.')
 
 
-def dispatch(ref, platform, scenario, *, seed_run=None, export_shell=False, runner_seed_key=None):
+def dispatch(ref, platform, scenario, *, seed_run=None, export_shell=False, runner_seed_key=None,
+             runner_seed_storage_key=None):
     validate_scenario_options(platform, scenario)
-    validate_seed_options(platform, seed_run, runner_seed_key)
+    validate_seed_options(platform, seed_run, runner_seed_key, runner_seed_storage_key)
     if output(['git', 'status', '--porcelain', '--untracked-files=no']):
         raise ValueError('Commit tracked changes before previewing; the runner tests the pushed commit.')
     repository = gh_json('repo', 'view', '--json', 'nameWithOwner')['nameWithOwner']
@@ -56,6 +60,8 @@ def dispatch(ref, platform, scenario, *, seed_run=None, export_shell=False, runn
         arguments.extend(['-f', f'seed_run={seed_run}'])
     if runner_seed_key:
         arguments.extend(['-f', f'runner_seed_key={runner_seed_key}'])
+    if runner_seed_storage_key:
+        arguments.extend(['-f', f'runner_seed_storage_key={runner_seed_storage_key}'])
     if export_shell:
         arguments.extend(['-f', 'export_shell=true'])
     subprocess.run(arguments, cwd=ROOT, check=True)
@@ -176,21 +182,24 @@ def main():
     parser.add_argument('--export-shell', action='store_true', help='Export this successful shell for explicit cross-branch reuse')
     parser.add_argument('--seed-run', type=int, help='Seed an empty cache from an explicitly selected successful exported preview')
     parser.add_argument('--runner-seed-key', help='Reuse an exact verified app cache and compile only a changed XCTest runner')
+    parser.add_argument('--runner-seed-storage-key',
+                        help='Recover a legacy Actions cache locator; --runner-seed-key still validates its exact contents')
     args = parser.parse_args()
     try:
         if args.seed_run is not None and args.seed_run <= 0:
             raise ValueError('--seed-run must be a positive run ID.')
-        if args.run and (args.seed_run or args.export_shell or args.runner_seed_key):
+        if args.run and (args.seed_run or args.export_shell or args.runner_seed_key or args.runner_seed_storage_key):
             raise ValueError('Seed and export options apply to a new dispatch, not --run.')
         if not args.run:
             validate_scenario_options(args.platform, args.scenario)
-        validate_seed_options(args.platform, args.seed_run, args.runner_seed_key)
+        validate_seed_options(args.platform, args.seed_run, args.runner_seed_key, args.runner_seed_storage_key)
         ref = args.ref or output(['git', 'branch', '--show-current'])
         if not ref and not args.run:
             raise ValueError('Detached checkout: pass --ref for a pushed branch.')
         run_id = args.run or dispatch(ref, args.platform, args.scenario,
                                      seed_run=args.seed_run, export_shell=args.export_shell,
-                                     runner_seed_key=args.runner_seed_key)
+                                     runner_seed_key=args.runner_seed_key,
+                                     runner_seed_storage_key=args.runner_seed_storage_key)
         require_preview_run(run_id)
         run = gh_json('run', 'view', str(run_id), '--json', 'url,status')
         print(run['url'], flush=True)

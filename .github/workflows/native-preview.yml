@@ -30,6 +30,10 @@ on:
         description: Optional exact cached shell key; rebuild only a changed XCTest driver
         type: string
         default: ''
+      runner_seed_storage_key:
+        description: Optional exact storage alias for runner_seed_key; shell identity is still validated
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -67,6 +71,7 @@ jobs:
       PREVIEW_SCENARIO: ${{ inputs.scenario }}
       PREVIEW_SEED_RUN: ${{ inputs.seed_run }}
       PREVIEW_RUNNER_SEED_KEY: ${{ inputs.runner_seed_key }}
+      PREVIEW_RUNNER_SEED_STORAGE_KEY: ${{ inputs.runner_seed_storage_key }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,9 +85,6 @@ jobs:
           fi
           xcodebuild -version
           mkdir -p "$PREVIEW_OUTPUT"
-      - name: Identify native inputs
-        id: fingerprint
-        run: python3 .agents/ci/native_preview.py fingerprint "$PREVIEW_PLATFORM" --github-output
       - name: Validate preview options
         run: |
           python3 - <<'PY'
@@ -92,9 +94,17 @@ jobs:
           if os.environ['PREVIEW_SCENARIO'] == 'safari' and (os.environ['PREVIEW_REQUESTED_PLATFORM'] != 'ios' or os.environ['PREVIEW_PLATFORM'] != 'ios'):
               raise SystemExit('The safari scenario requires platform ios.')
           key = os.environ['PREVIEW_RUNNER_SEED_KEY']
-          if key and (not re.fullmatch('[0-9a-f]{64}', key) or os.environ['PREVIEW_SEED_RUN'] or os.environ['PREVIEW_REQUESTED_PLATFORM'] == 'both'):
+          if key and (not re.fullmatch('[0-9a-f]{64}', key) or os.environ['PREVIEW_SEED_RUN'] or os.environ['PREVIEW_REQUESTED_PLATFORM'] not in ('ios', 'macos') or os.environ['PREVIEW_REQUESTED_PLATFORM'] != os.environ['PREVIEW_PLATFORM']):
               raise SystemExit('Runner refresh requires an exact SHA-256 cache key, one platform, and no seed_run.')
+          storage_key = os.environ.get('PREVIEW_RUNNER_SEED_STORAGE_KEY', '')
+          if storage_key and (not key or not re.fullmatch('[0-9a-f]{64}', storage_key)):
+              raise SystemExit('A runner seed storage alias requires runner_seed_key and an exact SHA-256 storage key.')
           PY
+      - name: Normalize generated native inputs
+        run: python3 .agents/ci/normalize_preview_inputs.py "$PREVIEW_PLATFORM" > "$PREVIEW_OUTPUT/input-normalization.json"
+      - name: Identify native inputs
+        id: fingerprint
+        run: python3 .agents/ci/native_preview.py fingerprint "$PREVIEW_PLATFORM" --github-output
       - name: Start preview destination
         run: |
           if [ "$PREVIEW_PLATFORM" = ios ]; then
@@ -115,7 +125,7 @@ jobs:
         if: steps.shell.outputs.cache-hit != 'true' && inputs.runner_seed_key != ''
         with:
           path: ${{ env.PREVIEW_CACHE }}
-          key: ${{ inputs.runner_seed_key }}
+          key: ${{ inputs.runner_seed_storage_key || inputs.runner_seed_key }}
       - name: Verify explicitly selected shell seed
         id: seed
         if: steps.shell.outputs.cache-hit != 'true' && inputs.seed_run != ''
@@ -164,6 +174,18 @@ jobs:
           test "$RUNNER_SEED_HIT" = true
           test -f "$PREVIEW_CACHE/manifest.json"
           test ! -e "$PREVIEW_RUNNER_SEED"
+          # A storage alias locates bytes, never a different shell identity.
+          # refresh still validates the full parent inventory and compatibility
+          # with current inputs before compiling its independent XCTest runner.
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          metadata = json.loads((Path(os.environ['PREVIEW_CACHE']) / 'manifest.json').read_text())
+          identity = metadata.get('identity')
+          digest = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+          if not isinstance(identity, dict) or metadata.get('key') != os.environ['PREVIEW_RUNNER_SEED_KEY'] or digest != metadata['key']:
+              raise SystemExit('Restored runner seed does not match the explicitly selected shell identity.')
+          PY
           mv "$PREVIEW_CACHE" "$PREVIEW_RUNNER_SEED"
           python3 .agents/ci/preview_runner.py refresh "$PREVIEW_PLATFORM" \
             --cache-dir "$PREVIEW_RUNNER_SEED" --output-dir "$PREVIEW_CACHE" \
@@ -193,11 +215,18 @@ jobs:
             --cache-dir "$PREVIEW_CACHE" --bundle-dir "$PREVIEW_BUNDLE" \
             --output-dir "$PREVIEW_PRODUCTS" --github-output
           cp "$PREVIEW_PRODUCTS/preview-provenance.json" "$PREVIEW_OUTPUT/provenance.json"
+      - name: Verify native inputs stayed stable
+        env:
+          PREVIEW_INITIAL_CACHE_KEY: ${{ steps.fingerprint.outputs.key }}
+          PREVIEW_VALIDATED_CACHE_KEY: ${{ steps.hydrate.outputs.cache_key }}
+        run: |
+          test -n "$PREVIEW_VALIDATED_CACHE_KEY"
+          test "$PREVIEW_INITIAL_CACHE_KEY" = "$PREVIEW_VALIDATED_CACHE_KEY"
       - uses: actions/cache/save@v4
         if: steps.shell.outputs.cache-hit != 'true'
         with:
           path: ${{ env.PREVIEW_CACHE }}
-          key: ${{ steps.fingerprint.outputs.key }}
+          key: ${{ steps.hydrate.outputs.cache_key }}
       - name: Wait for preview destination
         if: matrix.platform == 'ios'
         run: xcrun simctl bootstatus "$PREVIEW_SIMULATOR" -b
