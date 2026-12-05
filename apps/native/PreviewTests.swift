@@ -76,6 +76,251 @@ final class PreviewTests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
+#if os(iOS)
+    /// Exercise the installed extension in Safari itself, including user grants.
+    /// The synthetic query and its tab belong to this isolated Simulator only.
+    func testSafariSearchPreview() {
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        var ownsTab = false
+        var failure: String?
+        func evidence(_ name: String, _ application: XCUIApplication) {
+            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screenshot.name = name
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            let tree = XCTAttachment(string: application.state == .notRunning
+                ? "Application is not running" : application.debugDescription)
+            tree.name = name + "-accessibility"
+            tree.lifetime = .keepAlways
+            add(tree)
+        }
+        func fail(_ message: String, _ name: String, _ application: XCUIApplication) {
+            evidence(name, application)
+            for (label, other) in [("settings", settings), ("browser", safari)] where other !== application {
+                let tree = XCTAttachment(string: other.state == .notRunning
+                    ? "Application is not running" : other.debugDescription)
+                tree.name = name + "-" + label + "-accessibility"
+                tree.lifetime = .keepAlways
+                add(tree)
+            }
+            failure = failure ?? message
+        }
+        func row(_ label: String) -> XCUIElement {
+            settings.staticTexts[label].firstMatch
+        }
+        func pageMenuButton() -> XCUIElement {
+            safari.buttons.matching(NSPredicate(format:
+                "identifier IN %@ OR label IN %@",
+                ["PageMenuButton", "PageFormatMenuButton"], ["Page Menu", "Page Settings"])).firstMatch
+        }
+        func tabsButton() -> XCUIElement {
+            safari.buttons.matching(NSPredicate(format:
+                "identifier IN %@ OR label IN %@",
+                ["TabOverviewButton", "TabSwitcherButton"], ["Tabs", "Tab Overview"])).firstMatch
+        }
+        func addressField() -> XCUIElement {
+            safari.textFields.matching(NSPredicate(format:
+                "identifier == %@ OR label CONTAINS[c] %@ OR label CONTAINS[c] %@",
+                "URL", "Address", "Search")).firstMatch
+        }
+        defer {
+            // Close only the current tab opened by this probe. Navigating away
+            // would retain GigaChat's pending sessionStorage in the same tab.
+            if ownsTab, safari.state != .notRunning {
+                safari.activate()
+                let done = safari.buttons["Done"].firstMatch
+                if done.exists && done.isHittable { done.tap() }
+                let pageMenu = pageMenuButton()
+                let visibleTabs = tabsButton()
+                if !(visibleTabs.exists && visibleTabs.isHittable) && pageMenu.exists && pageMenu.isHittable {
+                    pageMenu.tap()
+                }
+                let tabs = tabsButton()
+                if tabs.waitForExistence(timeout: 3) && tabs.isHittable {
+                    // Safari's tab-button menu addresses the current tab, while
+                    // a generic close button in its overview could target another.
+                    tabs.press(forDuration: 1)
+                    let close = safari.buttons.matching(NSPredicate(format:
+                        "label == %@ OR label == %@", "Close This Tab", "Close Tab")).firstMatch
+                    if close.waitForExistence(timeout: 3) && close.isHittable {
+                        close.tap()
+                        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                            let address = addressField()
+                            return !close.exists && (!address.exists
+                                || !(address.value as? String ?? "").contains("giga.chat"))
+                        }, object: nil)
+                        if XCTWaiter.wait(for: [closed], timeout: 3) == .completed {
+                            ownsTab = false
+                            evidence("safari-own-tab-closed", safari)
+                        }
+                    }
+                }
+                if ownsTab {
+                    fail("The probe's own Safari tab could not be confirmed closed",
+                         "safari-tab-cleanup-unconfirmed", safari)
+                }
+            }
+            safari.terminate()
+            settings.terminate()
+            // Record the failure after cleanup, including on early returns.
+            if let message = failure { XCTFail(message) }
+        }
+        app.launchArguments = ["--doompile-review", "--doompile-reset"]
+        app.launch()
+        guard control("nav-daily").waitForExistence(timeout: 15) else {
+            fail("The containing app must launch before inspecting its installed extension",
+                 "safari-containing-app-unavailable", app)
+            return
+        }
+        func allow(_ permission: XCUIElement) -> Bool {
+            permission.tap()
+            let allow = row("Allow")
+            guard allow.waitForExistence(timeout: 5) else {
+                fail("Safari must expose the requested website's Allow choice",
+                     "safari-permission-allow-missing", settings)
+                return false
+            }
+            allow.tap()
+            // Some Settings versions return automatically after selecting Allow.
+            // Tap Back only when the extension detail's switch is still absent.
+            if !settings.switches.firstMatch.waitForExistence(timeout: 2) {
+                let back = settings.navigationBars.buttons.firstMatch
+                guard back.exists && back.isHittable else {
+                    fail("Website permission settings must return to the extension detail",
+                         "safari-permission-return-missing", settings)
+                    return false
+                }
+                back.tap()
+            }
+            guard settings.switches.firstMatch.waitForExistence(timeout: 5) else {
+                fail("The extension detail must remain available after granting website access",
+                     "safari-permission-detail-missing", settings)
+                return false
+            }
+            return true
+        }
+        // Settings' own URL is used only by the Simulator driver, never shipped
+        // as an application link. Keep a UI fallback for OS versions that ignore it.
+        settings.open(URL(string: "App-prefs:com.apple.mobilesafari")!)
+        if !row("Extensions").waitForExistence(timeout: 8) {
+            settings.terminate()
+            settings.launch()
+            if !settings.searchFields.firstMatch.exists { settings.swipeDown() }
+            let search = settings.searchFields.firstMatch
+            guard search.waitForExistence(timeout: 10) else {
+                fail("Settings must expose Safari settings for extension review",
+                     "safari-settings-unavailable", settings)
+                return
+            }
+            search.tap()
+            search.typeText("Safari")
+            let result = row("Safari")
+            guard result.waitForExistence(timeout: 15) else {
+                fail("Settings search did not expose Safari", "safari-settings-search", settings)
+                return
+            }
+            result.tap()
+        }
+        guard row("Extensions").waitForExistence(timeout: 15) else {
+            fail("Safari must expose Extensions", "safari-settings-navigation", settings)
+            return
+        }
+        row("Extensions").tap()
+        let extensionRow = settings.staticTexts.matching(NSPredicate(format:
+            "label BEGINSWITH %@", "Поиск в GigaChat")).firstMatch
+        guard extensionRow.waitForExistence(timeout: 15) else {
+            fail("The embedded extension must appear in Safari Settings", "safari-extension-missing", settings)
+            return
+        }
+        evidence("safari-extension-listed", settings)
+        extensionRow.tap()
+        let enabled = settings.switches.firstMatch
+        guard enabled.waitForExistence(timeout: 10) else {
+            fail("The extension must have an enable switch", "safari-extension-detail", settings)
+            return
+        }
+        if enabled.value as? String != "1" { enabled.tap() }
+        // All Websites grants only this manifest's enumerated search origins.
+        // It does not expand the manifest to arbitrary browsing history.
+        if row("All Websites").waitForExistence(timeout: 5) {
+            guard allow(row("All Websites")) else { return }
+        } else {
+            for domain in ["google.com", "giga.chat"] {
+                let exact = row(domain == "google.com" ? "www.google.com" : domain)
+                let permission = exact.exists ? exact : row(domain)
+                guard permission.waitForExistence(timeout: 5) else {
+                    fail("Safari must expose the required site grant: \(domain)",
+                         "safari-permission-missing", settings)
+                    return
+                }
+                guard allow(permission) else { return }
+            }
+        }
+        evidence("safari-extension-enabled", settings)
+        let token = "doompile-safari-probe-" + UUID().uuidString.lowercased()
+        let started = Date()
+        ownsTab = true
+        safari.open(URL(string: "https://www.google.com/search?q=" + token)!)
+        // The address is the actual Safari location, independent of GigaChat's
+        // authentication state or external response latency.
+        let address = addressField()
+        let redirected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard address.exists, let value = address.value as? String else { return false }
+            return value.contains("giga.chat")
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [redirected], timeout: 35)
+        evidence("safari-giga-redirect", safari)
+        guard result == .completed else {
+            fail("Safari must redirect the search navigation to giga.chat", "safari-giga-redirect-failed", safari)
+            return
+        }
+        let timing = XCTAttachment(string: String(format:
+            "Search navigation to observed giga.chat address: %.2fs; includes Safari startup, UI automation and network. No sub-millisecond claim.",
+            Date().timeIntervalSince(started)))
+        timing.name = "safari-redirect-observation"
+        timing.lifetime = .keepAlways
+        add(timing)
+        let pageMenu = pageMenuButton()
+        guard pageMenu.waitForExistence(timeout: 5) && pageMenu.isHittable else {
+            fail("Safari must expose its Page Menu to review the installed extension popup",
+                 "safari-page-menu-unavailable", safari)
+            return
+        }
+        pageMenu.tap()
+        var extensionAction = safari.buttons.matching(NSPredicate(format:
+            "label BEGINSWITH %@", "Поиск в GigaChat")).firstMatch
+        if !extensionAction.waitForExistence(timeout: 3) {
+            let extensions = safari.descendants(matching: .any).matching(NSPredicate(format:
+                "label == %@", "Extensions")).firstMatch
+            guard extensions.exists && extensions.isHittable else {
+                fail("Safari's Page Menu must expose the enabled search extension",
+                     "safari-popup-action-missing", safari)
+                return
+            }
+            extensions.tap()
+            extensionAction = safari.descendants(matching: .any).matching(NSPredicate(format:
+                "label BEGINSWITH %@", "Поиск в GigaChat")).firstMatch
+        }
+        guard extensionAction.waitForExistence(timeout: 5) && extensionAction.isHittable else {
+            fail("The enabled search extension must have an action in Safari's extension menu",
+                 "safari-popup-action-unavailable", safari)
+            return
+        }
+        extensionAction.tap()
+        let searchSwitch = safari.switches["Перенаправлять поиск"].firstMatch
+        let popupReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            searchSwitch.exists && searchSwitch.isEnabled && searchSwitch.isHittable
+        }, object: nil)
+        guard XCTWaiter.wait(for: [popupReady], timeout: 10) == .completed else {
+            fail("The actual Safari popup must load its search setting",
+                 "safari-popup-setting-unavailable", safari)
+            return
+        }
+        evidence("safari-extension-popup", safari)
+    }
+#endif
+
     private func document() -> XCUIElement {
         app.webViews.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "Текст заметки")).firstMatch

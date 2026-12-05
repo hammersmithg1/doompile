@@ -10,7 +10,7 @@ case "$signing_mode" in
 esac
 required=(APPLE_TEAM_ID APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID APP_STORE_CONNECT_P8_BASE64)
 if [[ "$signing_mode" == manual ]]; then
-  required+=(IOS_DISTRIBUTION_P12_BASE64 IOS_PROFILE_APP_BASE64 IOS_PROFILE_WATCH_APP_BASE64 IOS_PROFILE_WATCH_WIDGET_BASE64)
+  required+=(IOS_DISTRIBUTION_P12_BASE64 IOS_PROFILE_APP_BASE64 IOS_PROFILE_WATCH_APP_BASE64 IOS_PROFILE_WATCH_WIDGET_BASE64 IOS_PROFILE_SAFARI_BASE64)
 fi
 for name in "${required[@]}"; do
   if [[ -z "${!name:-}" ]]; then
@@ -49,7 +49,7 @@ from pathlib import Path
 directory = Path(os.environ['DOOMPILE_SIGNING_DIRECTORY'])
 inputs = [('APP_STORE_CONNECT_P8_BASE64', 'AuthKey_' + os.environ['APP_STORE_CONNECT_KEY_ID'] + '.p8')]
 if os.environ['DOOMPILE_SIGNING_MODE'] == 'manual':
-    inputs += [('IOS_DISTRIBUTION_P12_BASE64', 'certificate.p12'), ('IOS_PROFILE_APP_BASE64', 'app.mobileprovision'), ('IOS_PROFILE_WATCH_APP_BASE64', 'watch-app.mobileprovision'), ('IOS_PROFILE_WATCH_WIDGET_BASE64', 'watch-widget.mobileprovision')]
+    inputs += [('IOS_DISTRIBUTION_P12_BASE64', 'certificate.p12'), ('IOS_PROFILE_APP_BASE64', 'app.mobileprovision'), ('IOS_PROFILE_WATCH_APP_BASE64', 'watch-app.mobileprovision'), ('IOS_PROFILE_WATCH_WIDGET_BASE64', 'watch-widget.mobileprovision'), ('IOS_PROFILE_SAFARI_BASE64', 'safari.mobileprovision')]
 for name, filename in inputs:
     path = directory / filename
     try:
@@ -73,7 +73,7 @@ security default-keychain -d user -s "$signing_keychain"
 if [[ "$signing_mode" == manual ]]; then
   security import "$signing_dir/certificate.p12" -P "${IOS_DISTRIBUTION_P12_PASSWORD:-}" -A -t cert -f pkcs12 -k "$signing_keychain" >/dev/null
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$signing_password" "$signing_keychain" >/dev/null
-  for target in app watch-app watch-widget; do
+  for target in app watch-app watch-widget safari; do
     security cms -D -i "$signing_dir/$target.mobileprovision" > "$signing_dir/$target.plist"
   done
 fi
@@ -88,7 +88,7 @@ if os.environ['DOOMPILE_SIGNING_MODE'] == 'manual':
     profiles = {}
     prefixes = set()
     installed = []
-    for target, bundle in [('app', 'app.doompile'), ('watch-app', 'app.doompile.watchkitapp'), ('watch-widget', 'app.doompile.watchkitapp.widgets')]:
+    for target, bundle in [('app', 'app.doompile'), ('watch-app', 'app.doompile.watchkitapp'), ('watch-widget', 'app.doompile.watchkitapp.widgets'), ('safari', 'app.doompile.safari')]:
         profile = plistlib.loads((directory / (target + '.plist')).read_bytes())
         entitlements = profile['Entitlements']
         if team not in profile.get('TeamIdentifier', []):
@@ -138,6 +138,7 @@ else
     DOOMPILE_PROFILE_APP="$(cat "$signing_dir/app.uuid")"
     DOOMPILE_PROFILE_WATCH_APP="$(cat "$signing_dir/watch-app.uuid")"
     DOOMPILE_PROFILE_WATCH_WIDGET="$(cat "$signing_dir/watch-widget.uuid")"
+    DOOMPILE_PROFILE_SAFARI="$(cat "$signing_dir/safari.uuid")"
   )
   auth_args=()
 fi

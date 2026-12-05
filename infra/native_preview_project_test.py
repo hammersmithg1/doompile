@@ -19,6 +19,11 @@ class PreviewProjectTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         (self.root / 'apps/ios/Doompile').mkdir(parents=True)
+        search_resources = self.root / 'apps/ios/GigaSearch/Resources'
+        search_resources.mkdir(parents=True)
+        (search_resources / 'manifest.json').write_text('{"manifest_version":3}')
+        (search_resources / 'rules').mkdir()
+        (search_resources / 'rules/search.json').write_text('[]')
         (self.root / 'packages/design/dist').mkdir(parents=True)
         (self.root / 'packages/design/dist/app-1024.png').write_bytes(b'icon')
         for asset in ('Contents.json', 'AppIcon.appiconset/Contents.json', 'AppIcon.appiconset/app-1024.png', 'RecordingAccent.colorset/Contents.json'):
@@ -70,6 +75,34 @@ class PreviewProjectTests(unittest.TestCase):
         self.assertNotIn('CFBundleURLTypes', widget)
         self.assertEqual(widget['NSExtension']['NSExtensionPointIdentifier'], 'com.apple.widgetkit-extension')
         self.assertNotIn('NSMicrophoneUsageDescription', widget)
+
+    def test_safari_search_is_an_embedded_independent_extension_with_root_manifest(self):
+        generator.generate('ios')
+        source = (self.root / 'apps/ios/Doompile.xcodeproj/project.pbxproj').read_text()
+        self.assertIn('name = "DoompileGigaSearch";', source)
+        self.assertIn('path = "DoompileGigaSearch.appex";', source)
+        self.assertIn('name = "Embed GigaChat Search";', source)
+        self.assertIn('PRODUCT_BUNDLE_IDENTIFIER = "app.doompile.safari";', source)
+        self.assertIn('PROVISIONING_PROFILE_SPECIFIER = "$(DOOMPILE_PROFILE_SAFARI)";', source)
+        self.assertIn('path = "GigaSearch/Resources/manifest.json";', source)
+        self.assertIn('path = "GigaSearch/Resources/rules";', source)
+        self.assertNotIn('path = "GigaSearch/Resources";', source)
+        search = plistlib.loads((self.root / 'apps/ios/GigaSearch/Info.plist').read_bytes())
+        self.assertEqual(search['CFBundleDisplayName'], 'Поиск в GigaChat')
+        self.assertEqual(search['CFBundlePackageType'], 'XPC!')
+        self.assertEqual(search['DoompileBuildCommit'], 'test')
+        self.assertEqual(search['CFBundleVersion'], '$(CURRENT_PROJECT_VERSION)')
+        self.assertEqual(search['NSExtension'], {
+            'NSExtensionPointIdentifier': 'com.apple.Safari.web-extension',
+            'NSExtensionPrincipalClass': '$(PRODUCT_MODULE_NAME).SafariWebExtensionHandler',
+        })
+        for private_key in ('DoompileKeychainGroup', 'NSMicrophoneUsageDescription', 'CFBundleURLTypes'):
+            self.assertNotIn(private_key, search)
+
+    def test_missing_search_manifest_prevents_generating_an_unusable_extension(self):
+        (self.root / 'apps/ios/GigaSearch/Resources/manifest.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing Safari search extension manifest'):
+            generator.generate('ios')
 
 
 if __name__ == '__main__':

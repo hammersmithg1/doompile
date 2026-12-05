@@ -17,6 +17,7 @@ CASES = {
     ('ios', 'navigation'): ['testNavigationPreview'],
     ('ios', 'task'): ['testNativeTaskInputPreview'],
     ('ios', 'meeting'): ['testMeetingRecordingPreview'],
+    ('ios', 'safari'): ['testSafariSearchPreview'],
     ('macos', 'daily'): ['testDailyPreview'],
     ('macos', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('macos', 'editor'): ['testEditorPreview'],
@@ -140,6 +141,14 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 result = self.check_options(requested, actual, 'task')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('The task scenario requires platform ios.', result.stderr)
+
+    def test_safari_is_ios_only_before_native_cache_access(self):
+        self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@v4'))
+        for requested, actual in (('macos', 'macos'), ('both', 'ios'), ('both', 'macos')):
+            with self.subTest(requested=requested, actual=actual):
+                result = self.check_options(requested, actual, 'safari')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('The safari scenario requires platform ios.', result.stderr)
 
     def test_independent_scenarios_have_non_cancelling_slots(self):
         concurrency = re.search(r'\nconcurrency:\n(.*?)(?=\njobs:)', self.source, re.S)

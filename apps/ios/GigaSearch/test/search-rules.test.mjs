@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+
+const resources = new URL("../Resources/", import.meta.url);
+const manifest = JSON.parse(await readFile(new URL("manifest.json", resources), "utf8"));
+const rules = JSON.parse(await readFile(new URL("search-rules.json", resources), "utf8"));
+
+function redirect(url, resourceType = "main_frame") {
+  for (const rule of rules) {
+    if (!rule.condition.resourceTypes.includes(resourceType)) continue;
+    const match = new RegExp(rule.condition.regexFilter).exec(url);
+    if (match) {
+      return rule.action.redirect.regexSubstitution.replace(/\\([0-9])/g, (_, group) => match[Number(group)] ?? "");
+    }
+  }
+  return null;
+}
+
+const searchURLs = [
+  ...["com", "ru", "co.uk", "de", "fr", "com.tr", "kz"].flatMap((tld) => [
+    `https://www.google.${tld}/search?q=`,
+    `https://google.${tld}/search?q=`,
+  ]),
+  "https://bing.com/search?q=",
+  "https://www.bing.com/search?q=",
+  "https://duckduckgo.com/?q=",
+  "https://www.duckduckgo.com/?q=",
+  "https://search.yahoo.com/search?p=",
+  "https://yandex.ru/search/?text=",
+  "https://www.yandex.ru/search/?text=",
+  "https://yandex.com/search/?text=",
+  "https://www.yandex.com/search/?text=",
+  "https://ya.ru/search/?text=",
+  "https://www.ya.ru/search/?text=",
+  "https://www.ecosia.org/search?q=",
+  "https://ecosia.org/search?q=",
+];
+
+test("redirects every supported Safari search URL directly to the GigaChat handoff", () => {
+  for (const base of searchURLs) {
+    assert.equal(redirect(`${base}hello`), "https://giga.chat/#doompile-search=hello", base);
+    assert.ok(manifest.host_permissions.includes(`${new URL(base).origin}/*`), base);
+  }
+});
+
+test("preserves encoded Unicode and punctuation without adding tracking parameters", () => {
+  const query = "погода в Москве 🧑‍🚀 + & # ? = 100% / ☕";
+  const encoded = new URLSearchParams({ q: query }).toString().slice(2);
+  for (const base of searchURLs) {
+    const result = redirect(`${base}${encoded}&client=safari&source=addressbar#old-fragment`);
+    assert.equal(result, `https://giga.chat/#doompile-search=${encoded}`, base);
+    assert.equal(new URLSearchParams(new URL(result).hash.slice(1)).get("doompile-search"), query, base);
+    assert.equal(new URL(result).search, "", base);
+  }
+});
+
+test("finds the search parameter at any query position with exact parameter boundaries", () => {
+  for (const [source, expected] of [
+    ["https://www.google.com/search?client=safari&q=hello+world&ie=UTF-8", "hello+world"],
+    ["https://www.google.com/search?client=safari&q=first&q=second", "first"],
+    ["https://www.google.com/search?oq=old&q=new", "new"],
+    ["https://search.yahoo.com/search?fr=iphone&p=hello%26world", "hello%26world"],
+    ["https://ya.ru/search?lr=213&text=test&clid=123", "test"],
+    ["https://duckduckgo.com/?t=iphone&ia=web&q=last", "last"],
+  ]) {
+    assert.equal(redirect(source), `https://giga.chat/#doompile-search=${expected}`, source);
+  }
+});
+
+test("does not redirect unrelated pages, empty queries, fragments, or lookalike domains", () => {
+  for (const source of [
+    "https://www.google.com/",
+    "https://www.google.com/search",
+    "https://www.google.com/search?q=",
+    "https://www.google.com/search?client=safari&q=&ie=UTF-8",
+    "https://www.google.com/search?oq=hello",
+    "https://www.google.com/search?Q=hello",
+    "https://www.google.com/search?continue=x#q=hello",
+    "https://www.google.com/accounts?q=hello",
+    "https://accounts.google.com/search?q=hello",
+    "https://mail.google.com/search?q=hello",
+    "https://www.google.com/searching?q=hello",
+    "https://www.google.com.evil.example/search?q=hello",
+    "https://evil.example/?url=https://www.google.com/search?q=hello",
+    "https://www.google.com@evil.example/search?q=hello",
+    "https://www.googleXcom/search?q=hello",
+    "https://www.google.com/search?image=cat.png",
+    "https://bing.com/images/search?q=hello",
+    "https://duckduckgo.com/about?q=hello",
+    "https://yandex.ru/images/search?text=hello",
+    "https://yandex.ru/search/?q=hello",
+    "https://search.yahoo.com/search?q=hello",
+    "https://giga.chat/#doompile-search=hello",
+    "http://www.google.com/search?q=hello",
+  ]) {
+    assert.equal(redirect(source), null, source);
+  }
+});
+
+test("never redirects subresources, frames, or suggestion requests", () => {
+  for (const resource of ["sub_frame", "xmlhttprequest", "image", "script", "ping", "other"]) {
+    for (const base of searchURLs) assert.equal(redirect(`${base}hello`, resource), null, `${resource}: ${base}`);
+  }
+});
+
+test("manifest limits permissions and runs the handoff only on GigaChat", async () => {
+  assert.equal(manifest.manifest_version, 3);
+  assert.deepEqual(manifest.permissions, ["declarativeNetRequestWithHostAccess"]);
+  assert.ok(manifest.host_permissions.includes("https://giga.chat/*"));
+  assert.ok(manifest.host_permissions.every((host) => host.startsWith("https://") && !host.includes("*://") && !host.includes("*.")));
+  assert.equal(manifest.background, undefined);
+  assert.equal(manifest.chrome_settings_overrides, undefined);
+  assert.deepEqual(manifest.content_scripts, [{
+    matches: ["https://giga.chat/*"],
+    js: ["handoff.js"],
+    run_at: "document_start",
+    all_frames: false,
+  }]);
+  assert.deepEqual(manifest.declarative_net_request.rule_resources, [{
+    id: "giga_search",
+    enabled: true,
+    path: "search-rules.json",
+  }]);
+  assert.equal(new Set(rules.map((rule) => rule.id)).size, rules.length);
+  for (const rule of rules) {
+    assert.deepEqual(rule.condition.resourceTypes, ["main_frame"]);
+    assert.equal(rule.action.type, "redirect");
+    assert.ok(rule.condition.regexFilter.startsWith("^https://"));
+    assert.ok(rule.condition.regexFilter.endsWith("$"));
+    // Safari validates DNR filters with WebCore's URLFilterParser, which rejects
+    // alternation, assertions and counted repetitions despite JS/RE2 support.
+    assert.doesNotMatch(rule.condition.regexFilter, /(^|[^\\])\|/);
+    assert.doesNotMatch(rule.condition.regexFilter, /\(\?[=!<]|\{\d/);
+    assert.equal(rule.action.redirect.regexSubstitution, "https://giga.chat/#doompile-search=\\1");
+  }
+  for (const [size, file] of Object.entries(manifest.icons)) {
+    const icon = await readFile(new URL(file, resources));
+    const brand = await readFile(new URL(`../../../../packages/design/dist/app-${size}.png`, import.meta.url));
+    assert.deepEqual(icon, brand, `extension icon ${size} uses the generated Doompile icon`);
+  }
+});

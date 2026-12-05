@@ -119,7 +119,51 @@ def generate(platform):
     frameworks = obj('frameworks:app', 'PBXFrameworksBuildPhase', buildActionMask='2147483647', files=arr(framework_files), runOnlyForDeploymentPostprocessing='0')
     app_phases = [phase('sources:app', 'PBXSourcesBuildPhase', sources), frameworks, phase('resources:app', 'PBXResourcesBuildPhase', resources)]
     app_dependencies, watch_targets, watch_products = [], [], []
+    extension_targets, extension_products = [], []
     if not mac:
+        search_root = root / 'GigaSearch'
+        search_root.mkdir(parents=True, exist_ok=True)
+        if not (search_root / 'Resources/manifest.json').is_file():
+            raise ValueError('Missing Safari search extension manifest: apps/ios/GigaSearch/Resources/manifest.json')
+        search_info = {
+            'CFBundleDevelopmentRegion': 'ru', 'CFBundleExecutable': '$(EXECUTABLE_NAME)',
+            'CFBundleIdentifier': '$(PRODUCT_BUNDLE_IDENTIFIER)', 'CFBundleInfoDictionaryVersion': '6.0',
+            'CFBundleName': '$(PRODUCT_NAME)', 'CFBundleDisplayName': 'Поиск в GigaChat',
+            'CFBundlePackageType': 'XPC!', 'CFBundleShortVersionString': '$(MARKETING_VERSION)',
+            'CFBundleVersion': '$(CURRENT_PROJECT_VERSION)', 'DoompileBuildCommit': commit,
+            'ITSAppUsesNonExemptEncryption': False,
+            'NSExtension': {
+                'NSExtensionPointIdentifier': 'com.apple.Safari.web-extension',
+                'NSExtensionPrincipalClass': '$(PRODUCT_MODULE_NAME).SafariWebExtensionHandler',
+            },
+        }
+        (search_root / 'Info.plist').write_bytes(plistlib.dumps(search_info, sort_keys=False))
+        file('GigaSearch/Info.plist', 'text.plist.xml')
+        search_product = obj('product:gigasearch', 'PBXFileReference', explicitFileType=q('wrapper.app-extension'), includeInIndex='0', path=q('DoompileGigaSearch.appex'), sourceTree=q('BUILT_PRODUCTS_DIR'))
+        search_settings = {
+            **deployment, 'PRODUCT_BUNDLE_IDENTIFIER': q('app.doompile.safari'),
+            'PRODUCT_NAME': q('$(TARGET_NAME)'), 'INFOPLIST_FILE': q('GigaSearch/Info.plist'),
+            'CODE_SIGN_STYLE': q('$(DOOMPILE_SIGNING_STYLE)'), 'DOOMPILE_SIGNING_STYLE': q('Automatic'),
+            'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_SAFARI)'),
+            'SWIFT_VERSION': '5.0', 'SWIFT_STRICT_CONCURRENCY': q('minimal'),
+            'CURRENT_PROJECT_VERSION': q(build_number), 'MARKETING_VERSION': settings['MARKETING_VERSION'],
+            'GENERATE_INFOPLIST_FILE': 'NO', 'APPLICATION_EXTENSION_API_ONLY': 'YES', 'SKIP_INSTALL': 'YES',
+            'LD_RUNPATH_SEARCH_PATHS': q('$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks'),
+        }
+        search_sources = [file('GigaSearch/SafariWebExtensionHandler.swift', 'sourcecode.swift')]
+        # iOS expects manifest.json at the extension bundle root. Preserve nested
+        # resource folders while copying the top-level files directly into it.
+        search_resources = []
+        for resource in sorted((search_root / 'Resources').iterdir()):
+            kind = 'folder' if resource.is_dir() else {'.js': 'sourcecode.javascript', '.json': 'text.json', '.html': 'text.html', '.css': 'text.css', '.png': 'image.png'}.get(resource.suffix, 'text')
+            search_resources.append(file(str(resource.relative_to(root)), kind))
+        search = obj('target:gigasearch', 'PBXNativeTarget', buildConfigurationList=configs('gigasearch', search_settings), buildPhases=arr([phase('sources:gigasearch', 'PBXSourcesBuildPhase', search_sources), phase('frameworks:gigasearch', 'PBXFrameworksBuildPhase', []), phase('resources:gigasearch', 'PBXResourcesBuildPhase', search_resources)]), buildRules='()', dependencies='()', name=q('DoompileGigaSearch'), productName=q('DoompileGigaSearch'), productReference=search_product, productType=q('com.apple.product-type.app-extension'))
+        search_proxy = obj('proxy:gigasearch', 'PBXContainerItemProxy', containerPortal=ident('project'), proxyType='1', remoteGlobalIDString=search, remoteInfo=q('DoompileGigaSearch'))
+        app_dependencies.append(obj('dependency:gigasearch', 'PBXTargetDependency', target=search, targetProxy=search_proxy))
+        embed_search = obj('embed:gigasearch', 'PBXBuildFile', fileRef=search_product, settings='{ATTRIBUTES = (RemoveHeadersOnCopy,);}')
+        app_phases.append(obj('phase:embedgigasearch', 'PBXCopyFilesBuildPhase', buildActionMask='2147483647', dstPath=q(''), dstSubfolderSpec='13', files=arr([embed_search]), name=q('Embed GigaChat Search'), runOnlyForDeploymentPostprocessing='0'))
+        extension_targets.append(search)
+        extension_products.append(search_product)
         watch_root = REPO / 'apps/watch'
         watch_catalog = watch_root / 'DoompileWatch/Assets.xcassets'
         for asset in ('Contents.json', 'AppIcon.appiconset/Contents.json', 'AppIcon.appiconset/app-1024.png', 'RecordingAccent.colorset/Contents.json'):
@@ -190,10 +234,10 @@ def generate(platform):
     if preview_tests:
         ui_phases.append(phase('resources:ui', 'PBXResourcesBuildPhase', [file('../native/fixtures/browser-compat.mp4', 'file')]))
     ui = obj('target:ui', 'PBXNativeTarget', buildConfigurationList=configs('ui', ui_settings), buildPhases=arr(ui_phases), buildRules='()', dependencies=arr([dependency]), name=q('DoompileUITests'), productName=q('DoompileUITests'), productReference=ui_product, productType=q('com.apple.product-type.bundle.ui-testing'))
-    products = obj('products', 'PBXGroup', children=arr([app_product, ui_product] + watch_products), name=q('Products'), sourceTree=q('<group>'))
+    products = obj('products', 'PBXGroup', children=arr([app_product, ui_product] + watch_products + extension_products), name=q('Products'), sourceTree=q('<group>'))
     main = obj('main', 'PBXGroup', children=arr(files + [products]), sourceTree=q('<group>'))
     project_settings = {'CLANG_ENABLE_MODULES': 'YES', 'CLANG_ENABLE_OBJC_ARC': 'YES', 'CLANG_CXX_LANGUAGE_STANDARD': q('c++20'), **{k:v for k,v in deployment.items() if k not in ['PROVISIONING_PROFILE_SPECIFIER', 'TARGETED_DEVICE_FAMILY']}}
-    project = obj('project', 'PBXProject', attributes='{LastUpgradeCheck = 2620; BuildIndependentTargetsInParallel = YES;}', buildConfigurationList=configs('project', project_settings), compatibilityVersion=q('Xcode 14.0'), developmentRegion=q('ru'), hasScannedForEncodings='0', knownRegions='(ru, en, Base,)', mainGroup=main, productRefGroup=products, projectDirPath=q(''), projectRoot=q(''), packageReferences=arr(packages), targets=arr([app, ui] + watch_targets))
+    project = obj('project', 'PBXProject', attributes='{LastUpgradeCheck = 2620; BuildIndependentTargetsInParallel = YES;}', buildConfigurationList=configs('project', project_settings), compatibilityVersion=q('Xcode 14.0'), developmentRegion=q('ru'), hasScannedForEncodings='0', knownRegions='(ru, en, Base,)', mainGroup=main, productRefGroup=products, projectDirPath=q(''), projectRoot=q(''), packageReferences=arr(packages), targets=arr([app, ui] + watch_targets + extension_targets))
     project_dir = root / 'Doompile.xcodeproj'
     project_dir.mkdir(exist_ok=True)
     (project_dir / 'project.pbxproj').write_text('// !$*UTF8*$!\n{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {\n' + '\n'.join(k + ' = ' + v for k,v in objects.items()) + '\n}; rootObject = ' + project + '; }\n')

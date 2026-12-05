@@ -25,8 +25,8 @@
     "native:bundle:macos": "react-native bundle --platform macos --dev false --entry-file index.js --bundle-output apps/macos/main.jsbundle --assets-dest apps/macos",
     "editor:check": "node packages/editor/build.mjs --check",
     "typecheck": "next typegen apps/web && tsc --noEmit -p apps/web/tsconfig.json && tsc --noEmit -p packages/app/tsconfig.json && tsc --noEmit -p packages/editor/tsconfig.json",
-    "test": "node --import tsx --test packages/app/test/*.test.ts apps/web/lib/server/*.test.ts",
-    "test:ui": "playwright test -c apps/web/playwright.config.ts",
+    "test": "node --import tsx --test packages/app/test/*.test.ts apps/web/lib/server/*.test.ts apps/ios/GigaSearch/test/*.test.mjs",
+    "test:ui": "playwright test -c apps/web/playwright.config.ts && playwright test -c apps/ios/GigaSearch/playwright.config.mjs",
     "check:versions": "node scripts/check-react-versions.mjs"
   },
   "dependencies": {

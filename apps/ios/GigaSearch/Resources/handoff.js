@@ -1,0 +1,223 @@
+// GigaChat currently accepts fixed campaign prompts, not arbitrary URL queries.
+// Safari redirects before the search provider loads; only this destination script
+// bridges the marked URL into GigaChat's own React form. No API credentials.
+(() => {
+  'use strict';
+  if (location.origin !== 'https://giga.chat' || window.top !== window) return;
+
+  const marker = '#doompile-search=';
+  const storageKey = 'doompile.gigaSearch.pending.v1';
+  const lifetime = 15 * 60 * 1000;
+  const waitLimit = 20000;
+  let pending = null;
+  let observer = null;
+  let poll = null;
+  let deadline = null;
+  let banner = null;
+  let input = null;
+  let filled = false;
+  let writing = false;
+  let stopped = false;
+  let scheduled = false;
+  let clickedHere = false;
+
+  const visible = element => {
+    if (!element?.isConnected || !element.getClientRects().length
+      || element.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    if (element.checkVisibility && !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    const style = getComputedStyle(element);
+    return style.visibility === 'visible' && style.opacity !== '0';
+  };
+
+  const forget = () => {
+    try { sessionStorage.removeItem(storageKey); } catch { /* Storage may be disabled. */ }
+  };
+  const store = () => {
+    try { sessionStorage.setItem(storageKey, JSON.stringify(pending)); } catch { /* The current navigation still works. */ }
+  };
+  const detach = () => {
+    observer?.disconnect();
+    clearInterval(poll);
+    clearTimeout(deadline);
+    document.removeEventListener('input', onUserInput, true);
+    window.removeEventListener('pagehide', onPageHide);
+  };
+  const finish = () => {
+    stopped = true;
+    detach();
+    banner?.remove();
+    banner = null;
+  };
+  function onUserInput(event) {
+    if (!writing && event.target === input) {
+      // Once the user takes over, never overwrite or automatically send their draft.
+      forget();
+      finish();
+    }
+  }
+  function accepted() {
+    // The current public GigaChat client commits a new user turn and changes
+    // the route to /sessions/new before its server session ID arrives. Merely
+    // clearing a form or opening the login dialog is not acceptance evidence.
+    if (pending?.phase !== 'attempted' || !clickedHere || location.pathname !== '/sessions/new') return false;
+    forget();
+    finish();
+    return true;
+  }
+  function onPageHide() {
+    accepted();
+    detach();
+  }
+  function pause(message) {
+    detach();
+    if (stopped || banner) return;
+    if (!document.body) {
+      const waiting = pending;
+      document.addEventListener('DOMContentLoaded', () => {
+        if (pending === waiting) pause(message);
+      }, { once: true });
+      return;
+    }
+    banner = document.createElement('aside');
+    banner.setAttribute('aria-label', 'Поиск в ГигаЧат');
+    banner.setAttribute('data-doompile-search-status', 'paused');
+    Object.assign(banner.style, {
+      position: 'fixed', top: 'max(12px, env(safe-area-inset-top))',
+      left: '12px', right: '12px', maxWidth: '520px', margin: '0 auto',
+      zIndex: '2147483647', padding: '14px', borderRadius: '14px',
+      border: '1px solid GrayText', background: 'Canvas', color: 'CanvasText',
+      colorScheme: 'light dark', boxShadow: '0 4px 20px #0003',
+      font: '14px/1.45 system-ui, sans-serif',
+    });
+    const text = document.createElement('p');
+    text.setAttribute('role', 'status');
+    text.textContent = message;
+    text.style.margin = '0 0 10px';
+    banner.append(text);
+    for (const [label, action] of [
+      ['Повторить', () => {
+        banner.remove(); banner = null;
+        pending.phase = 'ready';
+        store();
+        start();
+      }],
+      ['Отменить', () => { forget(); finish(); }],
+    ]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      Object.assign(button.style, {
+        font: 'inherit', minHeight: '44px', padding: '8px 14px',
+        marginRight: '8px', borderRadius: '8px', border: '1px solid GrayText',
+        background: 'ButtonFace', color: 'ButtonText', cursor: 'pointer',
+      });
+      button.addEventListener('click', action);
+      banner.append(button);
+    }
+    document.body.append(banner);
+  }
+  function schedule() {
+    if (scheduled || stopped) return;
+    scheduled = true;
+    // Let React process the input event before inspecting its submit control.
+    setTimeout(() => { scheduled = false; attempt(); }, 0);
+  }
+  function attempt() {
+    if (stopped || banner || accepted() || pending.phase === 'attempted' || location.pathname !== '/') return;
+    const field = [...document.querySelectorAll('textarea#chat-input-textarea')].find(visible);
+    if (!field || field.disabled || field.readOnly || !field.isConnected) return;
+    const form = field.form;
+    if (!form || !visible(form)) return;
+    input = field;
+    if (field.value !== '' && field.value !== pending.query) {
+      pause('Поле уже содержит текст. Очистите его и нажмите «Повторить».');
+      return;
+    }
+    if (!filled || field.value !== pending.query) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+      if (!setter) return;
+      writing = true;
+      setter.call(field, pending.query);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      writing = false;
+      filled = true;
+      schedule();
+      return;
+    }
+    // Production GigaChat strips test IDs; its analytics selector is stable in
+    // the current public form. Restrict fallback to this textarea's own form.
+    const button = [...form.querySelectorAll('button[data-da_name="InputSubmitButton"], button[type="submit"]')]
+      .find(button => visible(button) && button.form === form);
+    if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
+    // Persist before click, but do not consume until the client accepts the turn:
+    // a guest's enabled submit button may open login instead of sending it.
+    // An ambiguous attempt is never retried automatically, including on reload.
+    pending.phase = 'attempted';
+    store();
+    clickedHere = true;
+    button.click();
+    accepted();
+  }
+  function start() {
+    detach();
+    if (Date.now() - pending.createdAt >= lifetime) { forget(); finish(); return; }
+    if (accepted()) return;
+    if (pending.phase === 'attempted') {
+      pause('Передача запроса не подтверждена. Если ответа нет, войдите в ГигаЧат и нажмите «Повторить».');
+      return;
+    }
+    filled = false;
+    input = null;
+    observer = new MutationObserver(schedule);
+    observer.observe(document, { subtree: true, childList: true, attributes: true,
+      attributeFilter: ['disabled', 'readonly', 'aria-disabled', 'hidden', 'style', 'class', 'aria-hidden', 'inert'] });
+    document.addEventListener('input', onUserInput, true);
+    window.addEventListener('pagehide', onPageHide);
+    poll = setInterval(attempt, 100);
+    deadline = setTimeout(() => pause(pending.phase === 'attempted'
+      ? 'Передача запроса не подтверждена. Если ответа нет, войдите в ГигаЧат и нажмите «Повторить».'
+      : 'Не удалось передать запрос. Войдите в ГигаЧат и нажмите «Повторить».'), waitLimit);
+    attempt();
+  }
+
+  function receiveMarker() {
+    if (!location.hash.startsWith(marker)) return false;
+    finish();
+    pending = null;
+    clickedHere = false;
+    // DNR retains the provider's form encoding. Decode exactly once, including
+    // "+" spaces and escaped ampersands; preserve all query whitespace.
+    const encoded = location.hash.slice(marker.length);
+    try {
+      const query = decodeURIComponent(encoded.replace(/\+/g, ' '));
+      if (query.trim() && query.length <= 100000) pending = { query, createdAt: Date.now(), phase: 'ready' };
+    } catch { /* A malformed transfer must not submit or revive older data. */ }
+    forget();
+    history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+    if (pending) {
+      store();
+      stopped = false;
+      start();
+    }
+    return true;
+  }
+  // A redirect to a new fragment of the already-open home page may retain
+  // the document. Handle that navigation without reinjecting the extension.
+  window.addEventListener('hashchange', receiveMarker);
+  window.addEventListener('pageshow', event => {
+    // Safari can restore this exact document from its back/forward cache.
+    // Resume only its live transfer; cancelled and consumed transfers stay done.
+    if (event.persisted && pending && !stopped && !banner) start();
+  });
+  if (!receiveMarker()) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
+      if (saved && typeof saved.query === 'string' && saved.query.trim()
+        && saved.query.length <= 100000 && Number.isFinite(saved.createdAt)
+        && ['ready', 'attempted'].includes(saved.phase)
+        && saved.createdAt <= Date.now() && Date.now() - saved.createdAt < lifetime) pending = saved;
+      else forget();
+    } catch { forget(); }
+    if (pending) start();
+  }
+})();

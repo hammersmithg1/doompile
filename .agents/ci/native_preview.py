@@ -103,10 +103,14 @@ def native_inputs(root, target, driver):
     watch = [path for folder in ('DoompileWatch', 'DoompileWatchWidgets')
              for path in files_under(root / 'apps/watch' / folder)
              if path.name != 'Info.plist'] if target == 'ios' else []
+    search_root = root / 'apps/ios/GigaSearch'
+    search = [path for path in files_under(search_root)
+              if search_root / 'Resources' in path.parents
+              or path.parent == search_root and path.suffix == '.swift'] if target == 'ios' else []
     assets = files_under(root / 'packages/design/BrandAssets.xcassets')
     if not assets:
         raise ValueError('Generated BrandAssets.xcassets are required for native preview')
-    return input_hashes(root, required + native + host + watch + assets)
+    return input_hashes(root, required + native + host + watch + search + assets)
 
 
 def command_output(command):

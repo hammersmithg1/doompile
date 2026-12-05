@@ -2,7 +2,7 @@
 
 Work from the project repository. Use the pinned Node version through mise and install dependencies with npm ci. Keep generated exports in sync with npm run shared:generate. The generated design assets are required inputs.
 
-The product lives in packages/app: one React Native interface for web, iOS and macOS, with one Tiptap editor in packages/editor. Keep platform hosts thin; browser, Safari and Share/Action extensions are retired.
+The product lives in packages/app: one React Native interface for web, iOS and macOS, with one Tiptap editor in packages/editor. Keep platform hosts thin. The experimental iOS Safari search redirect lives in apps/ios/GigaSearch; the previous browser capture and Share/Action extensions remain retired.
 
 - Use the task/review cycle below. Before an application release, ./infra/ops check (or the equivalent hosted npm run verify) must pass for the candidate. Browser changes also require npm run verify:ui; native workflows test the affected iOS and macOS targets. Count successful CI results instead of duplicating them locally.
 - Complete a [design review](../docs/design/system.md#дизайн-ревью) before merging or releasing any visible change, including fixes, copy, gestures and motion. Open and inspect captures of the actual candidate on every affected surface. For motion, inspect the intermediate frames. Fix visual defects, review fresh captures and report the reviewed states and evidence. Passing automated tests does not complete the review.

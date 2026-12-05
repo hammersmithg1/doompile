@@ -38,6 +38,7 @@ class PreviewCLITests(unittest.TestCase):
             (['--platform', 'ios', '--scenario', 'both'], 'ios', 'both'),
             (['--scenario', 'meeting'], 'both', 'meeting'),
             (['--platform', 'macos', '--scenario', 'meeting'], 'macos', 'meeting'),
+            (['--platform', 'ios', '--scenario', 'safari'], 'ios', 'safari'),
         ]
         for arguments, platform, scenario in cases:
             with self.subTest(arguments=arguments), \
@@ -54,6 +55,7 @@ class PreviewCLITests(unittest.TestCase):
 
     def test_task_scenario_requires_ios(self):
         cli.validate_scenario_options('ios', 'task')
+        cli.validate_scenario_options('ios', 'safari')
         for platform in ('both', 'ios', 'macos'):
             for scenario in ('both', 'daily', 'editor', 'navigation', 'meeting'):
                 cli.validate_scenario_options(platform, scenario)
@@ -62,8 +64,9 @@ class PreviewCLITests(unittest.TestCase):
     @patch.object(cli, 'gh_json')
     def test_unsupported_task_scenario_stops_before_any_external_call(self, gh, output):
         for platform in ('both', 'macos'):
-            with self.subTest(platform=platform), self.assertRaisesRegex(ValueError, '--platform ios'):
-                cli.dispatch('main', platform, 'task')
+            for scenario in ('task', 'safari'):
+                with self.subTest(platform=platform, scenario=scenario), self.assertRaisesRegex(ValueError, '--platform ios'):
+                    cli.dispatch('main', platform, scenario)
         gh.assert_not_called()
         output.assert_not_called()
 

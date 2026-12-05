@@ -1,0 +1,240 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?google\\.com/search\\?(?:[^&#]*&)*?q=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 2,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?google\\.ru/search\\?(?:[^&#]*&)*?q=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 3,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?google\\.co\\.uk/search\\?(?:[^&#]*&)*?q=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 4,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?google\\.de/search\\?(?:[^&#]*&)*?q=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 5,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?google\\.fr/search\\?(?:[^&#]*&)*?q=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 6,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?google\\.com\\.tr/search\\?(?:[^&#]*&)*?q=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 7,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?google\\.kz/search\\?(?:[^&#]*&)*?q=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 8,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?bing\\.com/search\\?(?:[^&#]*&)*?q=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 9,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?duckduckgo\\.com/\\?(?:[^&#]*&)*?q=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 10,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://search\\.yahoo\\.com/search\\?(?:[^&#]*&)*?p=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 11,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?yandex\\.ru/search/?\\?(?:[^&#]*&)*?text=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 12,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?yandex\\.com/search/?\\?(?:[^&#]*&)*?text=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 13,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?ya\\.ru/search/?\\?(?:[^&#]*&)*?text=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 14,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://giga.chat/#doompile-search=\\1"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://(?:www\\.)?ecosia\\.org/search\\?(?:[^&#]*&)*?q=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "isUrlFilterCaseSensitive": true,
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  }
+]
