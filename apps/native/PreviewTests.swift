@@ -2,9 +2,9 @@ import XCTest
 import CoreGraphics
 import AVFAudio
 import AVFoundation
+import ImageIO
 #if os(macOS)
 import AppKit
-import ImageIO
 #endif
 
 /// Small, independently selectable checks for the cached native preview runner.
@@ -80,8 +80,14 @@ final class PreviewTests: XCTestCase {
     /// Exercise the installed extension in Safari itself, including user grants.
     /// The synthetic query and its tab belong to this isolated Simulator only.
     func testSafariSearchPreview() {
+        // The first measured pass took 94.3s through containing-app/Settings
+        // discovery alone. Include grants, Safari and both popup themes within
+        // the existing 180s per-case maximum; the workflow cap is unchanged.
+        executionTimeAllowance = 180
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        let previousAppearance = XCUIDevice.shared.appearance
+        XCUIDevice.shared.appearance = .light
         var ownsTab = false
         var failure: String?
         func evidence(_ name: String, _ application: XCUIApplication) {
@@ -163,6 +169,7 @@ final class PreviewTests: XCTestCase {
             }
             safari.terminate()
             settings.terminate()
+            XCUIDevice.shared.appearance = previousAppearance
             // Record the failure after cleanup, including on early returns.
             if let message = failure { XCTFail(message) }
         }
@@ -200,32 +207,44 @@ final class PreviewTests: XCTestCase {
             }
             return true
         }
-        // Settings' own URL is used only by the Simulator driver, never shipped
-        // as an application link. Keep a UI fallback for OS versions that ignore it.
-        settings.open(URL(string: "App-prefs:com.apple.mobilesafari")!)
-        if !row("Extensions").waitForExistence(timeout: 8) {
-            settings.terminate()
-            settings.launch()
-            if !settings.searchFields.firstMatch.exists { settings.swipeDown() }
-            let search = settings.searchFields.firstMatch
-            guard search.waitForExistence(timeout: 10) else {
-                fail("Settings must expose Safari settings for extension review",
-                     "safari-settings-unavailable", settings)
-                return
+        func reveal(_ element: XCUIElement, _ name: String, swipes: Int, budget: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(budget)
+            for attempt in 0...swipes {
+                if element.exists && element.isHittable { return true }
+                if attempt == swipes || Date() >= deadline { break }
+                // Settings virtualizes rows; Apps was absent from the initial
+                // captured AX viewport. Scroll its real list to materialize it.
+                let collection = settings.collectionViews.firstMatch
+                let list = collection.exists ? collection : settings.tables.firstMatch
+                guard list.exists && list.isHittable else {
+                    fail("Settings must expose a scrollable list for \(name)",
+                         "safari-settings-list-missing", settings)
+                    return false
+                }
+                list.swipeUp()
             }
-            search.tap()
-            search.typeText("Safari")
-            let result = row("Safari")
-            guard result.waitForExistence(timeout: 15) else {
-                fail("Settings search did not expose Safari", "safari-settings-search", settings)
-                return
-            }
-            result.tap()
+            fail("Settings must reveal \(name) through its own list",
+                 "safari-settings-\(name.lowercased())-missing", settings)
+            return false
         }
-        guard row("Extensions").waitForExistence(timeout: 15) else {
-            fail("Safari must expose Extensions", "safari-settings-navigation", settings)
+        // A fresh Simulator has no Spotlight index, and the previous exact
+        // Safari search returned No Results. Use Settings' visible hierarchy;
+        // no keyboard input or first-keyboard introduction is needed.
+        settings.terminate()
+        settings.launch()
+        guard settings.collectionViews.firstMatch.waitForExistence(timeout: 10) else {
+            fail("Settings must expose its root list", "safari-settings-unavailable", settings)
             return
         }
+        let apps = settings.buttons.matching(NSPredicate(format:
+            "identifier == %@ OR label == %@", "com.apple.settings.apps", "Apps")).firstMatch
+        guard reveal(apps, "Apps", swipes: 5, budget: 18) else { return }
+        apps.tap()
+        let safariSettings = settings.buttons.matching(NSPredicate(format:
+            "identifier == %@ OR label == %@", "com.apple.mobilesafari", "Safari")).firstMatch
+        guard reveal(safariSettings, "Safari", swipes: 8, budget: 25) else { return }
+        safariSettings.tap()
+        guard reveal(row("Extensions"), "Extensions", swipes: 5, budget: 15) else { return }
         row("Extensions").tap()
         let extensionRow = settings.staticTexts.matching(NSPredicate(format:
             "label BEGINSWITH %@", "Поиск в GigaChat")).firstMatch
@@ -317,7 +336,72 @@ final class PreviewTests: XCTestCase {
                  "safari-popup-setting-unavailable", safari)
             return
         }
-        evidence("safari-extension-popup", safari)
+        func capturePopupTheme(dark: Bool) -> Bool {
+            XCUIDevice.shared.appearance = dark ? .dark : .light
+            var previous: [UInt8]?
+            var stable = 0
+            var lastSample: [UInt8] = []
+            var lastCrop = CGRect.zero
+            var lastSize = CGSize.zero
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard searchSwitch.exists && searchSwitch.isEnabled && searchSwitch.isHittable else { return false }
+                let screenshot = XCUIScreen.main.screenshot()
+                guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil),
+                      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                      safari.frame.width > 0, safari.frame.height > 0 else { return false }
+                let scaleX = CGFloat(image.width) / safari.frame.width
+                let scaleY = CGFloat(image.height) / safari.frame.height
+                // This gap is inside the popup's setting card, immediately left
+                // of its actual switch, away from text, thumb and the web page.
+                let bounds = searchSwitch.frame
+                let crop = CGRect(x: (bounds.minX - 8) * scaleX,
+                                  y: (bounds.midY - 2) * scaleY,
+                                  width: 4 * scaleX, height: 4 * scaleY).integral
+                guard bounds.width > 0, bounds.height > 0,
+                      crop.minX >= 0, crop.minY >= 0, crop.width > 0, crop.height > 0,
+                      crop.maxX <= CGFloat(image.width), crop.maxY <= CGFloat(image.height),
+                      let patch = image.cropping(to: crop) else { return false }
+                var sample = [UInt8](repeating: 0, count: 4)
+                let drawn = sample.withUnsafeMutableBytes { bytes -> Bool in
+                    guard let context = CGContext(data: bytes.baseAddress, width: 1, height: 1,
+                        bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+                    else { return false }
+                    context.interpolationQuality = .high
+                    context.draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    return true
+                }
+                guard drawn else { return false }
+                lastSample = sample
+                lastCrop = crop
+                lastSize = CGSize(width: CGFloat(image.width), height: CGFloat(image.height))
+                let brightness = (Int(sample[0]) + Int(sample[1]) + Int(sample[2])) / 3
+                let expectedBackground = dark ? (15...90).contains(brightness) : brightness > 210
+                guard sample[3] >= 250, expectedBackground else {
+                    previous = nil; stable = 0
+                    return false
+                }
+                stable = previous == sample ? stable + 1 : 1
+                previous = sample
+                return stable >= 2
+            }, object: nil)
+            let result = XCTWaiter.wait(for: [settled], timeout: 8)
+            let theme = dark ? "dark" : "light"
+            let pixels = XCTAttachment(string:
+                "Popup theme=\(theme); sourcePixels=\(lastSize); cropPixels=\(lastCrop); rgba=\(lastSample); consecutiveMatches=\(stable)")
+            pixels.name = "safari-popup-\(theme)-pixel-check"
+            pixels.lifetime = .keepAlways
+            add(pixels)
+            guard result == .completed else {
+                fail("The real popup must finish changing to \(theme) before capture",
+                     "safari-popup-\(theme)-unsettled", safari)
+                return false
+            }
+            evidence("safari-extension-popup-\(theme)", safari)
+            return true
+        }
+        guard capturePopupTheme(dark: false) else { return }
+        guard capturePopupTheme(dark: true) else { return }
     }
 #endif
 
