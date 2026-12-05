@@ -213,15 +213,51 @@ final class PreviewTests: XCTestCase {
                 if element.exists && element.isHittable { return true }
                 if attempt == swipes || Date() >= deadline { break }
                 // Settings virtualizes rows; Apps was absent from the initial
-                // captured AX viewport. Scroll its real list to materialize it.
-                let collection = settings.collectionViews.firstMatch
-                let list = collection.exists ? collection : settings.tables.firstMatch
-                guard list.exists && list.isHittable else {
+                // captured AX viewport. Its visible CollectionView reports
+                // isHittable=false, so derive the gesture from actual bounds.
+                let application = settings.frame
+                let lists = [settings.collectionViews.firstMatch, settings.tables.firstMatch]
+                guard let list = lists.first(where: { candidate in
+                    guard candidate.exists else { return false }
+                    let visible = candidate.frame.intersection(application)
+                    return !visible.isNull && !visible.isEmpty
+                }) else {
                     fail("Settings must expose a scrollable list for \(name)",
                          "safari-settings-list-missing", settings)
                     return false
                 }
-                list.swipeUp()
+                let listFrame = list.frame
+                let clipped = listFrame.intersection(application)
+                var top = clipped.minY
+                var bottom = clipped.maxY
+                for bar in settings.navigationBars.allElementsBoundByIndex where bar.exists {
+                    let frame = bar.frame
+                    if frame.intersects(clipped) { top = max(top, frame.maxY) }
+                }
+                for bar in settings.toolbars.allElementsBoundByIndex where bar.exists {
+                    let frame = bar.frame
+                    if frame.intersects(clipped) { bottom = min(bottom, frame.minY) }
+                }
+                let visible = CGRect(x: clipped.minX, y: top, width: clipped.width, height: bottom - top)
+                let start = CGPoint(x: visible.midX, y: bottom - 40)
+                let end = CGPoint(x: visible.midX, y: top + 40)
+                let bounds = XCTAttachment(string:
+                    "Settings row=\(name); drag=\(attempt + 1); app=\(application); list=\(listFrame); visible=\(visible); from=\(start); to=\(end)")
+                bounds.name = "safari-settings-scroll-\(name.lowercased())-\(attempt + 1)"
+                bounds.lifetime = .keepAlways
+                add(bounds)
+                guard !visible.isNull, !visible.isEmpty, visible.width >= 80, visible.height > 120,
+                      start.x.isFinite, start.y.isFinite, end.x.isFinite, end.y.isFinite,
+                      application.minX.isFinite, application.minY.isFinite,
+                      visible.contains(start), visible.contains(end), start.y > end.y else {
+                    fail("Settings must expose valid unobscured gesture bounds for \(name)",
+                         "safari-settings-scroll-bounds-invalid", settings)
+                    return false
+                }
+                let origin = settings.coordinate(withNormalizedOffset: .zero)
+                let from = origin.withOffset(CGVector(dx: start.x - application.minX, dy: start.y - application.minY))
+                let to = origin.withOffset(CGVector(dx: end.x - application.minX, dy: end.y - application.minY))
+                from.press(forDuration: 0.1, thenDragTo: to)
             }
             fail("Settings must reveal \(name) through its own list",
                  "safari-settings-\(name.lowercased())-missing", settings)
@@ -236,12 +272,14 @@ final class PreviewTests: XCTestCase {
             fail("Settings must expose its root list", "safari-settings-unavailable", settings)
             return
         }
-        let apps = settings.buttons.matching(NSPredicate(format:
+        let appsButton = settings.buttons.matching(NSPredicate(format:
             "identifier == %@ OR label == %@", "com.apple.settings.apps", "Apps")).firstMatch
+        let apps = appsButton.exists ? appsButton : settings.cells.staticTexts["Apps"].firstMatch
         guard reveal(apps, "Apps", swipes: 5, budget: 18) else { return }
         apps.tap()
-        let safariSettings = settings.buttons.matching(NSPredicate(format:
+        let safariButton = settings.buttons.matching(NSPredicate(format:
             "identifier == %@ OR label == %@", "com.apple.mobilesafari", "Safari")).firstMatch
+        let safariSettings = safariButton.exists ? safariButton : settings.cells.staticTexts["Safari"].firstMatch
         guard reveal(safariSettings, "Safari", swipes: 8, budget: 25) else { return }
         safariSettings.tap()
         guard reveal(row("Extensions"), "Extensions", swipes: 5, budget: 15) else { return }
