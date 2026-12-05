@@ -183,6 +183,31 @@ test('authentication returning to a previous session never consumes an unconfirm
   await page.getByRole('button', { name: 'Отменить', exact: true }).click();
 });
 
+for (const path of ['/sessions/previous', '/sessions/new']) {
+  test(`retry after authentication at ${path} starts a fresh home-page search`, async ({ page }) => {
+    let oldSubmissions = 0;
+    await page.exposeFunction('reportOldSubmission', () => { oldSubmissions++; });
+    await open(page, 'после авторизации');
+    await mount(page, { authOnSubmit: true });
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.goto(`https://giga.chat${path}`);
+    await mount(page);
+    await page.locator('form').evaluate(form => {
+      form.addEventListener('submit', () => window.reportOldSubmission());
+    });
+    await expect(page.getByRole('status')).toContainText('Передача запроса не подтверждена');
+    await page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await expect(page).toHaveURL('https://giga.chat/');
+    expect(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)).phase, storageKey)).toBe('ready');
+    await mount(page);
+    await expect.poll(() => sent(page)).toEqual([{ query: 'после авторизации', value: 'после авторизации' }]);
+    expect(oldSubmissions).toBe(0);
+    expect(await page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBeNull();
+    await page.waitForTimeout(150);
+    expect(await sent(page)).toHaveLength(1);
+  });
+}
+
 test('hidden stale forms and hidden submit buttons are never used', async ({ page }) => {
   await open(page, 'видимая форма');
   await mount(page, { hidden: true });

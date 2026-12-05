@@ -84,3 +84,4 @@ python3 ~/.agents/common/scripts/agent_secrets.py -- \
 Источники: [декларативные правила Safari и разрешения](https://developer.apple.com/documentation/safariservices/blocking-content-with-your-safari-web-extension),
 [Safari 17](https://developer.apple.com/documentation/safari-release-notes/safari-17-release-notes),
 [запуск и установка Safari Web Extension](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension).
+Вход GigaChat проверен по [публичному клиенту neo 0.17.0](https://media.giga.chat/gigachat-neo/0.17.0/assets/6290.a39132310ef687fc.js).

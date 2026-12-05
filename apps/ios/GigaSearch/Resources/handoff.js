@@ -99,6 +99,9 @@
         banner.remove(); banner = null;
         pending.phase = 'ready';
         store();
+        // Recovery may return from authentication into an older conversation.
+        // Always start a fresh turn at the canonical home page in this tab.
+        if (location.pathname !== '/') { location.assign('https://giga.chat/'); return; }
         start();
       }],
       ['Отменить', () => { forget(); finish(); }],
