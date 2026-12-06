@@ -145,6 +145,35 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         self.assertIn('preview_safari.py failure --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT"', failure[1])
         self.assertNotIn('Preview.xcresult', failure[1])
 
+    def test_safari_global_appearance_restores_outside_xctest_even_when_ui_fails(self):
+        step = re.search(r'- name: Exercise selected native UI without compiling\n.*?        run: \|\n(.*?)(?=\n      - )', self.source, re.S)
+        script = textwrap.dedent(step[1])
+        setup = script[script.index("coordinator=''\n"):script.index('trap cleanup_preview EXIT')]
+        self.assertIn('stop_preview_child "$coordinator" TERM', setup)
+        self.assertLess(setup.index('stop_preview_child "$coordinator"'), setup.index('preview_safari.py restore'))
+        self.assertIn('preview_safari.py coordinate', script)
+        self.assertLess(script.index('preview_safari.py coordinate'), script.index('xcodebuild test-without-building'))
+        fallback = re.search(r'- name: Restore global Safari preview appearance\n(.*?)(?=\n      - )', self.source, re.S)
+        self.assertIsNotNone(fallback)
+        self.assertIn('always()', fallback[1])
+        self.assertIn("steps.hydrate.outcome == 'success'", fallback[1])
+        self.assertIn('preview_safari.py restore', fallback[1])
+        self.assertNotIn('Preview.xcresult', fallback[1])
+        for test_exit, restore_exit, expected in ((0, 0, 0), (23, 0, 23), (0, 17, 17), (23, 17, 23)):
+            with self.subTest(test_exit=test_exit, restore_exit=restore_exit), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                executable = root / 'python3'
+                executable.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$PREVIEW_TRACE"\nexit "$PREVIEW_RESTORE_EXIT"\n')
+                executable.chmod(0o755)
+                result = subprocess.run(['bash', '-e', '-c', setup + '\ntrap cleanup_preview EXIT\nexit ' + str(test_exit)],
+                    env={**os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                         'PREVIEW_PLATFORM': 'ios', 'PREVIEW_SCENARIO': 'safari', 'PREVIEW_SIMULATOR': 'fixture',
+                         'PREVIEW_OUTPUT': str(root), 'PREVIEW_TRACE': str(root / 'trace'),
+                         'PREVIEW_RESTORE_EXIT': str(restore_exit)}, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertIn('preview_safari.py restore --simulator fixture', (root / 'trace').read_text())
+                self.assertFalse((root / 'Preview.xcresult').exists())
+
     def test_manual_dispatch_defaults_to_daily_and_keeps_both_explicit(self):
         scenario = re.search(r'\n      scenario:\n(.*?)(?=\n      \w+:)', self.source, re.S)
         self.assertIsNotNone(scenario)

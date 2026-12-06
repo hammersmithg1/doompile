@@ -5,10 +5,14 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import signal
 import subprocess
 import time
+import uuid
 
 SAFARI = 'com.apple.mobilesafari'
+RUNNER = 'app.doompile.uitests.xctrunner'
+APPEARANCE_PREFIX = 'doompile-safari-appearance-'
 LOG_LIMIT = 128 * 1024
 LAUNCH_PREDICATE = ('(process == "MobileSafari" OR process == "SpringBoard" OR process == "runningboardd" '
                     'OR process == "launchd_sim") AND (eventMessage CONTAINS[c] "com.apple.mobilesafari" '
@@ -47,20 +51,61 @@ def screenshot(simulator, output, name, deadline):
 
 
 def write_json(output, name, evidence):
-    (output / name).write_text(json.dumps(evidence, sort_keys=True, indent=2) + '\n')
+    temporary = output / (name + '.' + uuid.uuid4().hex + '.tmp')
+    temporary.write_text(json.dumps(evidence, sort_keys=True, indent=2) + '\n')
+    temporary.replace(output / name)
+
+
+def appearance(simulator, deadline, mode=None):
+    arguments = ['xcrun', 'simctl', 'ui', simulator, 'appearance']
+    result = command(arguments + ([mode] if mode else []), deadline, maximum=3)
+    value = result['stdout'].strip().lower() if mode is None else None
+    return {**status(result), 'appearance': value if value in ('light', 'dark') else None}
+
+
+def successful(result):
+    return result['exitCode'] == 0 and not result['timedOut']
+
+
+def read_session(simulator, output):
+    session = json.loads((output / 'safari-prewarm.json').read_text())
+    original = session.get('originalReadback', {})
+    if (session.get('simulatorUDID') != simulator or session.get('originalAppearance') not in ('light', 'dark')
+            or not re.fullmatch(r'[0-9a-f]{32}', session.get('nonce', ''))
+            or original.get('exitCode') != 0 or original.get('timedOut') is not False
+            or original.get('appearance') != session.get('originalAppearance')):
+        raise ValueError('invalid appearance session')
+    return session
 
 
 def prewarm(simulator, output):
     # The entire public launch + native screen capture fits the existing 60s
     # setup budget. Leave the final ten seconds for independent screen evidence.
     deadline = time.monotonic() + 60
-    evidence = {'schema': 1, 'bundleIdentifier': SAFARI, 'budgetSeconds': 60}
+    evidence = {'schema': 1, 'bundleIdentifier': SAFARI, 'budgetSeconds': 60,
+                'simulatorUDID': simulator, 'nonce': uuid.uuid4().hex}
     try:
         installed = json.loads((output / 'safari-installation.json').read_text())
         if not isinstance(installed, dict) or installed.get('verified') is not True:
             raise ValueError()
     except (OSError, ValueError, TypeError):
         evidence.update(ready=False, reason='installation_not_verified')
+        write_json(output, 'safari-prewarm.json', evidence)
+        return 1
+    original = appearance(simulator, deadline)
+    evidence['originalReadback'] = original
+    evidence['originalAppearance'] = original['appearance']
+    # Persist the original before any mutation so always-cleanup can restore
+    # it even if launch or the test process subsequently fails.
+    write_json(output, 'safari-prewarm.json', evidence)
+    if not successful(original) or original['appearance'] is None:
+        evidence.update(ready=False, reason='original_appearance_unavailable')
+        write_json(output, 'safari-prewarm.json', evidence)
+        return 1
+    evidence['lightSet'] = appearance(simulator, deadline, 'light')
+    evidence['lightReadback'] = appearance(simulator, deadline)
+    if not successful(evidence['lightSet']) or not successful(evidence['lightReadback']) or evidence['lightReadback']['appearance'] != 'light':
+        evidence.update(ready=False, reason='light_appearance_not_verified')
         write_json(output, 'safari-prewarm.json', evidence)
         return 1
     result = command(['xcrun', 'simctl', 'launch', simulator, SAFARI], deadline, reserve=10)
@@ -82,6 +127,82 @@ def prewarm(simulator, output):
     evidence['screenshot'] = screenshot(simulator, output, 'safari-prewarm.png', deadline)
     write_json(output, 'safari-prewarm.json', evidence)
     return 0 if launched else 1
+
+
+def coordinate(simulator, output):
+    """One fixed Dark request in this runner's Documents; never execute input."""
+    deadline = time.monotonic() + 710
+    stopped = [False]
+    def stop(_signal, _frame):
+        stopped[0] = True
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    session = read_session(simulator, output)
+    if session.get('ready') is not True or session.get('lightReadback', {}).get('appearance') != 'light':
+        return 1
+    base = {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator}
+    documents = None
+    while not stopped[0] and time.monotonic() < deadline:
+        if documents is None:
+            result = command(['xcrun', 'simctl', 'get_app_container', simulator, RUNNER, 'data'], deadline, maximum=3)
+            container = Path(result['stdout'].strip())
+            if successful(result) and container.is_absolute() and container.is_dir():
+                documents = container / 'Documents'
+                documents.mkdir(exist_ok=True)
+                for suffix in ('request', 'ack'):
+                    (documents / (APPEARANCE_PREFIX + suffix + '.json')).unlink(missing_ok=True)
+                write_json(documents, APPEARANCE_PREFIX + 'config.json', {**base, 'appearance': 'light'})
+                write_json(output, 'safari-appearance-coordinator.json', {**base, 'status': 'waiting'})
+            else:
+                time.sleep(0.25)
+                continue
+        try:
+            request = json.loads((documents / (APPEARANCE_PREFIX + 'request.json')).read_text())
+        except (OSError, ValueError):
+            time.sleep(0.1)
+            continue
+        request_id = request.get('requestID') if isinstance(request, dict) else None
+        valid_id = isinstance(request_id, str) and re.fullmatch(
+            r'[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}', request_id) is not None
+        valid = (valid_id and request.get('schema') == 1 and request.get('nonce') == base['nonce']
+                 and request.get('simulatorUDID') == simulator and request.get('action') == 'dark')
+        ack = {**base, 'action': 'dark', 'requestID': request_id if valid_id else None, 'status': 'rejected'}
+        if valid and not stopped[0]:
+            ack['set'] = appearance(simulator, deadline, 'dark')
+            ack['readback'] = appearance(simulator, deadline)
+            if successful(ack['set']) and successful(ack['readback']) and ack['readback']['appearance'] == 'dark':
+                ack['status'] = 'applied'
+            else:
+                ack['status'] = 'failed'
+        write_json(documents, APPEARANCE_PREFIX + 'ack.json', ack)
+        write_json(output, 'safari-appearance-coordinator.json', ack)
+        return 0 if ack['status'] == 'applied' else 1
+    write_json(output, 'safari-appearance-coordinator.json', {**base, 'status': 'stopped' if stopped[0] else 'timeout'})
+    return 0 if stopped[0] else 1
+
+
+def restore(simulator, output):
+    deadline = time.monotonic() + 10
+    try:
+        session = read_session(simulator, output)
+    except (OSError, ValueError, TypeError, AttributeError):
+        # No original readback means setup never changed global appearance.
+        write_json(output, 'safari-appearance-restore.json', {'schema': 1, 'status': 'no_original_appearance'})
+        return 0
+    try:
+        previous = json.loads((output / 'safari-appearance-restore.json').read_text())
+        if previous.get('nonce') == session['nonce'] and previous.get('status') == 'restored':
+            return 0
+    except (OSError, ValueError, AttributeError):
+        pass
+    evidence = {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator,
+                'originalAppearance': session['originalAppearance']}
+    evidence['set'] = appearance(simulator, deadline, session['originalAppearance'])
+    evidence['readback'] = appearance(simulator, deadline)
+    restored = successful(evidence['set']) and successful(evidence['readback']) and evidence['readback']['appearance'] == session['originalAppearance']
+    evidence['status'] = 'restored' if restored else 'failed'
+    write_json(output, 'safari-appearance-restore.json', evidence)
+    return 0 if restored else 1
 
 
 def redacted_log(value):
@@ -111,12 +232,12 @@ def failure_evidence(simulator, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('prewarm', 'failure'))
+    parser.add_argument('mode', choices=('prewarm', 'coordinate', 'restore', 'failure'))
     parser.add_argument('--simulator', required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    return prewarm(args.simulator, args.output) if args.mode == 'prewarm' else failure_evidence(args.simulator, args.output)
+    return {'prewarm': prewarm, 'coordinate': coordinate, 'restore': restore, 'failure': failure_evidence}[args.mode](args.simulator, args.output)
 
 
 if __name__ == '__main__':

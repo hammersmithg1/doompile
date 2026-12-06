@@ -313,7 +313,38 @@ jobs:
             xcrun simctl io "$PREVIEW_SIMULATOR" recordVideo --codec=h264 \
               "$PREVIEW_OUTPUT/preview.mp4" > "$PREVIEW_OUTPUT/recording.log" 2>&1 &
             recorder=$!
-            trap 'kill -INT "$recorder" 2>/dev/null || true; wait "$recorder" || true' EXIT
+          fi
+          coordinator=''
+          stop_preview_child() {
+            local child="$1" signal="$2"
+            [ -n "$child" ] || return 0
+            kill -"$signal" "$child" 2>/dev/null || true
+            for attempt in {1..80}; do
+              kill -0 "$child" 2>/dev/null || break
+              sleep 0.1
+            done
+            kill -KILL "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+          }
+          cleanup_preview() {
+            local result=$?
+            trap - EXIT INT TERM
+            stop_preview_child "$coordinator" TERM
+            stop_preview_child "${recorder:-}" INT
+            if [ "$PREVIEW_PLATFORM" = ios ] && { [ "$PREVIEW_SCENARIO" = safari ] || [ "$PREVIEW_SCENARIO" = safari-recovery ]; }; then
+              python3 .agents/ci/preview_safari.py restore --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" || {
+                restore_result=$?
+                [ "$result" -ne 0 ] || result=$restore_result
+              }
+            fi
+            exit "$result"
+          }
+          trap cleanup_preview EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          if [ "$PREVIEW_PLATFORM" = ios ] && { [ "$PREVIEW_SCENARIO" = safari ] || [ "$PREVIEW_SCENARIO" = safari-recovery ]; }; then
+            python3 .agents/ci/preview_safari.py coordinate --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" &
+            coordinator=$!
           fi
           xcodebuild test-without-building -xctestrun '${{ steps.hydrate.outputs.xctestrun }}' \
             -destination "$PREVIEW_DESTINATION" -resultBundlePath "$PREVIEW_OUTPUT/Preview.xcresult" \
@@ -329,6 +360,9 @@ jobs:
           if summary.get('passedTests') != expected or summary.get('totalTestCount') != expected:
               raise SystemExit(f'Expected {expected} passed preview tests; got {summary}')
           PY
+      - name: Restore global Safari preview appearance
+        if: always() && matrix.platform == 'ios' && (inputs.scenario == 'safari' || inputs.scenario == 'safari-recovery') && steps.hydrate.outcome == 'success'
+        run: python3 .agents/ci/preview_safari.py restore --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT"
       - name: Collect independent Safari failure evidence
         if: always() && matrix.platform == 'ios' && (inputs.scenario == 'safari' || inputs.scenario == 'safari-recovery') && steps.hydrate.outcome == 'success' && job.status != 'success'
         run: python3 .agents/ci/preview_safari.py failure --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT"

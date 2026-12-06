@@ -98,8 +98,8 @@ final class PreviewTests: XCTestCase {
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         let articleHeading = "GigaChat 3.5 Reasoning: Russia’s first open-weights reasoning model"
-        let previousAppearance = XCUIDevice.shared.appearance
-        XCUIDevice.shared.appearance = .light
+        var appearanceSession: [String: Any]?
+        var verifiedAppearance = "unverified"
         var ownsTab = false
         var failure: String?
         func evidence(_ name: String, _ application: XCUIApplication) {
@@ -179,6 +179,7 @@ final class PreviewTests: XCTestCase {
             return field.exists ? field : safari.searchFields.matching(predicate).firstMatch
         }
         func prepareSafariNavigation() -> Bool {
+            guard loadAppearanceSession() else { return false }
             // The public CLI fixture has already warmed the system app. Bring
             // its existing scene forward before asking it to open our own URL.
             safari.activate()
@@ -231,7 +232,37 @@ final class PreviewTests: XCTestCase {
             }
             return searchSwitch
         }
-        func refreshSafariAppearance(dark: Bool, dismissPopup: Bool) -> Bool {
+        func appearanceFile(_ name: String) -> URL {
+            FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("doompile-safari-appearance-" + name + ".json")
+        }
+        func appearanceJSON(_ name: String) -> [String: Any]? {
+            guard let data = try? Data(contentsOf: appearanceFile(name)) else { return nil }
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
+        func loadAppearanceSession() -> Bool {
+            if appearanceSession != nil { return true }
+            let configured = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                appearanceJSON("config") != nil
+            }, object: nil)
+            guard XCTWaiter.wait(for: [configured], timeout: 3) == .completed,
+                  let config = appearanceJSON("config"), config["schema"] as? Int == 1,
+                  let selected = config["simulatorUDID"] as? String,
+                  let selectedUUID = UUID(uuidString: selected),
+                  let actual = ProcessInfo.processInfo.environment["SIMULATOR_UDID"],
+                  UUID(uuidString: actual) == selectedUUID,
+                  let nonce = config["nonce"] as? String,
+                  nonce.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
+                  config["appearance"] as? String == "light" else {
+                fail("The host appearance session must match this actual Simulator and verified Light mode",
+                     "safari-appearance-session-invalid", safari)
+                return false
+            }
+            appearanceSession = config
+            verifiedAppearance = "light"
+            return true
+        }
+        func requestSafariDarkAppearance(dismissPopup: Bool) -> Bool {
             if dismissPopup {
                 let done = safari.navigationBars["Поиск в GigaChat · тест"].buttons["Done"].firstMatch
                 guard done.exists && done.isHittable else {
@@ -252,18 +283,40 @@ final class PreviewTests: XCTestCase {
                     }
                 }
             }
-            // The measured running Safari sheet retained Light after the
-            // public appearance setter. Background it, apply the requested
-            // device appearance, then activate the same owned tab. This sends
-            // no new navigation or query and preserves pending recovery.
-            XCUIDevice.shared.press(.home)
-            let requested: XCUIDevice.Appearance = dark ? .dark : .light
-            XCUIDevice.shared.appearance = requested
-            guard XCUIDevice.shared.appearance == requested else {
-                fail("The device must report the requested appearance before Safari resumes",
-                     "safari-appearance-readback-mismatch", XCUIApplication(bundleIdentifier: "com.apple.springboard"))
+            guard loadAppearanceSession(), let config = appearanceSession else { return false }
+            let requestID = UUID().uuidString
+            let request: [String: Any] = ["schema": 1, "nonce": config["nonce"]!,
+                "simulatorUDID": config["simulatorUDID"]!, "requestID": requestID, "action": "dark"]
+            do {
+                let data = try JSONSerialization.data(withJSONObject: request)
+                try data.write(to: appearanceFile("request"), options: .atomic)
+            } catch {
+                fail("The runner must atomically request its fixed Dark appearance action",
+                     "safari-appearance-request-failed", safari)
                 return false
             }
+            var acknowledgement: [String: Any]?
+            let applied = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let ack = appearanceJSON("ack"), ack["requestID"] as? String == requestID else { return false }
+                acknowledgement = ack
+                return true
+            }, object: nil)
+            let completed = XCTWaiter.wait(for: [applied], timeout: 15) == .completed
+            let ack = acknowledgement ?? [:]
+            let readback = ack["readback"] as? [String: Any] ?? [:]
+            guard completed, ack["schema"] as? Int == 1,
+                  ack["nonce"] as? String == config["nonce"] as? String,
+                  ack["simulatorUDID"] as? String == config["simulatorUDID"] as? String,
+                  ack["action"] as? String == "dark", ack["status"] as? String == "applied",
+                  readback["exitCode"] as? Int == 0, readback["timedOut"] as? Bool == false,
+                  readback["appearance"] as? String == "dark" else {
+                fail("The host must acknowledge this fresh Dark request with matching Simulator CLI readback",
+                     "safari-appearance-ack-invalid", safari)
+                return false
+            }
+            verifiedAppearance = "dark"
+            // The existing Safari scene and owned tab stay alive. Global
+            // Simulator appearance is authoritative; pixels still prove UI.
             safari.activate()
             return true
         }
@@ -273,8 +326,6 @@ final class PreviewTests: XCTestCase {
                 && frame.width > 0 && frame.height > 0
         }
         func captureSafariTheme(dark: Bool, anchor: XCUIElement, surface: String, companion: XCUIElement? = nil) -> Bool {
-            let requestedAppearance: XCUIDevice.Appearance = dark ? .dark : .light
-            let reportedAppearance = XCUIDevice.shared.appearance
             let theme = dark ? "dark" : "light"
             var stage = "initial-decode"
             var previous: [UInt8]?
@@ -291,7 +342,7 @@ final class PreviewTests: XCTestCase {
             }
             func recordPixels() {
                 let pixels = XCTAttachment(string:
-                    "Safari surface=\(surface); theme=\(theme); stage=\(stage); deviceRequested=\(requestedAppearance); deviceReported=\(reportedAppearance); sourcePixels=\(lastSize); nativeWindow=\(windowFrame); controlBounds=\(bounds); scale=\(scale); cropPixels=\(crop); rgba=\(lastSample); consecutiveMatches=\(stable)")
+                    "Safari surface=\(surface); theme=\(theme); stage=\(stage); cliVerifiedAppearance=\(verifiedAppearance); sourcePixels=\(lastSize); nativeWindow=\(windowFrame); controlBounds=\(bounds); scale=\(scale); cropPixels=\(crop); rgba=\(lastSample); consecutiveMatches=\(stable)")
                 pixels.name = "safari-\(surface)-\(theme)-pixel-check"
                 pixels.lifetime = .keepAlways
                 add(pixels)
@@ -307,8 +358,8 @@ final class PreviewTests: XCTestCase {
             // Record decode success before any potentially slow AX lookup.
             lastSize = CGSize(width: CGFloat(initialImage.width), height: CGFloat(initialImage.height))
             stage = "appearance-readback"
-            guard reportedAppearance == requestedAppearance else {
-                return invalidGeometry("The device must report the requested appearance before its capture")
+            guard verifiedAppearance == theme else {
+                return invalidGeometry("The host CLI must verify the requested global appearance before its capture")
             }
             stage = "native-window"
             let window = safari.windows.firstMatch
@@ -515,7 +566,7 @@ final class PreviewTests: XCTestCase {
             }
             // The owned tab is the fixture. System-process termination adds no
             // cleanup and took 22s in the measured run; leave the system apps.
-            XCUIDevice.shared.appearance = previousAppearance
+            // The host restores global appearance outside the bounded XCTest case.
             // Record the failure after cleanup, including on early returns.
             if let message = failure { XCTFail(message) }
         }
@@ -719,7 +770,7 @@ final class PreviewTests: XCTestCase {
                      "safari-recovery-light-controls-missing", safari)
                 return
             }
-            guard refreshSafariAppearance(dark: true, dismissPopup: false) else { return }
+            guard requestSafariDarkAppearance(dismissPopup: false) else { return }
             guard captureSafariTheme(dark: true, anchor: retry, surface: "recovery", companion: cancel) else { return }
             guard status.exists && cancel.exists && cancel.isHittable else {
                 fail("Both real recovery actions must remain visible through the dark capture",
@@ -761,7 +812,7 @@ final class PreviewTests: XCTestCase {
         guard let searchSwitch = openSearchPopup() else { return }
         guard captureSafariTheme(dark: false, anchor: searchSwitch, surface: "popup") else { return }
         guard capturePopupFooter(theme: "light") else { return }
-        guard refreshSafariAppearance(dark: true, dismissPopup: true) else { return }
+        guard requestSafariDarkAppearance(dismissPopup: true) else { return }
         guard let darkSwitch = openSearchPopup() else { return }
         guard captureSafariTheme(dark: true, anchor: darkSwitch, surface: "popup") else { return }
         guard capturePopupFooter(theme: "dark") else { return }
