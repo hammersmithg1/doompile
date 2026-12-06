@@ -104,6 +104,8 @@ final class PreviewTests: XCTestCase {
         var appearanceSession: [String: Any]?
         var verifiedAppearance = "unverified"
         var ownsTab = false
+        var ownsArticle = recovery
+        var observedSearchRedirect = false
         var failure: String?
         func evidence(_ name: String, _ application: XCUIApplication) {
             let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -151,6 +153,10 @@ final class PreviewTests: XCTestCase {
         }
         func moreButton() -> XCUIElement {
             safari.otherElements["CapsuleViewController"].buttons["More"].firstMatch
+        }
+        func safariIntroductionVisible() -> Bool {
+            let popover = safari.popovers.firstMatch
+            return popover.exists && popover.staticTexts["View Bookmarks, Share Menu, and Open Tabs"].exists
         }
         func dismissSafariIntroduction() -> Bool {
             let popover = safari.popovers.firstMatch
@@ -206,34 +212,46 @@ final class PreviewTests: XCTestCase {
             return true
         }
         func openSearchPopup() -> XCUIElement? {
-            guard dismissSafariIntroduction() else { return nil }
-            let pageMenu = pageMenuButton()
-            guard (pageMenu.exists || pageMenu.waitForExistence(timeout: 5)) && pageMenu.isHittable else {
-                fail("Safari must expose its Page Menu to review the installed extension popup",
-                     "safari-page-menu-unavailable", safari)
-                return nil
+            for attempt in 0...1 {
+                guard dismissSafariIntroduction() else { return nil }
+                let pageMenu = pageMenuButton()
+                guard (pageMenu.exists || pageMenu.waitForExistence(timeout: 5)) && pageMenu.isHittable else {
+                    if attempt == 0 && safariIntroductionVisible() { continue }
+                    fail("Safari must expose its Page Menu to review the installed extension popup",
+                         "safari-page-menu-unavailable", safari)
+                    return nil
+                }
+                pageMenu.tap()
+                // Safari uses manifest.short_name and a Cell in this menu.
+                let action = safari.otherElements["PageFormatMenu"].cells.matching(NSPredicate(format:
+                    "label == %@", "GigaChat · тест")).firstMatch
+                guard (action.exists || action.waitForExistence(timeout: 5)) && action.isHittable else {
+                    if attempt == 0 && safariIntroductionVisible() { continue }
+                    fail("The enabled search extension must have an action in Safari's extension menu",
+                         "safari-popup-action-unavailable", safari)
+                    return nil
+                }
+                action.tap()
+                let searchSwitch = safari.switches["Перенаправлять поиск"].firstMatch
+                let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    (searchSwitch.exists && searchSwitch.isEnabled && searchSwitch.isHittable)
+                        || safariIntroductionVisible()
+                }, object: nil)
+                let settled = XCTWaiter.wait(for: [ready], timeout: 10) == .completed
+                if settled && searchSwitch.exists && searchSwitch.isEnabled && searchSwitch.isHittable {
+                    return searchSwitch
+                }
+                // The first-use tip can arrive after the initial menu tap.
+                // Retry once on that exact tip or an actually cancelled sheet
+                // over the stable, genuine article; never synthesize its UI.
+                let cancelled = !safari.navigationBars["Поиск в GigaChat · тест"].exists
+                    && safari.webViews.staticTexts[articleHeading].exists && pageMenu.exists && pageMenu.isHittable
+                if attempt == 0 && (safariIntroductionVisible() || cancelled) { continue }
+                break
             }
-            pageMenu.tap()
-            // Safari's actual Page Menu uses manifest.short_name and a Cell,
-            // while Settings uses the longer name.
-            let action = safari.otherElements["PageFormatMenu"].cells.matching(NSPredicate(format:
-                "label == %@", "GigaChat · тест")).firstMatch
-            guard (action.exists || action.waitForExistence(timeout: 5)) && action.isHittable else {
-                fail("The enabled search extension must have an action in Safari's extension menu",
-                     "safari-popup-action-unavailable", safari)
-                return nil
-            }
-            action.tap()
-            let searchSwitch = safari.switches["Перенаправлять поиск"].firstMatch
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                searchSwitch.exists && searchSwitch.isEnabled && searchSwitch.isHittable
-            }, object: nil)
-            guard XCTWaiter.wait(for: [ready], timeout: 10) == .completed else {
-                fail("The actual Safari popup must load its search setting",
-                     "safari-popup-setting-unavailable", safari)
-                return nil
-            }
-            return searchSwitch
+            fail("The actual Safari popup must load its search setting",
+                 "safari-popup-setting-unavailable", safari)
+            return nil
         }
         func appearanceFile(_ name: String) -> URL {
             FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -534,18 +552,23 @@ final class PreviewTests: XCTestCase {
                  "safari-popup-\(theme)-instructions-unavailable", safari)
             return false
         }
-        defer {
-            // Close only the current tab opened by this probe. Navigating away
-            // would retain GigaChat's pending sessionStorage in the same tab.
-            if ownsTab, safari.state != .notRunning {
-                if safari.state != .runningForeground { safari.activate() }
-                _ = dismissSafariIntroduction()
-                let done = safari.buttons["Done"].firstMatch
-                if done.exists && done.isHittable { done.tap() }
-                let dismiss = safari.otherElements["PopoverDismissRegion"].firstMatch
-                if dismiss.exists && dismiss.isHittable { dismiss.tap() }
-                // The observed compact More menu exposes All Tabs directly.
-                // Avoid probing nonexistent close/context controls before it.
+        func closeOwnedTab() -> Bool {
+            guard ownsTab else { return true }
+            guard safari.state != .notRunning else {
+                fail("Safari stopped before the probe's own tab cleanup could be confirmed",
+                     "safari-tab-cleanup-app-stopped", safari)
+                return false
+            }
+            if safari.state != .runningForeground { safari.activate() }
+            guard dismissSafariIntroduction() else { return false }
+            let done = safari.navigationBars["Поиск в GigaChat · тест"].buttons["Done"].firstMatch
+            if done.exists && done.isHittable { done.tap() }
+            let dismiss = safari.otherElements["PopoverDismissRegion"].firstMatch
+            if dismiss.exists && dismiss.isHittable { dismiss.tap() }
+            let overview = safari.textViews["TabOverview"].firstMatch
+            for attempt in 0...1 {
+                if overview.exists { break }
+                guard dismissSafariIntroduction() else { return false }
                 let more = moreButton()
                 if more.exists && more.isHittable {
                     more.tap()
@@ -557,49 +580,59 @@ final class PreviewTests: XCTestCase {
                     let tabs = tabsButton()
                     if tabs.exists && tabs.isHittable { tabs.tap() }
                 }
-                let overview = safari.textViews["TabOverview"].firstMatch
-                let cards = overview.buttons.matching(NSPredicate(format:
-                    "identifier == %@ AND label CONTAINS %@", "TabOverviewItemView?IsPinned=false",
-                    recovery ? articleHeading : "ГигаЧат"))
-                let card = cards.firstMatch
-                let closes = card.buttons.matching(NSPredicate(format: "label == %@", "Close"))
-                let close = closes.firstMatch
-                // The overview's first-use tip has a separate Close button.
-                // Require one matching owned GigaChat card and scope its exact
-                // nested action. Preserve the prewarm's possible Start Page
-                // and every other card; ambiguous GigaChat matches must fail.
-                let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    guard overview.exists && card.exists && cards.count == 1
-                        && closes.count == 1 && close.exists && close.isHittable else { return false }
-                    let title = card.label
-                    return recovery ? title.contains(articleHeading) : title.contains("ГигаЧат")
-                }, object: nil)
-                if XCTWaiter.wait(for: [ready], timeout: 3) == .completed {
-                    let cardTitle = card.label
-                    let ownedCard = cards.matching(NSPredicate(format: "label == %@", cardTitle)).firstMatch
-                    close.tap()
-                    let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                        let address = addressField()
-                        return !ownedCard.exists && (!address.exists
-                            || !(address.value as? String ?? "").contains("giga.chat"))
-                    }, object: nil)
-                    if XCTWaiter.wait(for: [closed], timeout: 3) == .completed {
-                        ownsTab = false
-                        evidence("safari-own-tab-closed", safari)
-                    }
-                }
-                if ownsTab {
-                    fail("The probe's own Safari tab could not be confirmed closed",
-                         "safari-tab-cleanup-unconfirmed", safari)
-                }
-            } else if ownsTab {
-                fail("Safari stopped before the probe's own tab cleanup could be confirmed",
-                     "safari-tab-cleanup-app-stopped", safari)
+                if attempt == 0 && safariIntroductionVisible() { continue }
+                break
             }
-            // The owned tab is the fixture. System-process termination adds no
-            // cleanup and took 22s in the measured run; leave the system apps.
-            // The host restores global appearance outside the bounded XCTest case.
-            // Record the failure after cleanup, including on early returns.
+            let allCards = overview.buttons.matching(NSPredicate(format:
+                "identifier BEGINSWITH %@", "TabOverviewItemView?"))
+            let unpinned = overview.buttons.matching(identifier: "TabOverviewItemView?IsPinned=false")
+            var ownedCard: XCUIElement?
+            var close: XCUIElement?
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard overview.exists else { return false }
+                let known = unpinned.matching(NSPredicate(format: "label CONTAINS %@",
+                    ownsArticle ? articleHeading : "ГигаЧат"))
+                let authentication = unpinned.matching(NSPredicate(format: "label == %@", "Сбер ID"))
+                let candidates: XCUIElementQuery
+                if known.count == 1 {
+                    candidates = known
+                } else if !ownsArticle && observedSearchRedirect && allCards.count == 1
+                    && unpinned.count == 1 && authentication.count == 1 {
+                    // This exact auth title was observed after our own Giga
+                    // redirect. A sole global card cannot belong to another
+                    // retained tab; never extend this exception to ambiguity.
+                    candidates = authentication
+                } else { return false }
+                let card = candidates.firstMatch
+                let closes = card.buttons.matching(NSPredicate(format: "label == %@", "Close"))
+                guard card.exists && closes.count == 1 && closes.firstMatch.isHittable else { return false }
+                ownedCard = card
+                close = closes.firstMatch
+                return true
+            }, object: nil)
+            if XCTWaiter.wait(for: [ready], timeout: 3) == .completed, let ownedCard, let close {
+                let previousCount = allCards.count
+                close.tap()
+                let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    let address = addressField()
+                    return !ownedCard.exists && allCards.count == previousCount - 1
+                        && (!address.exists || !(address.value as? String ?? "").contains("giga.chat"))
+                }, object: nil)
+                if XCTWaiter.wait(for: [closed], timeout: 3) == .completed {
+                    ownsTab = false
+                    evidence(ownsArticle ? "safari-own-article-tab-closed" : "safari-own-search-tab-closed", safari)
+                    return true
+                }
+            }
+            fail("The probe's own Safari tab could not be confirmed closed",
+                 "safari-tab-cleanup-unconfirmed", safari)
+            return false
+        }
+        defer {
+            // Both the real search and stable article own separate disposable
+            // tabs. Closing each removes that tab's pending sessionStorage.
+            _ = closeOwnedTab()
+            // The host restores global appearance outside the XCTest budget.
             if let message = failure { XCTFail(message) }
         }
         // Both cases use the installed extension and their own Safari tab.
@@ -845,6 +878,21 @@ final class PreviewTests: XCTestCase {
         timing.name = "safari-redirect-observation"
         timing.lifetime = .keepAlways
         add(timing)
+        observedSearchRedirect = true
+        guard closeOwnedTab() else { return }
+        // GigaChat's home route can navigate into authentication while Safari
+        // opens its menu. Review the real popup over its stable public article.
+        ownsArticle = true
+        ownsTab = true
+        safari.open(URL(string: "https://giga.chat/blog/en/posts/gigachat-3-5-reasoning")!)
+        let article = safari.webViews.staticTexts[articleHeading].firstMatch
+        guard article.exists || article.waitForExistence(timeout: 20) else {
+            fail("The genuine stable article must load before reviewing Safari's popup",
+                 "safari-popup-article-missing", safari)
+            return
+        }
+        guard dismissSafariIntroduction() else { return }
+        evidence("safari-popup-article-fixture", safari)
         guard let searchSwitch = openSearchPopup() else { return }
         guard captureSafariTheme(dark: false, anchor: searchSwitch, surface: "popup") else { return }
         guard capturePopupFooter(theme: "light") else { return }
