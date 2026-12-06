@@ -95,22 +95,31 @@ final class PreviewTests: XCTestCase {
             screenshot.name = name
             screenshot.lifetime = .keepAlways
             add(screenshot)
-            let tree = XCTAttachment(string: application.state == .notRunning
-                ? "Application is not running" : application.debugDescription)
-            tree.name = name + "-accessibility"
-            tree.lifetime = .keepAlways
-            add(tree)
         }
         func fail(_ message: String, _ name: String, _ application: XCUIApplication) {
+            failure = failure ?? message
             evidence(name, application)
-            for (label, other) in [("settings", settings), ("browser", safari)] where other !== application {
-                let tree = XCTAttachment(string: other.state == .notRunning
-                    ? "Application is not running" : other.debugDescription)
+            var recordedForeground = false
+            func diagnostics(_ label: String, _ candidate: XCUIApplication) {
+                let state = candidate.state
+                // Background Settings AX snapshots took 23s in the measured
+                // failure. Capture only the active app's full failure hierarchy.
+                let detail: String
+                if state == .runningForeground && !recordedForeground {
+                    recordedForeground = true
+                    detail = candidate.debugDescription
+                } else {
+                    detail = "Application state=\(state.rawValue); background hierarchy not queried"
+                }
+                let tree = XCTAttachment(string: detail)
                 tree.name = name + "-" + label + "-accessibility"
                 tree.lifetime = .keepAlways
                 add(tree)
             }
-            failure = failure ?? message
+            diagnostics("current", application)
+            for (label, other) in [("settings", settings), ("browser", safari)] where other !== application {
+                diagnostics(label, other)
+            }
         }
         func row(_ label: String) -> XCUIElement {
             settings.staticTexts[label].firstMatch
@@ -125,6 +134,36 @@ final class PreviewTests: XCTestCase {
                 "identifier IN %@ OR label IN %@",
                 ["TabOverviewButton", "TabSwitcherButton"], ["Tabs", "Tab Overview"])).firstMatch
         }
+        func moreButton() -> XCUIElement {
+            let capsule = safari.otherElements["CapsuleViewController"].firstMatch
+            return capsule.exists ? capsule.buttons["More"].firstMatch : safari.toolbars.buttons["More"].firstMatch
+        }
+        func closeTabActions() -> XCUIElementQuery {
+            safari.buttons.matching(NSPredicate(format:
+                "(label ==[c] %@ OR label ==[c] %@) AND identifier != %@",
+                "Close This Tab", "Close Tab", "StopButton"))
+        }
+        func dismissSafariIntroduction() -> Bool {
+            let popover = safari.popovers.firstMatch
+            let tip = popover.staticTexts["View Bookmarks, Share Menu, and Open Tabs"].firstMatch
+            guard popover.exists && tip.exists else { return true }
+            // The observed first-launch tip obscures both native toolbar menus.
+            // Its exact close identifier cannot match the address StopButton.
+            let close = popover.buttons["xmark.circle.fill"].firstMatch
+            guard close.exists && close.isHittable else {
+                fail("Safari's identified first-use tip must expose its own close button",
+                     "safari-introduction-close-unavailable", safari)
+                return false
+            }
+            close.tap()
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !tip.exists }, object: nil)
+            guard XCTWaiter.wait(for: [gone], timeout: 3) == .completed else {
+                fail("Safari's first-use tip must dismiss before using toolbar menus",
+                     "safari-introduction-still-visible", safari)
+                return false
+            }
+            return true
+        }
         func addressField() -> XCUIElement {
             safari.textFields.matching(NSPredicate(format:
                 "identifier == %@ OR label CONTAINS[c] %@ OR label CONTAINS[c] %@",
@@ -134,41 +173,56 @@ final class PreviewTests: XCTestCase {
             // Close only the current tab opened by this probe. Navigating away
             // would retain GigaChat's pending sessionStorage in the same tab.
             if ownsTab, safari.state != .notRunning {
-                safari.activate()
+                if safari.state != .runningForeground { safari.activate() }
+                _ = dismissSafariIntroduction()
                 let done = safari.buttons["Done"].firstMatch
                 if done.exists && done.isHittable { done.tap() }
-                let pageMenu = pageMenuButton()
-                let visibleTabs = tabsButton()
-                if !(visibleTabs.exists && visibleTabs.isHittable) && pageMenu.exists && pageMenu.isHittable {
-                    pageMenu.tap()
-                }
-                let tabs = tabsButton()
-                if tabs.waitForExistence(timeout: 3) && tabs.isHittable {
-                    // Safari's tab-button menu addresses the current tab, while
-                    // a generic close button in its overview could target another.
-                    tabs.press(forDuration: 1)
-                    let close = safari.buttons.matching(NSPredicate(format:
-                        "label == %@ OR label == %@", "Close This Tab", "Close Tab")).firstMatch
-                    if close.waitForExistence(timeout: 3) && close.isHittable {
-                        close.tap()
-                        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                            let address = addressField()
-                            return !close.exists && (!address.exists
-                                || !(address.value as? String ?? "").contains("giga.chat"))
-                        }, object: nil)
-                        if XCTWaiter.wait(for: [closed], timeout: 3) == .completed {
-                            ownsTab = false
-                            evidence("safari-own-tab-closed", safari)
+                let dismiss = safari.otherElements["PopoverDismissRegion"].firstMatch
+                if dismiss.exists && dismiss.isHittable { dismiss.tap() }
+                let directClose = closeTabActions().firstMatch
+                if !(directClose.exists && directClose.isHittable) {
+                    let tabs = tabsButton()
+                    if tabs.exists && tabs.isHittable {
+                        tabs.press(forDuration: 1)
+                    } else {
+                        // Compact Safari exposes Tabs through its native More
+                        // menu; the captured initial toolbar has no Tabs button.
+                        let more = moreButton()
+                        if more.exists && more.isHittable {
+                            more.tap()
+                            let menuClose = closeTabActions().firstMatch
+                            if !(menuClose.exists && menuClose.isHittable) {
+                                let menuTabs = tabsButton()
+                                if menuTabs.waitForExistence(timeout: 2) && menuTabs.isHittable { menuTabs.tap() }
+                            }
                         }
+                    }
+                }
+                let close = closeTabActions().firstMatch
+                // In an overview, require one unique close action rather than
+                // selecting an arbitrary card from multiple existing tabs.
+                if close.waitForExistence(timeout: 3) && close.isHittable && closeTabActions().count == 1 {
+                    close.tap()
+                    let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                        let address = addressField()
+                        return !close.exists && (!address.exists
+                            || !(address.value as? String ?? "").contains("giga.chat"))
+                    }, object: nil)
+                    if XCTWaiter.wait(for: [closed], timeout: 3) == .completed {
+                        ownsTab = false
+                        evidence("safari-own-tab-closed", safari)
                     }
                 }
                 if ownsTab {
                     fail("The probe's own Safari tab could not be confirmed closed",
                          "safari-tab-cleanup-unconfirmed", safari)
                 }
+            } else if ownsTab {
+                fail("Safari stopped before the probe's own tab cleanup could be confirmed",
+                     "safari-tab-cleanup-app-stopped", safari)
             }
-            safari.terminate()
-            settings.terminate()
+            // The owned tab is the fixture. System-process termination adds no
+            // cleanup and took 22s in the measured run; leave the system apps.
             XCUIDevice.shared.appearance = previousAppearance
             // Record the failure after cleanup, including on early returns.
             if let message = failure { XCTFail(message) }
@@ -355,6 +409,7 @@ final class PreviewTests: XCTestCase {
         timing.name = "safari-redirect-observation"
         timing.lifetime = .keepAlways
         add(timing)
+        guard dismissSafariIntroduction() else { return }
         let pageMenu = pageMenuButton()
         guard pageMenu.waitForExistence(timeout: 5) && pageMenu.isHittable else {
             fail("Safari must expose its Page Menu to review the installed extension popup",
