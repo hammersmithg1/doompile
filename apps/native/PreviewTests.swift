@@ -297,7 +297,24 @@ final class PreviewTests: XCTestCase {
             fail("The extension must have an enable switch", "safari-extension-detail", settings)
             return
         }
-        if enabled.value as? String != "1" { enabled.tap() }
+        let alreadyEnabled = enabled.value as? String == "1"
+            || (enabled.value as? NSNumber)?.boolValue == true
+        if !alreadyEnabled {
+            // Settings exposes the full row and its nested UISwitch as two
+            // switches. The row's center missed the actual control at x305–368
+            // in the captured hierarchy; tap the nested control itself.
+            let actualSwitch = enabled.switches.firstMatch
+            (actualSwitch.exists ? actualSwitch : enabled).tap()
+        }
+        let extensionEnabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            enabled.exists && (enabled.value as? String == "1"
+                || (enabled.value as? NSNumber)?.boolValue == true)
+        }, object: nil)
+        guard XCTWaiter.wait(for: [extensionEnabled], timeout: 5) == .completed else {
+            fail("Safari's actual extension switch must become enabled before granting websites",
+                 "safari-extension-not-enabled", settings)
+            return
+        }
         // All Websites grants only this manifest's enumerated search origins.
         // It does not expand the manifest to arbitrary browsing history.
         if row("All Websites").waitForExistence(timeout: 5) {
