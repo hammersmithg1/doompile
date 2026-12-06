@@ -119,9 +119,9 @@ class PreviewSafariTests(unittest.TestCase):
                 original_write(current[0] / 'Documents', safari.APPEARANCE_PREFIX + 'request.json', fresh)
         def run(args, *, capture_output, timeout):
             calls.append(args)
-            self.assertLessEqual(timeout, 20 if args[2] == 'launch' else 3)
+            self.assertLessEqual(timeout, 25 if args[2] == 'launch' else 3)
             if clocked:
-                clock[0] += 20 if args[2] == 'launch' else 3
+                clock[0] += 25 if args[2] == 'launch' else 3
             if args[2] == 'get_app_container':
                 return subprocess.CompletedProcess(args, 0, str(current[0]).encode(), b'')
             if args[2] == 'launch':
@@ -186,8 +186,8 @@ class PreviewSafariTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result, _, acknowledgements, receipt = self.run_protocol(Path(directory), stopped=True, clocked=True)
             self.assertEqual(result, 0)
-            self.assertEqual(acknowledgements[0][1] - 100, 23)
-            self.assertLess(acknowledgements[0][1] - 100, 25)
+            self.assertEqual(acknowledgements[0][1] - 100, 28)
+            self.assertLess(acknowledgements[0][1] - 100, 30)
             self.assertEqual(receipt['status'], 'stopped')
             self.assertEqual(receipt['actions']['launch_safari']['status'], 'applied')
 

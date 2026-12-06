@@ -228,7 +228,7 @@ def coordinate(simulator, output):
         if valid and ordered and not stopped[0]:
             discovery['activeBinding'] = True
             if action == 'launch_safari':
-                result = command(['xcrun', 'simctl', 'launch', simulator, SAFARI], deadline, maximum=20)
+                result = command(['xcrun', 'simctl', 'launch', simulator, SAFARI], deadline, maximum=25)
                 matches = re.findall(r'^com\.apple\.mobilesafari: ([1-9][0-9]{0,9})\s*$', result['stdout'], re.M)
                 pid = int(matches[0]) if len(matches) == 1 and int(matches[0]) <= 2147483647 else None
                 ack['launch'] = {**status(result), 'bundleIdentifier': SAFARI, 'processID': pid}

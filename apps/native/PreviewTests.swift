@@ -383,8 +383,8 @@ final class PreviewTests: XCTestCase {
                 return true
             }, object: nil)
             // Launch has at most one in-flight 3s container lookup plus a
-            // bounded20s public launch; Dark uses two bounded3s CLI calls.
-            let completed = XCTWaiter.wait(for: [applied], timeout: action == "launch_safari" ? 25 : 15) == .completed
+            // bounded 25s public launch; Dark uses two bounded 3s CLI calls.
+            let completed = XCTWaiter.wait(for: [applied], timeout: action == "launch_safari" ? 30 : 15) == .completed
             let ack = acknowledgement ?? [:]
             guard completed, ack["schema"] as? Int == 1,
                   ack["nonce"] as? String == config["nonce"] as? String,
