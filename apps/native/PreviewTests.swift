@@ -80,12 +80,21 @@ final class PreviewTests: XCTestCase {
     /// Exercise the installed extension in Safari itself, including user grants.
     /// The synthetic query and its tab belong to this isolated Simulator only.
     func testSafariSearchPreview() {
+        runSafariSearchPreview(recovery: false)
+    }
+
+    func testSafariSearchRecoveryPreview() {
+        runSafariSearchPreview(recovery: true)
+    }
+
+    private func runSafariSearchPreview(recovery: Bool) {
         // The first measured pass took 94.3s through containing-app/Settings
-        // discovery alone. Include grants, Safari and both popup themes within
+        // discovery alone. Include grants, Safari and both reviewed themes within
         // the existing 180s per-case maximum; the workflow cap is unchanged.
         executionTimeAllowance = 180
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        let articleHeading = "GigaChat 3.5 Reasoning: Russia’s first open-weights reasoning model"
         let previousAppearance = XCUIDevice.shared.appearance
         XCUIDevice.shared.appearance = .light
         var ownsTab = false
@@ -137,11 +146,6 @@ final class PreviewTests: XCTestCase {
         func moreButton() -> XCUIElement {
             safari.otherElements["CapsuleViewController"].buttons["More"].firstMatch
         }
-        func closeTabActions() -> XCUIElementQuery {
-            safari.buttons.matching(NSPredicate(format:
-                "(label ==[c] %@ OR label ==[c] %@) AND identifier != %@",
-                "Close This Tab", "Close Tab", "StopButton"))
-        }
         func dismissSafariIntroduction() -> Bool {
             let popover = safari.popovers.firstMatch
             let tip = popover.staticTexts["View Bookmarks, Share Menu, and Open Tabs"].firstMatch
@@ -169,6 +173,202 @@ final class PreviewTests: XCTestCase {
                 "identifier == %@ OR label CONTAINS[c] %@ OR label CONTAINS[c] %@",
                 "URL", "Address", "Search")).firstMatch
         }
+        func openSearchPopup() -> XCUIElement? {
+            guard dismissSafariIntroduction() else { return nil }
+            let pageMenu = pageMenuButton()
+            guard (pageMenu.exists || pageMenu.waitForExistence(timeout: 5)) && pageMenu.isHittable else {
+                fail("Safari must expose its Page Menu to review the installed extension popup",
+                     "safari-page-menu-unavailable", safari)
+                return nil
+            }
+            pageMenu.tap()
+            // Safari's actual Page Menu uses manifest.short_name and a Cell,
+            // while Settings uses the longer name.
+            let action = safari.otherElements["PageFormatMenu"].cells.matching(NSPredicate(format:
+                "label == %@", "GigaChat · тест")).firstMatch
+            guard (action.exists || action.waitForExistence(timeout: 5)) && action.isHittable else {
+                fail("The enabled search extension must have an action in Safari's extension menu",
+                     "safari-popup-action-unavailable", safari)
+                return nil
+            }
+            action.tap()
+            let searchSwitch = safari.switches["Перенаправлять поиск"].firstMatch
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                searchSwitch.exists && searchSwitch.isEnabled && searchSwitch.isHittable
+            }, object: nil)
+            guard XCTWaiter.wait(for: [ready], timeout: 10) == .completed else {
+                fail("The actual Safari popup must load its search setting",
+                     "safari-popup-setting-unavailable", safari)
+                return nil
+            }
+            return searchSwitch
+        }
+        func refreshSafariAppearance(dark: Bool, dismissPopup: Bool) -> Bool {
+            if dismissPopup {
+                let done = safari.navigationBars["Поиск в GigaChat · тест"].buttons["Done"].firstMatch
+                guard done.exists && done.isHittable else {
+                    fail("The extension's native sheet must expose its own Done button",
+                         "safari-popup-refresh-dismiss-missing", safari)
+                    return false
+                }
+                done.tap()
+                let searchSwitch = safari.switches["Перенаправлять поиск"].firstMatch
+                if searchSwitch.exists {
+                    let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                        !searchSwitch.exists
+                    }, object: nil)
+                    guard XCTWaiter.wait(for: [dismissed], timeout: 3) == .completed else {
+                        fail("The actual popup must dismiss before refreshing Safari's appearance",
+                             "safari-popup-refresh-still-visible", safari)
+                        return false
+                    }
+                }
+            }
+            // The measured running Safari sheet retained Light after the
+            // public appearance setter. Background it, apply the requested
+            // device appearance, then activate the same owned tab. This sends
+            // no new navigation or query and preserves pending recovery.
+            XCUIDevice.shared.press(.home)
+            let requested: XCUIDevice.Appearance = dark ? .dark : .light
+            XCUIDevice.shared.appearance = requested
+            guard XCUIDevice.shared.appearance == requested else {
+                fail("The device must report the requested appearance before Safari resumes",
+                     "safari-appearance-readback-mismatch", XCUIApplication(bundleIdentifier: "com.apple.springboard"))
+                return false
+            }
+            safari.activate()
+            return true
+        }
+        func captureSafariTheme(dark: Bool, anchor: XCUIElement, surface: String, companion: XCUIElement? = nil) -> Bool {
+            let requestedAppearance: XCUIDevice.Appearance = dark ? .dark : .light
+            let reportedAppearance = XCUIDevice.shared.appearance
+            guard reportedAppearance == requestedAppearance else {
+                fail("The device must report the requested appearance before its capture",
+                     "safari-\(surface)-appearance-mismatch", safari)
+                return false
+            }
+            var previous: [UInt8]?
+            var stable = 0
+            var lastSample: [UInt8] = []
+            var lastBounds = CGRect.zero
+            var lastScale = CGSize.zero
+            var lastCrop = CGRect.zero
+            var lastSize = CGSize.zero
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard anchor.exists && anchor.isEnabled && anchor.isHittable else { return false }
+                if let companion, !(companion.exists && companion.isEnabled && companion.isHittable) { return false }
+                let screenshot = XCUIScreen.main.screenshot()
+                guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil),
+                      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                      safari.frame.width > 0, safari.frame.height > 0 else { return false }
+                let scaleX = CGFloat(image.width) / safari.frame.width
+                let scaleY = CGFloat(image.height) / safari.frame.height
+                lastSize = CGSize(width: CGFloat(image.width), height: CGFloat(image.height))
+                // Safari exposes the whole setting row as the popup Switch.
+                // Its left gap is popup page background; Retry's left gap is
+                // inside the timeout aside's explicitly defined 14px padding.
+                let bounds = anchor.frame
+                lastBounds = bounds
+                lastScale = CGSize(width: scaleX, height: scaleY)
+                guard bounds.minX.isFinite, bounds.minY.isFinite,
+                      bounds.width.isFinite, bounds.height.isFinite,
+                      bounds.width > 0, bounds.height > 0 else { return false }
+                let crop = CGRect(x: (bounds.minX - 8) * scaleX,
+                                  y: (bounds.midY - 2) * scaleY,
+                                  width: 4 * scaleX, height: 4 * scaleY).integral
+                lastCrop = crop
+                guard crop.minX >= 0, crop.minY >= 0, crop.width > 0, crop.height > 0,
+                      crop.maxX <= CGFloat(image.width), crop.maxY <= CGFloat(image.height),
+                      let patch = image.cropping(to: crop) else { return false }
+                var sample = [UInt8](repeating: 0, count: 4)
+                let drawn = sample.withUnsafeMutableBytes { bytes -> Bool in
+                    guard let context = CGContext(data: bytes.baseAddress, width: 1, height: 1,
+                        bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+                    else { return false }
+                    context.interpolationQuality = .high
+                    context.draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    return true
+                }
+                guard drawn else { return false }
+                lastSample = sample
+                let brightness = (Int(sample[0]) + Int(sample[1]) + Int(sample[2])) / 3
+                // CSS Canvas can be truly black in dark mode. The recovery
+                // surface additionally requires both visible native buttons;
+                // disjoint light/dark ranges prove the theme actually changed.
+                let darkRange = surface == "recovery" ? (0...90) : (15...90)
+                let expectedBackground = dark ? darkRange.contains(brightness) : brightness > 210
+                guard sample[3] >= 250, expectedBackground else {
+                    previous = nil; stable = 0
+                    return false
+                }
+                stable = previous == sample ? stable + 1 : 1
+                previous = sample
+                return stable >= 2
+            }, object: nil)
+            let result = XCTWaiter.wait(for: [settled], timeout: 8)
+            let theme = dark ? "dark" : "light"
+            let pixels = XCTAttachment(string:
+                "Safari surface=\(surface); theme=\(theme); deviceRequested=\(requestedAppearance); deviceReported=\(reportedAppearance); sourcePixels=\(lastSize); controlBounds=\(lastBounds); scale=\(lastScale); cropPixels=\(lastCrop); rgba=\(lastSample); consecutiveMatches=\(stable)")
+            pixels.name = "safari-\(surface)-\(theme)-pixel-check"
+            pixels.lifetime = .keepAlways
+            add(pixels)
+            guard result == .completed else {
+                fail("The actual \(surface) must finish changing to \(theme) before capture",
+                     "safari-\(surface)-\(theme)-unsettled", safari)
+                return false
+            }
+            evidence("safari-extension-\(surface)-\(theme)", safari)
+            return true
+        }
+        func capturePopupFooter(theme: String) -> Bool {
+            let popup = safari.webViews.matching(NSPredicate(format:
+                "label == %@", "Поиск в GigaChat · тест")).firstMatch
+            let navigation = safari.navigationBars["Поиск в GigaChat · тест"].firstMatch
+            let instruction = popup.staticTexts["Войдите на giga.chat, затем ищите из строки Safari."].firstMatch
+            let link = popup.links["Открыть giga.chat"].firstMatch
+            func finitePositive(_ frame: CGRect) -> Bool {
+                frame.minX.isFinite && frame.minY.isFinite
+                    && frame.width.isFinite && frame.height.isFinite
+                    && frame.width > 0 && frame.height > 0
+            }
+            for attempt in 0...2 {
+                guard popup.exists && navigation.exists else { break }
+                let popupFrame = popup.frame
+                let browserFrame = safari.frame
+                let navigationFrame = navigation.frame
+                guard finitePositive(popupFrame), finitePositive(browserFrame), finitePositive(navigationFrame) else { break }
+                let intersection = popupFrame.intersection(browserFrame)
+                guard finitePositive(intersection) else { break }
+                let top = max(intersection.minY, navigationFrame.maxY)
+                guard top < intersection.maxY else { break }
+                let viewport = CGRect(x: intersection.minX, y: top,
+                                      width: intersection.width, height: intersection.maxY - top)
+                if instruction.exists && link.exists {
+                    let instructionFrame = instruction.frame
+                    let linkFrame = link.frame
+                    if finitePositive(instructionFrame) && finitePositive(linkFrame)
+                        && viewport.contains(instructionFrame) && viewport.contains(linkFrame)
+                        && instruction.isHittable && link.isHittable {
+                        let bounds = XCTAttachment(string:
+                            "Popup=\(popupFrame); Safari=\(browserFrame); nativeNavigation=\(navigationFrame); visibleViewport=\(viewport); instruction=\(instructionFrame); link=\(linkFrame); swipes=\(attempt)")
+                        bounds.name = "safari-popup-\(theme)-footer-bounds"
+                        bounds.lifetime = .keepAlways
+                        add(bounds)
+                        evidence("safari-extension-popup-\(theme)-instructions", safari)
+                        return true
+                    }
+                }
+                if attempt == 2 { break }
+                // Scroll only the actual popup WebView, never its link or the
+                // underlying GigaChat page. The measured content is taller
+                // than the native sheet's available viewport.
+                popup.swipeUp()
+            }
+            fail("The actual popup must reveal its final instruction and link",
+                 "safari-popup-\(theme)-instructions-unavailable", safari)
+            return false
+        }
         defer {
             // Close only the current tab opened by this probe. Navigating away
             // would retain GigaChat's pending sessionStorage in the same tab.
@@ -190,17 +390,30 @@ final class PreviewTests: XCTestCase {
                     }
                 } else {
                     let tabs = tabsButton()
-                    if tabs.exists && tabs.isHittable { tabs.press(forDuration: 1) }
+                    if tabs.exists && tabs.isHittable { tabs.tap() }
                 }
-                let actions = closeTabActions()
-                let close = actions.firstMatch
-                // In an overview, require one unique close action rather than
-                // selecting an arbitrary card from multiple existing tabs.
-                if (close.exists || close.waitForExistence(timeout: 3)) && close.isHittable && actions.count == 1 {
+                let overview = safari.textViews["TabOverview"].firstMatch
+                let cards = overview.buttons.matching(NSPredicate(format:
+                    "identifier BEGINSWITH %@", "TabOverviewItemView?"))
+                let card = cards.matching(identifier: "TabOverviewItemView?IsPinned=false").firstMatch
+                let closes = card.buttons.matching(NSPredicate(format: "label == %@", "Close"))
+                let close = closes.firstMatch
+                // The overview's first-use tip has a separate Close button.
+                // Require the single owned GigaChat card and scope its actual
+                // nested action so that the tip cannot satisfy this guard.
+                let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    guard overview.exists && card.exists && cards.count == 1
+                        && closes.count == 1 && close.exists && close.isHittable else { return false }
+                    let title = card.label
+                    return recovery ? title.contains(articleHeading) : title.contains("ГигаЧат")
+                }, object: nil)
+                if XCTWaiter.wait(for: [ready], timeout: 3) == .completed {
+                    let cardTitle = card.label
+                    let ownedCard = cards.matching(NSPredicate(format: "label == %@", cardTitle)).firstMatch
                     close.tap()
                     let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                         let address = addressField()
-                        return !close.exists && (!address.exists
+                        return !ownedCard.exists && (!address.exists
                             || !(address.value as? String ?? "").contains("giga.chat"))
                     }, object: nil)
                     if XCTWaiter.wait(for: [closed], timeout: 3) == .completed {
@@ -222,14 +435,18 @@ final class PreviewTests: XCTestCase {
             // Record the failure after cleanup, including on early returns.
             if let message = failure { XCTFail(message) }
         }
-        app.launchArguments = ["--doompile-review", "--doompile-reset"]
-        app.launch()
-        let daily = control("nav-daily")
-        guard daily.exists || daily.waitForExistence(timeout: 15) else {
-            fail("The containing app must launch before inspecting its installed extension",
-                 "safari-containing-app-unavailable", app)
-            return
+        if !recovery {
+            app.launchArguments = ["--doompile-review", "--doompile-reset"]
+            app.launch()
+            let daily = control("nav-daily")
+            guard daily.exists || daily.waitForExistence(timeout: 15) else {
+                fail("The containing app must launch before inspecting its installed extension",
+                     "safari-containing-app-unavailable", app)
+                return
+            }
         }
+        // Recovery uses the already-installed extension and its own Safari tab.
+        // OS installation registers the extension; this case needs no host UI.
         func allow(_ permission: XCUIElement) -> Bool {
             permission.tap()
             let allow = row("Allow")
@@ -369,12 +586,14 @@ final class PreviewTests: XCTestCase {
         }
         // All Websites grants only this manifest's enumerated search origins.
         // It does not expand the manifest to arbitrary browsing history.
-        if row("All Websites").exists {
+        if !recovery && row("All Websites").exists {
             guard allow(row("All Websites")) else { return }
         } else {
-            for domain in ["google.com", "giga.chat"] {
+            let domains = recovery ? ["giga.chat"] : ["google.com", "giga.chat"]
+            for domain in domains {
                 let exact = row(domain == "google.com" ? "www.google.com" : domain)
                 let permission = exact.exists ? exact : row(domain)
+                if recovery && !reveal(permission, "giga.chat-permission", swipes: 3, budget: 10) { return }
                 guard permission.exists || permission.waitForExistence(timeout: 5) else {
                     fail("Safari must expose the required site grant: \(domain)",
                          "safari-permission-missing", settings)
@@ -387,6 +606,60 @@ final class PreviewTests: XCTestCase {
         let token = "doompile-safari-probe-" + UUID().uuidString.lowercased()
         let started = Date()
         ownsTab = true
+        if recovery {
+            // This genuine GigaChat article is outside the home form route.
+            // The production content script cannot submit here and shows its
+            // own timeout recovery after 20s; no mock DOM or forced timer.
+            safari.open(URL(string:
+                "https://giga.chat/blog/en/posts/gigachat-3-5-reasoning#doompile-search=" + token)!)
+            let heading = safari.webViews.staticTexts[articleHeading].firstMatch
+            let retries = safari.webViews.buttons.matching(NSPredicate(format: "label == %@", "Повторить"))
+            let cancels = safari.webViews.buttons.matching(NSPredicate(format: "label == %@", "Отменить"))
+            let retry = retries.firstMatch
+            let cancel = cancels.firstMatch
+            let status = safari.webViews.staticTexts[
+                "Не удалось передать запрос. Войдите в ГигаЧат и нажмите «Повторить»."].firstMatch
+            let recoveryReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                heading.exists && status.exists && retry.exists && retry.isHittable
+                    && cancel.exists && cancel.isHittable && retries.count == 1 && cancels.count == 1
+            }, object: nil)
+            guard XCTWaiter.wait(for: [recoveryReady], timeout: 40) == .completed else {
+                fail("The genuine article must expose the extension's actual timeout recovery",
+                     "safari-recovery-timeout-missing", safari)
+                return
+            }
+            guard dismissSafariIntroduction() else { return }
+            let observed = XCTAttachment(string: String(format:
+                "Real article timeout observed after %.2fs; pretty address=%@; exact article heading and timeout controls required. No form submission requested.",
+                Date().timeIntervalSince(started), addressField().value as? String ?? "<unavailable>"))
+            observed.name = "safari-recovery-observation"
+            observed.lifetime = .keepAlways
+            add(observed)
+            guard captureSafariTheme(dark: false, anchor: retry, surface: "recovery", companion: cancel) else { return }
+            guard status.exists && cancel.exists && cancel.isHittable else {
+                fail("Both real recovery actions must remain visible through the light capture",
+                     "safari-recovery-light-controls-missing", safari)
+                return
+            }
+            guard refreshSafariAppearance(dark: true, dismissPopup: false) else { return }
+            guard captureSafariTheme(dark: true, anchor: retry, surface: "recovery", companion: cancel) else { return }
+            guard status.exists && cancel.exists && cancel.isHittable else {
+                fail("Both real recovery actions must remain visible through the dark capture",
+                     "safari-recovery-dark-controls-missing", safari)
+                return
+            }
+            cancel.tap()
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                !retry.exists && !cancel.exists && !status.exists
+            }, object: nil)
+            guard XCTWaiter.wait(for: [dismissed], timeout: 5) == .completed else {
+                fail("Cancel must remove the actual timeout recovery controls",
+                     "safari-recovery-cancel-failed", safari)
+                return
+            }
+            evidence("safari-recovery-cancelled", safari)
+            return
+        }
         safari.open(URL(string: "https://www.google.com/search?q=" + token)!)
         // The address is the actual Safari location, independent of GigaChat's
         // authentication state or external response latency.
@@ -407,99 +680,13 @@ final class PreviewTests: XCTestCase {
         timing.name = "safari-redirect-observation"
         timing.lifetime = .keepAlways
         add(timing)
-        guard dismissSafariIntroduction() else { return }
-        let pageMenu = pageMenuButton()
-        guard (pageMenu.exists || pageMenu.waitForExistence(timeout: 5)) && pageMenu.isHittable else {
-            fail("Safari must expose its Page Menu to review the installed extension popup",
-                 "safari-page-menu-unavailable", safari)
-            return
-        }
-        pageMenu.tap()
-        // Safari's actual Page Menu uses manifest.short_name and a Cell, while
-        // Settings uses the longer name. Select only the observed native row.
-        let extensionAction = safari.otherElements["PageFormatMenu"].cells.matching(NSPredicate(format:
-            "label == %@", "GigaChat · тест")).firstMatch
-        guard (extensionAction.exists || extensionAction.waitForExistence(timeout: 5)) && extensionAction.isHittable else {
-            fail("The enabled search extension must have an action in Safari's extension menu",
-                 "safari-popup-action-unavailable", safari)
-            return
-        }
-        extensionAction.tap()
-        let searchSwitch = safari.switches["Перенаправлять поиск"].firstMatch
-        let popupReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            searchSwitch.exists && searchSwitch.isEnabled && searchSwitch.isHittable
-        }, object: nil)
-        guard XCTWaiter.wait(for: [popupReady], timeout: 10) == .completed else {
-            fail("The actual Safari popup must load its search setting",
-                 "safari-popup-setting-unavailable", safari)
-            return
-        }
-        func capturePopupTheme(dark: Bool) -> Bool {
-            XCUIDevice.shared.appearance = dark ? .dark : .light
-            var previous: [UInt8]?
-            var stable = 0
-            var lastSample: [UInt8] = []
-            var lastCrop = CGRect.zero
-            var lastSize = CGSize.zero
-            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                guard searchSwitch.exists && searchSwitch.isEnabled && searchSwitch.isHittable else { return false }
-                let screenshot = XCUIScreen.main.screenshot()
-                guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil),
-                      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-                      safari.frame.width > 0, safari.frame.height > 0 else { return false }
-                let scaleX = CGFloat(image.width) / safari.frame.width
-                let scaleY = CGFloat(image.height) / safari.frame.height
-                // This gap is inside the popup's setting card, immediately left
-                // of its actual switch, away from text, thumb and the web page.
-                let bounds = searchSwitch.frame
-                let crop = CGRect(x: (bounds.minX - 8) * scaleX,
-                                  y: (bounds.midY - 2) * scaleY,
-                                  width: 4 * scaleX, height: 4 * scaleY).integral
-                guard bounds.width > 0, bounds.height > 0,
-                      crop.minX >= 0, crop.minY >= 0, crop.width > 0, crop.height > 0,
-                      crop.maxX <= CGFloat(image.width), crop.maxY <= CGFloat(image.height),
-                      let patch = image.cropping(to: crop) else { return false }
-                var sample = [UInt8](repeating: 0, count: 4)
-                let drawn = sample.withUnsafeMutableBytes { bytes -> Bool in
-                    guard let context = CGContext(data: bytes.baseAddress, width: 1, height: 1,
-                        bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
-                    else { return false }
-                    context.interpolationQuality = .high
-                    context.draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-                    return true
-                }
-                guard drawn else { return false }
-                lastSample = sample
-                lastCrop = crop
-                lastSize = CGSize(width: CGFloat(image.width), height: CGFloat(image.height))
-                let brightness = (Int(sample[0]) + Int(sample[1]) + Int(sample[2])) / 3
-                let expectedBackground = dark ? (15...90).contains(brightness) : brightness > 210
-                guard sample[3] >= 250, expectedBackground else {
-                    previous = nil; stable = 0
-                    return false
-                }
-                stable = previous == sample ? stable + 1 : 1
-                previous = sample
-                return stable >= 2
-            }, object: nil)
-            let result = XCTWaiter.wait(for: [settled], timeout: 8)
-            let theme = dark ? "dark" : "light"
-            let pixels = XCTAttachment(string:
-                "Popup theme=\(theme); sourcePixels=\(lastSize); cropPixels=\(lastCrop); rgba=\(lastSample); consecutiveMatches=\(stable)")
-            pixels.name = "safari-popup-\(theme)-pixel-check"
-            pixels.lifetime = .keepAlways
-            add(pixels)
-            guard result == .completed else {
-                fail("The real popup must finish changing to \(theme) before capture",
-                     "safari-popup-\(theme)-unsettled", safari)
-                return false
-            }
-            evidence("safari-extension-popup-\(theme)", safari)
-            return true
-        }
-        guard capturePopupTheme(dark: false) else { return }
-        guard capturePopupTheme(dark: true) else { return }
+        guard let searchSwitch = openSearchPopup() else { return }
+        guard captureSafariTheme(dark: false, anchor: searchSwitch, surface: "popup") else { return }
+        guard capturePopupFooter(theme: "light") else { return }
+        guard refreshSafariAppearance(dark: true, dismissPopup: true) else { return }
+        guard let darkSwitch = openSearchPopup() else { return }
+        guard captureSafariTheme(dark: true, anchor: darkSwitch, surface: "popup") else { return }
+        guard capturePopupFooter(theme: "dark") else { return }
     }
 #endif
 

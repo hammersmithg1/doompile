@@ -18,6 +18,7 @@ CASES = {
     ('ios', 'task'): ['testNativeTaskInputPreview'],
     ('ios', 'meeting'): ['testMeetingRecordingPreview'],
     ('ios', 'safari'): ['testSafariSearchPreview'],
+    ('ios', 'safari-recovery'): ['testSafariSearchRecoveryPreview'],
     ('macos', 'daily'): ['testDailyPreview'],
     ('macos', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('macos', 'editor'): ['testEditorPreview'],
@@ -128,6 +129,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(choices)
         self.assertIn('both', [choice.strip() for choice in choices[1].split(',')])
         self.assertIn('meeting', [choice.strip() for choice in choices[1].split(',')])
+        self.assertIn('safari-recovery', [choice.strip() for choice in choices[1].split(',')])
 
     def test_meeting_microphone_setup_installs_validated_app_and_propagates_grant_failure(self):
         step = re.search(
@@ -175,11 +177,12 @@ class NativePreviewWorkflowTests(unittest.TestCase):
 
     def test_safari_is_ios_only_before_native_cache_access(self):
         self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@v4'))
-        for requested, actual in (('macos', 'macos'), ('both', 'ios'), ('both', 'macos')):
-            with self.subTest(requested=requested, actual=actual):
-                result = self.check_options(requested, actual, 'safari')
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('The safari scenario requires platform ios.', result.stderr)
+        for scenario in ('safari', 'safari-recovery'):
+            for requested, actual in (('macos', 'macos'), ('both', 'ios'), ('both', 'macos'), ('ios', 'macos')):
+                with self.subTest(scenario=scenario, requested=requested, actual=actual):
+                    result = self.check_options(requested, actual, scenario)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f'The {scenario} scenario requires platform ios.', result.stderr)
 
     def test_independent_scenarios_have_non_cancelling_slots(self):
         concurrency = re.search(r'\nconcurrency:\n(.*?)(?=\njobs:)', self.source, re.S)

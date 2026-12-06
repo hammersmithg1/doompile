@@ -112,7 +112,7 @@
       Object.assign(button.style, {
         font: 'inherit', minHeight: '44px', padding: '8px 14px',
         marginRight: '8px', borderRadius: '8px', border: '1px solid GrayText',
-        background: 'ButtonFace', color: 'ButtonText', cursor: 'pointer',
+        background: 'Canvas', color: 'CanvasText', cursor: 'pointer',
       });
       button.addEventListener('click', action);
       banner.append(button);

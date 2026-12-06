@@ -37,7 +37,7 @@ def validate_seed_options(platform, seed_run, runner_seed_key, runner_seed_stora
 
 
 def validate_scenario_options(platform, scenario):
-    if scenario in ('task', 'safari') and platform != 'ios':
+    if scenario in ('task', 'safari', 'safari-recovery') and platform != 'ios':
         raise ValueError(f'--scenario {scenario} requires --platform ios.')
 
 
@@ -171,8 +171,8 @@ def collect(run_id, directory, *, full_diagnostics=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--platform', choices=('both', 'ios', 'macos'), default='both')
-    parser.add_argument('--scenario', choices=('both', 'daily', 'editor', 'navigation', 'task', 'meeting', 'safari'), default='daily',
-                        help='Short UI scenario; task and safari require --platform ios')
+    parser.add_argument('--scenario', choices=('both', 'daily', 'editor', 'navigation', 'task', 'meeting', 'safari', 'safari-recovery'), default='daily',
+                        help='Short UI scenario; task, safari and safari-recovery require --platform ios')
     parser.add_argument('--ref', help='Pushed branch; defaults to the current branch')
     parser.add_argument('--run', type=int, help='Collect an existing run instead of dispatching')
     parser.add_argument('--no-wait', action='store_true', help='Print the run URL and return after dispatch')

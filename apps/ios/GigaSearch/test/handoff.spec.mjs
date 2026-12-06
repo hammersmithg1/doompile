@@ -29,7 +29,7 @@ const reactBundle = (await build({
   bundle: true, write: false, platform: 'browser', minify: true,
   define: { 'process.env.NODE_ENV': '"production"' },
 })).outputFiles[0].text;
-const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"></head><body>
+const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>
 <script>
 window.sent = [];
 window.clicks = 0;
@@ -85,6 +85,83 @@ const open = (page, query) => page.goto(`https://giga.chat/#doompile-search=${en
 const mount = (page, options) => page.evaluate(options => window.mount(options), options);
 const sent = page => page.evaluate(() => window.sent);
 
+async function captureBannerThemes(page, testInfo, state, message) {
+  // This is the actual injected resource on a routed fixture host. It reviews
+  // banner rendering and copy; genuine GigaChat and Safari chrome need native
+  // captures separately. The viewport meta above keeps iOS at 320 CSS pixels.
+  await page.setViewportSize({ width: 320, height: 720 });
+  const banner = page.getByRole('complementary', { name: 'Поиск в ГигаЧат', exact: true });
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: theme });
+    await expect(banner.getByRole('status')).toHaveText(message);
+    for (const label of ['Повторить', 'Отменить']) {
+      await expect(banner.getByRole('button', { name: label, exact: true })).toBeVisible();
+      await expect(banner.getByRole('button', { name: label, exact: true })).toBeEnabled();
+    }
+    await expect.poll(() => banner.evaluate(element => {
+      const rgb = getComputedStyle(element).backgroundColor.match(/[\d.]+/g)?.slice(0, 3).map(Number);
+      return rgb ? Math.round(rgb.reduce((sum, channel) => sum + channel, 0) / 3) : -1;
+    })).toBeGreaterThanOrEqual(theme === 'dark' ? 0 : 210);
+    if (theme === 'dark') {
+      await expect.poll(() => banner.evaluate(element => {
+        const rgb = getComputedStyle(element).backgroundColor.match(/[\d.]+/g)?.slice(0, 3).map(Number);
+        return rgb ? Math.round(rgb.reduce((sum, channel) => sum + channel, 0) / 3) : 255;
+      })).toBeLessThan(100);
+    }
+    const geometry = await banner.evaluate(element => {
+      const colorContext = document.createElement('canvas').getContext('2d');
+      const luminance = color => {
+        // Resolve CSS system colors through the browser's own paint pipeline.
+        colorContext.clearRect(0, 0, 1, 1);
+        colorContext.fillStyle = color;
+        colorContext.fillRect(0, 0, 1, 1);
+        const [r, g, b] = [...colorContext.getImageData(0, 0, 1, 1).data].slice(0, 3).map(channel => {
+          const value = channel / 255;
+          return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        });
+        return r * 0.2126 + g * 0.7152 + b * 0.0722;
+      };
+      const bounds = node => {
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return { x, y, width, height };
+      };
+      return {
+        surface: 'actual handoff.js on routed browser fixture; no Safari chrome or genuine Giga DOM',
+        viewport: { width: innerWidth, height: innerHeight },
+        banner: bounds(element), text: bounds(element.querySelector('[role="status"]')),
+        scrollWidth: element.scrollWidth, clientWidth: element.clientWidth,
+        background: getComputedStyle(element).backgroundColor,
+        buttons: [...element.querySelectorAll('button')].map(button => {
+          const style = getComputedStyle(button);
+          const foreground = luminance(style.color);
+          const background = luminance(style.backgroundColor);
+          return {
+            text: button.textContent, ...bounds(button), color: style.color, background: style.backgroundColor,
+            contrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
+          };
+        }),
+      };
+    });
+    expect(geometry.viewport.width).toBe(320);
+    expect(geometry.banner.x).toBeGreaterThanOrEqual(0);
+    expect(geometry.banner.y).toBeGreaterThanOrEqual(0);
+    expect(geometry.banner.x + geometry.banner.width).toBeLessThanOrEqual(320);
+    expect(geometry.banner.y + geometry.banner.height).toBeLessThanOrEqual(720);
+    expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
+    for (const button of geometry.buttons) {
+      expect(button.contrast, `${state}/${theme}/${button.text} text contrast`).toBeGreaterThanOrEqual(4.5);
+      expect(button.height).toBeGreaterThanOrEqual(44);
+      expect(button.x).toBeGreaterThanOrEqual(geometry.banner.x);
+      expect(button.x + button.width).toBeLessThanOrEqual(geometry.banner.x + geometry.banner.width);
+    }
+    await testInfo.attach(`${state}-${theme}-320-geometry`, {
+      body: JSON.stringify(geometry, null, 2), contentType: 'application/json',
+    });
+    await page.screenshot({ path: testInfo.outputPath(`${state}-${theme}-320-viewport.png`) });
+    await banner.screenshot({ path: testInfo.outputPath(`${state}-${theme}-320-aside.png`) });
+  }
+}
+
 test('the real React controlled form accepts the native setter and input event', async ({ page }) => {
   await page.route('https://giga.chat/react-fixture.js', route => route.fulfill({ contentType: 'application/javascript', body: reactBundle }));
   await page.route('https://giga.chat/', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><div id="root"></div><script src="/react-fixture.js"></script>' }));
@@ -136,7 +213,7 @@ test('pending query survives same-tab authentication navigation', async ({ page 
   await expect.poll(() => sent(page)).toEqual([{ query: 'после входа', value: 'после входа' }]);
 });
 
-test('login-on-submit preserves the query and reload requires an explicit retry', async ({ page }) => {
+test('login-on-submit preserves the query and reload requires an explicit retry', async ({ page }, testInfo) => {
   await open(page, 'сохранить при входе');
   await mount(page, { authOnSubmit: true });
   await expect(page.getByRole('dialog')).toBeVisible();
@@ -149,6 +226,8 @@ test('login-on-submit preserves the query and reload requires an explicit retry'
   await expect(page.getByRole('status')).toContainText('Передача запроса не подтверждена');
   await page.waitForTimeout(250);
   expect(await page.evaluate(() => window.clicks)).toBe(0);
+  await captureBannerThemes(page, testInfo, 'uncertain',
+    'Передача запроса не подтверждена. Если ответа нет, войдите в ГигаЧат и нажмите «Повторить».');
   await page.getByRole('button', { name: 'Повторить', exact: true }).click();
   await expect.poll(() => sent(page)).toEqual([{ query: 'сохранить при входе', value: 'сохранить при входе' }]);
   expect(await page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBeNull();
@@ -234,12 +313,14 @@ test('back/forward cache restoration resumes only an unconsumed transfer', async
   expect(await sent(page)).toHaveLength(1);
 });
 
-test('an existing draft is preserved and retry works after clearing it', async ({ page }) => {
+test('an existing draft is preserved and retry works after clearing it', async ({ page }, testInfo) => {
   await open(page, 'новый поиск');
   await mount(page, { initial: 'мой черновик' });
   await expect(page.locator('[data-doompile-search-status]')).toBeVisible();
   await expect(page.locator('textarea')).toHaveValue('мой черновик');
   expect(await sent(page)).toEqual([]);
+  await captureBannerThemes(page, testInfo, 'existing-draft',
+    'Поле уже содержит текст. Очистите его и нажмите «Повторить».');
   await page.locator('textarea').fill('');
   await page.getByRole('button', { name: 'Повторить', exact: true }).click();
   await expect.poll(() => sent(page)).toEqual([{ query: 'новый поиск', value: 'новый поиск' }]);
@@ -277,10 +358,12 @@ test('stale saved text and unmarked q parameters never submit', async ({ page })
   expect(await page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBeNull();
 });
 
-test('timeout exposes cancel and cancellation prevents retry after reload', async ({ page }) => {
+test('timeout exposes cancel and cancellation prevents retry after reload', async ({ page }, testInfo) => {
   test.setTimeout(30000);
   await open(page, 'ожидание входа');
   await expect(page.getByRole('status')).toContainText('Войдите в ГигаЧат', { timeout: 25000 });
+  await captureBannerThemes(page, testInfo, 'timeout',
+    'Не удалось передать запрос. Войдите в ГигаЧат и нажмите «Повторить».');
   await page.getByRole('button', { name: 'Отменить', exact: true }).click();
   await expect(page.locator('[data-doompile-search-status]')).toHaveCount(0);
   await page.reload();

@@ -12,7 +12,7 @@ on:
       scenario:
         description: Short isolated UI scenario
         type: choice
-        options: [both, daily, editor, navigation, task, meeting, safari]
+        options: [both, daily, editor, navigation, task, meeting, safari, safari-recovery]
         default: daily
       request_id:
         description: Optional dispatch identifier for the server CLI
@@ -91,8 +91,8 @@ jobs:
           import os, re
           if os.environ['PREVIEW_SCENARIO'] == 'task' and (os.environ['PREVIEW_REQUESTED_PLATFORM'] != 'ios' or os.environ['PREVIEW_PLATFORM'] != 'ios'):
               raise SystemExit('The task scenario requires platform ios.')
-          if os.environ['PREVIEW_SCENARIO'] == 'safari' and (os.environ['PREVIEW_REQUESTED_PLATFORM'] != 'ios' or os.environ['PREVIEW_PLATFORM'] != 'ios'):
-              raise SystemExit('The safari scenario requires platform ios.')
+          if os.environ['PREVIEW_SCENARIO'] in ('safari', 'safari-recovery') and (os.environ['PREVIEW_REQUESTED_PLATFORM'] != 'ios' or os.environ['PREVIEW_PLATFORM'] != 'ios'):
+              raise SystemExit(f"The {os.environ['PREVIEW_SCENARIO']} scenario requires platform ios.")
           key = os.environ['PREVIEW_RUNNER_SEED_KEY']
           if key and (not re.fullmatch('[0-9a-f]{64}', key) or os.environ['PREVIEW_SEED_RUN'] or os.environ['PREVIEW_REQUESTED_PLATFORM'] not in ('ios', 'macos') or os.environ['PREVIEW_REQUESTED_PLATFORM'] != os.environ['PREVIEW_PLATFORM']):
               raise SystemExit('Runner refresh requires an exact SHA-256 cache key, one platform, and no seed_run.')
@@ -260,6 +260,9 @@ jobs:
           fi
           if [ "$PREVIEW_SCENARIO" = safari ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testSafariSearchPreview")
+          fi
+          if [ "$PREVIEW_SCENARIO" = safari-recovery ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testSafariSearchRecoveryPreview")
           fi
           if [ "$PREVIEW_PLATFORM" = ios ]; then
             xcrun simctl io "$PREVIEW_SIMULATOR" recordVideo --codec=h264 \

@@ -85,6 +85,12 @@ python3 ~/.agents/common/scripts/agent_secrets.py -- \
 доказывает получение ответа в пользовательском аккаунте. Полные проверки и
 подтверждение фактической доступности TestFlight остаются обязательными.
 
+Для отдельного нативного ревью восстановления запустите тот же preview с
+`--platform ios --scenario safari-recovery`. Он открывает настоящую статью блога
+GigaChat с синтетическим маркером, дожидается штатного 20-секундного таймаута,
+снимает «Повторить» и «Отменить» в обеих темах и проверяет отмену. На этой странице
+автоматическая отправка в чат не выполняется; тест закрывает только свою вкладку.
+
 Источники: [декларативные правила Safari и разрешения](https://developer.apple.com/documentation/safariservices/blocking-content-with-your-safari-web-extension),
 [Safari 17](https://developer.apple.com/documentation/safari-release-notes/safari-17-release-notes),
 [запуск и установка Safari Web Extension](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension).
