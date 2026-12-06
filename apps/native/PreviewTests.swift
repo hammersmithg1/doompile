@@ -190,8 +190,8 @@ final class PreviewTests: XCTestCase {
             }
             guard dismissSafariIntroduction() else { return false }
             let window = safari.windows.firstMatch
-            let address = addressField()
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let address = addressField()
                 guard window.exists && address.exists && address.isHittable else { return false }
                 return finitePositive(window.frame)
             }, object: nil)
@@ -796,8 +796,8 @@ final class PreviewTests: XCTestCase {
         safari.open(URL(string: "https://www.google.com/search?q=" + token)!)
         // The address is the actual Safari location, independent of GigaChat's
         // authentication state or external response latency.
-        let address = addressField()
         let redirected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let address = addressField()
             guard address.exists, let value = address.value as? String else { return false }
             return value.contains("giga.chat")
         }, object: nil)
