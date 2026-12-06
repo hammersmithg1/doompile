@@ -33,6 +33,10 @@ const searchURLs = [
   "https://www.yandex.com/search/?text=",
   "https://ya.ru/search/?text=",
   "https://www.ya.ru/search/?text=",
+  ...["yandex.ru", "yandex.com", "ya.ru"].flatMap((host) => [
+    `https://${host}/search/touch/?clid=1906591&text=`,
+    `https://www.${host}/search/touch/?clid=1906591&text=`,
+  ]),
   "https://www.ecosia.org/search?q=",
   "https://ecosia.org/search?q=",
 ];
@@ -90,6 +94,12 @@ test("does not redirect unrelated pages, empty queries, fragments, or lookalike 
     "https://duckduckgo.com/about?q=hello",
     "https://yandex.ru/images/search?text=hello",
     "https://yandex.ru/search/?q=hello",
+    ...["yandex.ru", "yandex.com", "ya.ru"].flatMap((host) => [
+      `https://${host}/images/search/touch/?text=hello`,
+      `https://www.${host}/search/touch/extra?text=hello`,
+      `https://${host}/search/touching/?text=hello`,
+      `https://www.${host}/search/touch/?clid=1906591&text=`,
+    ]),
     "https://search.yahoo.com/search?q=hello",
     "https://giga.chat/#doompile-search=hello",
     "http://www.google.com/search?q=hello",

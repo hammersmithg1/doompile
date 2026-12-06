@@ -179,7 +179,7 @@
       }
     },
     "condition": {
-      "regexFilter": "^https://(?:www\\.)?yandex\\.ru/search/?\\?(?:[^&#]*&)*?text=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "regexFilter": "^https://(?:www\\.)?yandex\\.ru/search(?:/touch)?/?\\?(?:[^&#]*&)*?text=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
       "isUrlFilterCaseSensitive": true,
       "resourceTypes": [
         "main_frame"
@@ -196,7 +196,7 @@
       }
     },
     "condition": {
-      "regexFilter": "^https://(?:www\\.)?yandex\\.com/search/?\\?(?:[^&#]*&)*?text=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "regexFilter": "^https://(?:www\\.)?yandex\\.com/search(?:/touch)?/?\\?(?:[^&#]*&)*?text=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
       "isUrlFilterCaseSensitive": true,
       "resourceTypes": [
         "main_frame"
@@ -213,7 +213,7 @@
       }
     },
     "condition": {
-      "regexFilter": "^https://(?:www\\.)?ya\\.ru/search/?\\?(?:[^&#]*&)*?text=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
+      "regexFilter": "^https://(?:www\\.)?ya\\.ru/search(?:/touch)?/?\\?(?:[^&#]*&)*?text=([^&#]+)(?:&[^#]*)?(?:#.*)?$",
       "isUrlFilterCaseSensitive": true,
       "resourceTypes": [
         "main_frame"

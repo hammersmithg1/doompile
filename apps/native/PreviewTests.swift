@@ -13,6 +13,7 @@ final class PreviewTests: XCTestCase {
     private var app: XCUIApplication!
     private var startedAt = Date()
     private var resetOwnedRecordingsAfterTest = false
+    private var skipsContainingAppLifecycle = false
 #if os(iOS)
     private var keyboardIntroductionProbed = false
 #endif
@@ -22,6 +23,7 @@ final class PreviewTests: XCTestCase {
         continueAfterFailure = false
         startedAt = Date()
         resetOwnedRecordingsAfterTest = false
+        skipsContainingAppLifecycle = false
 #if os(iOS)
         keyboardIntroductionProbed = false
 #endif
@@ -31,7 +33,7 @@ final class PreviewTests: XCTestCase {
     }
 
     override func tearDown() {
-        if (testRun?.failureCount ?? 0) > 0, app.state == .runningForeground {
+        if !skipsContainingAppLifecycle, (testRun?.failureCount ?? 0) > 0, app.state == .runningForeground {
             capture("preview-failure")
 #if os(macOS)
             let fullScreen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -44,7 +46,7 @@ final class PreviewTests: XCTestCase {
             tree.lifetime = .keepAlways
             add(tree)
         }
-        app.terminate()
+        if !skipsContainingAppLifecycle { app.terminate() }
         if resetOwnedRecordingsAfterTest {
             // Failure captures above retain the original state. The guarded
             // Debug reset removes only this UUID review account's audio/cache.
@@ -88,9 +90,10 @@ final class PreviewTests: XCTestCase {
     }
 
     private func runSafariSearchPreview(recovery: Bool) {
-        // The first measured pass took 94.3s through containing-app/Settings
-        // discovery alone. Include grants, Safari and both reviewed themes within
-        // the existing 180s per-case maximum; the workflow cap is unchanged.
+        // OS installation registers the extension. These cases own only their
+        // Safari tab and grants; the native suite separately covers the host.
+        // Keep Settings and both reviewed themes inside the existing case cap.
+        skipsContainingAppLifecycle = true
         executionTimeAllowance = 180
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
@@ -239,47 +242,97 @@ final class PreviewTests: XCTestCase {
             safari.activate()
             return true
         }
+        func finitePositive(_ frame: CGRect) -> Bool {
+            frame.minX.isFinite && frame.minY.isFinite
+                && frame.width.isFinite && frame.height.isFinite
+                && frame.width > 0 && frame.height > 0
+        }
         func captureSafariTheme(dark: Bool, anchor: XCUIElement, surface: String, companion: XCUIElement? = nil) -> Bool {
             let requestedAppearance: XCUIDevice.Appearance = dark ? .dark : .light
             let reportedAppearance = XCUIDevice.shared.appearance
-            guard reportedAppearance == requestedAppearance else {
-                fail("The device must report the requested appearance before its capture",
-                     "safari-\(surface)-appearance-mismatch", safari)
-                return false
-            }
+            let theme = dark ? "dark" : "light"
+            var stage = "initial-decode"
             var previous: [UInt8]?
             var stable = 0
             var lastSample: [UInt8] = []
-            var lastBounds = CGRect.zero
-            var lastScale = CGSize.zero
-            var lastCrop = CGRect.zero
+            var windowFrame = CGRect.zero
+            var bounds = CGRect.zero
+            var scale = CGSize.zero
+            var crop = CGRect.zero
             var lastSize = CGSize.zero
+            func decoded(_ screenshot: XCUIScreenshot) -> CGImage? {
+                guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil) else { return nil }
+                return CGImageSourceCreateImageAtIndex(source, 0, nil)
+            }
+            func recordPixels() {
+                let pixels = XCTAttachment(string:
+                    "Safari surface=\(surface); theme=\(theme); stage=\(stage); deviceRequested=\(requestedAppearance); deviceReported=\(reportedAppearance); sourcePixels=\(lastSize); nativeWindow=\(windowFrame); controlBounds=\(bounds); scale=\(scale); cropPixels=\(crop); rgba=\(lastSample); consecutiveMatches=\(stable)")
+                pixels.name = "safari-\(surface)-\(theme)-pixel-check"
+                pixels.lifetime = .keepAlways
+                add(pixels)
+            }
+            func invalidGeometry(_ message: String) -> Bool {
+                recordPixels()
+                fail(message, "safari-\(surface)-\(theme)-geometry-invalid", safari)
+                return false
+            }
+            guard let initialImage = decoded(XCUIScreen.main.screenshot()) else {
+                return invalidGeometry("The actual screen must decode before checking its geometry")
+            }
+            // Record decode success before any potentially slow AX lookup.
+            lastSize = CGSize(width: CGFloat(initialImage.width), height: CGFloat(initialImage.height))
+            stage = "appearance-readback"
+            guard reportedAppearance == requestedAppearance else {
+                return invalidGeometry("The device must report the requested appearance before its capture")
+            }
+            stage = "native-window"
+            let window = safari.windows.firstMatch
+            guard window.exists else { return invalidGeometry("Safari must expose its actual native window") }
+            windowFrame = window.frame
+            guard finitePositive(windowFrame), windowFrame.minX == 0, windowFrame.minY == 0 else {
+                return invalidGeometry("Safari's screen window must have finite positive bounds at the screen origin")
+            }
+            stage = "control-geometry"
+            guard anchor.exists && anchor.isEnabled && anchor.isHittable else {
+                return invalidGeometry("The actual capture control must remain visible and enabled")
+            }
+            if let companion, !(companion.exists && companion.isEnabled && companion.isHittable) {
+                return invalidGeometry("Both actual recovery actions must remain visible and enabled")
+            }
+            // Ready UI positions stay frozen until capture. Cache each native
+            // rect once; repeated Application.frame queries returned zero and
+            // consumed the previous run's pixel-poll budget before sampling.
+            bounds = anchor.frame
+            guard finitePositive(bounds), windowFrame.contains(bounds) else {
+                return invalidGeometry("The actual control must fit inside Safari's native window")
+            }
+            scale = CGSize(width: lastSize.width / windowFrame.width,
+                           height: lastSize.height / windowFrame.height)
+            // Safari exposes the whole setting row as the popup Switch. Its
+            // left gap is popup page background; Retry's left gap is inside
+            // the timeout aside's explicitly defined 14px padding.
+            crop = CGRect(x: (bounds.minX - 8) * scale.width,
+                          y: (bounds.midY - 2) * scale.height,
+                          width: 4 * scale.width, height: 4 * scale.height).integral
+            let imageBounds = CGRect(origin: .zero, size: lastSize)
+            guard finitePositive(crop), imageBounds.contains(crop) else {
+                return invalidGeometry("The actual background crop must fit the decoded screenshot")
+            }
+            let expectedSize = lastSize
             let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                guard anchor.exists && anchor.isEnabled && anchor.isHittable else { return false }
-                if let companion, !(companion.exists && companion.isEnabled && companion.isHittable) { return false }
-                let screenshot = XCUIScreen.main.screenshot()
-                guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil),
-                      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-                      safari.frame.width > 0, safari.frame.height > 0 else { return false }
-                let scaleX = CGFloat(image.width) / safari.frame.width
-                let scaleY = CGFloat(image.height) / safari.frame.height
+                // No remote AX queries while polling. Only fresh decoded pixels
+                // determine when the requested theme has become stable.
+                stage = "sample-decode"
+                guard let image = decoded(XCUIScreen.main.screenshot()) else {
+                    previous = nil; stable = 0
+                    return false
+                }
                 lastSize = CGSize(width: CGFloat(image.width), height: CGFloat(image.height))
-                // Safari exposes the whole setting row as the popup Switch.
-                // Its left gap is popup page background; Retry's left gap is
-                // inside the timeout aside's explicitly defined 14px padding.
-                let bounds = anchor.frame
-                lastBounds = bounds
-                lastScale = CGSize(width: scaleX, height: scaleY)
-                guard bounds.minX.isFinite, bounds.minY.isFinite,
-                      bounds.width.isFinite, bounds.height.isFinite,
-                      bounds.width > 0, bounds.height > 0 else { return false }
-                let crop = CGRect(x: (bounds.minX - 8) * scaleX,
-                                  y: (bounds.midY - 2) * scaleY,
-                                  width: 4 * scaleX, height: 4 * scaleY).integral
-                lastCrop = crop
-                guard crop.minX >= 0, crop.minY >= 0, crop.width > 0, crop.height > 0,
-                      crop.maxX <= CGFloat(image.width), crop.maxY <= CGFloat(image.height),
-                      let patch = image.cropping(to: crop) else { return false }
+                stage = "sample-size"
+                guard lastSize == expectedSize, let patch = image.cropping(to: crop) else {
+                    previous = nil; stable = 0
+                    return false
+                }
                 var sample = [UInt8](repeating: 0, count: 4)
                 let drawn = sample.withUnsafeMutableBytes { bytes -> Bool in
                     guard let context = CGContext(data: bytes.baseAddress, width: 1, height: 1,
@@ -290,29 +343,26 @@ final class PreviewTests: XCTestCase {
                     context.draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
                     return true
                 }
-                guard drawn else { return false }
+                stage = "sample-draw"
+                guard drawn else { previous = nil; stable = 0; return false }
                 lastSample = sample
                 let brightness = (Int(sample[0]) + Int(sample[1]) + Int(sample[2])) / 3
-                // CSS Canvas can be truly black in dark mode. The recovery
-                // surface additionally requires both visible native buttons;
-                // disjoint light/dark ranges prove the theme actually changed.
+                // CSS Canvas can be truly black in dark mode. Disjoint light
+                // and dark ranges prove the requested appearance has changed.
                 let darkRange = surface == "recovery" ? (0...90) : (15...90)
                 let expectedBackground = dark ? darkRange.contains(brightness) : brightness > 210
+                stage = "sample-color"
                 guard sample[3] >= 250, expectedBackground else {
                     previous = nil; stable = 0
                     return false
                 }
                 stable = previous == sample ? stable + 1 : 1
                 previous = sample
+                stage = stable >= 2 ? "stable" : "sample-stability"
                 return stable >= 2
             }, object: nil)
             let result = XCTWaiter.wait(for: [settled], timeout: 8)
-            let theme = dark ? "dark" : "light"
-            let pixels = XCTAttachment(string:
-                "Safari surface=\(surface); theme=\(theme); deviceRequested=\(requestedAppearance); deviceReported=\(reportedAppearance); sourcePixels=\(lastSize); controlBounds=\(lastBounds); scale=\(lastScale); cropPixels=\(lastCrop); rgba=\(lastSample); consecutiveMatches=\(stable)")
-            pixels.name = "safari-\(surface)-\(theme)-pixel-check"
-            pixels.lifetime = .keepAlways
-            add(pixels)
+            recordPixels()
             guard result == .completed else {
                 fail("The actual \(surface) must finish changing to \(theme) before capture",
                      "safari-\(surface)-\(theme)-unsettled", safari)
@@ -327,21 +377,28 @@ final class PreviewTests: XCTestCase {
             let navigation = safari.navigationBars["Поиск в GigaChat · тест"].firstMatch
             let instruction = popup.staticTexts["Войдите на giga.chat, затем ищите из строки Safari."].firstMatch
             let link = popup.links["Открыть giga.chat"].firstMatch
-            func finitePositive(_ frame: CGRect) -> Bool {
-                frame.minX.isFinite && frame.minY.isFinite
-                    && frame.width.isFinite && frame.height.isFinite
-                    && frame.width > 0 && frame.height > 0
+            let window = safari.windows.firstMatch
+            guard window.exists else {
+                fail("The actual popup must expose its native window",
+                     "safari-popup-\(theme)-footer-window-missing", safari)
+                return false
+            }
+            let windowFrame = window.frame
+            guard finitePositive(windowFrame) else {
+                fail("The actual popup must have a finite positive native window",
+                     "safari-popup-\(theme)-footer-window-invalid", safari)
+                return false
             }
             for attempt in 0...2 {
                 guard popup.exists && navigation.exists else { break }
+                // A swipe may expand the native sheet. Its window is stable,
+                // while the actual popup/navigation viewport must be refreshed.
                 let popupFrame = popup.frame
-                let browserFrame = safari.frame
                 let navigationFrame = navigation.frame
-                guard finitePositive(popupFrame), finitePositive(browserFrame), finitePositive(navigationFrame) else { break }
-                let intersection = popupFrame.intersection(browserFrame)
-                guard finitePositive(intersection) else { break }
+                guard finitePositive(popupFrame), finitePositive(navigationFrame) else { break }
+                let intersection = popupFrame.intersection(windowFrame)
                 let top = max(intersection.minY, navigationFrame.maxY)
-                guard top < intersection.maxY else { break }
+                guard finitePositive(intersection), top < intersection.maxY else { break }
                 let viewport = CGRect(x: intersection.minX, y: top,
                                       width: intersection.width, height: intersection.maxY - top)
                 if instruction.exists && link.exists {
@@ -351,7 +408,7 @@ final class PreviewTests: XCTestCase {
                         && viewport.contains(instructionFrame) && viewport.contains(linkFrame)
                         && instruction.isHittable && link.isHittable {
                         let bounds = XCTAttachment(string:
-                            "Popup=\(popupFrame); Safari=\(browserFrame); nativeNavigation=\(navigationFrame); visibleViewport=\(viewport); instruction=\(instructionFrame); link=\(linkFrame); swipes=\(attempt)")
+                            "Popup=\(popupFrame); nativeWindow=\(windowFrame); nativeNavigation=\(navigationFrame); visibleViewport=\(viewport); instruction=\(instructionFrame); link=\(linkFrame); swipes=\(attempt)")
                         bounds.name = "safari-popup-\(theme)-footer-bounds"
                         bounds.lifetime = .keepAlways
                         add(bounds)
@@ -435,18 +492,8 @@ final class PreviewTests: XCTestCase {
             // Record the failure after cleanup, including on early returns.
             if let message = failure { XCTFail(message) }
         }
-        if !recovery {
-            app.launchArguments = ["--doompile-review", "--doompile-reset"]
-            app.launch()
-            let daily = control("nav-daily")
-            guard daily.exists || daily.waitForExistence(timeout: 15) else {
-                fail("The containing app must launch before inspecting its installed extension",
-                     "safari-containing-app-unavailable", app)
-                return
-            }
-        }
-        // Recovery uses the already-installed extension and its own Safari tab.
-        // OS installation registers the extension; this case needs no host UI.
+        // Both cases use the installed extension and their own Safari tab.
+        // Installation registration and Settings assertions cover this fixture.
         func allow(_ permission: XCUIElement) -> Bool {
             permission.tap()
             let allow = row("Allow")
@@ -507,7 +554,9 @@ final class PreviewTests: XCTestCase {
                     if frame.intersects(clipped) { bottom = min(bottom, frame.minY) }
                 }
                 let visible = CGRect(x: clipped.minX, y: top, width: clipped.width, height: bottom - top)
-                let start = CGPoint(x: visible.midX, y: bottom - 40)
+                // The initial toolbar may appear one snapshot late. Stay in
+                // the list's interior even before it exposes its native frame.
+                let start = CGPoint(x: visible.midX, y: min(bottom - 40, top + visible.height * 0.82))
                 let end = CGPoint(x: visible.midX, y: top + 40)
                 let bounds = XCTAttachment(string:
                     "Settings row=\(name); drag=\(attempt + 1); app=\(application); list=\(listFrame); visible=\(visible); from=\(start); to=\(end)")
@@ -612,6 +661,7 @@ final class PreviewTests: XCTestCase {
             // own timeout recovery after 20s; no mock DOM or forced timer.
             safari.open(URL(string:
                 "https://giga.chat/blog/en/posts/gigachat-3-5-reasoning#doompile-search=" + token)!)
+            guard dismissSafariIntroduction() else { return }
             let heading = safari.webViews.staticTexts[articleHeading].firstMatch
             let retries = safari.webViews.buttons.matching(NSPredicate(format: "label == %@", "Повторить"))
             let cancels = safari.webViews.buttons.matching(NSPredicate(format: "label == %@", "Отменить"))

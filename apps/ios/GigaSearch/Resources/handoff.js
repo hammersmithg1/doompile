@@ -20,6 +20,9 @@
   let stopped = false;
   let scheduled = false;
   let clickedHere = false;
+  let queuedHere = false;
+
+  const resetAttempt = () => { clickedHere = false; queuedHere = false; };
 
   const visible = element => {
     if (!element?.isConnected || !element.getClientRects().length
@@ -40,10 +43,13 @@
     clearInterval(poll);
     clearTimeout(deadline);
     document.removeEventListener('input', onUserInput, true);
+    document.removeEventListener('click', onNavigationClick, true);
+    window.removeEventListener('popstate', onPopState);
     window.removeEventListener('pagehide', onPageHide);
   };
   const finish = () => {
     stopped = true;
+    resetAttempt();
     detach();
     banner?.remove();
     banner = null;
@@ -55,21 +61,43 @@
       finish();
     }
   }
+  function onNavigationClick(event) {
+    if (event.isTrusted && clickedHere && event.target instanceof Element
+      && !banner?.contains(event.target) && event.target.closest('a[href]')) resetAttempt();
+  }
+  function onPopState(event) {
+    if (event.isTrusted) resetAttempt();
+  }
+  function guardNavigation() {
+    document.addEventListener('click', onNavigationClick, true);
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('pagehide', onPageHide);
+  }
   function accepted() {
-    // The current public GigaChat client commits a new user turn and changes
-    // the route to /sessions/new before its server session ID arrives. Merely
-    // clearing a form or opening the login dialog is not acceptance evidence.
-    if (pending?.phase !== 'attempted' || !clickedHere || location.pathname !== '/sessions/new') return false;
-    forget();
-    finish();
-    return true;
+    if (pending?.phase !== 'attempted' || !clickedHere) return false;
+    const path = location.pathname;
+    // /sessions/new is optimistic. GigaChat changes it to the server's opaque
+    // session ID only after an ACCEPTED SSE event for this queued request.
+    if (path === '/sessions/new') { queuedHere = true; return false; }
+    const session = /^\/sessions\/([^/]+)\/?$/.exec(path);
+    if (queuedHere && session && session[1] !== 'new') {
+      forget();
+      finish();
+      return true;
+    }
+    // Root before the optimistic transition is normal async rendering. Root
+    // after it, or an intervening auth/unrelated route, invalidates the attempt.
+    if (queuedHere || path !== '/') resetAttempt();
+    return false;
   }
   function onPageHide() {
-    accepted();
+    if (!accepted()) resetAttempt();
     detach();
   }
   function pause(message) {
+    const watchAck = pending?.phase === 'attempted' && clickedHere && queuedHere;
     detach();
+    if (!watchAck) resetAttempt();
     if (stopped || banner) return;
     if (!document.body) {
       const waiting = pending;
@@ -96,7 +124,11 @@
     banner.append(text);
     for (const [label, action] of [
       ['Повторить', () => {
+        // A slow server acknowledgement may have arrived after observation
+        // paused. Consume that confirmed turn instead of sending it again.
+        if (accepted()) return;
         banner.remove(); banner = null;
+        resetAttempt();
         pending.phase = 'ready';
         store();
         // Recovery may return from authentication into an older conversation.
@@ -118,12 +150,25 @@
       banner.append(button);
     }
     document.body.append(banner);
+    if (watchAck) {
+      // Keep a final bounded, passive watch so a late acknowledgement can
+      // dismiss recovery, and a rollback cannot leave stale route evidence.
+      guardNavigation();
+      poll = setInterval(() => { if (!accepted() && !clickedHere) detach(); }, 100);
+      deadline = setTimeout(() => { resetAttempt(); detach(); }, waitLimit);
+    }
   }
   function schedule() {
     if (scheduled || stopped) return;
     scheduled = true;
     // Let React process the input event before inspecting its submit control.
     setTimeout(() => { scheduled = false; attempt(); }, 0);
+  }
+  function armDeadline() {
+    clearTimeout(deadline);
+    deadline = setTimeout(() => pause(pending.phase === 'attempted'
+      ? 'Передача запроса не подтверждена. Если ответа нет, войдите в ГигаЧат и нажмите «Повторить».'
+      : 'Не удалось передать запрос. Войдите в ГигаЧат и нажмите «Повторить».'), waitLimit);
   }
   function attempt() {
     if (stopped || banner || accepted() || pending.phase === 'attempted' || location.pathname !== '/') return;
@@ -158,6 +203,10 @@
     pending.phase = 'attempted';
     store();
     clickedHere = true;
+    queuedHere = false;
+    // Give acknowledgement its own bounded wait even if page bootstrap took
+    // most of the initial form-readiness allowance.
+    armDeadline();
     button.click();
     accepted();
   }
@@ -175,11 +224,9 @@
     observer.observe(document, { subtree: true, childList: true, attributes: true,
       attributeFilter: ['disabled', 'readonly', 'aria-disabled', 'hidden', 'style', 'class', 'aria-hidden', 'inert'] });
     document.addEventListener('input', onUserInput, true);
-    window.addEventListener('pagehide', onPageHide);
+    guardNavigation();
     poll = setInterval(attempt, 100);
-    deadline = setTimeout(() => pause(pending.phase === 'attempted'
-      ? 'Передача запроса не подтверждена. Если ответа нет, войдите в ГигаЧат и нажмите «Повторить».'
-      : 'Не удалось передать запрос. Войдите в ГигаЧат и нажмите «Повторить».'), waitLimit);
+    armDeadline();
     attempt();
   }
 
@@ -187,7 +234,6 @@
     if (!location.hash.startsWith(marker)) return false;
     finish();
     pending = null;
-    clickedHere = false;
     // DNR retains the provider's form encoding. Decode exactly once, including
     // "+" spaces and escaped ampersands; preserve all query whitespace.
     const encoded = location.hash.slice(marker.length);

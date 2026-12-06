@@ -14,9 +14,12 @@ const reactBundle = (await build({
       const [text, setText] = useState('');
       return React.createElement('form', { onSubmit: event => {
         event.preventDefault();
-        window.sent.push(text);
         setText('');
         history.replaceState(null, '', '/sessions/new');
+        setTimeout(() => {
+          window.sent.push(text);
+          history.replaceState(null, '', '/sessions/react-server-session_A');
+        }, 150);
       } }, React.createElement('textarea', {
         id: 'chat-input-textarea', value: text,
         onChange: event => setText(event.target.value),
@@ -33,7 +36,10 @@ const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta n
 <script>
 window.sent = [];
 window.clicks = 0;
-window.mount = ({delay = 0, enableAfter = 0, initial = '', accept = true, authOnSubmit = false, hidden = false, hiddenButton = false} = {}) => setTimeout(() => {
+window.queued = [];
+window.afterServerAck = null;
+window.mount = ({delay = 0, enableAfter = 0, initial = '', accept = true, authOnSubmit = false, hidden = false, hiddenButton = false,
+  optimistic = true, acknowledge = true, ackAfter = 150, serverSessionId = 'server-issued-session_A', rollbackTo = null} = {}) => setTimeout(() => {
   const form = document.createElement('form');
   form.innerHTML = '<textarea id="chat-input-textarea" aria-label="Сообщение"></textarea><button type="submit" data-da_name="InputSubmitButton" disabled>Отправить</button>';
   const field = form.querySelector('textarea');
@@ -66,11 +72,23 @@ window.mount = ({delay = 0, enableAfter = 0, initial = '', accept = true, authOn
       return;
     }
     if (!accept) return;
-    window.sent.push({ query: window.rendered, value: field.value });
-    sessionStorage.setItem('test.sent', JSON.stringify(window.sent));
+    const submission = { query: window.rendered, value: field.value };
+    window.queued.push(submission);
     field.value = '';
     button.disabled = true;
-    history.replaceState(null, '', '/sessions/new');
+    // Mirror GigaChat's optimistic route before a separate server response.
+    // sent records server-accepted turns, not optimistic local UI state.
+    if (optimistic) history.replaceState(null, '', '/sessions/new');
+    if (rollbackTo !== null || acknowledge) setTimeout(() => {
+      if (rollbackTo !== null) {
+        history.replaceState(null, '', rollbackTo);
+      } else {
+        window.sent.push(submission);
+        sessionStorage.setItem('test.sent', JSON.stringify(window.sent));
+        history.replaceState(null, '', '/sessions/' + encodeURIComponent(serverSessionId));
+        window.afterServerAck?.();
+      }
+    }, ackAfter);
   });
   document.body.append(form);
 }, delay);
@@ -84,6 +102,7 @@ test.beforeEach(async ({ page }) => {
 const open = (page, query) => page.goto(`https://giga.chat/#doompile-search=${encodeURIComponent(query)}`);
 const mount = (page, options) => page.evaluate(options => window.mount(options), options);
 const sent = page => page.evaluate(() => window.sent);
+const pendingTransfer = page => page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), storageKey);
 
 async function captureBannerThemes(page, testInfo, state, message) {
   // This is the actual injected resource on a routed fixture host. It reviews
@@ -167,7 +186,7 @@ test('the real React controlled form accepts the native setter and input event',
   await page.route('https://giga.chat/', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><div id="root"></div><script src="/react-fixture.js"></script>' }));
   await open(page, 'React 19 + ГигаЧат');
   await expect.poll(() => sent(page)).toEqual(['React 19 + ГигаЧат']);
-  expect(await page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBeNull();
+  await expect.poll(() => pendingTransfer(page)).toBeNull();
 });
 
 test('delayed SPA form receives the exact Unicode query once after React renders', async ({ page }) => {
@@ -178,7 +197,7 @@ test('delayed SPA form receives the exact Unicode query once after React renders
   await expect.poll(() => sent(page)).toEqual([{ query, value: query }]);
   await page.waitForTimeout(300);
   expect(await sent(page)).toHaveLength(1);
-  expect(await page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBeNull();
+  await expect.poll(() => pendingTransfer(page)).toBeNull();
   await page.reload();
   await mount(page);
   await page.waitForTimeout(250);
@@ -189,6 +208,176 @@ test('provider plus encoding decodes once without splitting escaped ampersands',
   await page.goto('https://giga.chat/#doompile-search=coffee+%2B+%26+%2520');
   await mount(page);
   await expect.poll(() => sent(page)).toEqual([{ query: 'coffee + & %20', value: 'coffee + & %20' }]);
+});
+
+test('only an asynchronous server acknowledgement consumes the optimistic turn', async ({ page }) => {
+  await open(page, 'дождаться сервера');
+  await mount(page, { ackAfter: 700, serverSessionId: 'opaque_session-A' });
+  await expect(page).toHaveURL('https://giga.chat/sessions/new');
+  await expect(page.locator('textarea')).toHaveValue('');
+  expect((await pendingTransfer(page)).phase).toBe('attempted');
+  expect(await sent(page)).toEqual([]);
+  await expect(page).toHaveURL('https://giga.chat/sessions/opaque_session-A');
+  await expect.poll(() => pendingTransfer(page)).toBeNull();
+  expect(await sent(page)).toEqual([{ query: 'дождаться сервера', value: 'дождаться сервера' }]);
+  expect(await page.evaluate(() => window.clicks)).toBe(1);
+});
+
+test('an optimistic new-only turn survives reload without automatic replay', async ({ page }) => {
+  await open(page, 'без подтверждения');
+  await mount(page, { acknowledge: false });
+  await expect(page).toHaveURL('https://giga.chat/sessions/new');
+  await page.waitForTimeout(250);
+  expect((await pendingTransfer(page)).phase).toBe('attempted');
+  expect(await sent(page)).toEqual([]);
+  expect(await page.evaluate(() => window.clicks)).toBe(1);
+  await page.reload();
+  await mount(page);
+  await expect(page.getByRole('status')).toContainText('Передача запроса не подтверждена');
+  await page.waitForTimeout(250);
+  expect(await page.evaluate(() => window.clicks)).toBe(0);
+  expect((await pendingTransfer(page)).query).toBe('без подтверждения');
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click();
+});
+
+for (const rollbackTo of ['/', '/oidc-result']) {
+  test(`preflight rollback to ${rollbackTo} invalidates the previous queued observation`, async ({ page }) => {
+    await open(page, 'ошибка до принятия');
+    await mount(page, { ackAfter: 350, rollbackTo });
+    await expect(page).toHaveURL('https://giga.chat/sessions/new');
+    await expect(page).toHaveURL(`https://giga.chat${rollbackTo}`);
+    await page.waitForTimeout(200);
+    expect(await sent(page)).toEqual([]);
+    expect((await pendingTransfer(page)).phase).toBe('attempted');
+    // Later unrelated navigation cannot reuse the failed click's observation.
+    await page.evaluate(() => history.replaceState(null, '', '/sessions/new'));
+    await page.waitForTimeout(150);
+    await page.evaluate(() => history.replaceState(null, '', '/sessions/previous'));
+    await page.waitForTimeout(150);
+    expect((await pendingTransfer(page)).query).toBe('ошибка до принятия');
+    expect(await page.evaluate(() => window.clicks)).toBe(1);
+    await page.reload();
+    await expect(page.getByRole('status')).toContainText('Передача запроса не подтверждена');
+    await page.getByRole('button', { name: 'Отменить', exact: true }).click();
+  });
+}
+
+test('a session route without an observed optimistic turn remains uncertain', async ({ page }) => {
+  await open(page, 'не угадывать по адресу');
+  await mount(page, { optimistic: false });
+  await expect(page).toHaveURL('https://giga.chat/sessions/server-issued-session_A');
+  await page.waitForTimeout(200);
+  expect((await pendingTransfer(page)).phase).toBe('attempted');
+  await page.reload();
+  await expect(page.getByRole('status')).toContainText('Передача запроса не подтверждена');
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click();
+});
+
+test('a new marker discards the previous queued observation', async ({ page }) => {
+  await open(page, 'первый без ответа');
+  await mount(page, { acknowledge: false });
+  await expect(page).toHaveURL('https://giga.chat/sessions/new');
+  await page.evaluate(() => { location.hash = 'doompile-search=next-query'; });
+  await expect.poll(async () => (await pendingTransfer(page))?.query).toBe('next-query');
+  await page.evaluate(() => history.replaceState(null, '', '/sessions/stale-ack'));
+  await page.waitForTimeout(200);
+  expect((await pendingTransfer(page)).phase).toBe('ready');
+  await page.goto('https://giga.chat/');
+  await mount(page);
+  await expect.poll(() => sent(page)).toEqual([{ query: 'next-query', value: 'next-query' }]);
+  await expect.poll(() => pendingTransfer(page)).toBeNull();
+});
+
+test('late form readiness still gives server acknowledgement its own wait', async ({ page }) => {
+  test.setTimeout(30000);
+  await open(page, 'поздняя готовность формы');
+  await mount(page, { delay: 17000, ackAfter: 4500 });
+  await expect(page).toHaveURL('https://giga.chat/sessions/new', { timeout: 21000 });
+  expect((await pendingTransfer(page)).phase).toBe('attempted');
+  await expect(page).toHaveURL('https://giga.chat/sessions/server-issued-session_A', { timeout: 6000 });
+  await expect.poll(() => pendingTransfer(page)).toBeNull();
+  await expect(page.getByRole('status')).toHaveCount(0);
+  expect(await page.evaluate(() => window.clicks)).toBe(1);
+});
+
+for (const recovery of ['passive watch', 'explicit retry']) {
+  test(`a server acknowledgement after pause completes via ${recovery} without a duplicate`, async ({ page }) => {
+    test.setTimeout(30000);
+    await open(page, 'медленный сервер');
+    await mount(page, { ackAfter: 21300 });
+    await expect(page.getByRole('status')).toContainText('Передача запроса не подтверждена', { timeout: 25000 });
+    if (recovery === 'explicit retry') await page.evaluate(() => {
+      // Click in the same response task: exercise Retry's late-ack guard before
+      // the passive 100ms watcher could remove the now-unneeded banner.
+      window.afterServerAck = () => document.querySelector('[data-doompile-search-status] button').click();
+    });
+    await expect(page).toHaveURL('https://giga.chat/sessions/server-issued-session_A');
+    await expect.poll(() => pendingTransfer(page)).toBeNull();
+    await expect(page).toHaveURL('https://giga.chat/sessions/server-issued-session_A');
+    await expect(page.getByRole('status')).toHaveCount(0);
+    expect(await page.evaluate(() => window.clicks)).toBe(1);
+    expect(await sent(page)).toHaveLength(1);
+  });
+}
+
+test('rollback during paused acknowledgement cannot consume an unrelated later session', async ({ page }) => {
+  test.setTimeout(30000);
+  await open(page, 'пауза и ошибка сервера');
+  await mount(page, { acknowledge: false });
+  await expect(page).toHaveURL('https://giga.chat/sessions/new');
+  await expect(page.getByRole('status')).toContainText('Передача запроса не подтверждена', { timeout: 25000 });
+  await page.evaluate(() => history.replaceState(null, '', '/'));
+  await page.waitForTimeout(150);
+  await page.evaluate(() => history.replaceState(null, '', '/sessions/new'));
+  await page.waitForTimeout(150);
+  await page.evaluate(() => history.replaceState(null, '', '/sessions/previous'));
+  await page.waitForTimeout(150);
+  expect((await pendingTransfer(page)).phase).toBe('attempted');
+  await expect(page.getByRole('status')).toBeVisible();
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click();
+  await expect(page).toHaveURL('https://giga.chat/');
+  expect((await pendingTransfer(page)).phase).toBe('ready');
+  await mount(page);
+  await expect.poll(() => sent(page)).toEqual([{ query: 'пауза и ошибка сервера', value: 'пауза и ошибка сервера' }]);
+  await expect.poll(() => pendingTransfer(page)).toBeNull();
+});
+
+test('trusted navigation to an old session cannot act as the current acknowledgement', async ({ page }) => {
+  await open(page, 'переход к старому чату');
+  await mount(page, { acknowledge: false });
+  await expect(page).toHaveURL('https://giga.chat/sessions/new');
+  await page.evaluate(() => {
+    const link = document.createElement('a');
+    link.href = '/sessions/previous';
+    link.textContent = 'Предыдущий чат';
+    link.addEventListener('click', event => { event.preventDefault(); history.replaceState(null, '', link.href); });
+    document.body.append(link);
+  });
+  await page.getByRole('link', { name: 'Предыдущий чат', exact: true }).click();
+  await expect(page).toHaveURL('https://giga.chat/sessions/previous');
+  await page.waitForTimeout(200);
+  expect((await pendingTransfer(page)).phase).toBe('attempted');
+  expect(await page.evaluate(() => window.clicks)).toBe(1);
+  await page.reload();
+  await expect(page.getByRole('status')).toContainText('Передача запроса не подтверждена');
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click();
+});
+
+test('trusted history back cannot acknowledge an optimistic turn', async ({ page }) => {
+  await open(page, 'возврат назад');
+  await page.evaluate(() => {
+    history.replaceState(null, '', '/sessions/previous');
+    history.pushState(null, '', '/');
+  });
+  await mount(page, { acknowledge: false });
+  await expect(page).toHaveURL('https://giga.chat/sessions/new');
+  await page.goBack();
+  await expect(page).toHaveURL('https://giga.chat/sessions/previous');
+  await page.waitForTimeout(200);
+  expect((await pendingTransfer(page)).phase).toBe('attempted');
+  await page.reload();
+  await expect(page.getByRole('status')).toContainText('Передача запроса не подтверждена');
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click();
 });
 
 test('a later search in the same document is accepted without replaying the first', async ({ page }) => {
@@ -230,7 +419,7 @@ test('login-on-submit preserves the query and reload requires an explicit retry'
     'Передача запроса не подтверждена. Если ответа нет, войдите в ГигаЧат и нажмите «Повторить».');
   await page.getByRole('button', { name: 'Повторить', exact: true }).click();
   await expect.poll(() => sent(page)).toEqual([{ query: 'сохранить при входе', value: 'сохранить при входе' }]);
-  expect(await page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBeNull();
+  await expect.poll(() => pendingTransfer(page)).toBeNull();
 });
 
 test('an ambiguous click is never repeated automatically in the current document', async ({ page }) => {
@@ -281,7 +470,7 @@ for (const path of ['/sessions/previous', '/sessions/new']) {
     await mount(page);
     await expect.poll(() => sent(page)).toEqual([{ query: 'после авторизации', value: 'после авторизации' }]);
     expect(oldSubmissions).toBe(0);
-    expect(await page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBeNull();
+    await expect.poll(() => pendingTransfer(page)).toBeNull();
     await page.waitForTimeout(150);
     expect(await sent(page)).toHaveLength(1);
   });
