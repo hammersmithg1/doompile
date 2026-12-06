@@ -116,11 +116,34 @@ class NativePreviewWorkflowTests(unittest.TestCase):
             '${{ env.PREVIEW_OUTPUT }}/*.json',
             '${{ env.PREVIEW_OUTPUT }}/*.mp4',
             '${{ env.PREVIEW_OUTPUT }}/test.log',
+            '${{ env.PREVIEW_OUTPUT }}/safari-prewarm.png',
+            '${{ env.PREVIEW_OUTPUT }}/safari-failure.png',
+            '${{ env.PREVIEW_OUTPUT }}/safari-launch.log',
         ])
         self.assertIn('${{ env.PREVIEW_OUTPUT }}/diagnostics', full)
         self.assertIn('${{ env.PREVIEW_OUTPUT }}/*.log', full)
         self.assertNotIn('/diagnostics', light)
         self.assertNotIn('/*.log', light)
+        self.assertIn('${{ env.PREVIEW_OUTPUT }}/safari-prewarm.png', full)
+        self.assertIn('${{ env.PREVIEW_OUTPUT }}/safari-failure.png', full)
+
+    def test_safari_launch_and_fallback_evidence_do_not_depend_on_xcresult(self):
+        def step(name):
+            match = re.search(r'- name: ' + re.escape(name) + r'\n(.*?)(?=\n      - )', self.source, re.S)
+            self.assertIsNotNone(match)
+            return match
+        bootstrap = step('Prepare Safari before focused preview')
+        failure = step('Collect independent Safari failure evidence')
+        self.assertIn("matrix.platform == 'ios' && (inputs.scenario == 'safari' || inputs.scenario == 'safari-recovery')", bootstrap[1])
+        self.assertIn('preview_safari.py prewarm --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT"', bootstrap[1])
+        self.assertGreater(bootstrap.start(), self.source.index('- name: Install current app for Safari preview'))
+        self.assertLess(bootstrap.start(), self.source.index('- name: Exercise selected native UI without compiling'))
+        self.assertGreater(failure.start(), self.source.index('- name: Exercise selected native UI without compiling'))
+        self.assertLess(failure.start(), self.source.index('- name: Export captures and run evidence'))
+        self.assertIn('always()', failure[1])
+        self.assertIn("steps.hydrate.outcome == 'success' && job.status != 'success'", failure[1])
+        self.assertIn('preview_safari.py failure --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT"', failure[1])
+        self.assertNotIn('Preview.xcresult', failure[1])
 
     def test_manual_dispatch_defaults_to_daily_and_keeps_both_explicit(self):
         scenario = re.search(r'\n      scenario:\n(.*?)(?=\n      \w+:)', self.source, re.S)

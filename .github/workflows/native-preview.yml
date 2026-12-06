@@ -272,6 +272,9 @@ jobs:
           if not evidence['verified']:
               raise SystemExit('Installed Safari preview app metadata could not be verified; see safari-installation.json')
           PY
+      - name: Prepare Safari before focused preview
+        if: matrix.platform == 'ios' && (inputs.scenario == 'safari' || inputs.scenario == 'safari-recovery')
+        run: python3 .agents/ci/preview_safari.py prewarm --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT"
       - name: Prepare microphone for meeting preview
         if: matrix.platform == 'ios' && inputs.scenario == 'meeting'
         env:
@@ -326,6 +329,9 @@ jobs:
           if summary.get('passedTests') != expected or summary.get('totalTestCount') != expected:
               raise SystemExit(f'Expected {expected} passed preview tests; got {summary}')
           PY
+      - name: Collect independent Safari failure evidence
+        if: always() && matrix.platform == 'ios' && (inputs.scenario == 'safari' || inputs.scenario == 'safari-recovery') && steps.hydrate.outcome == 'success' && job.status != 'success'
+        run: python3 .agents/ci/preview_safari.py failure --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT"
       - name: Export the validated shell
         if: inputs.export_shell
         run: python3 .agents/ci/preview_archive.py pack "$PREVIEW_CACHE" "$PREVIEW_OUTPUT/native-shell.tar.gz"
@@ -402,6 +408,9 @@ jobs:
             ${{ env.PREVIEW_OUTPUT }}/*.json
             ${{ env.PREVIEW_OUTPUT }}/*.mp4
             ${{ env.PREVIEW_OUTPUT }}/test.log
+            ${{ env.PREVIEW_OUTPUT }}/safari-prewarm.png
+            ${{ env.PREVIEW_OUTPUT }}/safari-failure.png
+            ${{ env.PREVIEW_OUTPUT }}/safari-launch.log
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@v4
@@ -414,5 +423,7 @@ jobs:
             ${{ env.PREVIEW_OUTPUT }}/*.json
             ${{ env.PREVIEW_OUTPUT }}/*.mp4
             ${{ env.PREVIEW_OUTPUT }}/*.log
+            ${{ env.PREVIEW_OUTPUT }}/safari-prewarm.png
+            ${{ env.PREVIEW_OUTPUT }}/safari-failure.png
           if-no-files-found: warn
           retention-days: 7

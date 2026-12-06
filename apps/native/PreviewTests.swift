@@ -172,9 +172,34 @@ final class PreviewTests: XCTestCase {
             return true
         }
         func addressField() -> XCUIElement {
-            safari.textFields.matching(NSPredicate(format:
+            let predicate = NSPredicate(format:
                 "identifier == %@ OR label CONTAINS[c] %@ OR label CONTAINS[c] %@",
-                "URL", "Address", "Search")).firstMatch
+                "URL", "Address", "Search")
+            let field = safari.textFields.matching(predicate).firstMatch
+            return field.exists ? field : safari.searchFields.matching(predicate).firstMatch
+        }
+        func prepareSafariNavigation() -> Bool {
+            // The public CLI fixture has already warmed the system app. Bring
+            // its existing scene forward before asking it to open our own URL.
+            safari.activate()
+            guard safari.wait(for: .runningForeground, timeout: 10) else {
+                fail("Safari must reach the foreground before opening the probe URL",
+                     "safari-startup-foreground-missing", safari)
+                return false
+            }
+            guard dismissSafariIntroduction() else { return false }
+            let window = safari.windows.firstMatch
+            let address = addressField()
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard window.exists && address.exists && address.isHittable else { return false }
+                return finitePositive(window.frame)
+            }, object: nil)
+            guard XCTWaiter.wait(for: [ready], timeout: 10) == .completed else {
+                fail("Safari must expose its native window and visible address field before navigation",
+                     "safari-startup-window-missing", safari)
+                return false
+            }
+            return true
         }
         func openSearchPopup() -> XCUIElement? {
             guard dismissSafariIntroduction() else { return nil }
@@ -451,13 +476,15 @@ final class PreviewTests: XCTestCase {
                 }
                 let overview = safari.textViews["TabOverview"].firstMatch
                 let cards = overview.buttons.matching(NSPredicate(format:
-                    "identifier BEGINSWITH %@", "TabOverviewItemView?"))
-                let card = cards.matching(identifier: "TabOverviewItemView?IsPinned=false").firstMatch
+                    "identifier == %@ AND label CONTAINS %@", "TabOverviewItemView?IsPinned=false",
+                    recovery ? articleHeading : "ГигаЧат"))
+                let card = cards.firstMatch
                 let closes = card.buttons.matching(NSPredicate(format: "label == %@", "Close"))
                 let close = closes.firstMatch
                 // The overview's first-use tip has a separate Close button.
-                // Require the single owned GigaChat card and scope its actual
-                // nested action so that the tip cannot satisfy this guard.
+                // Require one matching owned GigaChat card and scope its exact
+                // nested action. Preserve the prewarm's possible Start Page
+                // and every other card; ambiguous GigaChat matches must fail.
                 let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                     guard overview.exists && card.exists && cards.count == 1
                         && closes.count == 1 && close.exists && close.isHittable else { return false }
@@ -653,6 +680,7 @@ final class PreviewTests: XCTestCase {
         }
         evidence("safari-extension-enabled", settings)
         let token = "doompile-safari-probe-" + UUID().uuidString.lowercased()
+        guard prepareSafariNavigation() else { return }
         let started = Date()
         ownsTab = true
         if recovery {
