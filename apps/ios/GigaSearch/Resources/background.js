@@ -8,7 +8,8 @@ const routeURL = api.runtime.getURL('route.html');
 const popupURL = api.runtime.getURL('popup.html');
 const stateKey = 'agenticSearch.navigation.v1';
 const firstAllowID = 100000;
-let state = { intents: [], allows: [] };
+const handoffTTL = 15 * 60 * 1000;
+let state = { intents: [], allows: [], handoffs: [] };
 let queue = Promise.resolve();
 const serial = task => {
   const result = queue.then(task, task);
@@ -25,6 +26,8 @@ async function save() {
 async function prune() {
   const now = Date.now();
   state.intents = freshEntries(state.intents, now, INTENT_TTL);
+  state.handoffs = (state.handoffs ?? []).filter(entry => entry.createdAt <= now
+    && now - entry.createdAt < handoffTTL).slice(-MAX_RECENT);
   const keep = freshEntries(state.allows, now, ALLOW_TTL);
   const removed = state.allows.filter(entry => !keep.includes(entry)).map(entry => entry.id);
   state.allows = keep;
@@ -97,10 +100,82 @@ async function allowOnce(tabId, url) {
   setTimeout(() => { void serial(prune).catch(() => {}); }, ALLOW_TTL + 1);
 }
 
+const isGigaPage = sender => sender.tab && (sender.frameId === undefined || sender.frameId === 0)
+  && /^https:\/\/giga\.chat(?:[/?#]|$)/.test(sender.url ?? '');
+const createHandoff = (tabId, query) => ({ id: crypto.randomUUID(), tabId, query,
+  createdAt: Date.now(), phase: 'ready' });
+
+async function gigaHandoff(message, sender) {
+  await ready;
+  await prune();
+  let pending = state.handoffs.find(entry => entry.tabId === sender.tab.id);
+  if (message.action === 'clear') {
+    state.handoffs = state.handoffs.filter(entry => entry.tabId !== sender.tab.id || entry.id !== message.id);
+    await save();
+    return { cleared: true };
+  }
+  const settings = await getSettings();
+  if (settings.provider !== 'giga') {
+    state.handoffs = state.handoffs.filter(entry => entry.tabId !== sender.tab.id);
+    await save();
+    return { pending: null };
+  }
+  if (!await api.permissions.contains({ origins: ['https://giga.chat/*'] })) {
+    return { error: 'permission-unavailable' };
+  }
+  if (message.action === 'read') {
+    // A marked URL can also be opened directly. Only the extension's isolated
+    // Giga script can seed it; ordinary pages cannot call this message handler.
+    const marker = message.marker;
+    if (Object.hasOwn(message, 'marker') && (typeof marker !== 'string' || !marker.trim() || marker.length > 100000)) {
+      state.handoffs = state.handoffs.filter(entry => entry.tabId !== sender.tab.id);
+      await save();
+      return { pending: null };
+    }
+    if (typeof marker === 'string' && marker.trim() && marker.length <= 100000
+      && (!pending || pending.query !== marker)) {
+      pending = createHandoff(sender.tab.id, marker);
+      state.handoffs = state.handoffs.filter(entry => entry.tabId !== sender.tab.id);
+      state.handoffs.push(pending);
+      await save();
+    }
+  } else {
+    if (!pending || pending.id !== message.id) return { pending: null };
+    if (message.action === 'attempt') {
+      if (pending.phase !== 'ready') return { pending: null };
+      pending.phase = 'attempted';
+    } else if (message.action === 'retry') pending.phase = 'ready';
+    else return { error: 'invalid-action' };
+    await save();
+  }
+  return { pending: pending ? { id: pending.id, query: pending.query,
+    createdAt: pending.createdAt, phase: pending.phase } : null };
+}
+
+async function resumePermittedGiga() {
+  await ready;
+  await prune();
+  if (!await api.permissions.contains({ origins: ['<all_urls>'] })) return { injected: false };
+  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+  const pending = state.handoffs.find(entry => entry.tabId === tab?.id && entry.phase === 'ready');
+  if (!pending || !/^https:\/\/giga\.chat(?:[/?#]|$)/.test(tab.url ?? '')
+    || (await getSettings()).provider !== 'giga') return { injected: false };
+  // Inject into the existing page after consent, without a reload that could
+  // erase a draft. The script's singleton and draft guard are kept.
+  await api.scripting.executeScript({ target: { tabId: tab.id }, files: ['handoff.js'] });
+  return { injected: true };
+}
+
 api.runtime.onMessage.addListener((message, sender) => {
   const extensionPage = sender.url?.split(/[?#]/)[0];
   if (message?.type === 'getSettings' && (extensionPage === popupURL || extensionPage === routeURL)) {
     return getSettings().catch(() => ({ provider: 'system', unavailable: true }));
+  }
+  if (message?.type === 'gigaHandoff' && isGigaPage(sender)) {
+    return serial(() => gigaHandoff(message, sender)).catch(() => ({ error: 'handoff-unavailable' }));
+  }
+  if (message?.type === 'permissionsGranted' && extensionPage === popupURL) {
+    return serial(resumePermittedGiga).catch(() => ({ injected: false }));
   }
   if (message?.type === 'navigationIntent' && sender.tab && /^https?:/.test(sender.url ?? '')) {
     return serial(async () => {
@@ -137,6 +212,11 @@ api.runtime.onMessage.addListener((message, sender) => {
       const settings = await getSettings().catch(() => ({ provider: 'system' }));
       const keep = shouldKeepOriginal({ ...message, provider: settings.provider, query, intent });
       const target = keep ? source : destinationURL(settings.provider, query) ?? source;
+      state.handoffs = state.handoffs.filter(entry => entry.tabId !== tabId);
+      if (!keep && settings.provider === 'giga') state.handoffs.push(createHandoff(tabId, query));
+      // Persist before leaving the extension page: Giga's silent OAuth can
+      // replace the fragment before a destination content script can read it.
+      await save();
       // Only a target that matches an interception rule needs a bypass.
       // Safari has no DNR tabIds condition: this exact URL exception is briefly
       // global, then removed on commit, timeout, tab close, or the next wake.
@@ -169,8 +249,14 @@ api.tabs.onRemoved.addListener(tabId => {
     const removed = state.allows.filter(entry => entry.tabId === tabId).map(entry => entry.id);
     state.allows = state.allows.filter(entry => entry.tabId !== tabId);
     state.intents = state.intents.filter(entry => entry.tabId !== tabId);
+    state.handoffs = state.handoffs.filter(entry => entry.tabId !== tabId);
     if (removed.length) await api.declarativeNetRequest.updateSessionRules({ removeRuleIds: removed });
     await save();
   }).catch(() => {});
+});
+// Settings can grant access while the popup is closed. Resume the same ready
+// transfer after that grant as well; never request consent from the background.
+api.permissions?.onAdded?.addListener(() => {
+  void serial(resumePermittedGiga).catch(() => {});
 });
 void ready.catch(() => {});

@@ -3,16 +3,17 @@
   "name": "Agentic Search",
   "short_name": "Agentic Search",
   "description": "Поиск из Safari в выбранном сервисе.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "permissions": [
     "declarativeNetRequestWithHostAccess",
     "nativeMessaging",
     "storage",
+    "scripting",
     "tabs",
     "webNavigation"
   ],
   "host_permissions": [
-    "*://*/*"
+    "<all_urls>"
   ],
   "icons": {
     "48": "icons/icon-48.png",
@@ -26,19 +27,10 @@
   "content_scripts": [
     {
       "matches": [
-        "*://*/*"
+        "<all_urls>"
       ],
       "js": [
-        "navigation-intent.js"
-      ],
-      "run_at": "document_start",
-      "all_frames": false
-    },
-    {
-      "matches": [
-        "https://giga.chat/*"
-      ],
-      "js": [
+        "navigation-intent.js",
         "handoff.js"
       ],
       "run_at": "document_start",
@@ -57,7 +49,7 @@
         "routing.mjs"
       ],
       "matches": [
-        "*://*/*"
+        "<all_urls>"
       ]
     }
   ]

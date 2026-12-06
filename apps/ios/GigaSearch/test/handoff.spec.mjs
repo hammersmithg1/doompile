@@ -94,7 +94,8 @@ window.mount = ({delay = 0, enableAfter = 0, initial = '', accept = true, authOn
 }, delay);
 </script></body></html>`;
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page }, testInfo) => {
+  if (testInfo.title.startsWith('background ')) return;
   await page.route('https://giga.chat/**', route => route.fulfill({ contentType: 'text/html', body: html }));
   await page.addInitScript({ content: handoff });
 });
@@ -558,5 +559,161 @@ test('timeout exposes cancel and cancellation prevents retry after reload', asyn
   await page.reload();
   await mount(page);
   await page.waitForTimeout(250);
+  expect(await sent(page)).toEqual([]);
+});
+
+async function backgroundTransfer(page, { phase = 'ready', provider = 'giga', errors = 0, inject = true, attemptDelay = 0, retryDelay = 0 } = {}) {
+  const state = { provider, pending: { id: 'tab-transfer-1', query: 'Запрос после OAuth + & 😀', createdAt: Date.now(), phase }, calls: [], errors };
+  await page.route('https://giga.chat/**', route => route.fulfill({ contentType: 'text/html', body: html }));
+  await page.exposeFunction('__gigaBackground', async message => {
+    state.calls.push(message.action);
+    if (message.action === 'clear') { state.pending = null; return { cleared: true }; }
+    if (message.action === 'read' && Object.hasOwn(message, 'marker') && !message.marker.trim()) { state.pending = null; return { pending: null }; }
+    if (state.errors-- > 0) return { error: 'temporarily-unavailable' };
+    if (state.provider !== 'giga') { state.pending = null; return { pending: null }; }
+    if (message.action === 'attempt') {
+      if (state.pending?.id !== message.id || state.pending?.phase !== 'ready') return { pending: null };
+      state.pending.phase = 'attempted';
+    }
+    if (message.action === 'retry') state.pending.phase = 'ready';
+    const response = { pending: state.pending ? { ...state.pending } : null };
+    const delay = message.action === 'attempt' ? attemptDelay : message.action === 'retry' ? retryDelay : 0;
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    return response;
+  });
+  await page.addInitScript({ content: `
+    sessionStorage.removeItem(${JSON.stringify(storageKey)});
+    window.browser = { runtime: { sendMessage: message => window.__gigaBackground(message) } };
+    ${inject ? handoff : ''}
+  ` });
+  return state;
+}
+
+test('background recovery survives OAuth return with no fragment or website storage', async ({ page }) => {
+  const state = await backgroundTransfer(page);
+  await page.goto('https://giga.chat/oidc-result?error=sso_error');
+  await page.goto('https://giga.chat/');
+  await mount(page);
+  await expect.poll(() => sent(page)).toEqual([{ query: 'Запрос после OAuth + & 😀', value: 'Запрос после OAuth + & 😀' }]);
+  await expect.poll(() => state.pending).toBeNull();
+  expect(state.calls).toEqual(['read', 'attempt', 'clear']);
+  await page.reload();
+  await mount(page);
+  await page.waitForTimeout(200);
+  expect(await sent(page)).toEqual([]);
+});
+
+test('background late permission injection sends once and duplicate injection stays idle', async ({ page }) => {
+  const state = await backgroundTransfer(page, { inject: false });
+  await page.goto('https://giga.chat/');
+  await mount(page);
+  await expect(page.locator('textarea')).toBeVisible();
+  await page.addScriptTag({ content: handoff });
+  await expect.poll(() => sent(page)).toHaveLength(1);
+  await expect.poll(() => state.pending).toBeNull();
+  await page.addScriptTag({ content: handoff });
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => window.clicks)).toBe(1);
+});
+
+test('background late injection preserves an existing user draft', async ({ page }) => {
+  const state = await backgroundTransfer(page, { inject: false });
+  await page.goto('https://giga.chat/');
+  await mount(page, { initial: 'Мой собственный черновик' });
+  await expect(page.locator('textarea')).toBeVisible();
+  await page.addScriptTag({ content: handoff });
+  await expect(page.getByRole('status')).toContainText('Поле уже содержит текст');
+  await expect(page.locator('textarea')).toHaveValue('Мой собственный черновик');
+  expect(await sent(page)).toEqual([]);
+  expect(state.pending.phase).toBe('ready');
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click();
+  await expect.poll(() => state.pending).toBeNull();
+});
+
+test('background attempted transfer never automatically replays after reload', async ({ page }) => {
+  const state = await backgroundTransfer(page, { phase: 'attempted' });
+  await page.goto('https://giga.chat/');
+  await mount(page);
+  await expect(page.getByRole('status')).toContainText('Передача запроса не подтверждена');
+  expect(await sent(page)).toEqual([]);
+  expect(state.calls).toEqual(['read']);
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click();
+  await expect.poll(() => sent(page)).toHaveLength(1);
+  await expect.poll(() => state.pending).toBeNull();
+  expect(state.calls).toEqual(['read', 'retry', 'attempt', 'clear']);
+});
+
+test('background pending transfer respects a changed provider', async ({ page }) => {
+  const state = await backgroundTransfer(page, { provider: 'system' });
+  await page.goto('https://giga.chat/');
+  await mount(page);
+  await expect.poll(() => state.pending).toBeNull();
+  expect(await sent(page)).toEqual([]);
+  await expect(page.locator('textarea')).toHaveValue('');
+});
+
+test('background transient lookup failure retains the transfer and retries safely', async ({ page }) => {
+  const state = await backgroundTransfer(page, { errors: 2 });
+  await page.goto('https://giga.chat/');
+  await mount(page);
+  await expect.poll(() => sent(page)).toHaveLength(1);
+  await expect.poll(() => state.pending).toBeNull();
+  expect(state.calls.filter(action => action === 'attempt')).toHaveLength(1);
+});
+
+test('background releases an unclicked claim when React replaces the form', async ({ page }) => {
+  const state = await backgroundTransfer(page, { attemptDelay: 300 });
+  await page.goto('https://giga.chat/');
+  await mount(page);
+  await expect.poll(() => state.calls.includes('attempt')).toBe(true);
+  await page.evaluate(() => { document.querySelector('form').remove(); window.mount(); });
+  await expect.poll(() => sent(page)).toHaveLength(1);
+  await expect.poll(() => state.pending).toBeNull();
+  expect(state.calls).toEqual(['read', 'attempt', 'retry', 'attempt', 'clear']);
+});
+
+test('background BFCache restore uses the current transfer instead of the old local draft', async ({ page }) => {
+  const state = await backgroundTransfer(page);
+  await page.goto('https://giga.chat/');
+  await expect.poll(() => pendingTransfer(page)).not.toBeNull();
+  state.pending = { ...state.pending, id: 'tab-transfer-2', query: 'Новый запрос после возврата' };
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await mount(page);
+  await expect.poll(() => sent(page)).toEqual([{ query: 'Новый запрос после возврата', value: 'Новый запрос после возврата' }]);
+  await expect.poll(() => state.pending).toBeNull();
+});
+
+test('background BFCache restore does not revive a cleared transfer', async ({ page }) => {
+  const state = await backgroundTransfer(page);
+  await page.goto('https://giga.chat/');
+  await expect.poll(() => pendingTransfer(page)).not.toBeNull();
+  state.pending = null;
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await mount(page);
+  await expect.poll(() => pendingTransfer(page)).toBeNull();
+  expect(await sent(page)).toEqual([]);
+});
+
+test('background cancellation wins over an in-flight manual retry', async ({ page }) => {
+  const state = await backgroundTransfer(page, { phase: 'attempted', retryDelay: 300 });
+  await page.goto('https://giga.chat/');
+  await mount(page);
+  await expect(page.getByRole('status')).toContainText('Передача запроса не подтверждена');
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click();
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click();
+  await page.waitForTimeout(400);
+  expect(state.pending).toBeNull();
+  expect(await sent(page)).toEqual([]);
+});
+
+test('background invalid marker discards old pending instead of reviving it', async ({ page }) => {
+  const state = await backgroundTransfer(page);
+  await page.goto('https://giga.chat/#doompile-search=%E0%A4%A');
+  await mount(page);
+  await expect.poll(() => state.pending).toBeNull();
+  expect(await sent(page)).toEqual([]);
+  await page.reload();
+  await mount(page);
+  await page.waitForTimeout(100);
   expect(await sent(page)).toEqual([]);
 });

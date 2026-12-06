@@ -42,8 +42,7 @@ def generate(platform):
         info.update({'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'NSPrincipalClass': 'NSApplication', 'LSMinimumSystemVersion': '$(MACOSX_DEPLOYMENT_TARGET)', 'NSHighResolutionCapable': True, 'SUEnableInstallerLauncherService': True})
         entitlements.update({'com.apple.security.app-sandbox': True, 'com.apple.security.device.audio-input': True, 'com.apple.security.network.client': True, 'com.apple.security.temporary-exception.mach-lookup.global-name': ['$(PRODUCT_BUNDLE_IDENTIFIER)-spks', '$(PRODUCT_BUNDLE_IDENTIFIER)-spki']})
     else:
-        info.update({'DoompileSafariExtensionIdentifier': 'app.doompile.safari ($(DEVELOPMENT_TEAM))',
-                     'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'UIBackgroundModes': ['audio'], 'LSRequiresIPhoneOS': True, 'ITSAppUsesNonExemptEncryption': False,
+        info.update({'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'UIBackgroundModes': ['audio'], 'LSRequiresIPhoneOS': True, 'ITSAppUsesNonExemptEncryption': False,
                      'UILaunchScreen': {'UIColorName': 'LaunchBackground'},
                      'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'],
                      'UIRequiredDeviceCapabilities': ['arm64'],

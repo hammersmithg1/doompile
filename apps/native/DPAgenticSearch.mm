@@ -1,18 +1,12 @@
 #import <React/RCTBridgeModule.h>
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import <objc/message.h>
 
 static NSString *const DPSearchGroup = @"group.app.doompile";
 static NSString *const DPSearchProviderKey = @"agenticSearch.provider";
 static NSString *const DPSearchUpdatedAtKey = @"agenticSearch.updatedAt";
 static NSString *const DPSearchExtension = @"app.doompile.safari";
-
-static NSString *DPSearchSettingsIdentifier(void)
-{
-  NSString *identifier = [NSBundle.mainBundle objectForInfoDictionaryKey:@"DoompileSafariExtensionIdentifier"];
-  if (![identifier isKindOfClass:NSString.class] || [identifier containsString:@"$("] || [identifier hasSuffix:@" ()"]) return nil;
-  return identifier.length ? identifier : nil;
-}
 
 static BOOL DPIsSearchProvider(NSString *value)
 {
@@ -23,10 +17,15 @@ static BOOL DPIsSearchProvider(NSString *value)
 // and build SDKs predating iOS 26.2 can still compile and run this host.
 static BOOL DPSearchSettingsSupported(void)
 {
-  return DPSearchSettingsIdentifier() && [NSClassFromString(@"SFSafariSettings") respondsToSelector:NSSelectorFromString(@"openExtensionsSettingsForIdentifiers:completionHandler:")];
+  return [NSClassFromString(@"SFSafariSettings") respondsToSelector:NSSelectorFromString(@"openExtensionsSettingsForIdentifiers:completionHandler:")];
 }
 
 @interface DPAgenticSearch : NSObject <RCTBridgeModule>
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *settingsOpenTimes;
+- (void)openSafariSettingsForIdentifiers:(NSArray<NSString *> *)identifiers
+                           detailError:(NSError *)detailError
+                              resolver:(RCTPromiseResolveBlock)resolve
+                              rejecter:(RCTPromiseRejectBlock)reject;
 @end
 
 @implementation DPAgenticSearch
@@ -98,14 +97,53 @@ RCT_EXPORT_METHOD(openSettings:(RCTPromiseResolveBlock)resolve rejecter:(RCTProm
     reject(@"SAFARI_SETTINGS_UNAVAILABLE", @"Откройте Настройки → Приложения → Safari → Расширения.", nil);
     return;
   }
+  if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+    reject(@"SAFARI_SETTINGS_NOT_ACTIVE", @"Вернитесь в Doompile и попробуйте открыть настройки Safari ещё раз.", nil);
+    return;
+  }
+  [self openSafariSettingsForIdentifiers:@[DPSearchExtension] detailError:nil resolver:resolve rejecter:reject];
+}
+
+- (void)openSafariSettingsForIdentifiers:(NSArray<NSString *> *)identifiers
+                           detailError:(NSError *)detailError
+                              resolver:(RCTPromiseResolveBlock)resolve
+                              rejecter:(RCTPromiseRejectBlock)reject
+{
+  // Safari rate-limits this public API. Count the detail and fallback calls in
+  // the same rolling window; never issue more than two calls in 60 seconds.
+  NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+  if (!self.settingsOpenTimes) self.settingsOpenTimes = [NSMutableArray array];
+  while (self.settingsOpenTimes.count && now - self.settingsOpenTimes.firstObject.doubleValue >= 60)
+    [self.settingsOpenTimes removeObjectAtIndex:0];
+  if (self.settingsOpenTimes.count >= 2) {
+    reject(@"SAFARI_SETTINGS_THROTTLED", @"Повторите через минуту или откройте Настройки → Приложения → Safari → Расширения → Agentic Search.", nil);
+    return;
+  }
+  [self.settingsOpenTimes addObject:@(now)];
   Class settingsClass = NSClassFromString(@"SFSafariSettings");
   SEL selector = NSSelectorFromString(@"openExtensionsSettingsForIdentifiers:completionHandler:");
   void (^completion)(NSError *) = ^(NSError *error) {
-    if (error) reject(@"SAFARI_SETTINGS_FAILED", @"Не удалось открыть настройки Safari.", error);
-    else resolve(nil);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!error) { resolve(nil); return; }
+      if (identifiers.count && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+        // If Settings cannot locate this extension, still open the public
+        // Extensions pane so the permission flow can continue there.
+        [self openSafariSettingsForIdentifiers:@[] detailError:error resolver:resolve rejecter:reject];
+        return;
+      }
+      // Keep native diagnostics in the rejected promise without exposing
+      // technical codes in the settings UI.
+      NSMutableDictionary *details = [error.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+      details[@"safariSettingsErrorCode"] = @(error.code);
+      if (detailError) details[@"safariSettingsDetailError"] = @{
+        @"domain": detailError.domain, @"code": @(detailError.code),
+      };
+      NSError *diagnostic = [NSError errorWithDomain:error.domain code:error.code userInfo:details];
+      reject(@"SAFARI_SETTINGS_FAILED", @"Повторите через минуту или откройте Настройки → Приложения → Safari → Расширения → Agentic Search.", diagnostic);
+    });
   };
-  // Settings accepts the composed "bundle identifier (team identifier)";
-  // getStateOfExtension above separately accepts the plain bundle identifier.
-  ((void (*)(id, SEL, NSArray *, id))objc_msgSend)(settingsClass, selector, @[DPSearchSettingsIdentifier()], completion);
+  // This API takes extension identifiers. The team-suffixed composed identifier
+  // belongs to Safari's export/management formats, not the bundle identifier.
+  ((void (*)(id, SEL, NSArray *, id))objc_msgSend)(settingsClass, selector, identifiers, completion);
 }
 @end

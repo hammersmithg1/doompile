@@ -22,5 +22,9 @@ h1 { margin: 0; font-size: 19px; line-height: 1.25; letter-spacing: -0.3px; }
 section { padding-top: 16px; border-top: 1px solid var(--line); }
 h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
 section p { margin: 0; color: var(--muted); font-size: 13px; }
+section button { display: block; width: 100%; min-height: 44px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-weight: 500; cursor: pointer; }
+section button:disabled { cursor: default; }
+section .permission-status { margin: 8px 0; }
+.permission-status[data-error="true"] { color: var(--danger); }
 a { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; color: var(--link); text-decoration: none; font-weight: 500; }
 a:hover { text-decoration: underline; }

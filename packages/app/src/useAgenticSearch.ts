@@ -8,6 +8,12 @@ type AgenticSearchBridge = {
   openSettings(): Promise<void>;
 };
 
+function settingsErrorMessage(error: unknown): string {
+  if (error && typeof error === "object" && "message" in error
+    && typeof error.message === "string" && error.message.trim()) return error.message;
+  return "Откройте Настройки → Приложения → Safari → Расширения → Agentic Search.";
+}
+
 export function useAgenticSearch(): AgenticSearchControls | undefined {
   const [bridge] = useState<AgenticSearchBridge | undefined>(() =>
     Platform.OS === "ios" ? NativeModules.DPAgenticSearch : undefined,
@@ -18,6 +24,7 @@ export function useAgenticSearch(): AgenticSearchControls | undefined {
   const [error, setError] = useState<string>();
   const revision = useRef(0);
   const writing = useRef(false);
+  const openingSettings = useRef(false);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -68,10 +75,13 @@ export function useAgenticSearch(): AgenticSearchControls | undefined {
   }, [bridge, settings.provider]);
 
   const onOpenSettings = useCallback(() => {
-    if (!bridge) return;
+    if (!bridge || openingSettings.current) return;
+    openingSettings.current = true;
     setError(undefined);
-    void bridge.openSettings().catch(() => {
-      if (mounted.current) setError("Не удалось открыть настройки Safari.");
+    void bridge.openSettings().catch((failure: unknown) => {
+      if (mounted.current) setError(settingsErrorMessage(failure));
+    }).finally(() => {
+      openingSettings.current = false;
     });
   }, [bridge]);
 

@@ -118,20 +118,20 @@ test("never redirects subresources, frames, or suggestion requests", () => {
   }
 });
 
-test("manifest requests one host grant and keeps the GigaChat handoff scoped", async () => {
+test("manifest requests one global grant without per-site content declarations", async () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(typeof manifest.description, "string");
   assert.ok(manifest.description.length > 0 && manifest.description.length <= 112,
     "App Store Safari descriptions must contain at most 112 characters");
-  assert.deepEqual(manifest.host_permissions, ["*://*/*"]);
+  assert.deepEqual(manifest.host_permissions, ["<all_urls>"]);
   assert.ok(manifest.permissions.includes("nativeMessaging"));
   assert.ok(manifest.permissions.includes("declarativeNetRequestWithHostAccess"));
   assert.deepEqual(manifest.background, { service_worker: "background.js", type: "module" });
   assert.equal(manifest.chrome_settings_overrides, undefined);
-  assert.deepEqual(manifest.content_scripts.at(-1), {
-    matches: ["https://giga.chat/*"], js: ["handoff.js"],
+  assert.deepEqual(manifest.content_scripts, [{
+    matches: ["<all_urls>"], js: ["navigation-intent.js", "handoff.js"],
     run_at: "document_start", all_frames: false,
-  });
+  }]);
   assert.equal(manifest.declarative_net_request, undefined, "no old always-enabled GigaChat rules");
   assert.ok(manifest.web_accessible_resources[0].resources.includes("route.html"));
   assert.equal(new Set(rules.map((rule) => rule.id)).size, rules.length);

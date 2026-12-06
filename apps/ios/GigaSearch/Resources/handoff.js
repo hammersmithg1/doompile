@@ -4,6 +4,10 @@
 (() => {
   'use strict';
   if (location.origin !== 'https://giga.chat' || window.top !== window) return;
+  const singleton = '__doompileGigaHandoff';
+  if (globalThis[singleton]) { globalThis[singleton].resume(); return; }
+  const api = globalThis.browser ?? globalThis.chrome;
+  const hasBridge = typeof api?.runtime?.sendMessage === 'function';
 
   const marker = '#doompile-search=';
   const storageKey = 'doompile.gigaSearch.pending.v1';
@@ -21,6 +25,11 @@
   let scheduled = false;
   let clickedHere = false;
   let queuedHere = false;
+  let transferId = null;
+  let recovering = 0;
+  let recoveryFailures = 0;
+  let claiming = false;
+  let retrying = false;
 
   const resetAttempt = () => { clickedHere = false; queuedHere = false; };
 
@@ -33,7 +42,12 @@
   };
 
   const forget = () => {
+    recovering++;
     try { sessionStorage.removeItem(storageKey); } catch { /* Storage may be disabled. */ }
+    if (transferId) {
+      void api.runtime.sendMessage({ type: 'gigaHandoff', action: 'clear', id: transferId }).catch(() => {});
+      transferId = null;
+    }
   };
   const store = () => {
     try { sessionStorage.setItem(storageKey, JSON.stringify(pending)); } catch { /* The current navigation still works. */ }
@@ -123,10 +137,26 @@
     text.style.margin = '0 0 10px';
     banner.append(text);
     for (const [label, action] of [
-      ['Повторить', () => {
+      ['Повторить', async () => {
+        if (retrying) return;
         // A slow server acknowledgement may have arrived after observation
         // paused. Consume that confirmed turn instead of sending it again.
         if (accepted()) return;
+        if (hasBridge && !transferId) {
+          banner.remove(); banner = null;
+          recoveryFailures = 0;
+          void recoverFromBackground(pending?.query);
+          return;
+        }
+        if (transferId) {
+          const current = pending;
+          const currentBanner = banner;
+          retrying = true;
+          const result = await api.runtime.sendMessage({ type: 'gigaHandoff', action: 'retry', id: transferId }).catch(() => null);
+          retrying = false;
+          if (stopped || pending !== current || banner !== currentBanner) return;
+          if (!result?.pending) { forget(); finish(); return; }
+        }
         banner.remove(); banner = null;
         resetAttempt();
         pending.phase = 'ready';
@@ -171,7 +201,7 @@
       : 'Не удалось передать запрос. Войдите в ГигаЧат и нажмите «Повторить».'), waitLimit);
   }
   function attempt() {
-    if (stopped || banner || accepted() || pending.phase === 'attempted' || location.pathname !== '/') return;
+    if (stopped || banner || claiming || accepted() || pending.phase === 'attempted' || location.pathname !== '/') return;
     const field = [...document.querySelectorAll('textarea#chat-input-textarea')].find(visible);
     if (!field || field.disabled || field.readOnly || !field.isConnected) return;
     const form = field.form;
@@ -200,15 +230,40 @@
     // Persist before click, but do not consume until the client accepts the turn:
     // a guest's enabled submit button may open login instead of sending it.
     // An ambiguous attempt is never retried automatically, including on reload.
-    pending.phase = 'attempted';
-    store();
-    clickedHere = true;
-    queuedHere = false;
-    // Give acknowledgement its own bounded wait even if page bootstrap took
-    // most of the initial form-readiness allowance.
-    armDeadline();
-    button.click();
-    accepted();
+    const send = () => {
+      if (stopped || banner || !field.isConnected || field.value !== pending.query
+        || !button.isConnected || button.disabled || location.pathname !== '/') return false;
+      pending.phase = 'attempted';
+      store();
+      clickedHere = true;
+      queuedHere = false;
+      // Give acknowledgement its own bounded wait even if page bootstrap took
+      // most of the initial form-readiness allowance.
+      armDeadline();
+      button.click();
+      accepted();
+      return true;
+    };
+    if (!transferId) { send(); return; }
+    claiming = true;
+    const id = transferId;
+    void api.runtime.sendMessage({ type: 'gigaHandoff', action: 'attempt', id }).then(async result => {
+      if (stopped || id !== transferId) return;
+      if (result?.pending?.id !== id) { pause('Не удалось подтвердить передачу запроса. Нажмите «Повторить».'); return; }
+      if (!send()) {
+        // The claim was persisted before touching the page. A React rerender
+        // can replace the controls during that IPC, but we know no click ran.
+        // Release only this token, then rediscover the current controls.
+        const released = await api.runtime.sendMessage({ type: 'gigaHandoff', action: 'retry', id });
+        if (stopped || id !== transferId) return;
+        if (released?.pending?.id !== id) { forget(); finish(); return; }
+        pending.phase = 'ready';
+        filled = false;
+        store();
+        schedule();
+      }
+    }).catch(() => pause('Не удалось подтвердить передачу запроса. Нажмите «Повторить».'))
+      .finally(() => { claiming = false; });
   }
   function start() {
     detach();
@@ -241,13 +296,17 @@
       const query = decodeURIComponent(encoded.replace(/\+/g, ' '));
       if (query.trim() && query.length <= 100000) pending = { query, createdAt: Date.now(), phase: 'ready' };
     } catch { /* A malformed transfer must not submit or revive older data. */ }
+    // A newer redirect has its own background token; never clear it using the
+    // previous document's pending state.
+    transferId = null;
     forget();
     history.replaceState(history.state, '', `${location.pathname}${location.search}`);
     if (pending) {
       store();
       stopped = false;
-      start();
-    }
+      if (hasBridge) void recoverFromBackground(pending.query);
+      else start();
+    } else if (hasBridge) void recoverFromBackground('');
     return true;
   }
   // A redirect to a new fragment of the already-open home page may retain
@@ -256,9 +315,46 @@
   window.addEventListener('pageshow', event => {
     // Safari can restore this exact document from its back/forward cache.
     // Resume only its live transfer; cancelled and consumed transfers stay done.
-    if (event.persisted && pending && !stopped && !banner) start();
+    if (!event.persisted) return;
+    if (hasBridge) void recoverFromBackground();
+    else if (pending && !stopped && !banner) start();
   });
+  async function recoverFromBackground(markerQuery) {
+    if (!hasBridge) return;
+    if (markerQuery === undefined && location.pathname !== '/' && !/^\/sessions\/[^/]+\/?$/.test(location.pathname)) return;
+    const version = ++recovering;
+    const result = await api.runtime.sendMessage({ type: 'gigaHandoff', action: 'read',
+      ...(markerQuery !== undefined ? { marker: markerQuery } : {}) }).catch(() => ({ error: 'unavailable' }));
+    if (version !== recovering) return;
+    if (result?.error) {
+      // A transient extension lookup must not consume the saved transfer.
+      if (++recoveryFailures <= 3) setTimeout(() => {
+        if (version === recovering) void recoverFromBackground(markerQuery);
+      }, 500);
+      else if (pending) { stopped = false; pause('Не удалось получить запрос из расширения. Нажмите «Повторить».'); }
+      return;
+    }
+    recoveryFailures = 0;
+    const saved = result?.pending;
+    if (!saved) { forget(); finish(); return; }
+    if (typeof saved.id !== 'string' || typeof saved.query !== 'string' || !saved.query.trim()
+      || saved.query.length > 100000 || !Number.isFinite(saved.createdAt)
+      || saved.createdAt > Date.now() || Date.now() - saved.createdAt >= lifetime
+      || !['ready', 'attempted'].includes(saved.phase)) return;
+    if (transferId === saved.id && !stopped && !banner) return;
+    finish();
+    pending = { query: saved.query, createdAt: saved.createdAt, phase: saved.phase };
+    transferId = saved.id;
+    store();
+    stopped = false;
+    start();
+  }
+  globalThis[singleton] = { resume: () => {
+    recoveryFailures = 0;
+    if (hasBridge) void recoverFromBackground();
+  } };
   if (!receiveMarker()) {
+    if (hasBridge) { void recoverFromBackground(); return; }
     try {
       const saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
       if (saved && typeof saved.query === 'string' && saved.query.trim()
