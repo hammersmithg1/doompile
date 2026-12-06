@@ -6,7 +6,14 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="referrer" content="no-referrer" />
     <title>Поиск</title>
+    <style>
+      body { margin: 24px; font: 16px/1.5 -apple-system, system-ui, sans-serif; }
+      button { min-height: 44px; padding: 8px 20px; font: inherit; }
+    </style>
     <script type="module" src="route.js"></script>
   </head>
-  <body><p id="status" role="status" hidden></p></body>
+  <body>
+    <p id="status" role="status" hidden></p>
+    <button id="retry" type="button" hidden>Повторить</button>
+  </body>
 </html>

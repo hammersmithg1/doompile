@@ -16,7 +16,17 @@ const serial = task => {
   queue = result.catch(() => {});
   return result;
 };
-const matchersPromise = fetch(api.runtime.getURL('search-rules.json')).then(response => response.json());
+let matchersPromise;
+function getMatchers() {
+  if (!matchersPromise) {
+    matchersPromise = fetch(api.runtime.getURL('search-rules.json'))
+      .then(response => response.json()).catch(error => {
+        matchersPromise = undefined;
+        throw error;
+      });
+  }
+  return matchersPromise;
+}
 
 async function save() {
   // Session storage is memory-only. No search terms go to native storage/server.
@@ -35,11 +45,22 @@ async function prune() {
   await save();
 }
 
-const ready = (async () => {
+let ready;
+function ensureReady() {
+  // Safari can reject extension API calls while waking its background worker.
+  // Share each attempt, but never cache a failed wake for the worker's lifetime.
+  if (!ready) ready = initialize().catch(error => {
+    ready = undefined;
+    throw error;
+  });
+  return ready;
+}
+
+async function initialize() {
   const saved = await api.storage.session?.get(stateKey);
   if (saved?.[stateKey]) state = saved[stateKey];
   await prune();
-  const matchers = await matchersPromise;
+  const matchers = await getMatchers();
   const current = await api.declarativeNetRequest.getDynamicRules();
   const expected = redirectRules(matchers, routeURL);
   // Safari keeps compiled dynamic rules across worker sleeps. Avoid recompiling
@@ -60,7 +81,7 @@ const ready = (async () => {
   const orphaned = (await api.declarativeNetRequest.getSessionRules())
     .filter(rule => rule.id >= firstAllowID && rule.id < firstAllowID + MAX_RECENT && !active.has(rule.id));
   if (orphaned.length) await api.declarativeNetRequest.updateSessionRules({ removeRuleIds: orphaned.map(rule => rule.id) });
-})();
+}
 
 async function getSettings() {
   let timeout;
@@ -106,7 +127,7 @@ const createHandoff = (tabId, query) => ({ id: crypto.randomUUID(), tabId, query
   createdAt: Date.now(), phase: 'ready' });
 
 async function gigaHandoff(message, sender) {
-  await ready;
+  await ensureReady();
   await prune();
   let pending = state.handoffs.find(entry => entry.tabId === sender.tab.id);
   if (message.action === 'clear') {
@@ -153,7 +174,7 @@ async function gigaHandoff(message, sender) {
 }
 
 async function resumePermittedGiga() {
-  await ready;
+  await ensureReady();
   await prune();
   if (!await api.permissions.contains({ origins: ['<all_urls>'] })) return { injected: false };
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
@@ -179,11 +200,11 @@ api.runtime.onMessage.addListener((message, sender) => {
   }
   if (message?.type === 'navigationIntent' && sender.tab && /^https?:/.test(sender.url ?? '')) {
     return serial(async () => {
-      await ready;
+      await ensureReady();
       if (message.kind !== 'link' && message.kind !== 'form') return;
       if (message.kind === 'link' && (typeof message.url !== 'string' || message.url.length > 100000
-        || searchQuery(message.url, await matchersPromise) === null)) return;
-      if (message.kind === 'form' && !isSearchAction(message.action, await matchersPromise)) return;
+        || searchQuery(message.url, await getMatchers()) === null)) return;
+      if (message.kind === 'form' && !isSearchAction(message.action, await getMatchers())) return;
       await prune();
       state.intents.push({ kind: message.kind, ...(message.kind === 'link' ? { url: message.url } : {}), tabId: sender.tab.id, at: Date.now() });
       state.intents = state.intents.slice(-MAX_RECENT);
@@ -192,7 +213,7 @@ api.runtime.onMessage.addListener((message, sender) => {
   }
   if (message?.type === 'route' && extensionPage === routeURL) {
     return serial(async () => {
-      await ready;
+      await ensureReady();
       const tabId = sender.tab?.id ?? message.tabId;
       if (!Number.isSafeInteger(tabId) || tabId < 0) return { error: 'invalid-tab' };
       if (!sender.tab) {
@@ -200,14 +221,13 @@ api.runtime.onMessage.addListener((message, sender) => {
         if (tab.url?.split(/[?#]/)[0] !== routeURL) return { error: 'invalid-tab' };
       }
       const source = message.source;
-      const matchers = await matchersPromise;
+      const matchers = await getMatchers();
       if (typeof source !== 'string' || source.length > 100000
         || !matchers.some(rule => new RegExp(rule.condition.regexFilter).test(source))) return { error: 'invalid-source' };
       const query = searchQuery(source, matchers);
       await prune();
       const intent = state.intents.find(entry => entry.kind === 'form'
         ? entry.tabId === tabId : sameNavigation(entry.url, source));
-      if (intent) state.intents.splice(state.intents.indexOf(intent), 1);
       // Read on every navigation: the app can change this while Safari sleeps.
       const settings = await getSettings().catch(() => ({ provider: 'system' }));
       const keep = shouldKeepOriginal({ ...message, provider: settings.provider, query, intent });
@@ -223,18 +243,20 @@ api.runtime.onMessage.addListener((message, sender) => {
       if (matchers.some(rule => new RegExp(rule.condition.regexFilter).test(target))) {
         await allowOnce(tabId, target);
       }
+      // Keep the intent until HTTP commit, tab close, or expiry. Even a
+      // successful route reply can be lost when Safari suspends its sender.
       return { url: target, provider: settings.provider };
     }).catch(() => ({ error: 'routing-unavailable' }));
   }
 });
 
 api.webNavigation.onBeforeNavigate.addListener(details => {
-  if (details.frameId === 0) void serial(async () => { await ready; await prune(); }).catch(() => {});
+  if (details.frameId === 0) void serial(async () => { await ensureReady(); await prune(); }).catch(() => {});
 });
 api.webNavigation.onCommitted.addListener(details => {
   if (details.frameId !== 0 || !/^https?:/.test(details.url)) return;
   void serial(async () => {
-    await ready;
+    await ensureReady();
     const consumed = state.allows.filter(entry => entry.tabId === details.tabId);
     state.intents = state.intents.filter(entry => entry.tabId !== details.tabId);
     if (!consumed.length) { await save(); return; }
@@ -245,7 +267,7 @@ api.webNavigation.onCommitted.addListener(details => {
 });
 api.tabs.onRemoved.addListener(tabId => {
   void serial(async () => {
-    await ready;
+    await ensureReady();
     const removed = state.allows.filter(entry => entry.tabId === tabId).map(entry => entry.id);
     state.allows = state.allows.filter(entry => entry.tabId !== tabId);
     state.intents = state.intents.filter(entry => entry.tabId !== tabId);
@@ -259,4 +281,4 @@ api.tabs.onRemoved.addListener(tabId => {
 api.permissions?.onAdded?.addListener(() => {
   void serial(resumePermittedGiga).catch(() => {});
 });
-void ready.catch(() => {});
+void ensureReady().catch(() => {});
