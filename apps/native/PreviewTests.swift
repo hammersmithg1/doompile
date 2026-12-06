@@ -132,11 +132,10 @@ final class PreviewTests: XCTestCase {
         func tabsButton() -> XCUIElement {
             safari.buttons.matching(NSPredicate(format:
                 "identifier IN %@ OR label IN %@",
-                ["TabOverviewButton", "TabSwitcherButton"], ["Tabs", "Tab Overview"])).firstMatch
+                ["TabOverviewButton", "TabSwitcherButton"], ["Tabs", "Tab Overview", "All Tabs"])).firstMatch
         }
         func moreButton() -> XCUIElement {
-            let capsule = safari.otherElements["CapsuleViewController"].firstMatch
-            return capsule.exists ? capsule.buttons["More"].firstMatch : safari.toolbars.buttons["More"].firstMatch
+            safari.otherElements["CapsuleViewController"].buttons["More"].firstMatch
         }
         func closeTabActions() -> XCUIElementQuery {
             safari.buttons.matching(NSPredicate(format:
@@ -156,6 +155,7 @@ final class PreviewTests: XCTestCase {
                 return false
             }
             close.tap()
+            if !tip.exists { return true }
             let gone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !tip.exists }, object: nil)
             guard XCTWaiter.wait(for: [gone], timeout: 3) == .completed else {
                 fail("Safari's first-use tip must dismiss before using toolbar menus",
@@ -179,29 +179,24 @@ final class PreviewTests: XCTestCase {
                 if done.exists && done.isHittable { done.tap() }
                 let dismiss = safari.otherElements["PopoverDismissRegion"].firstMatch
                 if dismiss.exists && dismiss.isHittable { dismiss.tap() }
-                let directClose = closeTabActions().firstMatch
-                if !(directClose.exists && directClose.isHittable) {
-                    let tabs = tabsButton()
-                    if tabs.exists && tabs.isHittable {
-                        tabs.press(forDuration: 1)
-                    } else {
-                        // Compact Safari exposes Tabs through its native More
-                        // menu; the captured initial toolbar has no Tabs button.
-                        let more = moreButton()
-                        if more.exists && more.isHittable {
-                            more.tap()
-                            let menuClose = closeTabActions().firstMatch
-                            if !(menuClose.exists && menuClose.isHittable) {
-                                let menuTabs = tabsButton()
-                                if menuTabs.waitForExistence(timeout: 2) && menuTabs.isHittable { menuTabs.tap() }
-                            }
-                        }
+                // The observed compact More menu exposes All Tabs directly.
+                // Avoid probing nonexistent close/context controls before it.
+                let more = moreButton()
+                if more.exists && more.isHittable {
+                    more.tap()
+                    let allTabs = safari.collectionViews.buttons["All Tabs"].firstMatch
+                    if (allTabs.exists || allTabs.waitForExistence(timeout: 2)) && allTabs.isHittable {
+                        allTabs.tap()
                     }
+                } else {
+                    let tabs = tabsButton()
+                    if tabs.exists && tabs.isHittable { tabs.press(forDuration: 1) }
                 }
-                let close = closeTabActions().firstMatch
+                let actions = closeTabActions()
+                let close = actions.firstMatch
                 // In an overview, require one unique close action rather than
                 // selecting an arbitrary card from multiple existing tabs.
-                if close.waitForExistence(timeout: 3) && close.isHittable && closeTabActions().count == 1 {
+                if (close.exists || close.waitForExistence(timeout: 3)) && close.isHittable && actions.count == 1 {
                     close.tap()
                     let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                         let address = addressField()
@@ -229,7 +224,8 @@ final class PreviewTests: XCTestCase {
         }
         app.launchArguments = ["--doompile-review", "--doompile-reset"]
         app.launch()
-        guard control("nav-daily").waitForExistence(timeout: 15) else {
+        let daily = control("nav-daily")
+        guard daily.exists || daily.waitForExistence(timeout: 15) else {
             fail("The containing app must launch before inspecting its installed extension",
                  "safari-containing-app-unavailable", app)
             return
@@ -237,7 +233,7 @@ final class PreviewTests: XCTestCase {
         func allow(_ permission: XCUIElement) -> Bool {
             permission.tap()
             let allow = row("Allow")
-            guard allow.waitForExistence(timeout: 5) else {
+            guard allow.exists || allow.waitForExistence(timeout: 5) else {
                 fail("Safari must expose the requested website's Allow choice",
                      "safari-permission-allow-missing", settings)
                 return false
@@ -245,7 +241,7 @@ final class PreviewTests: XCTestCase {
             allow.tap()
             // Some Settings versions return automatically after selecting Allow.
             // Tap Back only when the extension detail's switch is still absent.
-            if !settings.switches.firstMatch.waitForExistence(timeout: 2) {
+            if !settings.switches.firstMatch.exists {
                 let back = settings.navigationBars.buttons.firstMatch
                 guard back.exists && back.isHittable else {
                     fail("Website permission settings must return to the extension detail",
@@ -254,7 +250,8 @@ final class PreviewTests: XCTestCase {
                 }
                 back.tap()
             }
-            guard settings.switches.firstMatch.waitForExistence(timeout: 5) else {
+            let detailSwitch = settings.switches.firstMatch
+            guard detailSwitch.exists || detailSwitch.waitForExistence(timeout: 5) else {
                 fail("The extension detail must remain available after granting website access",
                      "safari-permission-detail-missing", settings)
                 return false
@@ -322,7 +319,8 @@ final class PreviewTests: XCTestCase {
         // no keyboard input or first-keyboard introduction is needed.
         settings.terminate()
         settings.launch()
-        guard settings.collectionViews.firstMatch.waitForExistence(timeout: 10) else {
+        let settingsList = settings.collectionViews.firstMatch
+        guard settingsList.exists || settingsList.waitForExistence(timeout: 10) else {
             fail("Settings must expose its root list", "safari-settings-unavailable", settings)
             return
         }
@@ -340,14 +338,14 @@ final class PreviewTests: XCTestCase {
         row("Extensions").tap()
         let extensionRow = settings.staticTexts.matching(NSPredicate(format:
             "label BEGINSWITH %@", "Поиск в GigaChat")).firstMatch
-        guard extensionRow.waitForExistence(timeout: 15) else {
+        guard extensionRow.exists || extensionRow.waitForExistence(timeout: 15) else {
             fail("The embedded extension must appear in Safari Settings", "safari-extension-missing", settings)
             return
         }
         evidence("safari-extension-listed", settings)
         extensionRow.tap()
         let enabled = settings.switches.firstMatch
-        guard enabled.waitForExistence(timeout: 10) else {
+        guard enabled.exists || enabled.waitForExistence(timeout: 10) else {
             fail("The extension must have an enable switch", "safari-extension-detail", settings)
             return
         }
@@ -371,13 +369,13 @@ final class PreviewTests: XCTestCase {
         }
         // All Websites grants only this manifest's enumerated search origins.
         // It does not expand the manifest to arbitrary browsing history.
-        if row("All Websites").waitForExistence(timeout: 5) {
+        if row("All Websites").exists {
             guard allow(row("All Websites")) else { return }
         } else {
             for domain in ["google.com", "giga.chat"] {
                 let exact = row(domain == "google.com" ? "www.google.com" : domain)
                 let permission = exact.exists ? exact : row(domain)
-                guard permission.waitForExistence(timeout: 5) else {
+                guard permission.exists || permission.waitForExistence(timeout: 5) else {
                     fail("Safari must expose the required site grant: \(domain)",
                          "safari-permission-missing", settings)
                     return
@@ -411,27 +409,17 @@ final class PreviewTests: XCTestCase {
         add(timing)
         guard dismissSafariIntroduction() else { return }
         let pageMenu = pageMenuButton()
-        guard pageMenu.waitForExistence(timeout: 5) && pageMenu.isHittable else {
+        guard (pageMenu.exists || pageMenu.waitForExistence(timeout: 5)) && pageMenu.isHittable else {
             fail("Safari must expose its Page Menu to review the installed extension popup",
                  "safari-page-menu-unavailable", safari)
             return
         }
         pageMenu.tap()
-        var extensionAction = safari.buttons.matching(NSPredicate(format:
-            "label BEGINSWITH %@", "Поиск в GigaChat")).firstMatch
-        if !extensionAction.waitForExistence(timeout: 3) {
-            let extensions = safari.descendants(matching: .any).matching(NSPredicate(format:
-                "label == %@", "Extensions")).firstMatch
-            guard extensions.exists && extensions.isHittable else {
-                fail("Safari's Page Menu must expose the enabled search extension",
-                     "safari-popup-action-missing", safari)
-                return
-            }
-            extensions.tap()
-            extensionAction = safari.descendants(matching: .any).matching(NSPredicate(format:
-                "label BEGINSWITH %@", "Поиск в GigaChat")).firstMatch
-        }
-        guard extensionAction.waitForExistence(timeout: 5) && extensionAction.isHittable else {
+        // Safari's actual Page Menu uses manifest.short_name and a Cell, while
+        // Settings uses the longer name. Select only the observed native row.
+        let extensionAction = safari.otherElements["PageFormatMenu"].cells.matching(NSPredicate(format:
+            "label == %@", "GigaChat · тест")).firstMatch
+        guard (extensionAction.exists || extensionAction.waitForExistence(timeout: 5)) && extensionAction.isHittable else {
             fail("The enabled search extension must have an action in Safari's extension menu",
                  "safari-popup-action-unavailable", safari)
             return
