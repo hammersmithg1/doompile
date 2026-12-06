@@ -238,7 +238,9 @@ def coordinate(simulator, output):
                 ack['launch'] = {**status(result), 'bundleIdentifier': SAFARI, 'processID': pid}
                 ack['status'] = 'applied' if successful(result) and pid is not None else 'failed'
             else:
-                ack['set'] = appearance(simulator, deadline, 'dark')
+                # The actual setter exceeded 3s while readback stayed Light.
+                # SET 8s + readback 3s leaves room inside the fixed 15s ACK.
+                ack['set'] = appearance(simulator, deadline, 'dark', maximum=8)
                 ack['readback'] = appearance(simulator, deadline)
                 ack['status'] = 'applied' if successful(ack['readback']) and ack['readback']['appearance'] == 'dark' else 'failed'
         # A disappearing bound directory needs a new public lookup/config. Do

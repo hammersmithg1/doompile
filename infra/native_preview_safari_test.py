@@ -154,9 +154,10 @@ class PreviewSafariTests(unittest.TestCase):
                 original_write(current[0] / 'Documents', safari.APPEARANCE_PREFIX + 'request.json', fresh)
         def run(args, *, capture_output, timeout):
             calls.append(args)
-            self.assertLessEqual(timeout, 25 if args[2] == 'launch' else 3)
+            maximum = 25 if args[2] == 'launch' else 8 if args[2] == 'ui' and len(args) == 6 else 3
+            self.assertEqual(timeout, maximum)
             if clocked:
-                clock[0] += 25 if args[2] == 'launch' else 3
+                clock[0] += maximum
             if args[2] == 'get_app_container':
                 return subprocess.CompletedProcess(args, 0, str(current[0]).encode(), b'')
             if args[2] == 'launch':
@@ -228,12 +229,21 @@ class PreviewSafariTests(unittest.TestCase):
 
     def test_dark_ack_still_requires_actual_readback_after_launch(self):
         for options, expected in (({'setter_timeout': True}, 0), ({'dark_mode': 'light'}, 1),
+                                  ({'setter_timeout': True, 'dark_mode': 'light'}, 1),
                                   ({'dark_mode': 'unknown'}, 1), ({'dark_exit': 7}, 1)):
             with self.subTest(options=options), tempfile.TemporaryDirectory() as directory:
                 result, _, acknowledgements, _ = self.run_protocol(Path(directory), **options)
                 self.assertEqual(result, expected)
                 self.assertEqual(acknowledgements[-1][0]['action'], 'dark')
                 self.assertEqual(acknowledgements[-1][0]['status'], 'applied' if expected == 0 else 'failed')
+        for replaced, seconds in ((False, 11), (True, 14)):
+            with self.subTest(replaced=replaced), tempfile.TemporaryDirectory() as directory:
+                result, calls, acknowledgements, _ = self.run_protocol(
+                    Path(directory), replace=replaced, clocked=True)
+                self.assertEqual(result, 0)
+                self.assertEqual(acknowledgements[1][1] - acknowledgements[0][1], seconds)
+                self.assertLess(seconds, 15)
+                self.assertEqual(sum(call[2] == 'launch' for call in calls), 1)
 
     def test_restore_skips_setter_when_already_original_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:
