@@ -3,6 +3,7 @@
   "name": "Doompile",
   "language": { "brand": "en", "interface": "ru" },
   "copy": {
+    "agenticSearch": "Agentic Search",
     "tagline": "Your digital pile of good intentions.",
     "motto": "Save it. Forget it.",
     "capture": "Save it.",

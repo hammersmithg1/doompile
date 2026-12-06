@@ -2,6 +2,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { agenticSearchProviders, type AgenticSearchControls } from "./agentic-search";
 import type { AppColors } from "./theme";
 import { Icon, webA11y } from "./Ui";
+import { brandCopy } from "../../design/copy";
 
 export function AgenticSearchSettings({
   controls,
@@ -25,7 +26,7 @@ export function AgenticSearchSettings({
         <Icon name="arrow-left" color={colors.text} size={20} />
         <Text style={[styles.backLabel, { color: colors.text }]}>Профиль</Text>
       </Pressable>
-      <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Agentic Search</Text>
+      <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>{brandCopy.agenticSearch}</Text>
       <Text style={[styles.description, { color: colors.muted }]}>
         Куда отправлять поисковые запросы из адресной строки Safari.
       </Text>

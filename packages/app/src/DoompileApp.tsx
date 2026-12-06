@@ -439,7 +439,7 @@ export function DoompileApp(props: DoompileAppProps) {
             <View style={[s.settingName, { flex: 1 }]}>
               <Icon name="search" color={colors.text} />
               <View style={{ flex: 1, gap: 3 }}>
-                <Text style={{ color: colors.text, fontSize: 17 }}>Agentic Search</Text>
+                <Text style={{ color: colors.text, fontSize: 17 }}>{brandCopy.agenticSearch}</Text>
                 <Text testID="agentic-search-current-provider" style={{ color: colors.muted, fontSize: 13 }}>{agenticSearchProviderLabel(props.agenticSearch.provider)}</Text>
               </View>
             </View>
