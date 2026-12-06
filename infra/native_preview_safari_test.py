@@ -42,8 +42,8 @@ class PreviewSafariTests(unittest.TestCase):
                 if args[2] == 'ui':
                     return subprocess.CompletedProcess(args, 0, b'light\n' if len(args) == 5 else b'', b'')
                 if args[2] == 'launch':
-                    clock[0] += 49
-                    return subprocess.CompletedProcess(args, 0, b'com.apple.mobilesafari: 123\n', b'')
+                    clock[0] += 29 if args[-1] == safari.SETTINGS else 20
+                    return subprocess.CompletedProcess(args, 0, (args[-1] + ': 123\n').encode(), b'')
                 self.assertLessEqual(timeout, 10)
                 clock[0] += 9
                 Path(args[-1]).write_bytes(PNG)
@@ -53,11 +53,15 @@ class PreviewSafariTests(unittest.TestCase):
                 self.assertEqual(safari.prewarm('device', output), 0)
             self.assertEqual(calls[0][0], ['xcrun', 'simctl', 'ui', 'device', 'appearance'])
             self.assertEqual(calls[1][0], ['xcrun', 'simctl', 'ui', 'device', 'appearance', 'light'])
-            self.assertEqual(calls[3], (['xcrun', 'simctl', 'launch', 'device', 'com.apple.mobilesafari'], 50))
-            self.assertEqual(calls[4][0], ['xcrun', 'simctl', 'io', 'device', 'screenshot', str(output / 'safari-prewarm.png')])
+            self.assertEqual(calls[3], (['xcrun', 'simctl', 'launch', 'device', 'com.apple.Preferences'], 30))
+            self.assertEqual(calls[4], (['xcrun', 'simctl', 'launch', 'device', 'com.apple.mobilesafari'], 21))
+            self.assertEqual(calls[5][0], ['xcrun', 'simctl', 'io', 'device', 'screenshot', str(output / 'safari-prewarm.png')])
             self.assertLessEqual(clock[0] - 100, 60)
             metadata = json.loads((output / 'safari-prewarm.json').read_text())
             self.assertEqual(metadata['processID'], 123)
+            self.assertTrue(metadata['settingsLaunch']['ready'])
+            self.assertEqual(metadata['settingsLaunch']['bundleIdentifier'], 'com.apple.Preferences')
+            self.assertEqual(metadata['settingsLaunch']['processID'], 123)
             self.assertEqual(metadata['readiness'], 'public_cli_process_only')
             self.assertEqual(metadata['screenshot']['sha256'], hashlib.sha256(PNG).hexdigest())
             self.assertFalse((output / 'captures').exists())
@@ -74,6 +78,8 @@ class PreviewSafariTests(unittest.TestCase):
                     if args[2] == 'ui':
                         return subprocess.CompletedProcess(args, 0, b'light\n' if len(args) == 5 else b'', b'')
                     if args[2] == 'launch':
+                        if args[-1] == safari.SETTINGS:
+                            return subprocess.CompletedProcess(args, 0, b'com.apple.Preferences: 456\n', b'')
                         if timed_out:
                             raise subprocess.TimeoutExpired(args, timeout)
                         return subprocess.CompletedProcess(args, code, stdout,
@@ -137,27 +143,40 @@ class PreviewSafariTests(unittest.TestCase):
                 self.assertEqual(len(calls), 1 if mutation else 3)
                 self.assertFalse(list(output.rglob('*.tmp')))
 
-    def test_failed_cli_readback_cannot_acknowledge_dark(self):
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory)
-            self.appearance_session(output)
-            container = output / 'runner'
-            container.mkdir()
-            original_write = safari.write_json
-            def write_json(path, name, value):
-                original_write(path, name, value)
-                if name.endswith('config.json'):
-                    original_write(path, safari.APPEARANCE_PREFIX + 'request.json',
-                                   {**value, 'requestID': REQUEST, 'action': 'dark'})
-            def run(args, **_kwargs):
-                data = str(container).encode() if args[2] == 'get_app_container' else b'light\n'
-                return subprocess.CompletedProcess(args, 0, data, b'')
-            with patch.object(safari.subprocess, 'run', side_effect=run), \
-                    patch.object(safari, 'write_json', side_effect=write_json), patch.object(safari.signal, 'signal'):
-                self.assertEqual(safari.coordinate(SIMULATOR, output), 1)
-            self.assertEqual(json.loads((output / 'safari-appearance-coordinator.json').read_text())['status'], 'failed')
+    def test_dark_ack_uses_successful_actual_readback_despite_setter_error(self):
+        cases = [(False, 0, 'light', 0, 1), (True, None, 'dark', 0, 0),
+                 (False, 7, 'dark', 0, 0), (True, None, 'light', 0, 1),
+                 (True, None, 'unknown', 0, 1), (False, 0, 'dark', 7, 1)]
+        for setter_timeout, setter_exit, mode, getter_exit, expected in cases:
+            with self.subTest(case=(setter_timeout, setter_exit, mode, getter_exit)), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                self.appearance_session(output)
+                container = output / 'runner'
+                container.mkdir()
+                original_write = safari.write_json
+                def write_json(path, name, value):
+                    original_write(path, name, value)
+                    if name.endswith('config.json'):
+                        original_write(path, safari.APPEARANCE_PREFIX + 'request.json',
+                                       {**value, 'requestID': REQUEST, 'action': 'dark'})
+                def run(args, *, capture_output, timeout):
+                    self.assertLessEqual(timeout, 3)
+                    if args[2] == 'get_app_container':
+                        return subprocess.CompletedProcess(args, 0, str(container).encode(), b'')
+                    if len(args) == 6:
+                        if setter_timeout:
+                            raise subprocess.TimeoutExpired(args, timeout)
+                        return subprocess.CompletedProcess(args, setter_exit, b'', b'')
+                    return subprocess.CompletedProcess(args, getter_exit, mode.encode(), b'')
+                with patch.object(safari.subprocess, 'run', side_effect=run), \
+                        patch.object(safari, 'write_json', side_effect=write_json), patch.object(safari.signal, 'signal'):
+                    self.assertEqual(safari.coordinate(SIMULATOR, output), expected)
+                ack = json.loads((output / 'safari-appearance-coordinator.json').read_text())
+                self.assertEqual(ack['status'], 'applied' if expected == 0 else 'failed')
+                self.assertEqual(ack['set']['timedOut'], setter_timeout)
+                self.assertEqual(ack['set']['exitCode'], setter_exit)
 
-    def test_restore_uses_saved_original_after_failure_and_is_idempotent(self):
+    def test_restore_skips_setter_when_already_original_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             self.appearance_session(output)
@@ -169,9 +188,11 @@ class PreviewSafariTests(unittest.TestCase):
             with patch.object(safari.subprocess, 'run', side_effect=run):
                 self.assertEqual(safari.restore(SIMULATOR, output), 0)
                 self.assertEqual(safari.restore(SIMULATOR, output), 0)
-            self.assertEqual(len(calls), 2)
-            self.assertEqual(calls[0][-1], 'dark')
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][-1], 'appearance')
             evidence = json.loads((output / 'safari-appearance-restore.json').read_text())
+            self.assertEqual(evidence['action'], 'already_original')
+            self.assertNotIn('set', evidence)
             self.assertEqual(evidence['status'], 'restored')
             self.assertEqual(evidence['nonce'], NONCE)
             # Missing/failed original readback never permits a theme mutation.
@@ -179,6 +200,59 @@ class PreviewSafariTests(unittest.TestCase):
             with patch.object(safari.subprocess, 'run') as command:
                 self.assertEqual(safari.restore(SIMULATOR, output), 0)
                 command.assert_not_called()
+
+    def test_restore_authority_is_successful_final_readback_including_setter_timeout(self):
+        cases = [(False, 'dark', 0, 0), (True, 'dark', 0, 0),
+                 (False, 'light', 0, 1), (True, 'unknown', 0, 1), (False, 'dark', 7, 1)]
+        for setter_timeout, final_mode, final_exit, expected in cases:
+            with self.subTest(case=(setter_timeout, final_mode, final_exit)), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                self.appearance_session(output)
+                calls = []
+                def run(args, *, capture_output, timeout):
+                    calls.append(args)
+                    self.assertLessEqual(timeout, 3)
+                    if len(args) == 6:
+                        self.assertEqual(args[-1], 'dark')
+                        if setter_timeout:
+                            raise subprocess.TimeoutExpired(args, timeout)
+                        return subprocess.CompletedProcess(args, 0, b'', b'')
+                    return subprocess.CompletedProcess(args, 0 if len(calls) == 1 else final_exit,
+                        ('light' if len(calls) == 1 else final_mode).encode(), b'')
+                with patch.object(safari.subprocess, 'run', side_effect=run):
+                    self.assertEqual(safari.restore(SIMULATOR, output), expected)
+                self.assertEqual(len(calls), 3)
+                evidence = json.loads((output / 'safari-appearance-restore.json').read_text())
+                self.assertEqual(evidence['action'], 'restore_original')
+                self.assertEqual(evidence['set']['timedOut'], setter_timeout)
+                self.assertEqual(evidence['status'], 'restored' if expected == 0 else 'failed')
+
+    def test_settings_launch_requires_success_and_unique_pid_without_raw_stderr(self):
+        for code, stdout, timed_out in ((70, b'', False), (0, b'no PID', False),
+                                       (0, b'com.apple.Preferences: 1\ncom.apple.Preferences: 2\n', False),
+                                       (None, b'', True)):
+            with self.subTest(code=code, stdout=stdout), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                (output / 'safari-installation.json').write_text('{"verified": true}')
+                def run(args, *, capture_output, timeout):
+                    if args[2] == 'ui':
+                        return subprocess.CompletedProcess(args, 0, b'light', b'')
+                    if args[2] == 'launch':
+                        if args[-1] == safari.SETTINGS:
+                            if timed_out:
+                                raise subprocess.TimeoutExpired(args, timeout)
+                            return subprocess.CompletedProcess(args, code, stdout, b'sentinel-private')
+                        return subprocess.CompletedProcess(args, 0, b'com.apple.mobilesafari: 123', b'')
+                    Path(args[-1]).write_bytes(PNG)
+                    return subprocess.CompletedProcess(args, 0, b'', b'')
+                with patch.object(safari.subprocess, 'run', side_effect=run):
+                    self.assertEqual(safari.prewarm(SIMULATOR, output), 1)
+                text = (output / 'safari-prewarm.json').read_text()
+                metadata = json.loads(text)
+                self.assertFalse(metadata['ready'])
+                self.assertFalse(metadata['settingsLaunch']['ready'])
+                self.assertEqual(metadata['reason'], 'settings_launch_not_verified')
+                self.assertNotIn('sentinel-private', text)
 
     def test_prewarm_unknown_original_never_changes_theme_or_launches(self):
         with tempfile.TemporaryDirectory() as directory:

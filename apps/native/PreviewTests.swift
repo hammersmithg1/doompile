@@ -661,8 +661,12 @@ final class PreviewTests: XCTestCase {
         // A fresh Simulator has no Spotlight index, and the previous exact
         // Safari search returned No Results. Use Settings' visible hierarchy;
         // no keyboard input or first-keyboard introduction is needed.
-        settings.terminate()
-        settings.launch()
+        settings.activate()
+        guard settings.wait(for: .runningForeground, timeout: 10) else {
+            fail("The prewarmed Settings app must reach the foreground",
+                 "safari-settings-foreground-missing", settings)
+            return
+        }
         let settingsList = settings.collectionViews.firstMatch
         guard settingsList.exists || settingsList.waitForExistence(timeout: 10) else {
             fail("Settings must expose its root list", "safari-settings-unavailable", settings)

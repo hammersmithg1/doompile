@@ -11,6 +11,7 @@ import time
 import uuid
 
 SAFARI = 'com.apple.mobilesafari'
+SETTINGS = 'com.apple.Preferences'
 RUNNER = 'app.doompile.uitests.xctrunner'
 APPEARANCE_PREFIX = 'doompile-safari-appearance-'
 LOG_LIMIT = 128 * 1024
@@ -108,13 +109,22 @@ def prewarm(simulator, output):
         evidence.update(ready=False, reason='light_appearance_not_verified')
         write_json(output, 'safari-prewarm.json', evidence)
         return 1
+    # Warm both system apps inside the same setup deadline. Reserve time for
+    # Safari and the screen capture; XCTest must not cold-restart Settings.
+    settings = command(['xcrun', 'simctl', 'launch', simulator, SETTINGS], deadline, reserve=30)
+    matches = re.findall(r'^com\.apple\.Preferences: ([1-9][0-9]{0,9})\s*$', settings['stdout'], re.M)
+    settings_pid = int(matches[0]) if len(matches) == 1 and int(matches[0]) <= 2147483647 else None
+    settings_ready = successful(settings) and settings_pid is not None
+    evidence['settingsLaunch'] = {**status(settings), 'bundleIdentifier': SETTINGS,
+                                  'processID': settings_pid, 'ready': settings_ready}
     result = command(['xcrun', 'simctl', 'launch', simulator, SAFARI], deadline, reserve=10)
     matches = re.findall(r'^com\.apple\.mobilesafari: ([1-9][0-9]{0,9})\s*$', result['stdout'], re.M)
     pid = int(matches[0]) if len(matches) == 1 and int(matches[0]) <= 2147483647 else None
     launched = result['exitCode'] == 0 and not result['timedOut'] and pid is not None
     reason = ('launch_succeeded' if launched else 'launch_timeout' if result['timedOut']
               else 'pid_not_reported' if result['exitCode'] == 0 else 'launch_failed')
-    evidence.update(launch=status(result), ready=launched, reason=reason,
+    ready = settings_ready and launched
+    evidence.update(launch=status(result), ready=ready, reason=reason if settings_ready else 'settings_launch_not_verified',
                     processID=pid, readiness='public_cli_process_only')
     # Preserve only structured public CLI failure metadata, never raw stderr,
     # URLs, environment variables, page contents, or authentication values.
@@ -126,7 +136,7 @@ def prewarm(simulator, output):
         evidence['errorCode'] = int(code[1])
     evidence['screenshot'] = screenshot(simulator, output, 'safari-prewarm.png', deadline)
     write_json(output, 'safari-prewarm.json', evidence)
-    return 0 if launched else 1
+    return 0 if ready else 1
 
 
 def coordinate(simulator, output):
@@ -170,7 +180,7 @@ def coordinate(simulator, output):
         if valid and not stopped[0]:
             ack['set'] = appearance(simulator, deadline, 'dark')
             ack['readback'] = appearance(simulator, deadline)
-            if successful(ack['set']) and successful(ack['readback']) and ack['readback']['appearance'] == 'dark':
+            if successful(ack['readback']) and ack['readback']['appearance'] == 'dark':
                 ack['status'] = 'applied'
             else:
                 ack['status'] = 'failed'
@@ -197,9 +207,17 @@ def restore(simulator, output):
         pass
     evidence = {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator,
                 'originalAppearance': session['originalAppearance']}
+    evidence['initialReadback'] = appearance(simulator, deadline)
+    if successful(evidence['initialReadback']) and evidence['initialReadback']['appearance'] == session['originalAppearance']:
+        evidence.update(status='restored', action='already_original', readback=evidence['initialReadback'])
+        write_json(output, 'safari-appearance-restore.json', evidence)
+        return 0
     evidence['set'] = appearance(simulator, deadline, session['originalAppearance'])
     evidence['readback'] = appearance(simulator, deadline)
-    restored = successful(evidence['set']) and successful(evidence['readback']) and evidence['readback']['appearance'] == session['originalAppearance']
+    # A CLI setter may time out after applying its change. Successful actual
+    # readback proves restoration; keep setter status as diagnostic evidence.
+    restored = successful(evidence['readback']) and evidence['readback']['appearance'] == session['originalAppearance']
+    evidence['action'] = 'restore_original'
     evidence['status'] = 'restored' if restored else 'failed'
     write_json(output, 'safari-appearance-restore.json', evidence)
     return 0 if restored else 1
