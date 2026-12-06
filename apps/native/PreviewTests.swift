@@ -192,6 +192,9 @@ final class PreviewTests: XCTestCase {
             // Settings grants are complete. Launch Safari now through the
             // fixed public CLI bridge, avoiding its >30s background watchdog.
             guard requestSafariAction("launch_safari") else { return false }
+            // Activate through XCTest after the verified simctl launch.
+            // Waiting alone reported notRunning over a visible Start Page.
+            safari.activate()
             guard safari.wait(for: .runningForeground, timeout: 10) else {
                 fail("Safari must reach the foreground before opening the probe URL",
                      "safari-startup-foreground-missing", safari)
