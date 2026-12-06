@@ -57,9 +57,9 @@ def write_json(output, name, evidence):
     temporary.replace(output / name)
 
 
-def appearance(simulator, deadline, mode=None):
+def appearance(simulator, deadline, mode=None, *, maximum=3):
     arguments = ['xcrun', 'simctl', 'ui', simulator, 'appearance']
-    result = command(arguments + ([mode] if mode else []), deadline, maximum=3)
+    result = command(arguments + ([mode] if mode else []), deadline, maximum=maximum)
     value = result['stdout'].strip().lower() if mode is None else None
     return {**status(result), 'appearance': value if value in ('light', 'dark') else None}
 
@@ -93,7 +93,7 @@ def prewarm(simulator, output):
         evidence.update(ready=False, reason='installation_not_verified')
         write_json(output, 'safari-prewarm.json', evidence)
         return 1
-    original = appearance(simulator, deadline)
+    original = appearance(simulator, deadline, maximum=8)
     evidence['originalReadback'] = original
     evidence['originalAppearance'] = original['appearance']
     # Persist the original before any mutation so always-cleanup can restore
@@ -103,9 +103,13 @@ def prewarm(simulator, output):
         evidence.update(ready=False, reason='original_appearance_unavailable')
         write_json(output, 'safari-prewarm.json', evidence)
         return 1
-    evidence['lightSet'] = appearance(simulator, deadline, 'light')
-    evidence['lightReadback'] = appearance(simulator, deadline)
-    if not successful(evidence['lightSet']) or not successful(evidence['lightReadback']) or evidence['lightReadback']['appearance'] != 'light':
+    if original['appearance'] == 'light':
+        evidence['lightSet'] = {'skipped': True, 'reason': 'already_light'}
+        evidence['lightReadback'] = original
+    else:
+        evidence['lightSet'] = appearance(simulator, deadline, 'light', maximum=8)
+        evidence['lightReadback'] = appearance(simulator, deadline, maximum=8)
+    if not successful(evidence['lightReadback']) or evidence['lightReadback']['appearance'] != 'light':
         evidence.update(ready=False, reason='light_appearance_not_verified')
         write_json(output, 'safari-prewarm.json', evidence)
         return 1
@@ -262,7 +266,7 @@ def coordinate(simulator, output):
 
 
 def restore(simulator, output):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 30
     try:
         session = read_session(simulator, output)
     except (OSError, ValueError, TypeError, AttributeError):
@@ -277,13 +281,13 @@ def restore(simulator, output):
         pass
     evidence = {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator,
                 'originalAppearance': session['originalAppearance']}
-    evidence['initialReadback'] = appearance(simulator, deadline)
+    evidence['initialReadback'] = appearance(simulator, deadline, maximum=8)
     if successful(evidence['initialReadback']) and evidence['initialReadback']['appearance'] == session['originalAppearance']:
         evidence.update(status='restored', action='already_original', readback=evidence['initialReadback'])
         write_json(output, 'safari-appearance-restore.json', evidence)
         return 0
-    evidence['set'] = appearance(simulator, deadline, session['originalAppearance'])
-    evidence['readback'] = appearance(simulator, deadline)
+    evidence['set'] = appearance(simulator, deadline, session['originalAppearance'], maximum=8)
+    evidence['readback'] = appearance(simulator, deadline, maximum=8)
     # A CLI setter may time out after applying its change. Successful actual
     # readback proves restoration; keep setter status as diagnostic evidence.
     restored = successful(evidence['readback']) and evidence['readback']['appearance'] == session['originalAppearance']
