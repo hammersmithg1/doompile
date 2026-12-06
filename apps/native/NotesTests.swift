@@ -882,12 +882,42 @@ final class NotesTests: XCTestCase {
         let themeToggle = control("theme-toggle")
         waitForInteraction(themeToggle)
         capture("profile-settings-dark")
+#if !os(macOS)
+        // Review the actual shared settings UI in the existing profile pass.
+        // The provider is restored before continuing the other app scenarios.
+        let searchSettings = control("agentic-search-open")
+        waitForInteraction(searchSettings)
+        searchSettings.tap()
+        waitForInteraction(control("agentic-search-provider-claude"))
+        capture("agentic-search-dark")
+        control("agentic-search-provider-claude").tap()
+        waitForInteraction(control("agentic-search-back"))
+        control("agentic-search-back").tap()
+        let selectedClaude = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            searchSettings.exists && searchSettings.label.contains("Claude")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [selectedClaude], timeout: 5), .completed)
+#endif
         themeToggle.tap()
 #if os(macOS)
         waitForLightAppearance(themeToggle)
         waitForLightNavigationInk()
 #endif
         capture("profile-settings-light")
+#if !os(macOS)
+        searchSettings.tap()
+        waitForInteraction(control("agentic-search-provider-system"))
+        control("agentic-search-provider-system").tap()
+        control("agentic-search-back").tap()
+        let restoredSystem = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            searchSettings.exists && searchSettings.label.contains("Как в Safari")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restoredSystem], timeout: 5), .completed)
+        searchSettings.tap()
+        waitForInteraction(control("agentic-search-provider-system"))
+        capture("agentic-search-light")
+        control("agentic-search-back").tap()
+#endif
     }
 
     func testDailyInboxCalendarAndHiddenProfile() {

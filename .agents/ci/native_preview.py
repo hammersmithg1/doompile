@@ -92,6 +92,8 @@ def native_inputs(root, target, driver):
     if target == 'macos':
         required.append(root / 'apps/macos/update_configuration.py')
         required.append(root / 'apps/macos/Doompile.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved')
+    if target == 'ios':
+        required.append(root / 'apps/ios/PrivacyInfo.xcprivacy')
     for path in required:
         if not path.is_file():
             raise ValueError('Missing native preview input: ' + str(path.relative_to(root)))
@@ -106,7 +108,7 @@ def native_inputs(root, target, driver):
     search_root = root / 'apps/ios/GigaSearch'
     search = [path for path in files_under(search_root)
               if search_root / 'Resources' in path.parents
-              or path.parent == search_root and path.suffix == '.swift'] if target == 'ios' else []
+              or path.parent == search_root and path.suffix in ('.swift', '.xcprivacy')] if target == 'ios' else []
     assets = files_under(root / 'packages/design/BrandAssets.xcassets')
     if not assets:
         raise ValueError('Generated BrandAssets.xcassets are required for native preview')

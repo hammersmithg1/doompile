@@ -30,6 +30,7 @@ class WatchPrivacyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'apps/ios/Doompile').mkdir(parents=True)
+            shutil.copyfile(ROOT / 'apps/ios/PrivacyInfo.xcprivacy', root / 'apps/ios/PrivacyInfo.xcprivacy')
             search = root / 'apps/ios/GigaSearch/Resources'
             search.mkdir(parents=True)
             (search / 'manifest.json').write_text('{}')

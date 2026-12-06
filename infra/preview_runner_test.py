@@ -33,6 +33,7 @@ class PreviewRunnerTests(unittest.TestCase):
                      '.agents/ci/native_preview.py', 'infra/apple_links.py',
                      runner.DRIVER, 'apps/native/NotesTests.swift', runner.AUDIO_FIXTURE, 'apps/native/DPEditor.mm', 'apps/native/generate_project.py',
                      'apps/ios/Podfile', 'apps/ios/Podfile.lock', 'apps/ios/generate_project.py',
+                     'apps/ios/PrivacyInfo.xcprivacy',
                      'apps/ios/Doompile/AppDelegate.swift', 'apps/ios/Doompile/Assets.xcassets/Contents.json',
                      'apps/macos/Podfile', 'apps/macos/Podfile.lock', 'apps/macos/generate_project.py',
                      'apps/macos/update_configuration.py', 'apps/macos/Doompile/DoompileApp.swift',

@@ -36,6 +36,7 @@ class NativePreviewTests(unittest.TestCase):
                      'apps/native/integrate.rb', 'apps/macos/update_configuration.py',
                      'apps/macos/Doompile.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved',
                      'apps/ios/Podfile', 'apps/ios/Podfile.lock', 'apps/ios/generate_project.py',
+                     'apps/ios/PrivacyInfo.xcprivacy', 'apps/ios/GigaSearch/PrivacyInfo.xcprivacy',
                      'apps/ios/Doompile/AppDelegate.swift',
                      'apps/ios/Doompile/Assets.xcassets/Contents.json',
                      'apps/macos/Podfile', 'apps/macos/Podfile.lock', 'apps/macos/generate_project.py',
@@ -115,6 +116,7 @@ class NativePreviewTests(unittest.TestCase):
                      'packages/editor/src/editor.css', 'index.js',
                      'apps/ios/Doompile/Info.plist', 'apps/ios/Doompile/App.entitlements',
                      'apps/ios/Doompile/Bundle/main.jsbundle',
+                     'apps/ios/.build/privacy/PrivacyInfo.xcprivacy',
                      'apps/ios/Doompile.xcodeproj/project.pbxproj'):
             self.write(name, 'changed')
         self.assertEqual(before, self.fingerprint())
@@ -125,6 +127,7 @@ class NativePreviewTests(unittest.TestCase):
                  'apps/native/PreviewTests.swift', 'apps/native/DPEditor.mm',
                  'apps/native/generate_project.py', 'apps/native/patch_ios_runtime.py',
                  'apps/ios/Doompile/AppDelegate.swift',
+                 'apps/ios/PrivacyInfo.xcprivacy', 'apps/ios/GigaSearch/PrivacyInfo.xcprivacy',
                  'apps/ios/Doompile/Assets.xcassets/Contents.json',
                  'packages/design/BrandAssets.xcassets/Contents.json')
         for name in names:

@@ -18,6 +18,7 @@ import { HistoryPanel } from "./HistoryPanel";
 import type { EditorMediaAction, EditorMediaState, RecordingEnvironment } from './recording-types';
 import { useRecordings } from './useRecordings';
 import { RecordingStatus } from './RecordingControls';
+import { useAgenticSearch } from './useAgenticSearch';
 
 export type EditorCaret = {
   focused: boolean;
@@ -73,6 +74,7 @@ export function Workspace({
   const [historyOpen, setHistoryOpen] = useState(false);
   const editorReset = useRef(new Map<string, number>());
   const { controller: recordings, state: audio } = useRecordings(repository, recordingEnvironment, setSelectedId);
+  const agenticSearch = useAgenticSearch();
   const editorWithMedia = (props: EditorProps) => renderEditor({
     ...props,
     getCurrentDocument: () => {
@@ -104,6 +106,7 @@ export function Workspace({
   }, [repository]);
   return (
     <DoompileApp
+      agenticSearch={agenticSearch}
       notes={state.notes.map((note) => ({
         ...note,
         parentId: noteParentId(note),

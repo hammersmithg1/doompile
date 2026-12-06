@@ -19,6 +19,7 @@ class PreviewProjectTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         (self.root / 'apps/ios/Doompile').mkdir(parents=True)
+        (self.root / 'apps/ios/PrivacyInfo.xcprivacy').write_bytes((ROOT / 'apps/ios/PrivacyInfo.xcprivacy').read_bytes())
         search_resources = self.root / 'apps/ios/GigaSearch/Resources'
         search_resources.mkdir(parents=True)
         (search_resources / 'manifest.json').write_text('{"manifest_version":3}')
@@ -88,7 +89,7 @@ class PreviewProjectTests(unittest.TestCase):
         self.assertIn('path = "GigaSearch/Resources/rules";', source)
         self.assertNotIn('path = "GigaSearch/Resources";', source)
         search = plistlib.loads((self.root / 'apps/ios/GigaSearch/Info.plist').read_bytes())
-        self.assertEqual(search['CFBundleDisplayName'], 'Поиск в GigaChat')
+        self.assertEqual(search['CFBundleDisplayName'], 'Agentic Search')
         self.assertEqual(search['CFBundlePackageType'], 'XPC!')
         self.assertEqual(search['DoompileBuildCommit'], 'test')
         self.assertEqual(search['CFBundleVersion'], '$(CURRENT_PROJECT_VERSION)')

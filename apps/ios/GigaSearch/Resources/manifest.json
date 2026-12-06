@@ -1,39 +1,18 @@
 {
   "manifest_version": 3,
-  "name": "Поиск в GigaChat · тест",
-  "short_name": "GigaChat · тест",
-  "description": "Поиск из Safari в GigaChat.",
-  "version": "1.0.0",
-  "permissions": ["declarativeNetRequestWithHostAccess"],
+  "name": "Agentic Search",
+  "short_name": "Agentic Search",
+  "description": "Поиск из Safari в выбранном сервисе.",
+  "version": "1.1.0",
+  "permissions": [
+    "declarativeNetRequestWithHostAccess",
+    "nativeMessaging",
+    "storage",
+    "tabs",
+    "webNavigation"
+  ],
   "host_permissions": [
-    "https://google.com/*",
-    "https://www.google.com/*",
-    "https://google.ru/*",
-    "https://www.google.ru/*",
-    "https://google.co.uk/*",
-    "https://www.google.co.uk/*",
-    "https://google.de/*",
-    "https://www.google.de/*",
-    "https://google.fr/*",
-    "https://www.google.fr/*",
-    "https://google.com.tr/*",
-    "https://www.google.com.tr/*",
-    "https://google.kz/*",
-    "https://www.google.kz/*",
-    "https://bing.com/*",
-    "https://www.bing.com/*",
-    "https://duckduckgo.com/*",
-    "https://www.duckduckgo.com/*",
-    "https://search.yahoo.com/*",
-    "https://yandex.ru/*",
-    "https://www.yandex.ru/*",
-    "https://yandex.com/*",
-    "https://www.yandex.com/*",
-    "https://ya.ru/*",
-    "https://www.ya.ru/*",
-    "https://ecosia.org/*",
-    "https://www.ecosia.org/*",
-    "https://giga.chat/*"
+    "*://*/*"
   ],
   "icons": {
     "48": "icons/icon-48.png",
@@ -41,24 +20,45 @@
     "128": "icons/icon-128.png"
   },
   "action": {
-    "default_title": "Поиск в GigaChat · тест",
+    "default_title": "Agentic Search",
     "default_popup": "popup.html"
-  },
-  "declarative_net_request": {
-    "rule_resources": [
-      {
-        "id": "giga_search",
-        "enabled": true,
-        "path": "search-rules.json"
-      }
-    ]
   },
   "content_scripts": [
     {
-      "matches": ["https://giga.chat/*"],
-      "js": ["handoff.js"],
+      "matches": [
+        "*://*/*"
+      ],
+      "js": [
+        "navigation-intent.js"
+      ],
       "run_at": "document_start",
       "all_frames": false
+    },
+    {
+      "matches": [
+        "https://giga.chat/*"
+      ],
+      "js": [
+        "handoff.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "route.html",
+        "route.js",
+        "routing.mjs"
+      ],
+      "matches": [
+        "*://*/*"
+      ]
     }
   ]
 }

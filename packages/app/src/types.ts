@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { ImageSourcePropType } from "react-native";
+import type { AgenticSearchControls } from "./agentic-search";
 
 /** Only the presentation fields cross the shared UI boundary. */
 export interface NoteSummary {
@@ -32,6 +33,7 @@ export interface DoompileAppProps {
   statusLabel?: string;
   dark?: boolean;
   onThemeChange?: (dark: boolean) => void;
+  agenticSearch?: AgenticSearchControls;
   onSelect: (id: string | null) => void;
   onCreate: (parentId?: string) => void;
   onMetadata?: (

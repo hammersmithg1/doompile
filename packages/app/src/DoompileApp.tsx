@@ -1,8 +1,9 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   Appearance,
   ActivityIndicator,
   Keyboard,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -20,6 +21,8 @@ import type { AppPage } from "./navigation";
 import { DesktopShell } from "./DesktopShell";
 import { MobileNavigation } from "./MobileNavigation";
 import { MobilePageTransition } from "./MobilePageTransition";
+import { AgenticSearchSettings } from "./AgenticSearchSettings";
+import { agenticSearchProviderLabel } from "./agentic-search";
 
 const title = (note: NoteSummary) => note.title.trim() || "Без названия";
 function statusText(status?: SaveStatus, label?: string) {
@@ -285,6 +288,7 @@ export function DoompileApp(props: DoompileAppProps) {
   const { width } = useWindowDimensions();
   const desktop = Platform.OS === "macos" || (Platform.OS === "web" && width >= 900);
   const [page, setPage] = useState<AppPage>("daily");
+  const [agenticSearchOpen, setAgenticSearchOpen] = useState(false);
   const [menu, setMenu] = useState(false);
   const [move, setMove] = useState(false);
   const [fresh, setFresh] = useState(false);
@@ -293,8 +297,10 @@ export function DoompileApp(props: DoompileAppProps) {
   const [openIds, setOpenIds] = useState<string[]>([]);
   const [closedSections, setClosedSections] = useState<Set<string>>(new Set());
   const [collapsedNotes, setCollapsedNotes] = useState<Set<string>>(new Set());
+  const routeSelect = useRef(props.onSelect);
   const selected = props.selectedNote;
 
+  useEffect(() => { routeSelect.current = props.onSelect; }, [props.onSelect]);
   useEffect(() => {
     setMenu(false);
     setMove(false);
@@ -319,11 +325,29 @@ export function DoompileApp(props: DoompileAppProps) {
     Keyboard.dismiss();
     props.onSelect(null);
     setPage(next);
+    setAgenticSearchOpen(false);
     setMenu(false);
     setMove(false);
     setFresh(false);
     setSearchOpen(false);
   };
+  useEffect(() => {
+    if (Platform.OS !== "ios") return;
+    const openAgenticSearch = (url: string | null) => {
+      if (url !== "doompile://settings/agentic-search") return;
+      Keyboard.dismiss();
+      routeSelect.current(null);
+      setPage("profile");
+      setAgenticSearchOpen(true);
+      setMenu(false);
+      setMove(false);
+      setFresh(false);
+      setSearchOpen(false);
+    };
+    void Linking.getInitialURL().then(openAgenticSearch).catch(() => {});
+    const subscription = Linking.addEventListener("url", ({ url }) => openAgenticSearch(url));
+    return () => subscription.remove();
+  }, []);
   const select = (id: string | null) => {
     Keyboard.dismiss();
     setFresh(false);
@@ -389,6 +413,9 @@ export function DoompileApp(props: DoompileAppProps) {
     }
     if (which === "daily") return props.renderDaily?.({ dark, onOpen: select, desktop, active: active && !searchOpen });
     if (which === "tasks") return placeholder("Задачи", "Список задач появится здесь позже.", "circle-check");
+    if (agenticSearchOpen && props.agenticSearch) return (
+      <AgenticSearchSettings controls={props.agenticSearch} colors={colors} onBack={() => setAgenticSearchOpen(false)} />
+    );
     return (
       <ScrollView contentContainerStyle={s.profile}>
         <Text style={[s.pageTitle, { color: colors.text }]}>Профиль</Text>
@@ -405,6 +432,20 @@ export function DoompileApp(props: DoompileAppProps) {
         <Pressable accessibilityRole="button" onPress={() => changeTheme(null)} style={s.systemTheme}>
           <Text style={{ color: colors.muted, fontSize: 14 }}>Как в системе</Text>
         </Pressable>
+        {props.agenticSearch && <>
+          <Text style={[s.profileLabel, { color: colors.muted }]}>Safari</Text>
+          <Pressable testID="agentic-search-open" accessibilityRole="button" onPress={() => setAgenticSearchOpen(true)}
+            style={({ pressed }) => [s.setting, { gap: 12, opacity: pressed ? 0.55 : 1 }]}>
+            <View style={[s.settingName, { flex: 1 }]}>
+              <Icon name="search" color={colors.text} />
+              <View style={{ flex: 1, gap: 3 }}>
+                <Text style={{ color: colors.text, fontSize: 17 }}>Agentic Search</Text>
+                <Text testID="agentic-search-current-provider" style={{ color: colors.muted, fontSize: 13 }}>{agenticSearchProviderLabel(props.agenticSearch.provider)}</Text>
+              </View>
+            </View>
+            <Icon name="chevron-right" color={colors.muted} size={18} />
+          </Pressable>
+        </>}
         <Text style={[s.profileLabel, { color: colors.muted }]}>Хранение заметок</Text>
         <Status status={props.saveStatus} label={props.statusLabel} colors={colors} testID="profile-save-status" />
         {props.onRetry && <MenuItem colors={colors} icon="refresh-cw" label="Синхронизировать" onPress={props.onRetry} />}

@@ -4,10 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>Поиск в GigaChat · тест</title>
+    <title>Agentic Search</title>
     <link rel="stylesheet" href="theme.generated.css" />
     <link rel="stylesheet" href="popup.css" />
-    <script src="popup.js" defer></script>
+    <script type="module" src="popup.js"></script>
   </head>
   <body>
     <main>
@@ -15,25 +15,16 @@
         <img src="icons/icon-96.png" width="40" height="40" alt="" />
         <div>
           <p class="brand">Doompile <span>Тест</span></p>
-          <h1>Поиск в GigaChat</h1>
+          <h1>Agentic Search</h1>
         </div>
       </header>
-      <p class="intro">Запросы из строки Safari открываются на giga.chat.</p>
-
-      <label class="control" for="search-enabled">
-        <span>Перенаправлять поиск</span>
-        <input id="search-enabled" type="checkbox" role="switch" disabled />
-      </label>
-      <p id="status" class="status" role="status" aria-live="polite">Проверяем настройку…</p>
-
+      <p class="intro">Поиск из строки Safari — в выбранном вами сервисе.</p>
+      <div class="control"><span>Куда отправлять</span><strong id="provider">…</strong></div>
+      <p id="status" class="status" role="status" aria-live="polite">Загружаем настройку…</p>
+      <a href="doompile://settings/agentic-search">Настроить в Doompile <span aria-hidden="true">↗</span></a>
       <section aria-labelledby="setup-title">
-        <h2 id="setup-title">Как включить</h2>
-        <ol>
-          <li>Откройте «Настройки» → «Приложения» → Safari → «Расширения» и включите «Поиск в GigaChat · тест».</li>
-          <li>Выберите «Всегда разрешать» для своего поисковика и giga.chat.</li>
-          <li>Войдите на giga.chat, затем ищите из строки Safari.</li>
-        </ol>
-        <a href="https://giga.chat/" target="_blank" rel="noreferrer">Открыть giga.chat <span aria-hidden="true">↗</span></a>
+        <h2 id="setup-title">Разрешение Safari</h2>
+        <p>Разрешите доступ ко всем сайтам один раз. Выбор сервиса и отключение поиска находятся в настройках Doompile.</p>
       </section>
     </main>
   </body>

@@ -4,7 +4,11 @@ import { test } from "node:test";
 
 const resources = new URL("../Resources/", import.meta.url);
 const manifest = JSON.parse(await readFile(new URL("manifest.json", resources), "utf8"));
-const rules = JSON.parse(await readFile(new URL("search-rules.json", resources), "utf8"));
+import { redirectRules, searchQuery } from "../Resources/routing.mjs";
+
+const matchers = JSON.parse(await readFile(new URL("search-rules.json", resources), "utf8"));
+const routeURL = "safari-web-extension://doompile-test/route.html";
+const rules = redirectRules(matchers, routeURL);
 
 function redirect(url, resourceType = "main_frame") {
   for (const rule of rules) {
@@ -41,10 +45,10 @@ const searchURLs = [
   "https://ecosia.org/search?q=",
 ];
 
-test("redirects every supported Safari search URL directly to the GigaChat handoff", () => {
+test("routes every supported Safari search URL to the local decision page", () => {
   for (const base of searchURLs) {
-    assert.equal(redirect(`${base}hello`), "https://giga.chat/#doompile-search=hello", base);
-    assert.ok(manifest.host_permissions.includes(`${new URL(base).origin}/*`), base);
+    assert.equal(redirect(`${base}hello`), `${routeURL}#source=${base}hello`, base);
+    assert.equal(searchQuery(`${base}hello`, matchers), "hello", base);
   }
 });
 
@@ -53,9 +57,8 @@ test("preserves encoded Unicode and punctuation without adding tracking paramete
   const encoded = new URLSearchParams({ q: query }).toString().slice(2);
   for (const base of searchURLs) {
     const result = redirect(`${base}${encoded}&client=safari&source=addressbar#old-fragment`);
-    assert.equal(result, `https://giga.chat/#doompile-search=${encoded}`, base);
-    assert.equal(new URLSearchParams(new URL(result).hash.slice(1)).get("doompile-search"), query, base);
-    assert.equal(new URL(result).search, "", base);
+    assert.equal(result, `${routeURL}#source=${base}${encoded}&client=safari&source=addressbar#old-fragment`, base);
+    assert.equal(searchQuery(result.slice(`${routeURL}#source=`.length), matchers), query, base);
   }
 });
 
@@ -68,7 +71,8 @@ test("finds the search parameter at any query position with exact parameter boun
     ["https://ya.ru/search?lr=213&text=test&clid=123", "test"],
     ["https://duckduckgo.com/?t=iphone&ia=web&q=last", "last"],
   ]) {
-    assert.equal(redirect(source), `https://giga.chat/#doompile-search=${expected}`, source);
+    assert.equal(redirect(source), `${routeURL}#source=${source}`, source);
+    assert.equal(searchQuery(source, matchers), new URLSearchParams(`q=${expected}`).get("q"), source);
   }
 });
 
@@ -114,38 +118,33 @@ test("never redirects subresources, frames, or suggestion requests", () => {
   }
 });
 
-test("manifest limits permissions and runs the handoff only on GigaChat", async () => {
+test("manifest requests one host grant and keeps the GigaChat handoff scoped", async () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(typeof manifest.description, "string");
   assert.ok(manifest.description.length > 0 && manifest.description.length <= 112,
     "App Store Safari descriptions must contain at most 112 characters");
-  assert.deepEqual(manifest.permissions, ["declarativeNetRequestWithHostAccess"]);
-  assert.ok(manifest.host_permissions.includes("https://giga.chat/*"));
-  assert.ok(manifest.host_permissions.every((host) => host.startsWith("https://") && !host.includes("*://") && !host.includes("*.")));
-  assert.equal(manifest.background, undefined);
+  assert.deepEqual(manifest.host_permissions, ["*://*/*"]);
+  assert.ok(manifest.permissions.includes("nativeMessaging"));
+  assert.ok(manifest.permissions.includes("declarativeNetRequestWithHostAccess"));
+  assert.deepEqual(manifest.background, { service_worker: "background.js", type: "module" });
   assert.equal(manifest.chrome_settings_overrides, undefined);
-  assert.deepEqual(manifest.content_scripts, [{
-    matches: ["https://giga.chat/*"],
-    js: ["handoff.js"],
-    run_at: "document_start",
-    all_frames: false,
-  }]);
-  assert.deepEqual(manifest.declarative_net_request.rule_resources, [{
-    id: "giga_search",
-    enabled: true,
-    path: "search-rules.json",
-  }]);
+  assert.deepEqual(manifest.content_scripts.at(-1), {
+    matches: ["https://giga.chat/*"], js: ["handoff.js"],
+    run_at: "document_start", all_frames: false,
+  });
+  assert.equal(manifest.declarative_net_request, undefined, "no old always-enabled GigaChat rules");
+  assert.ok(manifest.web_accessible_resources[0].resources.includes("route.html"));
   assert.equal(new Set(rules.map((rule) => rule.id)).size, rules.length);
   for (const rule of rules) {
     assert.deepEqual(rule.condition.resourceTypes, ["main_frame"]);
     assert.equal(rule.action.type, "redirect");
-    assert.ok(rule.condition.regexFilter.startsWith("^https://"));
+    assert.ok(rule.condition.regexFilter.startsWith("^(https://"));
     assert.ok(rule.condition.regexFilter.endsWith("$"));
     // Safari validates DNR filters with WebCore's URLFilterParser, which rejects
     // alternation, assertions and counted repetitions despite JS/RE2 support.
     assert.doesNotMatch(rule.condition.regexFilter, /(^|[^\\])\|/);
     assert.doesNotMatch(rule.condition.regexFilter, /\(\?[=!<]|\{\d/);
-    assert.equal(rule.action.redirect.regexSubstitution, "https://giga.chat/#doompile-search=\\1");
+    assert.equal(rule.action.redirect.regexSubstitution, `${routeURL}#source=\\1`);
   }
   for (const [size, file] of Object.entries(manifest.icons)) {
     const icon = await readFile(new URL(file, resources));

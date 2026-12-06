@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>DoompileBuildCommit</key>
-	<string>f652d4a30d90</string>
+	<string>a813e8ee8334</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>ru</string>
 	<key>CFBundleExecutable</key>
@@ -40,6 +40,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>DoompileSafariExtensionIdentifier</key>
+	<string>app.doompile.safari ($(DEVELOPMENT_TEAM))</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Doompile записывает голосовые заметки и встречи по вашей команде.</string>
 	<key>UIBackgroundModes</key>

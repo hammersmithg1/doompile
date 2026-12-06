@@ -42,7 +42,8 @@ def generate(platform):
         info.update({'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'NSPrincipalClass': 'NSApplication', 'LSMinimumSystemVersion': '$(MACOSX_DEPLOYMENT_TARGET)', 'NSHighResolutionCapable': True, 'SUEnableInstallerLauncherService': True})
         entitlements.update({'com.apple.security.app-sandbox': True, 'com.apple.security.device.audio-input': True, 'com.apple.security.network.client': True, 'com.apple.security.temporary-exception.mach-lookup.global-name': ['$(PRODUCT_BUNDLE_IDENTIFIER)-spks', '$(PRODUCT_BUNDLE_IDENTIFIER)-spki']})
     else:
-        info.update({'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'UIBackgroundModes': ['audio'], 'LSRequiresIPhoneOS': True, 'ITSAppUsesNonExemptEncryption': False,
+        info.update({'DoompileSafariExtensionIdentifier': 'app.doompile.safari ($(DEVELOPMENT_TEAM))',
+                     'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'UIBackgroundModes': ['audio'], 'LSRequiresIPhoneOS': True, 'ITSAppUsesNonExemptEncryption': False,
                      'UILaunchScreen': {'UIColorName': 'LaunchBackground'},
                      'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'],
                      'UIRequiredDeviceCapabilities': ['arm64'],
@@ -81,9 +82,18 @@ def generate(platform):
     sources = [app_source, file('../native/DPEditor.mm', 'sourcecode.cpp.objcpp'), file('../native/NotesStorage.mm', 'sourcecode.cpp.objcpp'), file('../native/AudioRecordingStore.swift', 'sourcecode.swift'), file('../native/DPAudioRecorder.swift', 'sourcecode.swift'), file('../native/DPAudioRecorder.mm', 'sourcecode.cpp.objcpp')]
     if not mac:
         sources.append(file('Doompile/DoompileWatchTransport.swift', 'sourcecode.swift'))
+        sources.append(file('../native/DPAgenticSearch.mm', 'sourcecode.cpp.objcpp'))
     resources = [file('Doompile/Assets.xcassets', 'folder.assetcatalog'),
                  file('../../packages/design/BrandAssets.xcassets', 'folder.assetcatalog'),
                  file('Doompile/Bundle', 'folder')]
+    if not mac:
+        # CocoaPods merges RN's required reasons into this host manifest. Keep
+        # the tracked declaration immutable; the generated copy is not a source
+        # input. Extension and Watch manifests remain independent resources.
+        privacy_output = root / '.build/privacy/PrivacyInfo.xcprivacy'
+        privacy_output.parent.mkdir(parents=True, exist_ok=True)
+        privacy_output.write_bytes((root / 'PrivacyInfo.xcprivacy').read_bytes())
+        resources.append(file('.build/privacy/PrivacyInfo.xcprivacy', 'text.xml'))
     file('Doompile/Info.plist', 'text.plist.xml')
     file('Doompile/App.entitlements', 'text.plist.entitlements')
     # Preview uses a short independent driver. Production validation keeps the
@@ -109,6 +119,8 @@ def generate(platform):
     }
     deployment = {'MACOSX_DEPLOYMENT_TARGET': '14.0', 'SDKROOT': 'macosx', 'ENABLE_HARDENED_RUNTIME': 'YES'} if mac else {'SDKROOT': 'iphoneos', 'SUPPORTED_PLATFORMS': q('iphoneos iphonesimulator'), 'IPHONEOS_DEPLOYMENT_TARGET': '17.0', 'TARGETED_DEVICE_FAMILY': q('1'), 'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_APP)')}
     settings.update(deployment)
+    if not mac:
+        settings['OTHER_LDFLAGS'] = q('$(inherited) -ObjC -framework WebKit -framework Security -framework SafariServices')
     packages, package_products, framework_files = [], [], []
     if mac:
         sparkle = obj('package:Sparkle', 'XCRemoteSwiftPackageReference', repositoryURL=q('https://github.com/sparkle-project/Sparkle'), requirement='{kind = exactVersion; version = 2.10.0;}')
@@ -128,7 +140,7 @@ def generate(platform):
         search_info = {
             'CFBundleDevelopmentRegion': 'ru', 'CFBundleExecutable': '$(EXECUTABLE_NAME)',
             'CFBundleIdentifier': '$(PRODUCT_BUNDLE_IDENTIFIER)', 'CFBundleInfoDictionaryVersion': '6.0',
-            'CFBundleName': '$(PRODUCT_NAME)', 'CFBundleDisplayName': 'Поиск в GigaChat',
+            'CFBundleName': '$(PRODUCT_NAME)', 'CFBundleDisplayName': 'Agentic Search',
             'CFBundlePackageType': 'XPC!', 'CFBundleShortVersionString': '$(MARKETING_VERSION)',
             'CFBundleVersion': '$(CURRENT_PROJECT_VERSION)', 'DoompileBuildCommit': commit,
             'ITSAppUsesNonExemptEncryption': False,
@@ -138,11 +150,16 @@ def generate(platform):
             },
         }
         (search_root / 'Info.plist').write_bytes(plistlib.dumps(search_info, sort_keys=False))
+        (search_root / 'GigaSearch.entitlements').write_bytes(plistlib.dumps({
+            'com.apple.security.application-groups': ['group.app.doompile'],
+        }, sort_keys=False))
         file('GigaSearch/Info.plist', 'text.plist.xml')
+        file('GigaSearch/GigaSearch.entitlements', 'text.plist.entitlements')
         search_product = obj('product:gigasearch', 'PBXFileReference', explicitFileType=q('wrapper.app-extension'), includeInIndex='0', path=q('DoompileGigaSearch.appex'), sourceTree=q('BUILT_PRODUCTS_DIR'))
         search_settings = {
             **deployment, 'PRODUCT_BUNDLE_IDENTIFIER': q('app.doompile.safari'),
             'PRODUCT_NAME': q('$(TARGET_NAME)'), 'INFOPLIST_FILE': q('GigaSearch/Info.plist'),
+            'CODE_SIGN_ENTITLEMENTS': q('GigaSearch/GigaSearch.entitlements'),
             'CODE_SIGN_STYLE': q('$(DOOMPILE_SIGNING_STYLE)'), 'DOOMPILE_SIGNING_STYLE': q('Automatic'),
             'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_SAFARI)'),
             'SWIFT_VERSION': '5.0', 'SWIFT_STRICT_CONCURRENCY': q('minimal'),
@@ -153,7 +170,7 @@ def generate(platform):
         search_sources = [file('GigaSearch/SafariWebExtensionHandler.swift', 'sourcecode.swift')]
         # iOS expects manifest.json at the extension bundle root. Preserve nested
         # resource folders while copying the top-level files directly into it.
-        search_resources = []
+        search_resources = [file('GigaSearch/PrivacyInfo.xcprivacy', 'text.xml')]
         for resource in sorted((search_root / 'Resources').iterdir()):
             kind = 'folder' if resource.is_dir() else {'.js': 'sourcecode.javascript', '.json': 'text.json', '.html': 'text.html', '.css': 'text.css', '.png': 'image.png'}.get(resource.suffix, 'text')
             search_resources.append(file(str(resource.relative_to(root)), kind))
