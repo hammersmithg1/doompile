@@ -30,6 +30,10 @@ on:
         description: Upload the validated main build to TestFlight
         type: boolean
         default: false
+      reuse_validation:
+        description: Reuse completed validation and skip Simulator tests
+        type: boolean
+        default: false
       test_filter:
         description: Optional unsigned DoompileUITests/NotesTests/testName
         type: string

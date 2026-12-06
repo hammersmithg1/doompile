@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Поиск в GigaChat · тест",
   "short_name": "GigaChat · тест",
-  "description": "Тестовое расширение Doompile: перенаправляет поиск из строки Safari в GigaChat. Для работы разрешите доступ к поисковику и giga.chat.",
+  "description": "Поиск из Safari в GigaChat.",
   "version": "1.0.0",
   "permissions": ["declarativeNetRequestWithHostAccess"],
   "host_permissions": [

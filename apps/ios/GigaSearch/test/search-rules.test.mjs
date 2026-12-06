@@ -116,6 +116,9 @@ test("never redirects subresources, frames, or suggestion requests", () => {
 
 test("manifest limits permissions and runs the handoff only on GigaChat", async () => {
   assert.equal(manifest.manifest_version, 3);
+  assert.equal(typeof manifest.description, "string");
+  assert.ok(manifest.description.length > 0 && manifest.description.length <= 112,
+    "App Store Safari descriptions must contain at most 112 characters");
   assert.deepEqual(manifest.permissions, ["declarativeNetRequestWithHostAccess"]);
   assert.ok(manifest.host_permissions.includes("https://giga.chat/*"));
   assert.ok(manifest.host_permissions.every((host) => host.startsWith("https://") && !host.includes("*://") && !host.includes("*.")));
