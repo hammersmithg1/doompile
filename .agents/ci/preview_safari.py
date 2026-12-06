@@ -152,23 +152,66 @@ def coordinate(simulator, output):
         return 1
     base = {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator}
     documents = None
-    while not stopped[0] and time.monotonic() < deadline:
-        if documents is None:
-            result = command(['xcrun', 'simctl', 'get_app_container', simulator, RUNNER, 'data'], deadline, maximum=3)
+    discovery = {'lookups': 0, 'generations': 0, 'configPublications': 0,
+                 'containerFound': False, 'configPresent': False, 'ignoredStaleRequests': 0}
+    config = {**base, 'appearance': 'light'}
+    next_lookup = 0
+    def resolve():
+        nonlocal documents, next_lookup
+        result = command(['xcrun', 'simctl', 'get_app_container', simulator, RUNNER, 'data'], deadline, maximum=3)
+        discovery['lookups'] += 1
+        discovery['lastCLIStatus'] = status(result)
+        next_lookup = time.monotonic() + 1
+        try:
             container = Path(result['stdout'].strip())
-            if successful(result) and container.is_absolute() and container.is_dir():
-                documents = container / 'Documents'
-                documents.mkdir(exist_ok=True)
-                for suffix in ('request', 'ack'):
-                    (documents / (APPEARANCE_PREFIX + suffix + '.json')).unlink(missing_ok=True)
-                write_json(documents, APPEARANCE_PREFIX + 'config.json', {**base, 'appearance': 'light'})
-                write_json(output, 'safari-appearance-coordinator.json', {**base, 'status': 'waiting'})
-            else:
-                time.sleep(0.25)
-                continue
+            if not successful(result) or not container.is_absolute() or not container.is_dir():
+                raise OSError()
+            candidate = container / 'Documents'
+            candidate.mkdir(exist_ok=True)
+            path_hash = hashlib.sha256(str(candidate).encode()).hexdigest()
+            changed = discovery.get('documentsPathSHA256') != path_hash
+            if changed:
+                discovery['generations'] += 1
+            documents = candidate
+            discovery['containerFound'] = True
+            try:
+                discovery['containerUUID'] = str(uuid.UUID(container.name))
+            except ValueError:
+                discovery['containerUUID'] = None
+            discovery['documentsPathSHA256'] = path_hash
+            try:
+                existing = json.loads((documents / (APPEARANCE_PREFIX + 'config.json')).read_text())
+            except (OSError, ValueError):
+                existing = None
+            if changed or existing != config:
+                # Reinstallation can replace the runner's data container. Do
+                # not delete a fresh request while repairing its config file.
+                write_json(documents, APPEARANCE_PREFIX + 'config.json', config)
+                discovery['configPublications'] += 1
+            discovery['configPresent'] = True
+        except (OSError, ValueError):
+            documents = None
+            discovery.update(containerFound=False, configPresent=False)
+        write_json(output, 'safari-appearance-coordinator.json', {**base, 'status': 'waiting', 'discovery': discovery})
+        return documents
+    while not stopped[0] and time.monotonic() < deadline:
+        resolved_this_iteration = False
+        if time.monotonic() >= next_lookup:
+            resolve()
+            resolved_this_iteration = True
+        if documents is None:
+            time.sleep(0.25)
+            continue
+        request_documents = documents
         try:
             request = json.loads((documents / (APPEARANCE_PREFIX + 'request.json')).read_text())
         except (OSError, ValueError):
+            time.sleep(0.1)
+            continue
+        # An old run's request is not a request from this runner session. Wait
+        # for the fresh nonce instead of rejecting it before XCTest can write.
+        if isinstance(request, dict) and request.get('nonce') != base['nonce']:
+            discovery['ignoredStaleRequests'] += 1
             time.sleep(0.1)
             continue
         request_id = request.get('requestID') if isinstance(request, dict) else None
@@ -177,6 +220,12 @@ def coordinate(simulator, output):
         valid = (valid_id and request.get('schema') == 1 and request.get('nonce') == base['nonce']
                  and request.get('simulatorUDID') == simulator and request.get('action') == 'dark')
         ack = {**base, 'action': 'dark', 'requestID': request_id if valid_id else None, 'status': 'rejected'}
+        # Bind the action and ACK to the publicly resolved current container,
+        # including after a bounded CLI call that may span a reinstall.
+        # Reuse a lookup completed in this iteration. With the post-action
+        # lookup this leaves at most four 3s CLI calls inside the 15s ACK wait.
+        if not resolved_this_iteration and resolve() != request_documents:
+            continue
         if valid and not stopped[0]:
             ack['set'] = appearance(simulator, deadline, 'dark')
             ack['readback'] = appearance(simulator, deadline)
@@ -184,10 +233,18 @@ def coordinate(simulator, output):
                 ack['status'] = 'applied'
             else:
                 ack['status'] = 'failed'
-        write_json(documents, APPEARANCE_PREFIX + 'ack.json', ack)
+        if resolve() != request_documents:
+            continue
+        ack['discovery'] = discovery
+        try:
+            write_json(request_documents, APPEARANCE_PREFIX + 'ack.json', ack)
+        except OSError:
+            documents = None
+            continue
         write_json(output, 'safari-appearance-coordinator.json', ack)
         return 0 if ack['status'] == 'applied' else 1
-    write_json(output, 'safari-appearance-coordinator.json', {**base, 'status': 'stopped' if stopped[0] else 'timeout'})
+    write_json(output, 'safari-appearance-coordinator.json', {**base, 'status': 'stopped' if stopped[0] else 'timeout',
+                                                            'discovery': discovery})
     return 0 if stopped[0] else 1
 
 

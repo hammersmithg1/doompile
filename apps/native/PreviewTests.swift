@@ -3,6 +3,9 @@ import CoreGraphics
 import AVFAudio
 import AVFoundation
 import ImageIO
+#if os(iOS)
+import CryptoKit
+#endif
 #if os(macOS)
 import AppKit
 #endif
@@ -245,15 +248,44 @@ final class PreviewTests: XCTestCase {
             let configured = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 appearanceJSON("config") != nil
             }, object: nil)
-            guard XCTWaiter.wait(for: [configured], timeout: 3) == .completed,
-                  let config = appearanceJSON("config"), config["schema"] as? Int == 1,
-                  let selected = config["simulatorUDID"] as? String,
-                  let selectedUUID = UUID(uuidString: selected),
-                  let actual = ProcessInfo.processInfo.environment["SIMULATOR_UDID"],
-                  UUID(uuidString: actual) == selectedUUID,
-                  let nonce = config["nonce"] as? String,
-                  nonce.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
-                  config["appearance"] as? String == "light" else {
+            let delivered = XCTWaiter.wait(for: [configured], timeout: 8) == .completed
+            let file = appearanceFile("config")
+            let data = try? Data(contentsOf: file)
+            let config = appearanceJSON("config") ?? [:]
+            let selected = (config["simulatorUDID"] as? String).flatMap { UUID(uuidString: $0) }
+            let actual = ProcessInfo.processInfo.environment["SIMULATOR_UDID"].flatMap { UUID(uuidString: $0) }
+            let nonce = config["nonce"] as? String ?? ""
+            let nonceValid = nonce.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil
+            let branch: String
+            if !FileManager.default.fileExists(atPath: file.path) { branch = "config_missing" }
+            else if data == nil { branch = "config_unreadable" }
+            else if appearanceJSON("config") == nil { branch = "config_json_invalid" }
+            else if !delivered { branch = "delivery_timeout" }
+            else if config["schema"] as? Int != 1 { branch = "schema_invalid" }
+            else if actual == nil { branch = "actual_simulator_missing_or_invalid" }
+            else if selected == nil { branch = "selected_simulator_invalid" }
+            else if selected != actual { branch = "simulator_mismatch" }
+            else if !nonceValid { branch = "nonce_format_invalid" }
+            else if config["appearance"] as? String != "light" { branch = "appearance_invalid" }
+            else { branch = "ready" }
+            guard branch == "ready" else {
+                let documents = file.deletingLastPathComponent()
+                let pathHash = SHA256.hash(data: Data(documents.path.utf8)).map { String(format: "%02x", $0) }.joined()
+                let diagnostic: [String: Any] = ["branch": branch, "delivered": delivered,
+                    "configExists": FileManager.default.fileExists(atPath: file.path), "readable": data != nil,
+                    "jsonObject": appearanceJSON("config") != nil, "schemaMatches": config["schema"] as? Int == 1,
+                    "actualSimulatorUDID": actual?.uuidString ?? "unavailable",
+                    "selectedSimulatorUDID": selected?.uuidString ?? "unavailable",
+                    "nonceFormatValid": nonceValid, "appearanceMatches": config["appearance"] as? String == "light",
+                    "documentsParentUUID": UUID(uuidString: documents.deletingLastPathComponent().lastPathComponent)?.uuidString ?? "unavailable",
+                    "documentsPathSHA256": pathHash]
+                if let encoded = try? JSONSerialization.data(withJSONObject: diagnostic, options: [.sortedKeys]),
+                   let text = String(data: encoded, encoding: .utf8) {
+                    let attachment = XCTAttachment(string: text)
+                    attachment.name = "safari-appearance-session-diagnostic"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
                 fail("The host appearance session must match this actual Simulator and verified Light mode",
                      "safari-appearance-session-invalid", safari)
                 return false
