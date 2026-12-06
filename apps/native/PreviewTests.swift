@@ -189,9 +189,9 @@ final class PreviewTests: XCTestCase {
         }
         func prepareSafariNavigation() -> Bool {
             guard loadAppearanceSession() else { return false }
-            // The public CLI fixture has already warmed the system app. Bring
-            // its existing scene forward before asking it to open our own URL.
-            safari.activate()
+            // Settings grants are complete. Launch Safari now through the
+            // fixed public CLI bridge, avoiding its >30s background watchdog.
+            guard requestSafariAction("launch_safari") else { return false }
             guard safari.wait(for: .runningForeground, timeout: 10) else {
                 fail("Safari must reach the foreground before opening the probe URL",
                      "safari-startup-foreground-missing", safari)
@@ -221,12 +221,37 @@ final class PreviewTests: XCTestCase {
                          "safari-page-menu-unavailable", safari)
                     return nil
                 }
-                pageMenu.tap()
+                // Safari returned {-1,-1} from its element tap despite the
+                // visible native button. Use its actual window-relative rect.
+                let window = safari.windows.firstMatch
+                guard window.exists else {
+                    fail("Safari's Page Menu must have an actual native window",
+                         "safari-page-menu-window-missing", safari)
+                    return nil
+                }
+                let windowFrame = window.frame
+                let buttonFrame = pageMenu.frame
+                guard finitePositive(windowFrame), finitePositive(buttonFrame),
+                      windowFrame.contains(buttonFrame), pageMenu.isHittable else {
+                    fail("Safari's Page Menu button must fit visibly inside its native window",
+                         "safari-page-menu-geometry-invalid", safari)
+                    return nil
+                }
+                let point = CGPoint(x: buttonFrame.midX, y: buttonFrame.midY)
+                let offset = CGVector(dx: point.x - windowFrame.minX, dy: point.y - windowFrame.minY)
+                let geometry = XCTAttachment(string:
+                    "NativeWindow=\(windowFrame); PageMenuButton=\(buttonFrame); screenPoint=\(point); windowOffset=\(offset); attempt=\(attempt)")
+                geometry.name = "safari-page-menu-tap-geometry"
+                geometry.lifetime = .keepAlways
+                add(geometry)
+                window.coordinate(withNormalizedOffset: .zero).withOffset(offset).tap()
                 // Safari uses manifest.short_name and a Cell in this menu.
-                let action = safari.otherElements["PageFormatMenu"].cells.matching(NSPredicate(format:
+                let menu = safari.otherElements["PageFormatMenu"]
+                let action = menu.cells.matching(NSPredicate(format:
                     "label == %@", "GigaChat · тест")).firstMatch
                 guard (action.exists || action.waitForExistence(timeout: 5)) && action.isHittable else {
-                    if attempt == 0 && safariIntroductionVisible() { continue }
+                    let menuAbsent = !menu.exists && safari.webViews.staticTexts[articleHeading].exists
+                    if attempt == 0 && (safariIntroductionVisible() || menuAbsent) { continue }
                     fail("The enabled search extension must have an action in Safari's extension menu",
                          "safari-popup-action-unavailable", safari)
                     return nil
@@ -333,16 +358,22 @@ final class PreviewTests: XCTestCase {
                     }
                 }
             }
-            guard loadAppearanceSession(), let config = appearanceSession else { return false }
+            guard requestSafariAction("dark") else { return false }
+            verifiedAppearance = "dark"
+            return true
+        }
+        func requestSafariAction(_ action: String) -> Bool {
+            guard action == "launch_safari" || action == "dark",
+                  loadAppearanceSession(), let config = appearanceSession else { return false }
             let requestID = UUID().uuidString
             let request: [String: Any] = ["schema": 1, "nonce": config["nonce"]!,
-                "simulatorUDID": config["simulatorUDID"]!, "requestID": requestID, "action": "dark"]
+                "simulatorUDID": config["simulatorUDID"]!, "requestID": requestID, "action": action]
             do {
                 let data = try JSONSerialization.data(withJSONObject: request)
                 try data.write(to: appearanceFile("request"), options: .atomic)
             } catch {
-                fail("The runner must atomically request its fixed Dark appearance action",
-                     "safari-appearance-request-failed", safari)
+                fail("The runner must atomically request its fixed Safari action",
+                     "safari-bridge-request-failed", safari)
                 return false
             }
             var acknowledgement: [String: Any]?
@@ -351,23 +382,35 @@ final class PreviewTests: XCTestCase {
                 acknowledgement = ack
                 return true
             }, object: nil)
-            let completed = XCTWaiter.wait(for: [applied], timeout: 15) == .completed
+            // Launch has at most one in-flight 3s container lookup plus a
+            // bounded20s public launch; Dark uses two bounded3s CLI calls.
+            let completed = XCTWaiter.wait(for: [applied], timeout: action == "launch_safari" ? 25 : 15) == .completed
             let ack = acknowledgement ?? [:]
-            let readback = ack["readback"] as? [String: Any] ?? [:]
             guard completed, ack["schema"] as? Int == 1,
                   ack["nonce"] as? String == config["nonce"] as? String,
                   ack["simulatorUDID"] as? String == config["simulatorUDID"] as? String,
-                  ack["action"] as? String == "dark", ack["status"] as? String == "applied",
-                  readback["exitCode"] as? Int == 0, readback["timedOut"] as? Bool == false,
-                  readback["appearance"] as? String == "dark" else {
-                fail("The host must acknowledge this fresh Dark request with matching Simulator CLI readback",
-                     "safari-appearance-ack-invalid", safari)
+                  ack["action"] as? String == action, ack["status"] as? String == "applied" else {
+                fail("The host must acknowledge this fresh fixed action for the same Simulator",
+                     "safari-bridge-ack-invalid", safari)
                 return false
             }
-            verifiedAppearance = "dark"
-            // The existing Safari scene and owned tab stay alive. Global
-            // Simulator appearance is authoritative; pixels still prove UI.
-            safari.activate()
+            if action == "launch_safari" {
+                let launch = ack["launch"] as? [String: Any] ?? [:]
+                guard launch["exitCode"] as? Int == 0, launch["timedOut"] as? Bool == false,
+                      let pid = launch["processID"] as? Int, pid > 0 && pid <= Int(Int32.max) else {
+                    fail("The public Safari launch must acknowledge an actual process identifier",
+                         "safari-launch-ack-invalid", safari)
+                    return false
+                }
+            } else {
+                let readback = ack["readback"] as? [String: Any] ?? [:]
+                guard readback["exitCode"] as? Int == 0, readback["timedOut"] as? Bool == false,
+                      readback["appearance"] as? String == "dark" else {
+                    fail("The fixed Dark action must have successful actual global CLI readback",
+                         "safari-appearance-ack-invalid", safari)
+                    return false
+                }
+            }
             return true
         }
         func finitePositive(_ frame: CGRect) -> Bool {

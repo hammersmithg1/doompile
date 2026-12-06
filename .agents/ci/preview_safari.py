@@ -83,7 +83,7 @@ def prewarm(simulator, output):
     # The entire public launch + native screen capture fits the existing 60s
     # setup budget. Leave the final ten seconds for independent screen evidence.
     deadline = time.monotonic() + 60
-    evidence = {'schema': 1, 'bundleIdentifier': SAFARI, 'budgetSeconds': 60,
+    evidence = {'schema': 1, 'bundleIdentifier': SETTINGS, 'budgetSeconds': 60,
                 'simulatorUDID': simulator, 'nonce': uuid.uuid4().hex}
     try:
         installed = json.loads((output / 'safari-installation.json').read_text())
@@ -109,38 +109,23 @@ def prewarm(simulator, output):
         evidence.update(ready=False, reason='light_appearance_not_verified')
         write_json(output, 'safari-prewarm.json', evidence)
         return 1
-    # Warm both system apps inside the same setup deadline. Reserve time for
-    # Safari and the screen capture; XCTest must not cold-restart Settings.
-    settings = command(['xcrun', 'simctl', 'launch', simulator, SETTINGS], deadline, reserve=30)
-    matches = re.findall(r'^com\.apple\.Preferences: ([1-9][0-9]{0,9})\s*$', settings['stdout'], re.M)
-    settings_pid = int(matches[0]) if len(matches) == 1 and int(matches[0]) <= 2147483647 else None
-    settings_ready = successful(settings) and settings_pid is not None
-    evidence['settingsLaunch'] = {**status(settings), 'bundleIdentifier': SETTINGS,
-                                  'processID': settings_pid, 'ready': settings_ready}
-    result = command(['xcrun', 'simctl', 'launch', simulator, SAFARI], deadline, reserve=10)
-    matches = re.findall(r'^com\.apple\.mobilesafari: ([1-9][0-9]{0,9})\s*$', result['stdout'], re.M)
+    # Keep Safari out of the background while Settings grants take >30s.
+    # The active runner requests Safari's public CLI launch just in time.
+    result = command(['xcrun', 'simctl', 'launch', simulator, SETTINGS], deadline, reserve=10)
+    matches = re.findall(r'^com\.apple\.Preferences: ([1-9][0-9]{0,9})\s*$', result['stdout'], re.M)
     pid = int(matches[0]) if len(matches) == 1 and int(matches[0]) <= 2147483647 else None
-    launched = result['exitCode'] == 0 and not result['timedOut'] and pid is not None
-    reason = ('launch_succeeded' if launched else 'launch_timeout' if result['timedOut']
-              else 'pid_not_reported' if result['exitCode'] == 0 else 'launch_failed')
-    ready = settings_ready and launched
-    evidence.update(launch=status(result), ready=ready, reason=reason if settings_ready else 'settings_launch_not_verified',
-                    processID=pid, readiness='public_cli_process_only')
-    # Preserve only structured public CLI failure metadata, never raw stderr,
-    # URLs, environment variables, page contents, or authentication values.
-    domain = re.search(r'\b[Dd]omain[=:]\s*([A-Za-z0-9_.-]{1,128})(?=[,\s)])', result['stderr'])
-    code = re.search(r'\b[Cc]ode[=:]\s*(-?[0-9]{1,10})(?=[,\s)])', result['stderr'])
-    if domain is not None:
-        evidence['errorDomain'] = domain[1]
-    if code is not None:
-        evidence['errorCode'] = int(code[1])
+    ready = successful(result) and pid is not None
+    evidence['settingsLaunch'] = {**status(result), 'bundleIdentifier': SETTINGS,
+                                  'processID': pid, 'ready': ready}
+    evidence.update(ready=ready, reason='settings_launch_succeeded' if ready else 'settings_launch_not_verified',
+                    safariLaunchDeferred=True, readiness='public_cli_settings_only')
     evidence['screenshot'] = screenshot(simulator, output, 'safari-prewarm.png', deadline)
     write_json(output, 'safari-prewarm.json', evidence)
     return 0 if ready else 1
 
 
 def coordinate(simulator, output):
-    """One fixed Dark request in this runner's Documents; never execute input."""
+    """Launch Safari, then apply Dark through fixed actions in the live runner."""
     deadline = time.monotonic() + 710
     stopped = [False]
     def stop(_signal, _frame):
@@ -153,9 +138,24 @@ def coordinate(simulator, output):
     base = {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator}
     documents = None
     discovery = {'lookups': 0, 'generations': 0, 'configPublications': 0,
-                 'containerFound': False, 'configPresent': False, 'ignoredStaleRequests': 0}
+                 'containerFound': False, 'configPresent': False, 'ignoredStaleRequests': 0,
+                 'activeBinding': False}
     config = {**base, 'appearance': 'light'}
+    actions = {}
+    processed = set()
     next_lookup = 0
+    def receipt(status_value, **fields):
+        write_json(output, 'safari-appearance-coordinator.json',
+                   {**base, 'status': status_value, 'discovery': discovery, 'actions': actions, **fields})
+    def publish_config():
+        try:
+            existing = json.loads((documents / (APPEARANCE_PREFIX + 'config.json')).read_text())
+        except (OSError, ValueError):
+            existing = None
+        if existing != config:
+            write_json(documents, APPEARANCE_PREFIX + 'config.json', config)
+            discovery['configPublications'] += 1
+        discovery['configPresent'] = True
     def resolve():
         nonlocal documents, next_lookup
         result = command(['xcrun', 'simctl', 'get_app_container', simulator, RUNNER, 'data'], deadline, maximum=3)
@@ -169,8 +169,7 @@ def coordinate(simulator, output):
             candidate = container / 'Documents'
             candidate.mkdir(exist_ok=True)
             path_hash = hashlib.sha256(str(candidate).encode()).hexdigest()
-            changed = discovery.get('documentsPathSHA256') != path_hash
-            if changed:
+            if discovery.get('documentsPathSHA256') != path_hash:
                 discovery['generations'] += 1
             documents = candidate
             discovery['containerFound'] = True
@@ -179,37 +178,36 @@ def coordinate(simulator, output):
             except ValueError:
                 discovery['containerUUID'] = None
             discovery['documentsPathSHA256'] = path_hash
-            try:
-                existing = json.loads((documents / (APPEARANCE_PREFIX + 'config.json')).read_text())
-            except (OSError, ValueError):
-                existing = None
-            if changed or existing != config:
-                # Reinstallation can replace the runner's data container. Do
-                # not delete a fresh request while repairing its config file.
-                write_json(documents, APPEARANCE_PREFIX + 'config.json', config)
-                discovery['configPublications'] += 1
-            discovery['configPresent'] = True
+            publish_config()
         except (OSError, ValueError):
             documents = None
             discovery.update(containerFound=False, configPresent=False)
-        write_json(output, 'safari-appearance-coordinator.json', {**base, 'status': 'waiting', 'discovery': discovery})
-        return documents
+        receipt('waiting')
     while not stopped[0] and time.monotonic() < deadline:
-        resolved_this_iteration = False
-        if time.monotonic() >= next_lookup:
+        if discovery['activeBinding']:
+            # A fresh nonce/UDID request proves this live runner can read the
+            # published config. Observe its files without continuous simctl IPC.
+            if documents is None or not documents.is_dir():
+                discovery['activeBinding'] = False
+                documents = None
+                next_lookup = 0
+            else:
+                try:
+                    publish_config()
+                except OSError:
+                    discovery['activeBinding'] = False
+                    documents = None
+                    next_lookup = 0
+        if not discovery['activeBinding'] and time.monotonic() >= next_lookup:
             resolve()
-            resolved_this_iteration = True
         if documents is None:
             time.sleep(0.25)
             continue
-        request_documents = documents
         try:
             request = json.loads((documents / (APPEARANCE_PREFIX + 'request.json')).read_text())
         except (OSError, ValueError):
             time.sleep(0.1)
             continue
-        # An old run's request is not a request from this runner session. Wait
-        # for the fresh nonce instead of rejecting it before XCTest can write.
         if isinstance(request, dict) and request.get('nonce') != base['nonce']:
             discovery['ignoredStaleRequests'] += 1
             time.sleep(0.1)
@@ -217,34 +215,49 @@ def coordinate(simulator, output):
         request_id = request.get('requestID') if isinstance(request, dict) else None
         valid_id = isinstance(request_id, str) and re.fullmatch(
             r'[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}', request_id) is not None
+        if valid_id and request_id in processed:
+            time.sleep(0.1)
+            continue
+        action = request.get('action') if isinstance(request, dict) else None
         valid = (valid_id and request.get('schema') == 1 and request.get('nonce') == base['nonce']
-                 and request.get('simulatorUDID') == simulator and request.get('action') == 'dark')
-        ack = {**base, 'action': 'dark', 'requestID': request_id if valid_id else None, 'status': 'rejected'}
-        # Bind the action and ACK to the publicly resolved current container,
-        # including after a bounded CLI call that may span a reinstall.
-        # Reuse a lookup completed in this iteration. With the post-action
-        # lookup this leaves at most four 3s CLI calls inside the 15s ACK wait.
-        if not resolved_this_iteration and resolve() != request_documents:
-            continue
-        if valid and not stopped[0]:
-            ack['set'] = appearance(simulator, deadline, 'dark')
-            ack['readback'] = appearance(simulator, deadline)
-            if successful(ack['readback']) and ack['readback']['appearance'] == 'dark':
-                ack['status'] = 'applied'
+                 and request.get('simulatorUDID') == simulator and action in ('launch_safari', 'dark'))
+        ordered = action == 'launch_safari' and 'launch_safari' not in actions or action == 'dark' and actions.get('launch_safari', {}).get('status') == 'applied'
+        ack = {**base, 'action': action if action in ('launch_safari', 'dark') else 'unsupported',
+               'requestID': request_id if valid_id else None, 'status': 'rejected'}
+        request_documents = documents
+        if valid and ordered and not stopped[0]:
+            discovery['activeBinding'] = True
+            if action == 'launch_safari':
+                result = command(['xcrun', 'simctl', 'launch', simulator, SAFARI], deadline, maximum=20)
+                matches = re.findall(r'^com\.apple\.mobilesafari: ([1-9][0-9]{0,9})\s*$', result['stdout'], re.M)
+                pid = int(matches[0]) if len(matches) == 1 and int(matches[0]) <= 2147483647 else None
+                ack['launch'] = {**status(result), 'bundleIdentifier': SAFARI, 'processID': pid}
+                ack['status'] = 'applied' if successful(result) and pid is not None else 'failed'
             else:
-                ack['status'] = 'failed'
-        if resolve() != request_documents:
+                ack['set'] = appearance(simulator, deadline, 'dark')
+                ack['readback'] = appearance(simulator, deadline)
+                ack['status'] = 'applied' if successful(ack['readback']) and ack['readback']['appearance'] == 'dark' else 'failed'
+        # A disappearing bound directory needs a new public lookup/config. Do
+        # not put an ACK into a detached, replaced runner container.
+        if not request_documents.is_dir():
+            discovery['activeBinding'] = False
+            documents = None
+            next_lookup = 0
             continue
+        actions[ack['action']] = {key: value for key, value in ack.items() if key not in ('nonce', 'simulatorUDID', 'schema')}
         ack['discovery'] = discovery
         try:
             write_json(request_documents, APPEARANCE_PREFIX + 'ack.json', ack)
         except OSError:
+            discovery['activeBinding'] = False
             documents = None
+            next_lookup = 0
             continue
-        write_json(output, 'safari-appearance-coordinator.json', ack)
-        return 0 if ack['status'] == 'applied' else 1
-    write_json(output, 'safari-appearance-coordinator.json', {**base, 'status': 'stopped' if stopped[0] else 'timeout',
-                                                            'discovery': discovery})
+        receipt(ack['status'], action=ack['action'], requestID=ack['requestID'])
+        if ack['status'] != 'applied' or action == 'dark':
+            return 0 if ack['status'] == 'applied' else 1
+        processed.add(request_id)
+    receipt('stopped' if stopped[0] else 'timeout')
     return 0 if stopped[0] else 1
 
 
