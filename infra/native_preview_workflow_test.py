@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import tempfile
@@ -165,6 +166,72 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                     ['simctl', 'install', 'selected-simulator', '/validated shell/Doompile.app'],
                     ['simctl', 'privacy', 'selected-simulator', 'grant', 'microphone', 'app.doompile'],
                 ])
+
+    def test_safari_setup_installs_the_hydrated_app_and_exports_only_metadata(self):
+        step = re.search(
+            r'- name: Install current app for Safari preview\n(.*?)        run: \|\n(.*?)(?=\n      - )',
+            self.source, re.S,
+        )
+        self.assertIsNotNone(step)
+        self.assertIn("if: matrix.platform == 'ios' && (inputs.scenario == 'safari' || inputs.scenario == 'safari-recovery')", step[1])
+        self.assertIn('PREVIEW_CURRENT_APP: ${{ steps.hydrate.outputs.app }}', step[1])
+        self.assertGreater(step.start(), self.source.index('- name: Wait for preview destination'))
+        self.assertLess(step.start(), self.source.index('- name: Exercise selected native UI without compiling'))
+        script = textwrap.dedent(step[2])
+        for failure, mismatch in ((None, False), ('install', False), ('get_app_container', False), (None, True)):
+            with self.subTest(failure=failure, mismatch=mismatch), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source, installed, output = root / 'hydrated app', root / 'installed app', root / 'output'
+                output.mkdir()
+                host = {'CFBundleIdentifier': 'app.doompile', 'CFBundleVersion': '1',
+                        'CFBundleShortVersionString': '2.0', 'DoompileBuildCommit': 'preview-shell',
+                        'NeverExportThis': 'sensitive-sentinel'}
+                extension = {**host, 'CFBundleIdentifier': 'app.doompile.safari',
+                             'NSExtension': {'NSExtensionPointIdentifier': 'com.apple.Safari.web-extension',
+                                            'NSExtensionPrincipalClass': 'DoompileGigaSearch.SafariWebExtensionHandler'}}
+                for app in (source, installed):
+                    plugin = app / 'PlugIns/DoompileGigaSearch.appex'
+                    plugin.mkdir(parents=True)
+                    (app / 'Info.plist').write_bytes(plistlib.dumps(host))
+                    (plugin / 'Info.plist').write_bytes(plistlib.dumps(extension))
+                if mismatch:
+                    bad = {**extension, 'CFBundleIdentifier': 'app.unrelated.extension'}
+                    (installed / 'PlugIns/DoompileGigaSearch.appex/Info.plist').write_bytes(plistlib.dumps(bad))
+                executable = root / 'xcrun'
+                executable.write_text(
+                    '#!/usr/bin/env python3\nimport json, os, sys\n'
+                    'with open(os.environ["PREVIEW_XCRUN_TRACE"], "a") as output:\n'
+                    ' output.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+                    'if sys.argv[2] == os.environ.get("PREVIEW_XCRUN_FAILURE"): sys.exit(23)\n'
+                    'if sys.argv[2] == "get_app_container": print(os.environ["PREVIEW_FIXTURE_INSTALLED_APP"])\n'
+                )
+                executable.chmod(0o755)
+                trace = root / 'trace.jsonl'
+                result = subprocess.run(['bash', '-e', '-c', script], capture_output=True, text=True,
+                    env={**os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                         'PREVIEW_SIMULATOR': 'selected-simulator', 'PREVIEW_CURRENT_APP': str(source),
+                         'PREVIEW_OUTPUT': str(output), 'PREVIEW_FIXTURE_INSTALLED_APP': str(installed),
+                         'PREVIEW_XCRUN_TRACE': str(trace), 'PREVIEW_XCRUN_FAILURE': failure or ''})
+                calls = [json.loads(line) for line in trace.read_text().splitlines()]
+                expected = [['simctl', 'install', 'selected-simulator', str(source)]]
+                if failure != 'install':
+                    expected.append(['simctl', 'get_app_container', 'selected-simulator', 'app.doompile', 'app'])
+                self.assertEqual(calls, expected)
+                evidence = output / 'safari-installation.json'
+                if failure:
+                    self.assertEqual(result.returncode, 23, result.stderr)
+                    self.assertFalse(evidence.exists())
+                else:
+                    self.assertEqual(result.returncode, 1 if mismatch else 0, result.stderr)
+                    metadata = json.loads(evidence.read_text())
+                    self.assertEqual(metadata['verified'], not mismatch)
+                    self.assertEqual(metadata['matchesHydratedAppMetadata'], not mismatch)
+                    self.assertTrue(metadata['installedContainerFound'])
+                    self.assertTrue(metadata['extensionBundleFound'])
+                    self.assertNotIn('sensitive-sentinel', evidence.read_text())
+                    # The default evidence upload already includes every JSON
+                    # file at this exact PREVIEW_OUTPUT root.
+                    self.assertIn('${{ env.PREVIEW_OUTPUT }}/*.json', self.source)
 
     def test_unsupported_task_targets_fail_before_native_cache_access(self):
         self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@v4'))

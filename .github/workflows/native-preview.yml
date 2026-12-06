@@ -230,6 +230,48 @@ jobs:
       - name: Wait for preview destination
         if: matrix.platform == 'ios'
         run: xcrun simctl bootstatus "$PREVIEW_SIMULATOR" -b
+      - name: Install current app for Safari preview
+        if: matrix.platform == 'ios' && (inputs.scenario == 'safari' || inputs.scenario == 'safari-recovery')
+        env:
+          PREVIEW_CURRENT_APP: ${{ steps.hydrate.outputs.app }}
+        run: |
+          xcrun simctl install "$PREVIEW_SIMULATOR" "$PREVIEW_CURRENT_APP"
+          PREVIEW_INSTALLED_APP="$(xcrun simctl get_app_container "$PREVIEW_SIMULATOR" app.doompile app)"
+          export PREVIEW_INSTALLED_APP
+          python3 - <<'PY'
+          import json, os, plistlib
+          from pathlib import Path
+          source = Path(os.environ['PREVIEW_CURRENT_APP'])
+          installed = Path(os.environ['PREVIEW_INSTALLED_APP'])
+          extension = Path('PlugIns/DoompileGigaSearch.appex')
+          def metadata(app):
+              host = plistlib.loads((app / 'Info.plist').read_bytes())
+              search = plistlib.loads((app / extension / 'Info.plist').read_bytes())
+              point = search.get('NSExtension', {})
+              return {
+                  'host': {key: host.get(key) for key in ('CFBundleIdentifier', 'CFBundleShortVersionString', 'CFBundleVersion', 'DoompileBuildCommit')},
+                  'extension': {key: search.get(key) for key in ('CFBundleIdentifier', 'CFBundleShortVersionString', 'CFBundleVersion', 'DoompileBuildCommit')},
+                  'extensionPoint': point.get('NSExtensionPointIdentifier'),
+                  'principalClass': point.get('NSExtensionPrincipalClass'),
+              }
+          evidence = {'schema': 1, 'installedContainerFound': installed.is_dir(),
+                      'extensionBundleFound': (installed / extension).is_dir()}
+          try:
+              expected, actual = metadata(source), metadata(installed)
+              evidence.update(actual)
+              evidence['matchesHydratedAppMetadata'] = actual == expected
+              evidence['verified'] = (evidence['installedContainerFound'] and evidence['extensionBundleFound']
+                  and actual == expected and actual['host']['CFBundleIdentifier'] == 'app.doompile'
+                  and actual['extension']['CFBundleIdentifier'] == 'app.doompile.safari'
+                  and actual['extensionPoint'] == 'com.apple.Safari.web-extension'
+                  and actual['principalClass'] == 'DoompileGigaSearch.SafariWebExtensionHandler')
+          except Exception as error:
+              evidence.update(verified=False, metadataError=type(error).__name__)
+          output = Path(os.environ['PREVIEW_OUTPUT']) / 'safari-installation.json'
+          output.write_text(json.dumps(evidence, sort_keys=True, indent=2) + '\n')
+          if not evidence['verified']:
+              raise SystemExit('Installed Safari preview app metadata could not be verified; see safari-installation.json')
+          PY
       - name: Prepare microphone for meeting preview
         if: matrix.platform == 'ios' && inputs.scenario == 'meeting'
         env:
