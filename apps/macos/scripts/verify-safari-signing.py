@@ -53,8 +53,23 @@ def validate_export_selection(certificate, profile, bundle, options):
 
 def command(*args):
     result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    require(result.returncode == 0, 'Signing verification command failed: ' + args[0])
+    if result.returncode:
+        # These commands receive bundle paths, never credentials or note data.
+        # Keep the failing operation and bounded stderr so a distribution error
+        # can be diagnosed without rebuilding the archive just to reveal it.
+        detail = result.stderr.decode(errors='replace').strip()[:2000]
+        raise ValueError('Signing verification command failed: '
+                         + ' '.join(args[:3]) + ('\n' + detail if detail else ''))
     return result
+
+
+def extract_leaf_certificate(path):
+    with tempfile.TemporaryDirectory(prefix='doompile-signed-certificate-') as directory:
+        prefix = str(Path(directory) / 'certificate')
+        # The prefix is an optional getopt argument: a separate argv item is
+        # interpreted as another code path, rather than as the output prefix.
+        command('codesign', '--display', '--extract-certificates=' + prefix, str(path))
+        return Path(prefix + '0').read_bytes()
 
 
 def verify(application, team, options=None, expected_domains=None):
@@ -97,11 +112,7 @@ def verify(application, team, options=None, expected_domains=None):
             profile = plistlib.loads(command('security', 'cms', '-D', '-i', str(profile_path)).stdout)
             validate_profile(profile, bundle, team, domains)
             if options is not None:
-                with tempfile.TemporaryDirectory(prefix='doompile-signed-certificate-') as directory:
-                    prefix = str(Path(directory) / 'certificate')
-                    command('codesign', '--display', '--extract-certificates', prefix, str(path))
-                    certificate = Path(prefix + '0').read_bytes()
-                validate_export_selection(certificate, profile, bundle, options)
+                validate_export_selection(extract_leaf_certificate(path), profile, bundle, options)
         executable = path / 'Contents/MacOS' / info['CFBundleExecutable']
         command('xcrun', 'lipo', str(executable), '-verify_arch', 'arm64', 'x86_64')
     require((extension / 'Contents/Resources/manifest.json').is_file(), 'Safari web resources are missing')

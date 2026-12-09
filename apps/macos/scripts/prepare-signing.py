@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 from urllib.parse import urlencode, urlsplit
 
@@ -28,7 +29,10 @@ api = module('mac_signing_apple_api', ROOT / '.agents/ci/apple_api.py')
 
 def run(args, *, data=None, env=None):
     result = subprocess.run(args, input=data, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    signing.require(result.returncode == 0, 'Signing preparation command failed: ' + args[0])
+    if result.returncode:
+        detail = result.stderr.decode(errors='replace').strip()[:2000]
+        raise ValueError('Signing preparation command failed: ' + args[0]
+                         + ('\n' + detail if detail else ''))
     return result.stdout
 
 
@@ -102,6 +106,15 @@ def prepare(directory, keychain):
     identities = run(['security', 'find-identity', '-v', '-p', 'codesigning', str(keychain)]).decode()
     signing.require(re.search(r'\b' + fingerprint + r'\s+"Developer ID Application:[^\n]*\(' + re.escape(team) + r'\)"', identities),
                     'The imported Developer ID certificate has no valid local signing identity for this team')
+    # Exercise signing and the certificate extraction used after export before
+    # spending time on an archive. This is a throwaway executable, never shipped.
+    probe = directory / 'SigningProbe'
+    shutil.copyfile('/usr/bin/true', probe)
+    probe.chmod(0o700)
+    run(['codesign', '--force', '--sign', fingerprint, '--timestamp=none',
+         '--keychain', str(keychain), str(probe)])
+    signing.require(signing.extract_leaf_certificate(probe) == certificate,
+                    'The local signing probe used a different certificate')
     host = plistlib.loads((ROOT / 'apps/macos/Doompile/App.entitlements').read_bytes())
     domains = host.get('com.apple.developer.associated-domains', [])
     selected = {}

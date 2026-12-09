@@ -104,6 +104,29 @@ class MacSafariSigningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             signing.validate_export_selection(b'another-certificate', profile, 'app.doompile.macos', options)
 
+    def test_extract_certificate_uses_attached_optional_argument(self):
+        certificate = b'signed-leaf-certificate'
+
+        def codesign(*arguments):
+            self.assertEqual(arguments[:2], ('codesign', '--display'))
+            # codesign's optional long-option argument is consumed only after
+            # '='; a separate prefix would be treated as another input file.
+            option = next((arg for arg in arguments if arg.startswith('--extract-certificates=')), None)
+            if option is None:
+                raise ValueError('The prefix was parsed as another code path')
+            self.assertEqual(len(arguments), 4)
+            Path(option.split('=', 1)[1] + '0').write_bytes(certificate)
+            return subprocess.CompletedProcess(arguments, 0, b'', b'')
+
+        with patch.object(signing, 'command', codesign):
+            self.assertEqual(signing.extract_leaf_certificate(Path('/example.app')), certificate)
+
+    def test_codesign_failure_reports_operation_and_stderr(self):
+        failed = subprocess.CompletedProcess([], 1, b'', b'code object is not signed at all')
+        with patch.object(signing.subprocess, 'run', return_value=failed):
+            with self.assertRaisesRegex(ValueError, 'codesign --verify --deep\\ncode object is not signed at all'):
+                signing.command('codesign', '--verify', '--deep', '--strict', '/example.app')
+
     def test_cleanup_removes_only_profiles_installed_by_this_release(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
