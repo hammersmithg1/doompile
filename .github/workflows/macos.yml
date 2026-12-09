@@ -24,6 +24,10 @@ on:
         required: false
   workflow_dispatch:
     inputs:
+      extraction_probe:
+        description: Compare codesign certificate extraction argument parsing without a build
+        type: boolean
+        default: false
       publish_release:
         description: Publish an update using the existing Sparkle key
         type: boolean
@@ -44,6 +48,7 @@ concurrency:
   cancel-in-progress: ${{ !inputs.publish_release && !inputs.signed_release }}
 jobs:
   build:
+    if: ${{ !inputs.extraction_probe }}
     runs-on: macos-15
     timeout-minutes: 75
     env:
@@ -239,3 +244,32 @@ jobs:
           path: ${{ runner.temp }}/delivery.json
           if-no-files-found: error
           retention-days: 30
+  extraction-probe:
+    if: inputs.extraction_probe
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - name: Compare optional certificate prefix syntax on signed system app
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess, tempfile
+          app = '/System/Applications/Calculator.app'
+          results = []
+          for style in ('separate', 'equals'):
+              with tempfile.TemporaryDirectory() as directory:
+                  prefix = str(pathlib.Path(directory) / 'certificate')
+                  args = ['codesign', '--display']
+                  args += ['--extract-certificates', prefix] if style == 'separate' else ['--extract-certificates=' + prefix]
+                  args += [app]
+                  run = subprocess.run(args, cwd=directory, capture_output=True, text=True)
+                  certificate = pathlib.Path(prefix + '0')
+                  result = {'style': style, 'argv': args, 'exitCode': run.returncode,
+                            'stderr': run.stderr, 'leafExists': certificate.is_file()}
+                  if certificate.is_file():
+                      der = subprocess.run(['openssl', 'x509', '-inform', 'DER', '-in', str(certificate), '-noout'], capture_output=True)
+                      result['validDER'] = der.returncode == 0
+                  results.append(result)
+          print(json.dumps(results, indent=2))
+          assert results[0]['exitCode'] != 0 and not results[0]['leafExists']
+          assert results[1]['exitCode'] == 0 and results[1].get('validDER')
+          PY
