@@ -1,0 +1,90 @@
+{
+  "manifest_version": 3,
+  "name": "GigaChat — Agentic Search",
+  "short_name": "GigaChat Search",
+  "version": "1.0.0",
+  "description": "Поиск из адресной строки Firefox в GigaChat. Отправляет только выбранный вами поисковый запрос.",
+  "homepage_url": "https://doompile.space/giga_defaultsearch_demo",
+  "permissions": [
+    "storage",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "host_permissions": [
+    "https://doompile.space/giga_defaultsearch_demo/*",
+    "https://giga.chat/*"
+  ],
+  "icons": {
+    "48": "icons/icon-48.png",
+    "96": "icons/icon-96.png",
+    "128": "icons/icon-128.png"
+  },
+  "background": {
+    "scripts": [
+      "background.js"
+    ],
+    "type": "module"
+  },
+  "action": {
+    "default_title": "ГигаЧат — поиск",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://doompile.space/giga_defaultsearch_demo",
+        "https://doompile.space/giga_defaultsearch_demo/"
+      ],
+      "js": [
+        "onboarding.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://doompile.space/giga_defaultsearch_demo/search*"
+      ],
+      "js": [
+        "gateway.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://giga.chat/*"
+      ],
+      "js": [
+        "handoff.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "route.html",
+        "route.js",
+        "route.css"
+      ],
+      "matches": [
+        "https://doompile.space/*"
+      ]
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "agentic-search@doompile.space",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "searchTerms"
+        ]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
+    }
+  }
+}

@@ -11,12 +11,14 @@ type AgenticSearchBridge = {
 function settingsErrorMessage(error: unknown): string {
   if (error && typeof error === "object" && "message" in error
     && typeof error.message === "string" && error.message.trim()) return error.message;
-  return "Откройте Настройки → Приложения → Safari → Расширения → Agentic Search.";
+  return Platform.OS === "macos"
+    ? "Откройте Safari → Настройки → Расширения → Agentic Search."
+    : "Откройте Настройки → Приложения → Safari → Расширения → Agentic Search.";
 }
 
 export function useAgenticSearch(): AgenticSearchControls | undefined {
   const [bridge] = useState<AgenticSearchBridge | undefined>(() =>
-    Platform.OS === "ios" ? NativeModules.DPAgenticSearch : undefined,
+    Platform.OS === "ios" || Platform.OS === "macos" ? NativeModules.DPAgenticSearch : undefined,
   );
   const [settings, setSettings] = useState<AgenticSearchSettings>({ provider: "system", settingsLinkSupported: false });
   const [loading, setLoading] = useState(Boolean(bridge));

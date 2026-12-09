@@ -7,7 +7,8 @@
   },
   "scripts": {
     "dev": "next dev apps/web --hostname 127.0.0.1",
-    "build": "npm run editor:build && next build apps/web --webpack",
+    "build": "npm run extensions:build && npm run editor:build && next build apps/web --webpack",
+    "extensions:build": "node apps/browser-extensions/build.mjs --public-dir apps/web/public/downloads/extensions",
     "start": "next start apps/web --hostname 127.0.0.1",
     "editor:build": "node packages/editor/build.mjs",
     "shared:generate": "node scripts/generate-design.mjs",
@@ -25,7 +26,7 @@
     "native:bundle:macos": "react-native bundle --platform macos --dev false --entry-file index.js --bundle-output apps/macos/main.jsbundle --assets-dest apps/macos",
     "editor:check": "node packages/editor/build.mjs --check",
     "typecheck": "next typegen apps/web && tsc --noEmit -p apps/web/tsconfig.json && tsc --noEmit -p packages/app/tsconfig.json && tsc --noEmit -p packages/editor/tsconfig.json",
-    "test": "node --import tsx --test packages/app/test/*.test.ts apps/web/lib/server/*.test.ts apps/ios/GigaSearch/test/*.test.mjs",
+    "test": "node --import tsx --test packages/app/test/*.test.ts apps/web/lib/server/*.test.ts apps/ios/GigaSearch/test/*.test.mjs apps/browser-extensions/test/*.test.mjs",
     "test:ui": "playwright test -c apps/web/playwright.config.ts && playwright test -c apps/ios/GigaSearch/playwright.config.mjs",
     "check:versions": "node scripts/check-react-versions.mjs"
   },

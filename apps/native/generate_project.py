@@ -40,7 +40,9 @@ def generate(platform):
         from update_configuration import update_configuration, release_build_number
         info.update(update_configuration())
         info.update({'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'NSPrincipalClass': 'NSApplication', 'LSMinimumSystemVersion': '$(MACOSX_DEPLOYMENT_TARGET)', 'NSHighResolutionCapable': True, 'SUEnableInstallerLauncherService': True})
-        entitlements.update({'com.apple.security.app-sandbox': True, 'com.apple.security.device.audio-input': True, 'com.apple.security.network.client': True, 'com.apple.security.temporary-exception.mach-lookup.global-name': ['$(PRODUCT_BUNDLE_IDENTIFIER)-spks', '$(PRODUCT_BUNDLE_IDENTIFIER)-spki']})
+        entitlements.update({'com.apple.security.device.audio-input': True, 'com.apple.security.network.client': True, 'com.apple.security.temporary-exception.mach-lookup.global-name': ['$(PRODUCT_BUNDLE_IDENTIFIER)-spks', '$(PRODUCT_BUNDLE_IDENTIFIER)-spki']})
+        if os.environ.get('DOOMPILE_MACOS_HOST_SANDBOX', '1') != '0':
+            entitlements['com.apple.security.app-sandbox'] = True
     else:
         info.update({'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'UIBackgroundModes': ['audio'], 'LSRequiresIPhoneOS': True, 'ITSAppUsesNonExemptEncryption': False,
                      'UILaunchScreen': {'UIColorName': 'LaunchBackground'},
@@ -81,7 +83,7 @@ def generate(platform):
     sources = [app_source, file('../native/DPEditor.mm', 'sourcecode.cpp.objcpp'), file('../native/NotesStorage.mm', 'sourcecode.cpp.objcpp'), file('../native/AudioRecordingStore.swift', 'sourcecode.swift'), file('../native/DPAudioRecorder.swift', 'sourcecode.swift'), file('../native/DPAudioRecorder.mm', 'sourcecode.cpp.objcpp')]
     if not mac:
         sources.append(file('Doompile/DoompileWatchTransport.swift', 'sourcecode.swift'))
-        sources.append(file('../native/DPAgenticSearch.mm', 'sourcecode.cpp.objcpp'))
+    sources.append(file('../native/DPAgenticSearch.mm', 'sourcecode.cpp.objcpp'))
     resources = [file('Doompile/Assets.xcassets', 'folder.assetcatalog'),
                  file('../../packages/design/BrandAssets.xcassets', 'folder.assetcatalog'),
                  file('Doompile/Bundle', 'folder')]
@@ -118,8 +120,11 @@ def generate(platform):
     }
     deployment = {'MACOSX_DEPLOYMENT_TARGET': '14.0', 'SDKROOT': 'macosx', 'ENABLE_HARDENED_RUNTIME': 'YES'} if mac else {'SDKROOT': 'iphoneos', 'SUPPORTED_PLATFORMS': q('iphoneos iphonesimulator'), 'IPHONEOS_DEPLOYMENT_TARGET': '17.0', 'TARGETED_DEVICE_FAMILY': q('1'), 'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_APP)')}
     settings.update(deployment)
-    if not mac:
-        settings['OTHER_LDFLAGS'] = q('$(inherited) -ObjC -framework WebKit -framework Security -framework SafariServices')
+    if mac:
+        # Modern macOS supports group.* identifiers when the Developer ID
+        # profile authorizes them; ask automatic signing to provision them.
+        settings['REGISTER_APP_GROUPS'] = 'YES'
+    settings['OTHER_LDFLAGS'] = q('$(inherited) -ObjC -framework WebKit -framework Security -framework SafariServices')
     packages, package_products, framework_files = [], [], []
     if mac:
         sparkle = obj('package:Sparkle', 'XCRemoteSwiftPackageReference', repositoryURL=q('https://github.com/sparkle-project/Sparkle'), requirement='{kind = exactVersion; version = 2.10.0;}')
@@ -131,55 +136,63 @@ def generate(platform):
     app_phases = [phase('sources:app', 'PBXSourcesBuildPhase', sources), frameworks, phase('resources:app', 'PBXResourcesBuildPhase', resources)]
     app_dependencies, watch_targets, watch_products = [], [], []
     extension_targets, extension_products = [], []
+    search_root = root / 'GigaSearch'
+    search_root.mkdir(parents=True, exist_ok=True)
+    search_source = REPO / 'apps/ios/GigaSearch'
+    if not (search_source / 'Resources/manifest.json').is_file():
+        raise ValueError('Missing Safari search extension manifest: apps/ios/GigaSearch/Resources/manifest.json')
+    search_info = {
+        'CFBundleDevelopmentRegion': 'ru', 'CFBundleExecutable': '$(EXECUTABLE_NAME)',
+        'CFBundleIdentifier': '$(PRODUCT_BUNDLE_IDENTIFIER)', 'CFBundleInfoDictionaryVersion': '6.0',
+        'CFBundleName': '$(PRODUCT_NAME)', 'CFBundleDisplayName': 'Agentic Search',
+        'CFBundlePackageType': 'XPC!', 'CFBundleShortVersionString': '$(MARKETING_VERSION)',
+        'CFBundleVersion': '$(CURRENT_PROJECT_VERSION)', 'DoompileBuildCommit': commit,
+        'ITSAppUsesNonExemptEncryption': False,
+        'NSExtension': {
+            'NSExtensionPointIdentifier': 'com.apple.Safari.web-extension',
+            'NSExtensionPrincipalClass': '$(PRODUCT_MODULE_NAME).SafariWebExtensionHandler',
+        },
+    }
+    if mac:
+        search_info.pop('ITSAppUsesNonExemptEncryption')
+        search_info['LSMinimumSystemVersion'] = '$(MACOSX_DEPLOYMENT_TARGET)'
+    (search_root / 'Info.plist').write_bytes(plistlib.dumps(search_info, sort_keys=False))
+    search_entitlements = {'com.apple.security.application-groups': ['group.app.doompile']}
+    if mac:
+        search_entitlements.update({'com.apple.security.app-sandbox': True, 'com.apple.security.network.client': True})
+    (search_root / 'GigaSearch.entitlements').write_bytes(plistlib.dumps(search_entitlements, sort_keys=False))
+    file('GigaSearch/Info.plist', 'text.plist.xml')
+    file('GigaSearch/GigaSearch.entitlements', 'text.plist.entitlements')
+    search_product = obj('product:gigasearch', 'PBXFileReference', explicitFileType=q('wrapper.app-extension'), includeInIndex='0', path=q('DoompileGigaSearch.appex'), sourceTree=q('BUILT_PRODUCTS_DIR'))
+    search_settings = {
+        **deployment, 'PRODUCT_BUNDLE_IDENTIFIER': q('app.doompile.macos.safari' if mac else 'app.doompile.safari'),
+        'PRODUCT_NAME': q('$(TARGET_NAME)'), 'INFOPLIST_FILE': q('GigaSearch/Info.plist'),
+        'CODE_SIGN_ENTITLEMENTS': q('GigaSearch/GigaSearch.entitlements'),
+        'CODE_SIGN_STYLE': q('$(DOOMPILE_SIGNING_STYLE)'), 'DOOMPILE_SIGNING_STYLE': q('Automatic'),
+        'SWIFT_VERSION': '5.0', 'SWIFT_STRICT_CONCURRENCY': q('minimal'),
+        'CURRENT_PROJECT_VERSION': q(build_number), 'MARKETING_VERSION': settings['MARKETING_VERSION'],
+        'GENERATE_INFOPLIST_FILE': 'NO', 'APPLICATION_EXTENSION_API_ONLY': 'YES', 'SKIP_INSTALL': 'YES',
+        'LD_RUNPATH_SEARCH_PATHS': q('$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks' if mac else '$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks'),
+    }
     if not mac:
-        search_root = root / 'GigaSearch'
-        search_root.mkdir(parents=True, exist_ok=True)
-        if not (search_root / 'Resources/manifest.json').is_file():
-            raise ValueError('Missing Safari search extension manifest: apps/ios/GigaSearch/Resources/manifest.json')
-        search_info = {
-            'CFBundleDevelopmentRegion': 'ru', 'CFBundleExecutable': '$(EXECUTABLE_NAME)',
-            'CFBundleIdentifier': '$(PRODUCT_BUNDLE_IDENTIFIER)', 'CFBundleInfoDictionaryVersion': '6.0',
-            'CFBundleName': '$(PRODUCT_NAME)', 'CFBundleDisplayName': 'Agentic Search',
-            'CFBundlePackageType': 'XPC!', 'CFBundleShortVersionString': '$(MARKETING_VERSION)',
-            'CFBundleVersion': '$(CURRENT_PROJECT_VERSION)', 'DoompileBuildCommit': commit,
-            'ITSAppUsesNonExemptEncryption': False,
-            'NSExtension': {
-                'NSExtensionPointIdentifier': 'com.apple.Safari.web-extension',
-                'NSExtensionPrincipalClass': '$(PRODUCT_MODULE_NAME).SafariWebExtensionHandler',
-            },
-        }
-        (search_root / 'Info.plist').write_bytes(plistlib.dumps(search_info, sort_keys=False))
-        (search_root / 'GigaSearch.entitlements').write_bytes(plistlib.dumps({
-            'com.apple.security.application-groups': ['group.app.doompile'],
-        }, sort_keys=False))
-        file('GigaSearch/Info.plist', 'text.plist.xml')
-        file('GigaSearch/GigaSearch.entitlements', 'text.plist.entitlements')
-        search_product = obj('product:gigasearch', 'PBXFileReference', explicitFileType=q('wrapper.app-extension'), includeInIndex='0', path=q('DoompileGigaSearch.appex'), sourceTree=q('BUILT_PRODUCTS_DIR'))
-        search_settings = {
-            **deployment, 'PRODUCT_BUNDLE_IDENTIFIER': q('app.doompile.safari'),
-            'PRODUCT_NAME': q('$(TARGET_NAME)'), 'INFOPLIST_FILE': q('GigaSearch/Info.plist'),
-            'CODE_SIGN_ENTITLEMENTS': q('GigaSearch/GigaSearch.entitlements'),
-            'CODE_SIGN_STYLE': q('$(DOOMPILE_SIGNING_STYLE)'), 'DOOMPILE_SIGNING_STYLE': q('Automatic'),
-            'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_SAFARI)'),
-            'SWIFT_VERSION': '5.0', 'SWIFT_STRICT_CONCURRENCY': q('minimal'),
-            'CURRENT_PROJECT_VERSION': q(build_number), 'MARKETING_VERSION': settings['MARKETING_VERSION'],
-            'GENERATE_INFOPLIST_FILE': 'NO', 'APPLICATION_EXTENSION_API_ONLY': 'YES', 'SKIP_INSTALL': 'YES',
-            'LD_RUNPATH_SEARCH_PATHS': q('$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks'),
-        }
-        search_sources = [file('GigaSearch/SafariWebExtensionHandler.swift', 'sourcecode.swift')]
-        # iOS expects manifest.json at the extension bundle root. Preserve nested
-        # resource folders while copying the top-level files directly into it.
-        search_resources = [file('GigaSearch/PrivacyInfo.xcprivacy', 'text.xml')]
-        for resource in sorted((search_root / 'Resources').iterdir()):
-            kind = 'folder' if resource.is_dir() else {'.js': 'sourcecode.javascript', '.json': 'text.json', '.html': 'text.html', '.css': 'text.css', '.png': 'image.png'}.get(resource.suffix, 'text')
-            search_resources.append(file(str(resource.relative_to(root)), kind))
-        search = obj('target:gigasearch', 'PBXNativeTarget', buildConfigurationList=configs('gigasearch', search_settings), buildPhases=arr([phase('sources:gigasearch', 'PBXSourcesBuildPhase', search_sources), phase('frameworks:gigasearch', 'PBXFrameworksBuildPhase', []), phase('resources:gigasearch', 'PBXResourcesBuildPhase', search_resources)]), buildRules='()', dependencies='()', name=q('DoompileGigaSearch'), productName=q('DoompileGigaSearch'), productReference=search_product, productType=q('com.apple.product-type.app-extension'))
-        search_proxy = obj('proxy:gigasearch', 'PBXContainerItemProxy', containerPortal=ident('project'), proxyType='1', remoteGlobalIDString=search, remoteInfo=q('DoompileGigaSearch'))
-        app_dependencies.append(obj('dependency:gigasearch', 'PBXTargetDependency', target=search, targetProxy=search_proxy))
-        embed_search = obj('embed:gigasearch', 'PBXBuildFile', fileRef=search_product, settings='{ATTRIBUTES = (RemoveHeadersOnCopy,);}')
-        app_phases.append(obj('phase:embedgigasearch', 'PBXCopyFilesBuildPhase', buildActionMask='2147483647', dstPath=q(''), dstSubfolderSpec='13', files=arr([embed_search]), name=q('Embed GigaChat Search'), runOnlyForDeploymentPostprocessing='0'))
-        extension_targets.append(search)
-        extension_products.append(search_product)
+        search_settings['PROVISIONING_PROFILE_SPECIFIER'] = q('$(DOOMPILE_PROFILE_SAFARI)')
+    else:
+        search_settings['REGISTER_APP_GROUPS'] = 'YES'
+    search_sources = [file(os.path.relpath(search_source / 'SafariWebExtensionHandler.swift', root), 'sourcecode.swift')]
+    # Safari expects manifest.json at the extension bundle root. Preserve nested
+    # resource folders while copying the top-level files directly into it.
+    search_resources = [file(os.path.relpath(search_source / 'PrivacyInfo.xcprivacy', root), 'text.xml')]
+    for resource in sorted((search_source / 'Resources').iterdir()):
+        kind = 'folder' if resource.is_dir() else {'.js': 'sourcecode.javascript', '.json': 'text.json', '.html': 'text.html', '.css': 'text.css', '.png': 'image.png'}.get(resource.suffix, 'text')
+        search_resources.append(file(os.path.relpath(resource, root), kind))
+    search = obj('target:gigasearch', 'PBXNativeTarget', buildConfigurationList=configs('gigasearch', search_settings), buildPhases=arr([phase('sources:gigasearch', 'PBXSourcesBuildPhase', search_sources), phase('frameworks:gigasearch', 'PBXFrameworksBuildPhase', []), phase('resources:gigasearch', 'PBXResourcesBuildPhase', search_resources)]), buildRules='()', dependencies='()', name=q('DoompileGigaSearch'), productName=q('DoompileGigaSearch'), productReference=search_product, productType=q('com.apple.product-type.app-extension'))
+    search_proxy = obj('proxy:gigasearch', 'PBXContainerItemProxy', containerPortal=ident('project'), proxyType='1', remoteGlobalIDString=search, remoteInfo=q('DoompileGigaSearch'))
+    app_dependencies.append(obj('dependency:gigasearch', 'PBXTargetDependency', target=search, targetProxy=search_proxy))
+    embed_search = obj('embed:gigasearch', 'PBXBuildFile', fileRef=search_product, settings='{ATTRIBUTES = (RemoveHeadersOnCopy,);}')
+    app_phases.append(obj('phase:embedgigasearch', 'PBXCopyFilesBuildPhase', buildActionMask='2147483647', dstPath=q(''), dstSubfolderSpec='13', files=arr([embed_search]), name=q('Embed GigaChat Search'), runOnlyForDeploymentPostprocessing='0'))
+    extension_targets.append(search)
+    extension_products.append(search_product)
+    if not mac:
         watch_root = REPO / 'apps/watch'
         watch_catalog = watch_root / 'DoompileWatch/Assets.xcassets'
         for asset in ('Contents.json', 'AppIcon.appiconset/Contents.json', 'AppIcon.appiconset/app-1024.png', 'RecordingAccent.colorset/Contents.json'):

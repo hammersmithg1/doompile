@@ -27,6 +27,7 @@ BUNDLE_MANIFEST = 'DoompilePreview.json'
 ENVIRONMENT_INPUTS = (
     'DOOMPILE_PUBLIC_URL', 'DOOMPILE_PREVIOUS_PUBLIC_URL',
     'DOOMPILE_MACOS_UPDATE_FEED_URL', 'DOOMPILE_MACOS_UPDATE_PUBLIC_KEY',
+    'DOOMPILE_MACOS_HOST_SANDBOX',
 )
 EXCLUDED_DIRS = {'node_modules', 'build', 'Pods', 'DerivedData', 'dist',
                  '__pycache__', '.git', '.next', 'Bundle'}
@@ -108,7 +109,7 @@ def native_inputs(root, target, driver):
     search_root = root / 'apps/ios/GigaSearch'
     search = [path for path in files_under(search_root)
               if search_root / 'Resources' in path.parents
-              or path.parent == search_root and path.suffix in ('.swift', '.xcprivacy')] if target == 'ios' else []
+              or path.parent == search_root and path.suffix in ('.swift', '.xcprivacy')]
     assets = files_under(root / 'packages/design/BrandAssets.xcassets')
     if not assets:
         raise ValueError('Generated BrandAssets.xcassets are required for native preview')

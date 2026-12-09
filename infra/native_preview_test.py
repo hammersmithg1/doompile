@@ -167,7 +167,7 @@ class NativePreviewTests(unittest.TestCase):
         self.assertNotEqual(ios, self.fingerprint()['key'])
         self.assertEqual(mac, self.fingerprint('macos')['key'])
 
-    def test_safari_search_sources_and_resources_invalidate_only_the_ios_shell(self):
+    def test_safari_search_sources_and_resources_invalidate_both_apple_shells(self):
         ios = self.fingerprint()['key']
         mac = self.fingerprint('macos')['key']
         for name in ('apps/ios/GigaSearch/SafariWebExtensionHandler.swift',
@@ -177,12 +177,13 @@ class NativePreviewTests(unittest.TestCase):
             with self.subTest(name=name):
                 path = self.write(name, 'Safari search native input')
                 self.assertNotEqual(ios, self.fingerprint()['key'])
-                self.assertEqual(mac, self.fingerprint('macos')['key'])
+                self.assertNotEqual(mac, self.fingerprint('macos')['key'])
                 path.unlink()
         self.write('apps/ios/GigaSearch/Info.plist', 'generated commit metadata')
         self.write('apps/ios/GigaSearch/test/handoff.spec.mjs', 'independent browser probe')
         self.write('apps/ios/GigaSearch/playwright.config.mjs', 'independent browser config')
         self.assertEqual(ios, self.fingerprint()['key'])
+        self.assertEqual(mac, self.fingerprint('macos')['key'])
 
     def test_fingerprint_is_relocatable_and_includes_toolchain_and_instance(self):
         before = self.fingerprint()

@@ -19,6 +19,8 @@ class PreviewProjectTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         (self.root / 'apps/ios/Doompile').mkdir(parents=True)
+        (self.root / 'apps/macos/Doompile').mkdir(parents=True)
+        (self.root / 'apps/macos/update_configuration.py').write_bytes((ROOT / 'apps/macos/update_configuration.py').read_bytes())
         (self.root / 'apps/ios/PrivacyInfo.xcprivacy').write_bytes((ROOT / 'apps/ios/PrivacyInfo.xcprivacy').read_bytes())
         search_resources = self.root / 'apps/ios/GigaSearch/Resources'
         search_resources.mkdir(parents=True)
@@ -104,6 +106,35 @@ class PreviewProjectTests(unittest.TestCase):
         (self.root / 'apps/ios/GigaSearch/Resources/manifest.json').unlink()
         with self.assertRaisesRegex(ValueError, 'Missing Safari search extension manifest'):
             generator.generate('ios')
+
+    def test_macos_reuses_search_resources_in_its_own_sandboxed_extension(self):
+        generator.generate('macos')
+        source = (self.root / 'apps/macos/Doompile.xcodeproj/project.pbxproj').read_text()
+        self.assertIn('PRODUCT_BUNDLE_IDENTIFIER = "app.doompile.macos.safari";', source)
+        self.assertIn('path = "../ios/GigaSearch/Resources/manifest.json";', source)
+        self.assertIn('path = "../ios/GigaSearch/SafariWebExtensionHandler.swift";', source)
+        self.assertIn('path = "../native/DPAgenticSearch.mm";', source)
+        self.assertIn('-framework SafariServices', source)
+        self.assertIn('REGISTER_APP_GROUPS = YES;', source)
+        self.assertIn('name = "Embed GigaChat Search";', source)
+        self.assertNotIn('DOOMPILE_PROFILE_SAFARI', source)
+        entitlements = plistlib.loads((self.root / 'apps/macos/GigaSearch/GigaSearch.entitlements').read_bytes())
+        self.assertEqual(entitlements['com.apple.security.application-groups'], ['group.app.doompile'])
+        self.assertTrue(entitlements['com.apple.security.app-sandbox'])
+        self.assertTrue(entitlements['com.apple.security.network.client'])
+        info = plistlib.loads((self.root / 'apps/macos/GigaSearch/Info.plist').read_bytes())
+        self.assertEqual(info['NSExtension']['NSExtensionPointIdentifier'], 'com.apple.Safari.web-extension')
+        self.assertEqual(info['CFBundleDisplayName'], 'Agentic Search')
+        self.assertNotIn('ITSAppUsesNonExemptEncryption', info)
+
+    def test_developer_id_host_keeps_existing_unsandboxed_storage_while_extension_stays_sandboxed(self):
+        with patch.dict(os.environ, {'DOOMPILE_MACOS_HOST_SANDBOX': '0'}):
+            generator.generate('macos')
+        host = plistlib.loads((self.root / 'apps/macos/Doompile/App.entitlements').read_bytes())
+        extension = plistlib.loads((self.root / 'apps/macos/GigaSearch/GigaSearch.entitlements').read_bytes())
+        self.assertNotIn('com.apple.security.app-sandbox', host)
+        self.assertTrue(extension['com.apple.security.app-sandbox'])
+        self.assertEqual(host['com.apple.security.application-groups'], extension['com.apple.security.application-groups'])
 
 
 if __name__ == '__main__':

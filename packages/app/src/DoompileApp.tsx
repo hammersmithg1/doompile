@@ -332,7 +332,7 @@ export function DoompileApp(props: DoompileAppProps) {
     setSearchOpen(false);
   };
   useEffect(() => {
-    if (Platform.OS !== "ios") return;
+    if (Platform.OS !== "ios" && Platform.OS !== "macos") return;
     const openAgenticSearch = (url: string | null) => {
       if (url !== "doompile://settings/agentic-search") return;
       Keyboard.dismiss();

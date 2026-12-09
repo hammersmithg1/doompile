@@ -112,6 +112,7 @@ jobs:
     uses: ./.github/workflows/macos.yml
     with:
       publish_release: true
+      signed_release: ${{ vars.DOOMPILE_MACOS_NOTARIZED_RELEASE == 'true' }}
       reuse_validation: true
     secrets:
       DOOMPILE_CI_SETEC_URL: ${{ secrets.DOOMPILE_CI_SETEC_URL }}

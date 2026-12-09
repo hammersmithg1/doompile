@@ -25,6 +25,7 @@ const manifest = {
   file: basename(archive),
   size: bytes.length,
   sha256: createHash("sha256").update(bytes).digest("hex"),
+  ...(platform === "macos" && process.env.DOOMPILE_MACOS_NOTARIZED === "1" ? { notarized: true } : {}),
 };
 await writeFile(
   join(dirname(archive), "release.json"),

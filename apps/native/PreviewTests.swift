@@ -1768,6 +1768,19 @@ final class PreviewTests: XCTestCase {
         waitForLightAppearance(themeToggle)
         waitForLightNavigationInk()
         capture("preview-profile-after-hot-light")
+        let searchSettings = control("agentic-search-open")
+        require(searchSettings, "Agentic Search in desktop settings")
+        searchSettings.tap()
+        require(control("agentic-search-provider-claude"), "the search provider selector")
+        capture("preview-agentic-search-light")
+        control("agentic-search-provider-claude").tap()
+        control("agentic-search-back").tap()
+        switchToDarkAppearance()
+        searchSettings.tap()
+        require(control("agentic-search-provider-claude"), "the saved search provider")
+        capture("preview-agentic-search-dark")
+        control("agentic-search-provider-system").tap()
+        control("agentic-search-back").tap()
 #endif
     }
 

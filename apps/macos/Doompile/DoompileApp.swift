@@ -3,6 +3,7 @@ import React
 import React_RCTAppDelegate
 import ReactAppDependencyProvider
 import Sparkle
+import SafariServices
 
 @main
 @MainActor
@@ -23,15 +24,52 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var delegate: ReactDelegate?
     private var factory: RCTReactNativeFactory?
     private var updater: SPUStandardUpdaterController?
+    private var pendingSearchSetup: URL?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleURLEvent(_:withReplyEvent:)), forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
     }
 
     @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        if let value = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
+           let url = URL(string: value), url.scheme?.lowercased() == "doompile",
+           url.host?.lowercased() == "agentic-search" {
+            // This entry point needs no Doompile account. Safari still asks
+            // the user to enable the installed extension and grant its sites.
+            if window == nil { pendingSearchSetup = url }
+            else { openSearchSetup(url) }
+            return
+        }
         RCTLinkingManager.getUrlEventHandler(event, withReplyEvent: reply)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func openSearchSetup(_ url: URL) {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.user == nil, components.password == nil, components.port == nil,
+              components.fragment == nil, components.path.isEmpty || components.path == "/" else { return }
+        let parameters = components.queryItems ?? []
+        guard parameters.count <= 1, parameters.allSatisfy({ $0.name == "provider" }) else { return }
+        if let item = parameters.first {
+            let providers = ["system", "chatgpt", "claude", "perplexity", "google", "yandex", "alice", "giga"]
+            guard let provider = item.value, providers.contains(provider) else { return }
+            let defaults = UserDefaults(suiteName: "group.app.doompile")
+            defaults?.set(provider, forKey: "agenticSearch.provider")
+            defaults?.set(Date().timeIntervalSince1970 * 1000, forKey: "agenticSearch.updatedAt")
+            defaults?.synchronize()
+        }
+        SFSafariApplication.showPreferencesForExtension(withIdentifier: "app.doompile.macos.safari") { error in
+            guard error != nil else { return }
+            DispatchQueue.main.async {
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.messageText = "Откройте настройки Safari"
+                alert.informativeText = "Safari → Настройки → Расширения → Agentic Search. Включите расширение и разрешите доступ ко всем сайтам."
+                alert.addButton(withTitle: "Понятно")
+                alert.runModal()
+            }
+        }
     }
 
     func application(_ application: NSApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([NSUserActivityRestoring]) -> Void) -> Bool {
@@ -76,6 +114,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if let url = pendingSearchSetup {
+            pendingSearchSetup = nil
+            openSearchSetup(url)
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish a personal update signed with the existing Sparkle key
+        description: Publish an update using the existing Sparkle key
         type: boolean
         default: false
       signed_release:

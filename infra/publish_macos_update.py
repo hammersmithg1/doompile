@@ -78,6 +78,9 @@ def publish(source, destination):
             raise ValueError('Refusing to overwrite an immutable release archive.')
         if not target.exists():
             atomic_copy(archive, target)
+        # The public demo reads this attestation only when its build also
+        # matches the current feed. It never labels an older ad-hoc ZIP trusted.
+        atomic_copy(source / 'release.json', destination / 'release.json')
         atomic_copy(feed, current_feed)
 
 
