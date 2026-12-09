@@ -50,10 +50,12 @@ cd "$repository_root"
 export DOOMPILE_MACOS_HOST_SANDBOX=0
 python3 apps/native/prepare.py macos
 auth_args=(-allowProvisioningUpdates -authenticationKeyPath "$signing_dir/AuthKey.p8" -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID")
+# Keep the archive's entitlements with an ad-hoc signature. Automatic archive
+# signing expects a development identity; Developer ID signing happens at export.
 xcodebuild -workspace apps/macos/Doompile.xcworkspace -scheme Doompile -configuration Release -destination 'generic/platform=macOS' \
   -derivedDataPath "$signing_dir/DerivedData" \
   -archivePath "$signing_dir/Doompile.xcarchive" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
-  CODE_SIGN_IDENTITY='Developer ID Application' ENABLE_HARDENED_RUNTIME=YES \
+  CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES ENABLE_HARDENED_RUNTIME=YES \
   CURRENT_PROJECT_VERSION="$DOOMPILE_MACOS_BUILD_NUMBER" "${auth_args[@]}" archive
 xcodebuild -exportArchive -archivePath "$signing_dir/Doompile.xcarchive" -exportOptionsPlist "$signing_dir/ExportOptions.plist" -exportPath "$signing_dir/export" "${auth_args[@]}"
 application="$signing_dir/export/Doompile.app"
