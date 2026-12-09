@@ -27,7 +27,7 @@ BUNDLE_MANIFEST = 'DoompilePreview.json'
 ENVIRONMENT_INPUTS = (
     'DOOMPILE_PUBLIC_URL', 'DOOMPILE_PREVIOUS_PUBLIC_URL',
     'DOOMPILE_MACOS_UPDATE_FEED_URL', 'DOOMPILE_MACOS_UPDATE_PUBLIC_KEY',
-    'DOOMPILE_MACOS_HOST_SANDBOX',
+    'DOOMPILE_MACOS_HOST_SANDBOX', 'DOOMPILE_MACOS_SEARCH_APP_GROUP',
 )
 EXCLUDED_DIRS = {'node_modules', 'build', 'Pods', 'DerivedData', 'dist',
                  '__pycache__', '.git', '.next', 'Bundle'}

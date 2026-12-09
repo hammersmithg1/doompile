@@ -9,7 +9,14 @@
 #endif
 #import <objc/message.h>
 
-static NSString *const DPSearchGroup = @"group.app.doompile";
+static NSString *DPSearchGroup(void)
+{
+#if TARGET_OS_OSX
+  return [NSBundle.mainBundle objectForInfoDictionaryKey:@"DoompileAppGroup"] ?: @"group.app.doompile";
+#else
+  return @"group.app.doompile";
+#endif
+}
 static NSString *const DPSearchProviderKey = @"agenticSearch.provider";
 static NSString *const DPSearchUpdatedAtKey = @"agenticSearch.updatedAt";
 static NSString *const DPSearchExtension =
@@ -52,7 +59,7 @@ RCT_EXPORT_MODULE(DPAgenticSearch)
 
 - (NSMutableDictionary *)settings
 {
-  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:DPSearchGroup];
+  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:DPSearchGroup()];
   NSString *provider = [defaults stringForKey:DPSearchProviderKey];
   return [@{
     @"provider": DPIsSearchProvider(provider) ? provider : @"system",
@@ -100,7 +107,7 @@ RCT_EXPORT_METHOD(setProvider:(NSString *)provider resolver:(RCTPromiseResolveBl
     reject(@"INVALID_SEARCH_PROVIDER", @"Неизвестная поисковая система.", nil);
     return;
   }
-  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:DPSearchGroup];
+  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:DPSearchGroup()];
   [defaults setObject:provider forKey:DPSearchProviderKey];
   [defaults setDouble:NSDate.date.timeIntervalSince1970 * 1000 forKey:DPSearchUpdatedAtKey];
   // The Safari extension runs in another process and may read immediately.

@@ -1,9 +1,13 @@
 import Foundation
 import SafariServices
 
-/// Shares the host's provider choice without launching the containing iOS app.
+/// Shares the host's provider choice without launching the containing app.
 final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
+#if os(macOS)
+    private let defaults = UserDefaults(suiteName: Bundle.main.object(forInfoDictionaryKey: "DoompileAppGroup") as? String ?? "group.app.doompile")
+#else
     private let defaults = UserDefaults(suiteName: "group.app.doompile")
+#endif
     private let providers: Set<String> = ["system", "chatgpt", "claude", "perplexity", "google", "yandex", "alice", "giga"]
 
     func beginRequest(with context: NSExtensionContext) {

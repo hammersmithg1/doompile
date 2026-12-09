@@ -115,26 +115,32 @@ class PreviewProjectTests(unittest.TestCase):
         self.assertIn('path = "../ios/GigaSearch/SafariWebExtensionHandler.swift";', source)
         self.assertIn('path = "../native/DPAgenticSearch.mm";', source)
         self.assertIn('-framework SafariServices', source)
-        self.assertIn('REGISTER_APP_GROUPS = YES;', source)
+        self.assertIn('DOOMPILE_SEARCH_APP_GROUP = "group.app.doompile";', source)
         self.assertIn('name = "Embed GigaChat Search";', source)
         self.assertNotIn('DOOMPILE_PROFILE_SAFARI', source)
         entitlements = plistlib.loads((self.root / 'apps/macos/GigaSearch/GigaSearch.entitlements').read_bytes())
-        self.assertEqual(entitlements['com.apple.security.application-groups'], ['group.app.doompile'])
+        self.assertEqual(entitlements['com.apple.security.application-groups'], ['$(DOOMPILE_SEARCH_APP_GROUP)'])
         self.assertTrue(entitlements['com.apple.security.app-sandbox'])
         self.assertTrue(entitlements['com.apple.security.network.client'])
         info = plistlib.loads((self.root / 'apps/macos/GigaSearch/Info.plist').read_bytes())
         self.assertEqual(info['NSExtension']['NSExtensionPointIdentifier'], 'com.apple.Safari.web-extension')
         self.assertEqual(info['CFBundleDisplayName'], 'Agentic Search')
+        self.assertEqual(info['DoompileAppGroup'], '$(DOOMPILE_SEARCH_APP_GROUP)')
         self.assertNotIn('ITSAppUsesNonExemptEncryption', info)
 
     def test_developer_id_host_keeps_existing_unsandboxed_storage_while_extension_stays_sandboxed(self):
-        with patch.dict(os.environ, {'DOOMPILE_MACOS_HOST_SANDBOX': '0'}):
+        with patch.dict(os.environ, {'DOOMPILE_MACOS_HOST_SANDBOX': '0', 'DOOMPILE_MACOS_SEARCH_APP_GROUP': 'TESTTEAM.group.app.doompile'}):
             generator.generate('macos')
         host = plistlib.loads((self.root / 'apps/macos/Doompile/App.entitlements').read_bytes())
         extension = plistlib.loads((self.root / 'apps/macos/GigaSearch/GigaSearch.entitlements').read_bytes())
         self.assertNotIn('com.apple.security.app-sandbox', host)
         self.assertTrue(extension['com.apple.security.app-sandbox'])
         self.assertEqual(host['com.apple.security.application-groups'], extension['com.apple.security.application-groups'])
+        info = plistlib.loads((self.root / 'apps/macos/Doompile/Info.plist').read_bytes())
+        self.assertEqual(info['DoompileAppGroup'], '$(DOOMPILE_SEARCH_APP_GROUP)')
+        self.assertEqual(host['com.apple.security.application-groups'], [info['DoompileAppGroup']])
+        source = (self.root / 'apps/macos/Doompile.xcodeproj/project.pbxproj').read_text()
+        self.assertEqual(source.count('DOOMPILE_SEARCH_APP_GROUP = "TESTTEAM.group.app.doompile";'), 4)
 
 
 if __name__ == '__main__':

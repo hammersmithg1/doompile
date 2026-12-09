@@ -34,12 +34,13 @@ def generate(platform):
         'RCTNewArchEnabled': True,
         'CFBundleURLTypes': [{'CFBundleURLName': bundle, 'CFBundleURLSchemes': ['doompile']}],
     })
-    entitlements = {'com.apple.security.application-groups': ['group.app.doompile'], **link_entitlements}
+    search_group = '$(DOOMPILE_SEARCH_APP_GROUP)' if mac else 'group.app.doompile'
+    entitlements = {'com.apple.security.application-groups': [search_group], **link_entitlements}
     if mac:
         sys.path.insert(0, str(root))
         from update_configuration import update_configuration, release_build_number
         info.update(update_configuration())
-        info.update({'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'NSPrincipalClass': 'NSApplication', 'LSMinimumSystemVersion': '$(MACOSX_DEPLOYMENT_TARGET)', 'NSHighResolutionCapable': True, 'SUEnableInstallerLauncherService': True})
+        info.update({'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'NSPrincipalClass': 'NSApplication', 'LSMinimumSystemVersion': '$(MACOSX_DEPLOYMENT_TARGET)', 'NSHighResolutionCapable': True, 'SUEnableInstallerLauncherService': True, 'DoompileAppGroup': search_group})
         entitlements.update({'com.apple.security.device.audio-input': True, 'com.apple.security.network.client': True, 'com.apple.security.temporary-exception.mach-lookup.global-name': ['$(PRODUCT_BUNDLE_IDENTIFIER)-spks', '$(PRODUCT_BUNDLE_IDENTIFIER)-spki']})
         if os.environ.get('DOOMPILE_MACOS_HOST_SANDBOX', '1') != '0':
             entitlements['com.apple.security.app-sandbox'] = True
@@ -121,9 +122,9 @@ def generate(platform):
     deployment = {'MACOSX_DEPLOYMENT_TARGET': '14.0', 'SDKROOT': 'macosx', 'ENABLE_HARDENED_RUNTIME': 'YES'} if mac else {'SDKROOT': 'iphoneos', 'SUPPORTED_PLATFORMS': q('iphoneos iphonesimulator'), 'IPHONEOS_DEPLOYMENT_TARGET': '17.0', 'TARGETED_DEVICE_FAMILY': q('1'), 'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_APP)')}
     settings.update(deployment)
     if mac:
-        # Modern macOS supports group.* identifiers when the Developer ID
-        # profile authorizes them; ask automatic signing to provision them.
-        settings['REGISTER_APP_GROUPS'] = 'YES'
+        # Developer ID supplies the team's Mac-style group before generation.
+        # Unsigned previews retain the existing local test preference suite.
+        settings['DOOMPILE_SEARCH_APP_GROUP'] = q(os.environ.get('DOOMPILE_MACOS_SEARCH_APP_GROUP', 'group.app.doompile'))
     settings['OTHER_LDFLAGS'] = q('$(inherited) -ObjC -framework WebKit -framework Security -framework SafariServices')
     packages, package_products, framework_files = [], [], []
     if mac:
@@ -156,8 +157,9 @@ def generate(platform):
     if mac:
         search_info.pop('ITSAppUsesNonExemptEncryption')
         search_info['LSMinimumSystemVersion'] = '$(MACOSX_DEPLOYMENT_TARGET)'
+        search_info['DoompileAppGroup'] = search_group
     (search_root / 'Info.plist').write_bytes(plistlib.dumps(search_info, sort_keys=False))
-    search_entitlements = {'com.apple.security.application-groups': ['group.app.doompile']}
+    search_entitlements = {'com.apple.security.application-groups': [search_group]}
     if mac:
         search_entitlements.update({'com.apple.security.app-sandbox': True, 'com.apple.security.network.client': True})
     (search_root / 'GigaSearch.entitlements').write_bytes(plistlib.dumps(search_entitlements, sort_keys=False))
@@ -177,7 +179,7 @@ def generate(platform):
     if not mac:
         search_settings['PROVISIONING_PROFILE_SPECIFIER'] = q('$(DOOMPILE_PROFILE_SAFARI)')
     else:
-        search_settings['REGISTER_APP_GROUPS'] = 'YES'
+        search_settings['DOOMPILE_SEARCH_APP_GROUP'] = settings['DOOMPILE_SEARCH_APP_GROUP']
     search_sources = [file(os.path.relpath(search_source / 'SafariWebExtensionHandler.swift', root), 'sourcecode.swift')]
     # Safari expects manifest.json at the extension bundle root. Preserve nested
     # resource folders while copying the top-level files directly into it.

@@ -48,6 +48,9 @@ cd "$repository_root"
 # location. Keep that data path when moving to Developer ID; the separately
 # generated Safari extension retains its own mandatory sandbox entitlement.
 export DOOMPILE_MACOS_HOST_SANDBOX=0
+# An ad-hoc archive cannot infer TeamIdentifierPrefix from a provisioning
+# profile. Resolve the Mac-style group from the actual signing team up front.
+export DOOMPILE_MACOS_SEARCH_APP_GROUP="${APPLE_TEAM_ID}.group.app.doompile"
 python3 apps/native/prepare.py macos
 auth_args=(-allowProvisioningUpdates -authenticationKeyPath "$signing_dir/AuthKey.p8" -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID")
 # Keep the archive's entitlements with an ad-hoc signature. Automatic archive

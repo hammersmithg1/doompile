@@ -54,7 +54,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if let item = parameters.first {
             let providers = ["system", "chatgpt", "claude", "perplexity", "google", "yandex", "alice", "giga"]
             guard let provider = item.value, providers.contains(provider) else { return }
-            let defaults = UserDefaults(suiteName: "group.app.doompile")
+            let group = Bundle.main.object(forInfoDictionaryKey: "DoompileAppGroup") as? String ?? "group.app.doompile"
+            let defaults = UserDefaults(suiteName: group)
             defaults?.set(provider, forKey: "agenticSearch.provider")
             defaults?.set(Date().timeIntervalSince1970 * 1000, forKey: "agenticSearch.updatedAt")
             defaults?.synchronize()
