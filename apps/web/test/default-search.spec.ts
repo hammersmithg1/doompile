@@ -48,4 +48,17 @@ test('test query remains in fragment and unavailable extension has an explicit m
   await expect(page.locator('blockquote')).toHaveText(query);
   await expect(page.getByText('Это ручной переход:', { exact: false })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Скопировать и открыть GigaChat' })).toBeVisible();
+  await page.evaluate(() => { location.hash = 'q=' + encodeURIComponent('Следующий вопрос + & 😀'); });
+  await expect(page.locator('blockquote')).toHaveText('Следующий вопрос + & 😀');
+  await page.evaluate(() => {
+    const state = window as Window & { finishCopy?: () => void };
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: () => new Promise<void>(resolve => { state.finishCopy = resolve; }),
+    } });
+  });
+  await page.getByRole('button', { name: 'Скопировать и открыть GigaChat' }).click();
+  await page.evaluate(() => { location.hash = 'q=' + encodeURIComponent('Ещё один вопрос'); });
+  await expect(page.locator('blockquote')).toHaveText('Ещё один вопрос');
+  await page.evaluate(() => { (window as Window & { finishCopy?: () => void }).finishCopy?.(); });
+  await expect(page).toHaveURL(/#q=%D0%95/);
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import styles from '../styles.module.css';
 import { aliceQueryUrl } from '../../../lib/default-search';
 
@@ -9,25 +9,35 @@ export default function SearchGateway() {
   const [ready, setReady] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
+  const generation = useRef(0);
   useEffect(() => {
-    const url = new URL(location.href);
-    const value = url.searchParams.get('q') ?? new URLSearchParams(url.hash.slice(1)).get('q') ?? '';
-    setQuery(value.slice(0, 100000));
-    if (new URLSearchParams(url.hash.slice(1)).get('engine') === 'alice' && value.trim()) {
-      location.replace(aliceQueryUrl(value.slice(0, 100000)));
-      return;
-    }
-    // An enabled extension intercepts before this page or routes at document_start.
-    // Never auto-open Giga without it: a URL fragment alone doesn't submit a query.
-    const timer = setTimeout(() => setReady(true), 900);
-    return () => clearTimeout(timer);
+    let timer: ReturnType<typeof setTimeout>;
+    const readQuery = () => {
+      generation.current++;
+      clearTimeout(timer);
+      const url = new URL(location.href);
+      const value = url.searchParams.get('q') ?? new URLSearchParams(url.hash.slice(1)).get('q') ?? '';
+      setQuery(value.slice(0, 100000));
+      setReady(false); setCopied(false); setError('');
+      if (new URLSearchParams(url.hash.slice(1)).get('engine') === 'alice' && value.trim()) {
+        location.replace(aliceQueryUrl(value.slice(0, 100000)));
+        return;
+      }
+      // Another native search can change only this document's fragment.
+      timer = setTimeout(() => setReady(true), 900);
+    };
+    readQuery();
+    window.addEventListener('hashchange', readQuery);
+    return () => { generation.current++; clearTimeout(timer); window.removeEventListener('hashchange', readQuery); };
   }, []);
   async function copyAndOpen() {
+    const current = generation.current;
     try {
       await navigator.clipboard.writeText(query);
+      if (current !== generation.current) return;
       setCopied(true); setError('');
       location.assign('https://giga.chat/');
-    } catch { setError('Не удалось скопировать. Выделите текст запроса ниже и скопируйте его вручную.'); }
+    } catch { if (current === generation.current) setError('Не удалось скопировать. Выделите текст запроса ниже и скопируйте его вручную.'); }
   }
   return <main className={`${styles.page} ${styles.gateway}`}>
     <section className={`${styles.card} ${styles.gatewayCard}`}>
