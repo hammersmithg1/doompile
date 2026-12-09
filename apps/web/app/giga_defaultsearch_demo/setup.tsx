@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { detectSearchBrowser, detectSearchPlatform, providerQueryUrl, providerSearchTemplate, searchProviders,
+import { detectSearchBrowser, detectSearchPlatform, nativeProviderForm, providerQueryUrl, providerSearchTemplate, searchProviders,
   type SearchBrowser, type SearchInstallConfig, type SearchPlatform, type SearchProvider } from '../../lib/default-search';
 import styles from './styles.module.css';
 
@@ -38,6 +38,7 @@ export default function SearchSetup({ config, provider }: { config: SearchInstal
   const archive = browser === 'firefox' ? '/downloads/extensions/agentic-search-firefox.zip' : '/downloads/extensions/agentic-search-chromium.zip';
   const installUrl = browser === 'firefox' ? config.firefoxInstallUrl : config.chromeStoreUrl;
   const template = providerSearchTemplate(provider);
+  const nativeForm = nativeProviderForm(provider);
   const safariLink = safariMobile ? 'doompile://settings/agentic-search' : 'doompile://agentic-search?provider=' + provider;
   async function copy(value: string, label: string) {
     try { await navigator.clipboard.writeText(value); setCopied(label); }
@@ -80,7 +81,7 @@ export default function SearchSetup({ config, provider }: { config: SearchInstal
             <p>Safari не добавляет произвольные поисковики в свой список. Для {selected.name} используется расширение в приложении Doompile.</p>
             <ol className={styles.steps}>
               <li>Установите или обновите Doompile на этом устройстве.</li>
-              <li>Откройте настройки расширения кнопкой ниже.</li>
+              <li>{safariMobile ? 'Нажмите кнопку ниже, выберите ' + selected.name + ' в Doompile и нажмите «Разрешить в Safari».' : 'Откройте настройки расширения кнопкой ниже.'}</li>
               <li>Включите Agentic Search и разрешите доступ ко всем сайтам.</li>
             </ol>
           </> : safariBuiltIn ? <>
@@ -100,11 +101,11 @@ export default function SearchSetup({ config, provider }: { config: SearchInstal
               <li>Выберите {selected.name} в поле «Поисковая система по умолчанию».</li>
             </ol> : browser === 'yandex' ? <ol className={styles.steps}>
               <li>Нажмите правой кнопкой на Умную строку → «Управление поисковыми системами».</li>
-              <li>Нажмите «Добавить» и заполните поля ниже.</li>
+              <li>Если сервиса нет в списке, нажмите «Добавить» и скопируйте поля ниже.</li>
               <li>В меню добавленного сервиса выберите «Использовать по умолчанию».</li>
             </ol> : <ol className={styles.steps}>
               <li>Откройте Настройки → Поисковая система → Управление поисковыми системами и поиском по сайту.</li>
-              <li>Найдите {selected.name}. Если его нет, нажмите «Добавить» и заполните поля ниже.</li>
+              <li>Найдите {selected.name}. Если его нет, нажмите «Добавить» рядом с «Поиском по сайту» и скопируйте поля ниже.</li>
               <li>В меню сервиса выберите «Использовать по умолчанию». Для неактивного поиска сначала нажмите «Активировать».</li>
             </ol>}
             {browser !== 'yandex' && <div className={styles.actions}><button type="button" className={styles.primary} disabled={!supported}
@@ -124,22 +125,23 @@ export default function SearchSetup({ config, provider }: { config: SearchInstal
         <aside className={styles.test} aria-labelledby="test-title">
           <h3 id="test-title">Проверить передачу запроса</h3>
           <p>{browser === 'safari' ? 'Скопируйте вопрос и вставьте его в адресную строку Safari. Так проверяется выбранный поиск по умолчанию.' : 'Откройте выбранный сервис с этим вопросом.'}</p>
-          <form onSubmit={event => {
+          <form action={nativeForm?.action} method="get" onSubmit={event => {
+            if (nativeForm && browser !== 'safari') return;
             event.preventDefault();
-            const query = String(new FormData(event.currentTarget).get('q') ?? '');
+            const query = String(new FormData(event.currentTarget).get(nativeForm?.parameter ?? 'q') ?? '');
             if (!query.trim()) return;
             if (browser === 'safari') void copy(query, 'Вопрос скопирован. Вставьте его в адресную строку Safari и запустите поиск.');
             else location.assign(providerQueryUrl(provider, query, location.origin));
           }}>
             <label htmlFor="search-question">Вопрос</label>
-            <input id="search-question" name="q" defaultValue="Почему небо голубое?" required maxLength={4000} />
+            <input id="search-question" name={nativeForm?.parameter ?? 'q'} defaultValue="Почему небо голубое?" required maxLength={4000} />
             <button className={styles.secondary} type="submit" disabled={!ready}>{browser === 'safari' ? 'Скопировать вопрос для Safari' : 'Проверить поиск'}</button>
           </form>
           {provider === 'giga' && browser !== 'safari' ? <p className={styles.note}>Без помощника для GigaChat откроется страница с текстом запроса и ручной передачей. Автоматическая отправка доступна с расширением.</p>
             : <p className={styles.note}>Сервис может попросить войти в аккаунт или подтвердить отправку. Для Claude URL может только заполнить поле.</p>}
         </aside>
       </div>
-      {browser !== 'safari' && <details className={styles.details} open={browser === 'yandex'}>
+      {browser !== 'safari' && <details className={styles.details} open={browser !== 'firefox'}>
         <summary>Поля для ручного добавления {selected.name}</summary>
         <div className={styles.engineFields}>
           {[['Название', selected.name], ['Ключ', selected.keyword], ['URL с параметром %s', template]].map(([label, value]) => <div key={label}>

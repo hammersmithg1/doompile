@@ -48,6 +48,12 @@ export function aliceQueryUrl(query: string): string {
   return `https://alice.yandex.ru/?new_chat=1&alice_deeplink=${encodeURIComponent(JSON.stringify({ text: query }))}`;
 }
 
+export function nativeProviderForm(provider: SearchProvider): { action: string; parameter: string } | null {
+  if (provider === 'giga' || provider === 'alice') return null;
+  const url = new URL(providerSearchTemplate(provider));
+  return { action: url.origin + url.pathname, parameter: provider === 'yandex' ? 'text' : 'q' };
+}
+
 export function detectSearchBrowser(agent: string): SearchBrowser | null {
   if (/YaBrowser\//i.test(agent)) return 'yandex';
   if (/Firefox\/|FxiOS\//i.test(agent)) return 'firefox';
