@@ -16,6 +16,7 @@ signing_password="$(openssl rand -hex 24)"
 original_search=()
 original_default=''
 cleanup() {
+  python3 "$repository_root/apps/macos/scripts/prepare-signing.py" "$signing_dir" --cleanup >/dev/null 2>&1 || true
   if [[ -n "$original_default" ]]; then security default-keychain -d user -s "$original_default" >/dev/null 2>&1 || true; fi
   if [[ ${#original_search[@]} -gt 0 ]]; then security list-keychains -d user -s "${original_search[@]}" >/dev/null 2>&1 || true; fi
   security delete-keychain "$signing_keychain" >/dev/null 2>&1 || true
@@ -24,7 +25,7 @@ cleanup() {
 trap cleanup EXIT
 export DOOMPILE_MAC_SIGNING_DIRECTORY="$signing_dir"
 python3 - <<'PY'
-import os, base64, plistlib
+import os, base64
 from pathlib import Path
 root = Path(os.environ['DOOMPILE_MAC_SIGNING_DIRECTORY'])
 for key, filename in [('APP_STORE_CONNECT_P8_BASE64','AuthKey.p8'), ('MACOS_DEVELOPER_ID_P12_BASE64','DeveloperID.p12')]:
@@ -32,7 +33,6 @@ for key, filename in [('APP_STORE_CONNECT_P8_BASE64','AuthKey.p8'), ('MACOS_DEVE
         (root / filename).write_bytes(base64.b64decode(''.join(os.environ[key].split()), validate=True))
     except ValueError:
         raise SystemExit('Invalid signing input: ' + key) from None
-(root / 'ExportOptions.plist').write_bytes(plistlib.dumps({'method':'developer-id','teamID':os.environ['APPLE_TEAM_ID'],'signingStyle':'automatic','signingCertificate':'Developer ID Application'}))
 PY
 original_default=$(security default-keychain -d user | python3 -c 'import shlex,sys; print(shlex.split(sys.stdin.read())[0])')
 while IFS= read -r keychain_path; do original_search+=("$keychain_path"); done < <(security list-keychains -d user | python3 -c 'import shlex,sys; print("\n".join(shlex.split(sys.stdin.read())))')
@@ -52,6 +52,7 @@ export DOOMPILE_MACOS_HOST_SANDBOX=0
 # profile. Resolve the Mac-style group from the actual signing team up front.
 export DOOMPILE_MACOS_SEARCH_APP_GROUP="${APPLE_TEAM_ID}.group.app.doompile"
 python3 apps/native/prepare.py macos
+python3 apps/macos/scripts/prepare-signing.py "$signing_dir" --keychain "$signing_keychain"
 auth_args=(-allowProvisioningUpdates -authenticationKeyPath "$signing_dir/AuthKey.p8" -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID")
 # Keep the archive's entitlements with an ad-hoc signature. Automatic archive
 # signing expects a development identity; Developer ID signing happens at export.
@@ -60,11 +61,12 @@ xcodebuild -workspace apps/macos/Doompile.xcworkspace -scheme Doompile -configur
   -archivePath "$signing_dir/Doompile.xcarchive" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
   CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES ENABLE_HARDENED_RUNTIME=YES \
   CURRENT_PROJECT_VERSION="$DOOMPILE_MACOS_BUILD_NUMBER" "${auth_args[@]}" archive
-xcodebuild -exportArchive -archivePath "$signing_dir/Doompile.xcarchive" -exportOptionsPlist "$signing_dir/ExportOptions.plist" -exportPath "$signing_dir/export" "${auth_args[@]}"
+xcodebuild -exportArchive -archivePath "$signing_dir/Doompile.xcarchive" -exportOptionsPlist "$signing_dir/ExportOptions.plist" -exportPath "$signing_dir/export"
 application="$signing_dir/export/Doompile.app"
 # Xcode signs nested extensions during archive/export. Verify both exported
 # identities and their App Group profiles before submitting anything to Apple.
-python3 apps/macos/scripts/verify-safari-signing.py "$application" --team "$APPLE_TEAM_ID"
+python3 apps/macos/scripts/verify-safari-signing.py "$application" --team "$APPLE_TEAM_ID" \
+  --export-options "$signing_dir/ExportOptions.plist" --host-entitlements apps/macos/Doompile/App.entitlements
 ditto -c -k --keepParent "$application" "$signing_dir/notarization.zip"
 xcrun notarytool submit "$signing_dir/notarization.zip" --key "$signing_dir/AuthKey.p8" --key-id "$APP_STORE_CONNECT_KEY_ID" --issuer "$APP_STORE_CONNECT_ISSUER_ID" --wait
 xcrun stapler staple "$application"

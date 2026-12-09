@@ -1,8 +1,10 @@
 """Validate the App Group authorization required by the exported Safari extension."""
 from datetime import datetime, timedelta
 import contextlib
+import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import plistlib
 import subprocess
@@ -14,14 +16,19 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('macos_safari_signing', ROOT / 'apps/macos/scripts/verify-safari-signing.py')
 signing = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(signing)
+preparation_spec = importlib.util.spec_from_file_location('macos_signing_preparation', ROOT / 'apps/macos/scripts/prepare-signing.py')
+preparation = importlib.util.module_from_spec(preparation_spec)
+preparation_spec.loader.exec_module(preparation)
 
 
 class MacSafariSigningTests(unittest.TestCase):
     def profile(self, bundle='app.doompile.macos.safari'):
         return {
             'TeamIdentifier': ['TESTTEAM'], 'ProvisionsAllDevices': True,
+            'ApplicationIdentifierPrefix': ['TESTTEAM'],
             'ExpirationDate': datetime.now() + timedelta(days=1),
             'Entitlements': {'com.apple.application-identifier': 'TESTTEAM.' + bundle,
+                             'com.apple.developer.team-identifier': 'TESTTEAM',
                              'com.apple.security.application-groups': ['TESTTEAM.group.app.doompile']},
         }
 
@@ -31,10 +38,15 @@ class MacSafariSigningTests(unittest.TestCase):
             wildcard = self.profile(bundle)
             wildcard['Entitlements']['com.apple.security.application-groups'] = ['TESTTEAM.*']
             signing.validate_profile(wildcard, bundle, 'TESTTEAM')
+        legacy = self.profile()
+        legacy['ApplicationIdentifierPrefix'] = ['OLDPREFIX']
+        legacy['Entitlements']['com.apple.application-identifier'] = 'OLDPREFIX.app.doompile.macos.safari'
+        signing.validate_profile(legacy, 'app.doompile.macos.safari', 'TESTTEAM')
 
     def test_missing_group_wrong_bundle_team_and_expired_profiles_are_rejected(self):
         changes = [
             {'TeamIdentifier': ['OTHERTEAM']},
+            {'ApplicationIdentifierPrefix': ['OTHERPREFIX']},
             {'ProvisionsAllDevices': False},
             {'ExpirationDate': datetime.now() - timedelta(seconds=1)},
             {'Entitlements': {'com.apple.application-identifier': 'TESTTEAM.app.other',
@@ -59,6 +71,53 @@ class MacSafariSigningTests(unittest.TestCase):
             profile['Entitlements']['com.apple.developer.associated-domains'] = grant
             signing.validate_profile(profile, 'app.doompile.macos', 'TESTTEAM', domains)
 
+    def candidate(self, certificate=b'local-certificate'):
+        profile = self.profile('app.doompile.macos')
+        profile.update(UUID='12345678-ABCD-1234-ABCD-123456789ABC', DeveloperCertificates=[certificate])
+        profile['Entitlements']['com.apple.developer.associated-domains'] = '*'
+        return ({'attributes': {'profileType': 'MAC_APP_DIRECT', 'profileState': 'ACTIVE'}}, profile, b'signed-profile')
+
+    def test_manual_export_selects_only_current_profiles_for_the_imported_certificate(self):
+        valid = self.candidate()
+        other_certificate = self.candidate(b'other-certificate')
+        expired = self.candidate()
+        expired[1]['ExpirationDate'] = datetime.now() - timedelta(seconds=1)
+        other_domains = self.candidate()
+        other_domains[1]['Entitlements']['com.apple.developer.associated-domains'] = ['applinks:other.example']
+        inactive = self.candidate()
+        inactive[0]['attributes']['profileState'] = 'INVALID'
+        candidates = [other_certificate, expired, other_domains, inactive]
+        with self.assertRaisesRegex(ValueError, 'No valid local Developer ID profile'):
+            preparation.choose_profile(candidates, 'app.doompile.macos', 'TESTTEAM', b'local-certificate', ['applinks:example.com'])
+        chosen = preparation.choose_profile([*candidates, valid], 'app.doompile.macos', 'TESTTEAM', b'local-certificate', ['applinks:example.com'])
+        self.assertEqual(chosen, valid)
+
+    def test_export_must_use_the_selected_leaf_certificate_and_profile(self):
+        _, profile, _ = self.candidate()
+        certificate = b'local-certificate'
+        options = {'signingCertificate': hashlib.sha1(certificate).hexdigest(),
+                   'provisioningProfiles': {'app.doompile.macos': profile['UUID']}}
+        signing.validate_export_selection(certificate, profile, 'app.doompile.macos', options)
+        for change in ({'UUID': 'another-profile'}, {'DeveloperCertificates': [b'another-certificate']}):
+            with self.assertRaises(ValueError):
+                signing.validate_export_selection(certificate, {**profile, **change}, 'app.doompile.macos', options)
+        with self.assertRaises(ValueError):
+            signing.validate_export_selection(b'another-certificate', profile, 'app.doompile.macos', options)
+
+    def test_cleanup_removes_only_profiles_installed_by_this_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profiles = root / 'profiles'
+            profiles.mkdir()
+            owned = profiles / '12345678-ABCD-1234-ABCD-123456789ABC.provisionprofile'
+            existing = profiles / 'existing.provisionprofile'
+            owned.write_bytes(b'owned')
+            existing.write_bytes(b'existing')
+            (root / 'installed-profiles.json').write_text(json.dumps([str(owned)]))
+            with patch.object(preparation, 'profiles_directory', return_value=profiles):
+                preparation.cleanup(root)
+            self.assertFalse(owned.exists())
+            self.assertEqual(existing.read_bytes(), b'existing')
     def test_export_requires_matching_info_and_signed_group_without_requiring_a_legacy_profile(self):
         group = 'TESTTEAM.group.app.doompile'
         with tempfile.TemporaryDirectory() as directory:
@@ -90,6 +149,8 @@ class MacSafariSigningTests(unittest.TestCase):
 
             with patch.object(signing, 'command', command), contextlib.redirect_stdout(io.StringIO()):
                 signing.verify(app, 'TESTTEAM')
+                with self.assertRaisesRegex(ValueError, 'Associated Domains changed'):
+                    signing.verify(app, 'TESTTEAM', expected_domains=['applinks:example.com'])
                 signed_domains = ['applinks:example.com']
                 with self.assertRaisesRegex(ValueError, 'Associated Domains require'):
                     signing.verify(app, 'TESTTEAM')
