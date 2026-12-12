@@ -23,6 +23,8 @@ python3 ~/.agents/common/scripts/agent_secrets.py -- \
 общий `both` запускайте явно для более широкой проверки.
 `--scenario navigation` проверяет мобильные переходы, поиск и профиль либо
 десктопные вкладки с независимыми документами.
+На macOS профиль и его горячую смену темы снимает `--scenario daily`;
+в десктопном `navigation` этих состояний нет.
 `--platform ios --scenario safari` проверяет тестовое поисковое расширение
 в системных настройках и реальном Safari; см. [поиск в GigaChat](safari-search.md).
 `--platform ios --scenario safari-recovery` отдельно снимает реальный timeout-баннер
