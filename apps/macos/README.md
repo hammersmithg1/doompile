@@ -1,6 +1,6 @@
 # Doompile for macOS
 
-The Mac app hosts the common React Native components and controller using the matching Microsoft React Native macOS runtime. It uses the same offline Tiptap editor in WKWebView, atomic cache storage and Keychain session storage as iOS. The original `app.doompile.macos` bundle identity, app icon, Sparkle 2.10 runtime and signed update channel are preserved. The old native interface, global capture, Safari extension and other product features are removed.
+The Mac app hosts the common React Native components and controller using the matching Microsoft React Native macOS runtime. It uses the same offline Tiptap editor in WKWebView, atomic cache storage and Keychain session storage as iOS. The original `app.doompile.macos` bundle identity, app icon, Sparkle 2.10 runtime and signed update channel are preserved. Browser extensions and the experimental search-setup deep link are not bundled with the Mac app. The Safari search extension is retained only in the iOS app.
 
 On a Mac with Xcode 26 and CocoaPods:
 

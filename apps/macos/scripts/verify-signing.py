@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the exported Developer ID app and Safari extension before publication."""
+"""Verify the exported Developer ID app before publication."""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -8,8 +8,6 @@ import plistlib
 import re
 import subprocess
 import tempfile
-
-GROUP_SUFFIX = '.group.app.doompile'
 
 
 def require(condition, message):
@@ -31,9 +29,6 @@ def validate_profile(profile, bundle, team, associated_domains=()):
             'Provisioning profile entitlement belongs to another team')
     require(not entitlements.get('get-task-allow') and not entitlements.get('com.apple.security.get-task-allow'),
             'A distribution profile must not allow debugging')
-    groups = entitlements.get('com.apple.security.application-groups', [])
-    require(team + GROUP_SUFFIX in groups or team + '.*' in groups,
-            'Provisioning profile does not authorize the shared search settings group')
     domains = entitlements.get('com.apple.developer.associated-domains', [])
     if isinstance(domains, str):
         domains = [domains]
@@ -73,50 +68,35 @@ def extract_leaf_certificate(path):
 
 
 def verify(application, team, options=None, expected_domains=None):
-    group = team + GROUP_SUFFIX
-    extension = application / 'Contents/PlugIns/DoompileGigaSearch.appex'
-    require(extension.is_dir(), 'The Mac Safari search extension is missing')
+    require(not list(application.glob('Contents/PlugIns/*.appex')),
+            'The Mac app must not contain browser extensions')
     command('codesign', '--verify', '--deep', '--strict', str(application))
-    version = None
-    for path, bundle in ((application, 'app.doompile.macos'), (extension, 'app.doompile.macos.safari')):
-        info = plistlib.loads((path / 'Contents/Info.plist').read_bytes())
-        require(info.get('CFBundleIdentifier') == bundle, 'Unexpected application or Safari bundle identity')
-        require(info.get('DoompileAppGroup') == group, 'App Group setting must match the signing team')
-        if version is None:
-            version = (info.get('CFBundleShortVersionString'), info.get('CFBundleVersion'))
-        require((info.get('CFBundleShortVersionString'), info.get('CFBundleVersion')) == version,
-                'Application and Safari extension versions differ')
-        signature = command('codesign', '--display', '--verbose=4', str(path)).stderr.decode()
-        require('Authority=Developer ID Application:' in signature and 'TeamIdentifier=' + team in signature,
-                'Application and extension must use this team\'s Developer ID identity')
-        require(re.search(r'flags=0x[0-9a-f]+\([^)]*\bruntime\b', signature) is not None,
-                'Application and extension must enable hardened runtime')
-        entitlements = plistlib.loads(command('codesign', '--display', '--entitlements', ':-', str(path)).stdout)
-        if path == application and expected_domains is not None:
-            require(set(entitlements.get('com.apple.developer.associated-domains', [])) == set(expected_domains),
-                    'Associated Domains changed during export')
-        require(entitlements.get('com.apple.security.application-groups') == [group],
-                'Shared settings entitlement must match the signing team')
-        if path == extension:
-            require(entitlements.get('com.apple.security.app-sandbox') is True, 'Safari extension must be sandboxed')
-        else:
-            require(entitlements.get('com.apple.security.app-sandbox') is not True,
-                    'Changing the installed host sandbox would relocate its existing data')
-        profile_path = path / 'Contents/embedded.provisionprofile'
-        domains = entitlements.get('com.apple.developer.associated-domains', [])
-        require(not domains or profile_path.is_file(), 'Associated Domains require a provisioning profile')
-        require(options is None or profile_path.is_file(), 'Manual export must embed its selected provisioning profile')
-        # A team-prefixed Mac group is authorized by the code signature alone.
-        # If Xcode embeds a profile for other capabilities, validate it too.
-        if profile_path.is_file():
-            profile = plistlib.loads(command('security', 'cms', '-D', '-i', str(profile_path)).stdout)
-            validate_profile(profile, bundle, team, domains)
-            if options is not None:
-                validate_export_selection(extract_leaf_certificate(path), profile, bundle, options)
-        executable = path / 'Contents/MacOS' / info['CFBundleExecutable']
-        command('xcrun', 'lipo', str(executable), '-verify_arch', 'arm64', 'x86_64')
-    require((extension / 'Contents/Resources/manifest.json').is_file(), 'Safari web resources are missing')
-    print('Verified Developer ID app and Safari extension, team-scoped App Group, any embedded profiles, hardened runtime and both Mac architectures.')
+    bundle = 'app.doompile.macos'
+    info = plistlib.loads((application / 'Contents/Info.plist').read_bytes())
+    require(info.get('CFBundleIdentifier') == bundle, 'Unexpected application bundle identity')
+    signature = command('codesign', '--display', '--verbose=4', str(application)).stderr.decode()
+    require('Authority=Developer ID Application:' in signature and 'TeamIdentifier=' + team in signature,
+            'Application must use this team\'s Developer ID identity')
+    require(re.search(r'flags=0x[0-9a-f]+\([^)]*\bruntime\b', signature) is not None,
+            'Application must enable hardened runtime')
+    entitlements = plistlib.loads(command('codesign', '--display', '--entitlements', ':-', str(application)).stdout)
+    if expected_domains is not None:
+        require(set(entitlements.get('com.apple.developer.associated-domains', [])) == set(expected_domains),
+                'Associated Domains changed during export')
+    require(entitlements.get('com.apple.security.app-sandbox') is not True,
+            'Changing the installed host sandbox would relocate its existing data')
+    profile_path = application / 'Contents/embedded.provisionprofile'
+    domains = entitlements.get('com.apple.developer.associated-domains', [])
+    require(not domains or profile_path.is_file(), 'Associated Domains require a provisioning profile')
+    require(options is None or profile_path.is_file(), 'Manual export must embed its selected provisioning profile')
+    if profile_path.is_file():
+        profile = plistlib.loads(command('security', 'cms', '-D', '-i', str(profile_path)).stdout)
+        validate_profile(profile, bundle, team, domains)
+        if options is not None:
+            validate_export_selection(extract_leaf_certificate(application), profile, bundle, options)
+    executable = application / 'Contents/MacOS' / info['CFBundleExecutable']
+    command('xcrun', 'lipo', str(executable), '-verify_arch', 'arm64', 'x86_64')
+    print('Verified Developer ID app, embedded profile, hardened runtime and both Mac architectures.')
 
 
 if __name__ == '__main__':
@@ -130,4 +110,4 @@ if __name__ == '__main__':
         expected_domains = plistlib.loads(args.host_entitlements.read_bytes()).get('com.apple.developer.associated-domains', [])
         verify(args.application, args.team, plistlib.loads(args.export_options.read_bytes()), expected_domains)
     except (ValueError, KeyError, OSError, plistlib.InvalidFileException) as error:
-        raise SystemExit('Mac Safari signing verification failed: ' + str(error)) from None
+        raise SystemExit('Mac signing verification failed: ' + str(error)) from None

@@ -4,7 +4,6 @@ node_modules
 **/data
 **/build
 **/DerivedData
-extensions/clipper/dist
 .env*
 *.p12
 *.p8
@@ -15,7 +14,6 @@ docs/design
 **/.build
 test-results
 playwright-report
-extensions/clipper/.test-build
 apps/macos/dist
 /downloads
 

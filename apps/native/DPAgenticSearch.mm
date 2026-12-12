@@ -1,30 +1,12 @@
 #import <React/RCTBridgeModule.h>
 #import <Foundation/Foundation.h>
-#import <TargetConditionals.h>
-#if TARGET_OS_OSX
-#import <AppKit/AppKit.h>
-#import <SafariServices/SafariServices.h>
-#else
 #import <UIKit/UIKit.h>
-#endif
 #import <objc/message.h>
 
-static NSString *DPSearchGroup(void)
-{
-#if TARGET_OS_OSX
-  return [NSBundle.mainBundle objectForInfoDictionaryKey:@"DoompileAppGroup"] ?: @"group.app.doompile";
-#else
-  return @"group.app.doompile";
-#endif
-}
+static NSString *const DPSearchGroup = @"group.app.doompile";
 static NSString *const DPSearchProviderKey = @"agenticSearch.provider";
 static NSString *const DPSearchUpdatedAtKey = @"agenticSearch.updatedAt";
-static NSString *const DPSearchExtension =
-#if TARGET_OS_OSX
-  @"app.doompile.macos.safari";
-#else
-  @"app.doompile.safari";
-#endif
+static NSString *const DPSearchExtension = @"app.doompile.safari";
 
 static BOOL DPIsSearchProvider(NSString *value)
 {
@@ -35,21 +17,15 @@ static BOOL DPIsSearchProvider(NSString *value)
 // and build SDKs predating iOS 26.2 can still compile and run this host.
 static BOOL DPSearchSettingsSupported(void)
 {
-#if TARGET_OS_OSX
-  return [SFSafariApplication respondsToSelector:@selector(showPreferencesForExtensionWithIdentifier:completionHandler:)];
-#else
   return [NSClassFromString(@"SFSafariSettings") respondsToSelector:NSSelectorFromString(@"openExtensionsSettingsForIdentifiers:completionHandler:")];
-#endif
 }
 
 @interface DPAgenticSearch : NSObject <RCTBridgeModule>
-#if !TARGET_OS_OSX
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *settingsOpenTimes;
 - (void)openSafariSettingsForIdentifiers:(NSArray<NSString *> *)identifiers
                            detailError:(NSError *)detailError
                               resolver:(RCTPromiseResolveBlock)resolve
                               rejecter:(RCTPromiseRejectBlock)reject;
-#endif
 @end
 
 @implementation DPAgenticSearch
@@ -59,7 +35,7 @@ RCT_EXPORT_MODULE(DPAgenticSearch)
 
 - (NSMutableDictionary *)settings
 {
-  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:DPSearchGroup()];
+  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:DPSearchGroup];
   NSString *provider = [defaults stringForKey:DPSearchProviderKey];
   return [@{
     @"provider": DPIsSearchProvider(provider) ? provider : @"system",
@@ -107,7 +83,7 @@ RCT_EXPORT_METHOD(setProvider:(NSString *)provider resolver:(RCTPromiseResolveBl
     reject(@"INVALID_SEARCH_PROVIDER", @"Неизвестная поисковая система.", nil);
     return;
   }
-  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:DPSearchGroup()];
+  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:DPSearchGroup];
   [defaults setObject:provider forKey:DPSearchProviderKey];
   [defaults setDouble:NSDate.date.timeIntervalSince1970 * 1000 forKey:DPSearchUpdatedAtKey];
   // The Safari extension runs in another process and may read immediately.
@@ -117,14 +93,6 @@ RCT_EXPORT_METHOD(setProvider:(NSString *)provider resolver:(RCTPromiseResolveBl
 
 RCT_EXPORT_METHOD(openSettings:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 {
-#if TARGET_OS_OSX
-  [SFSafariApplication showPreferencesForExtensionWithIdentifier:DPSearchExtension completionHandler:^(NSError *error) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (error) reject(@"SAFARI_SETTINGS_FAILED", @"Откройте Safari → Настройки → Расширения → Agentic Search.", error);
-      else resolve(nil);
-    });
-  }];
-#else
   if (!DPSearchSettingsSupported()) {
     reject(@"SAFARI_SETTINGS_UNAVAILABLE", @"Откройте Настройки → Приложения → Safari → Расширения.", nil);
     return;
@@ -134,10 +102,8 @@ RCT_EXPORT_METHOD(openSettings:(RCTPromiseResolveBlock)resolve rejecter:(RCTProm
     return;
   }
   [self openSafariSettingsForIdentifiers:@[DPSearchExtension] detailError:nil resolver:resolve rejecter:reject];
-#endif
 }
 
-#if !TARGET_OS_OSX
 - (void)openSafariSettingsForIdentifiers:(NSArray<NSString *> *)identifiers
                            detailError:(NSError *)detailError
                               resolver:(RCTPromiseResolveBlock)resolve
@@ -180,5 +146,4 @@ RCT_EXPORT_METHOD(openSettings:(RCTPromiseResolveBlock)resolve rejecter:(RCTProm
   // belongs to Safari's export/management formats, not the bundle identifier.
   ((void (*)(id, SEL, NSArray *, id))objc_msgSend)(settingsClass, selector, identifiers, completion);
 }
-#endif
 @end

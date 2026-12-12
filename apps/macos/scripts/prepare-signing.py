@@ -23,7 +23,7 @@ def module(name, path):
     return value
 
 
-signing = module('mac_safari_signing', Path(__file__).with_name('verify-safari-signing.py'))
+signing = module('mac_signing', Path(__file__).with_name('verify-signing.py'))
 api = module('mac_signing_apple_api', ROOT / '.agents/ci/apple_api.py')
 
 
@@ -119,38 +119,38 @@ def prepare(directory, keychain):
     domains = host.get('com.apple.developer.associated-domains', [])
     selected = {}
     installed = []
-    for bundle in ('app.doompile.macos', 'app.doompile.macos.safari'):
-        rows = api_rows('/v1/bundleIds?' + urlencode({'filter[identifier]': bundle}))
-        rows = [row for row in rows if row.get('attributes', {}).get('identifier') == bundle]
-        signing.require(len(rows) == 1, 'Expected one registered identifier for ' + bundle)
-        records = api_rows('/v1/bundleIds/' + rows[0]['id'] + '/profiles?limit=200')
-        candidates = []
-        for record in records:
-            content = base64.b64decode(record['attributes']['profileContent'], validate=True)
-            profile = plistlib.loads(run(['security', 'cms', '-D'], data=content))
-            candidates.append((record, profile, content))
-        _, profile, content = choose_profile(candidates, bundle, team, certificate, domains if bundle == 'app.doompile.macos' else ())
-        destination = profiles_directory() / (profile['UUID'] + '.provisionprofile')
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.exists():
-            signing.require(destination.read_bytes() == content, 'Refusing to replace an existing provisioning profile')
-        else:
-            installed.append(str(destination))
+    bundle = 'app.doompile.macos'
+    rows = api_rows('/v1/bundleIds?' + urlencode({'filter[identifier]': bundle}))
+    rows = [row for row in rows if row.get('attributes', {}).get('identifier') == bundle]
+    signing.require(len(rows) == 1, 'Expected one registered identifier for ' + bundle)
+    records = api_rows('/v1/bundleIds/' + rows[0]['id'] + '/profiles?limit=200')
+    candidates = []
+    for record in records:
+        content = base64.b64decode(record['attributes']['profileContent'], validate=True)
+        profile = plistlib.loads(run(['security', 'cms', '-D'], data=content))
+        candidates.append((record, profile, content))
+    _, profile, content = choose_profile(candidates, bundle, team, certificate, domains)
+    destination = profiles_directory() / (profile['UUID'] + '.provisionprofile')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        signing.require(destination.read_bytes() == content, 'Refusing to replace an existing provisioning profile')
+    else:
+        installed.append(str(destination))
+        save_ledger(directory, installed)
+        try:
+            with destination.open('xb') as output:
+                output.write(content)
+            destination.chmod(0o600)
+        except FileExistsError:
+            installed.remove(str(destination))
             save_ledger(directory, installed)
-            try:
-                with destination.open('xb') as output:
-                    output.write(content)
-                destination.chmod(0o600)
-            except FileExistsError:
-                installed.remove(str(destination))
-                save_ledger(directory, installed)
-                raise ValueError('A provisioning profile appeared during installation') from None
-        selected[bundle] = profile['UUID']
+            raise ValueError('A provisioning profile appeared during installation') from None
+    selected[bundle] = profile['UUID']
     options = {'method': 'developer-id', 'destination': 'export', 'teamID': team, 'signingStyle': 'manual',
                'manageAppVersionAndBuildNumber': False,
                'signingCertificate': fingerprint, 'provisioningProfiles': selected}
     (directory / 'ExportOptions.plist').write_bytes(plistlib.dumps(options))
-    print('Verified local Developer ID identity and both matching profiles; manual export is ready.')
+    print('Verified local Developer ID identity and matching host profile; manual export is ready.')
 
 
 if __name__ == '__main__':

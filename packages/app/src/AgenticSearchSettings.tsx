@@ -1,4 +1,4 @@
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { agenticSearchProviders, type AgenticSearchControls } from "./agentic-search";
 import type { AppColors } from "./theme";
 import { Icon, webA11y } from "./Ui";
@@ -61,15 +61,13 @@ export function AgenticSearchSettings({
       <View>
         {agenticSearchProviders.map((provider, index) => {
           const selected = controls.provider === provider.id;
-          // RN macOS Fabric exposes radio as a disabled generic AX view.
-          // A selectable button keeps native activation and the choice state.
           return (
             <Pressable
               key={provider.id}
               testID={`agentic-search-provider-${provider.id}`}
-              accessibilityRole={Platform.OS === "macos" ? "button" : "radio"}
+              accessibilityRole="radio"
               accessibilityLabel={provider.label}
-              accessibilityState={{ checked: selected, disabled, ...(Platform.OS === "macos" ? { selected } : {}) }}
+              accessibilityState={{ checked: selected, disabled }}
               {...webA11y({ checked: selected, disabled })}
               disabled={disabled}
               onPress={() => controls.onChange(provider.id)}

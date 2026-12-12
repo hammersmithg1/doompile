@@ -27,7 +27,7 @@ BUNDLE_MANIFEST = 'DoompilePreview.json'
 ENVIRONMENT_INPUTS = (
     'DOOMPILE_PUBLIC_URL', 'DOOMPILE_PREVIOUS_PUBLIC_URL',
     'DOOMPILE_MACOS_UPDATE_FEED_URL', 'DOOMPILE_MACOS_UPDATE_PUBLIC_KEY',
-    'DOOMPILE_MACOS_HOST_SANDBOX', 'DOOMPILE_MACOS_SEARCH_APP_GROUP',
+    'DOOMPILE_MACOS_HOST_SANDBOX',
 )
 EXCLUDED_DIRS = {'node_modules', 'build', 'Pods', 'DerivedData', 'dist',
                  '__pycache__', '.git', '.next', 'Bundle'}
@@ -99,7 +99,8 @@ def native_inputs(root, target, driver):
         if not path.is_file():
             raise ValueError('Missing native preview input: ' + str(path.relative_to(root)))
     native = [path for path in files_under(root / 'apps/native')
-              if path.suffix in ('.swift', '.mm', '.m', '.h', '.c', '.cpp', '.py', '.rb')]
+              if path.suffix in ('.swift', '.mm', '.m', '.h', '.c', '.cpp', '.py', '.rb')
+              and (target == 'ios' or path.name != 'DPAgenticSearch.mm')]
     host = [path for path in files_under(root / f'apps/{target}/Doompile')
             if path.name not in ('Info.plist', 'Info-Release.plist', 'App.entitlements')]
     # The independent Watch UI test runner is not compiled into the iPhone shell.
@@ -109,7 +110,7 @@ def native_inputs(root, target, driver):
     search_root = root / 'apps/ios/GigaSearch'
     search = [path for path in files_under(search_root)
               if search_root / 'Resources' in path.parents
-              or path.parent == search_root and path.suffix in ('.swift', '.xcprivacy')]
+              or path.parent == search_root and path.suffix in ('.swift', '.xcprivacy')] if target == 'ios' else []
     assets = files_under(root / 'packages/design/BrandAssets.xcassets')
     if not assets:
         raise ValueError('Generated BrandAssets.xcassets are required for native preview')

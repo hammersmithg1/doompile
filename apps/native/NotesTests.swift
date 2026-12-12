@@ -882,6 +882,9 @@ final class NotesTests: XCTestCase {
         let themeToggle = control("theme-toggle")
         waitForInteraction(themeToggle)
         capture("profile-settings-dark")
+#if os(macOS)
+        XCTAssertFalse(control("agentic-search-open").exists, "Safari search settings are available only in the iOS app")
+#else
         // Review the actual shared settings UI in the existing profile pass.
         // The provider is restored before continuing the other app scenarios.
         let searchSettings = control("agentic-search-open")
@@ -896,12 +899,14 @@ final class NotesTests: XCTestCase {
             searchSettings.exists && searchSettings.label.contains("Claude")
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [selectedClaude], timeout: 5), .completed)
+#endif
         themeToggle.tap()
 #if os(macOS)
         waitForLightAppearance(themeToggle)
         waitForLightNavigationInk()
 #endif
         capture("profile-settings-light")
+#if !os(macOS)
         searchSettings.tap()
         waitForInteraction(control("agentic-search-provider-system"))
         control("agentic-search-provider-system").tap()
@@ -914,6 +919,7 @@ final class NotesTests: XCTestCase {
         waitForInteraction(control("agentic-search-provider-system"))
         capture("agentic-search-light")
         control("agentic-search-back").tap()
+#endif
     }
 
     func testDailyInboxCalendarAndHiddenProfile() {

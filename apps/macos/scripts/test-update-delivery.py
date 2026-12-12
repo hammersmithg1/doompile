@@ -28,11 +28,7 @@ def test_delivery(application, sparkle_bin):
     info = plistlib.loads((application / 'Contents/Info.plist').read_bytes())
     assert info['CFBundleIdentifier'] == 'app.doompile.macos', 'Installed app identity changed'
     extensions = list(application.glob('Contents/PlugIns/*.appex'))
-    assert len(extensions) == 1, 'Only the current Safari search extension may be embedded'
-    extension_info = plistlib.loads((extensions[0] / 'Contents/Info.plist').read_bytes())
-    assert extension_info['CFBundleIdentifier'] == 'app.doompile.macos.safari', 'Unexpected embedded extension'
-    assert extension_info['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.Safari.web-extension'
-    assert (extensions[0] / 'Contents/Resources/manifest.json').is_file(), 'Safari search resources missing'
+    assert not extensions, 'The Mac app must not embed browser extensions'
     with tempfile.TemporaryDirectory(prefix='doompile-update-delivery-') as temporary:
         root = Path(temporary)
         generated = subprocess.run([

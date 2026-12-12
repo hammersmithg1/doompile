@@ -45,12 +45,8 @@ security import "$signing_dir/DeveloperID.p12" -P "${MACOS_DEVELOPER_ID_P12_PASS
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$signing_password" "$signing_keychain" >/dev/null
 cd "$repository_root"
 # Installed personal builds use the host's unsandboxed Application Support
-# location. Keep that data path when moving to Developer ID; the separately
-# generated Safari extension retains its own mandatory sandbox entitlement.
+# location. Keep that data path when moving to Developer ID.
 export DOOMPILE_MACOS_HOST_SANDBOX=0
-# An ad-hoc archive cannot infer TeamIdentifierPrefix from a provisioning
-# profile. Resolve the Mac-style group from the actual signing team up front.
-export DOOMPILE_MACOS_SEARCH_APP_GROUP="${APPLE_TEAM_ID}.group.app.doompile"
 python3 apps/native/prepare.py macos
 python3 apps/macos/scripts/prepare-signing.py "$signing_dir" --keychain "$signing_keychain"
 auth_args=(-allowProvisioningUpdates -authenticationKeyPath "$signing_dir/AuthKey.p8" -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID")
@@ -63,9 +59,8 @@ xcodebuild -workspace apps/macos/Doompile.xcworkspace -scheme Doompile -configur
   CURRENT_PROJECT_VERSION="$DOOMPILE_MACOS_BUILD_NUMBER" "${auth_args[@]}" archive
 xcodebuild -exportArchive -archivePath "$signing_dir/Doompile.xcarchive" -exportOptionsPlist "$signing_dir/ExportOptions.plist" -exportPath "$signing_dir/export"
 application="$signing_dir/export/Doompile.app"
-# Xcode signs nested extensions during archive/export. Verify both exported
-# identities and their App Group profiles before submitting anything to Apple.
-python3 apps/macos/scripts/verify-safari-signing.py "$application" --team "$APPLE_TEAM_ID" \
+# Verify the exported identity and host profile before submitting to Apple.
+python3 apps/macos/scripts/verify-signing.py "$application" --team "$APPLE_TEAM_ID" \
   --export-options "$signing_dir/ExportOptions.plist" --host-entitlements apps/macos/Doompile/App.entitlements
 ditto -c -k --keepParent "$application" "$signing_dir/notarization.zip"
 xcrun notarytool submit "$signing_dir/notarization.zip" --key "$signing_dir/AuthKey.p8" --key-id "$APP_STORE_CONNECT_KEY_ID" --issuer "$APP_STORE_CONNECT_ISSUER_ID" --wait
