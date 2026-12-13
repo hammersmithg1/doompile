@@ -291,6 +291,20 @@ test("Review a private import, sync once, skip duplicates and export original me
   await id("nav-daily").click();
   await expect(page.getByText("Запись на ходу", { exact: true })).toBeVisible();
   await expect(page.locator('[data-testid^="event-"]').first()).toContainText("Синхронизация");
+  if (info.project.name === "desktop") {
+    const original = page.viewportSize()!;
+    const week = page.getByText("В ближайшие 7 дней", { exact: true });
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect(week).toBeVisible();
+    await capture(page, info, "daily-desktop-1024");
+    await page.setViewportSize({ width: 930, height: 768 });
+    await expect(week).toBeHidden();
+    await id("desktop-toggle-sidebar").click();
+    await expect(week).toBeVisible();
+    await id("desktop-toggle-sidebar").click();
+    await page.setViewportSize(original);
+    await expect(week).toBeVisible();
+  }
   await id("nav-tasks").click();
   await id("new-task").click();
   await id("task-title").fill("Обычная задача");

@@ -176,7 +176,7 @@ function NoteTree({
           </>
         ) : (
           <Text style={[styles.emptyTree, { color: colors.muted }]}>
-            Создайте первую заметку кнопкой с карандашом.
+            Создай заметку кнопкой с карандашом.
           </Text>
         )}
       </View>

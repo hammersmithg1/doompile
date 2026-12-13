@@ -402,7 +402,7 @@ export function DayAgenda({
           style={({ pressed }) => [styles.add, { opacity: pressed ? 0.6 : 1 }]}
         >
           <Icon name="plus" size={19} color={colors.accent} />
-          <Text style={{ color: colors.accent, fontSize: 15, fontWeight: "600" }}>Встреча</Text>
+          <Text style={{ color: colors.accent, fontSize: 15, fontWeight: "600" }}>{label ? "Встреча" : "Добавить"}</Text>
         </Pressable>
       </View>
       {showEmpty && !events.length && (

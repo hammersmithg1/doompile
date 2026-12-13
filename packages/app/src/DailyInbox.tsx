@@ -931,6 +931,7 @@ export function DailyInbox({
   },[active]);
   const [composerFocused, setComposerFocused] = useState(false);
   const [composerWidth, setComposerWidth] = useState(0);
+  const [feedWidth, setFeedWidth] = useState(0);
   const composerRef = useRef<TextInput>(null);
   const isActive = useRef(active);
   isActive.current = active;
@@ -1396,6 +1397,7 @@ export function DailyInbox({
         testID="daily-scroll"
         onLayout={(e) => {
           if (!isActive.current) return;
+          if (desktop) setFeedWidth(e.nativeEvent.layout.width);
           viewportHeight.current = e.nativeEvent.layout.height;
           atBottom.current =
             contentHeight.current <=
@@ -1486,7 +1488,7 @@ export function DailyInbox({
               onMeeting={day => { Keyboard.dismiss(); setMeetingDay(day); }}
               onDay={select}
               onCapture={(day, item) => setCapture({day,item})}
-              wide={desktop && viewportWidth >= 1070}
+              wide={desktop && feedWidth >= 720}
               showDateHeading={!desktop || day !== days[0]}
               task={session.taskDrafts[day] ?? ""}
               taskInput={session.taskInputs[day] ?? false}

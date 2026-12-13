@@ -2,6 +2,7 @@
 // mode shares this disposable loopback fixture but starts Next in dev mode.
 const focus = process.argv.includes('--focus');
 if (focus && process.env.CI) throw new Error('The CI suite must use the production server.');
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer, request as upstreamRequest } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -82,7 +83,7 @@ try {
           response.end(JSON.stringify({ error: 'Invalid fixture UUID.' }));
           return;
         }
-        const subject = fixtures.length ? `mvp-ui-fixture-${fixtures[0].toLowerCase()}` : 'mvp-ui-fixture';
+        const subject = `mvp-ui-fixture-${fixtures[0]?.toLowerCase() ?? randomUUID()}`;
         const user = fixture.login({ provider: 'development', subject, email: 'fixture@localhost', emailVerified: false, name: 'Тестовый аккаунт' });
         const { token } = fixture.issue(user.id, 'web');
         response.writeHead(303, { Location: '/', 'Set-Cookie': `doompile_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400`, 'Cache-Control': 'no-store' });
