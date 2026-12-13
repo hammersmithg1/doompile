@@ -44,7 +44,7 @@
 
 ### Проверки
 
-Для разработки используй проверки [по типу изменения](../.agents/AGENTS.md). `npm run verify` проверяет приложение и production build. `npm run verify:ui` запускает Chromium, WebKit и тесты Safari-расширения. `npm run verify:native` требует macOS и Xcode. На готовом кандидате эти проверки выполняет [основной workflow](../.github/workflows/web.yml).
+Для разработки используй проверки [по типу изменения](../.agents/AGENTS.md). `npm run verify` проверяет приложение и production build. `npm run verify:ui` запускает Chromium, WebKit и тесты Safari-расширения. `npm run verify:native` требует macOS и Xcode. На готовом кандидате [основной workflow](../.github/workflows/web.yml) выполняет эти проверки параллельно. Задача `check` запускает `npm run verify -- checks` с типами и тестами. Задача `ui` один раз собирает web, копирует standalone-сервер, статику и `public` во временный каталог за пределами исходников и проверяет его в браузерах. Локальный `npm run verify` по-прежнему включает production-сборку.
 
 `shared:generate` обновляет только дизайн-экспорты. `editor:build` собирает автономный редактор для нативных ресурсов.
 

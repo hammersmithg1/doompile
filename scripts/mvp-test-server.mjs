@@ -5,10 +5,12 @@ if (focus && process.env.CI) throw new Error('The CI suite must use the producti
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer, request as upstreamRequest } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+// Only a combined local verification can supply the ID of its just-built server.
+const reuse = !focus && !process.env.CI && process.env.DOOMPILE_VERIFIED_BUILD_ID;
 const data = mkdtempSync(path.join(tmpdir(), 'doompile-mvp-'));
 const env = {
   ...process.env,
@@ -17,7 +19,7 @@ const env = {
   DOOMPILE_DEV_LOGIN: '0',
   DOOMPILE_PUBLIC_URL: 'http://127.0.0.1:4191',
   NEXT_TELEMETRY_DISABLED: '1',
-  DOOMPILE_BUILD_DIR: focus ? '.next-editor-tests' : '.next-ui-build',
+  DOOMPILE_BUILD_DIR: focus ? '.next-editor-tests' : reuse ? '.next-verify' : '.next-ui-build',
   ...(focus ? { DOOMPILE_EDITOR_TEST: '1' } : {}),
 };
 let child;
@@ -45,6 +47,11 @@ function launch(command, args) {
   return child;
 }
 async function build() {
+  if (reuse) {
+    const id = readFileSync('apps/web/.next-verify/BUILD_ID', 'utf8').trim();
+    if (id !== reuse) throw new Error('Production build changed before the UI suite.');
+    return true;
+  }
   const builder = launch('npm', ['run', focus ? 'editor:build' : 'build']);
   const code = await new Promise(resolve => builder.once('exit', resolve));
   if (stopping) return false;
@@ -52,12 +59,26 @@ async function build() {
   return true;
 }
 
+function startServer() {
+  if (focus) return launch(process.execPath, ['node_modules/next/dist/bin/next', 'dev', 'apps/web', '--hostname', '127.0.0.1', '--port', '4192']);
+  // Mirror the Docker runtime outside the source tree. No fallback to workspace node_modules.
+  const buildDir = env.DOOMPILE_BUILD_DIR;
+  const root = path.join(data, 'server');
+  const app = path.join(root, 'apps/web');
+  cpSync(path.join('apps/web', buildDir, 'standalone'), root, { recursive: true, verbatimSymlinks: true });
+  cpSync(path.join('apps/web', buildDir, 'static'), path.join(app, buildDir, 'static'), { recursive: true });
+  cpSync('apps/web/public', path.join(app, 'public'), { recursive: true });
+  env.PORT = '4192';
+  env.HOSTNAME = '127.0.0.1';
+  return launch(process.execPath, [path.join(app, 'server.js')]);
+}
+
 try {
   if (!(await build())) process.exit();
   const module = await import('../apps/web/lib/server/identity.ts');
   const { IdentityStore } = module.default || module;
   fixture = new IdentityStore(data);
-  const next = launch(process.execPath, ['node_modules/next/dist/bin/next', focus ? 'dev' : 'start', 'apps/web', '--hostname', '127.0.0.1', '--port', '4192']);
+  const next = startServer();
   next.once('exit', code => { if (!stopping) stop(code || 1); });
   const deadline = Date.now() + 60000;
   for (;;) {
