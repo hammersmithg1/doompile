@@ -71,13 +71,24 @@ function RichEditor({
     },
     getCurrentDocument,
   );
+  // WKWebView reports a working bridge before it displays its first frame.
+  // Delay only the disposal of the text underneath. Focus, touch and the
+  // document bridge are already live and never wait for this timer.
+  const dispose = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (dispose.current !== null) clearTimeout(dispose.current);
+  }, []);
+  const onReady = () => {
+    if (!document.openingContent || dispose.current !== null) return;
+    dispose.current = setTimeout(document.ready, 300);
+  };
   return (
     <>
       {active && document.openingContent && (
         <OpeningText content={document.openingContent} dark={dark} continuing={autoFocus} />
       )}
       <EditorView
-        onReady={document.ready}
+        onReady={onReady}
         style={embedded ? { height, minHeight: 60 } : { flex: 1, minHeight: 0 }}
         html={document.html}
         dark={dark}

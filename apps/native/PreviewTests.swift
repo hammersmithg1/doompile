@@ -1979,6 +1979,29 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(children.count, 0)
     }
 
+    // The top of a long TextView scrolls offscreen when we follow the last
+    // word, so isHittable on the whole field can fail even with a visible end.
+    private func assertLongDocument(_ expected: String, lastLine: String,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+#if os(iOS)
+        let field = document()
+        let added = app.webViews.staticTexts[lastLine].firstMatch
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let current = try? field.snapshot(), current.isEnabled,
+                  let value = current.value as? String,
+                  self.normalized(value) == self.normalized(expected),
+                  let last = try? added.snapshot(), !last.frame.isEmpty else { return false }
+            return self.app.webViews.firstMatch.frame.contains(last.frame)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 45), .completed,
+                       "Expected a complete note with the last line in view: \(lastLine)",
+                       file: file, line: line)
+        XCTAssertFalse(control("redbox-error").exists, file: file, line: line)
+#else
+        assertDocument(expected, file: file, line: line)
+#endif
+    }
+
     /// Exercise both paths into the same ordinary note, starting with no data.
     func testLibraryPreview() {
 #if os(iOS)
@@ -1993,7 +2016,7 @@ final class PreviewTests: XCTestCase {
         assertInput("daily-composer", equals: text)
         capture("preview-library-multiline-light")
         tapControl("expand-draft")
-        assertDocument(text)
+        assertLongDocument(text, lastLine: "Смета")
         waitForSaved()
         capture("preview-library-draft-note-light")
 #if os(macOS)
@@ -2032,23 +2055,7 @@ final class PreviewTests: XCTestCase {
         require(target, "the only long note just created from the draft")
         capture("preview-library-choose-light")
         target.tap()
-#if os(iOS)
-        // The tall TextView starts at y = -432 after scrolling in 49055768538.
-        // Confirm the entire value AND the filed line inside the actual viewport.
-        let field = document()
-        let added = app.webViews.staticTexts[message].firstMatch
-        let shown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard field.exists, field.isEnabled, added.exists, !added.frame.isEmpty,
-                  let value = field.value as? String else { return false }
-            return self.normalized(value) == self.normalized(text + "\n" + message)
-                && self.app.webViews.firstMatch.frame.contains(added.frame)
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 45), .completed,
-                       "The appended line should be on screen at the end of the complete note")
-        XCTAssertFalse(control("redbox-error").exists)
-#else
-        assertDocument(text + "\n" + message)
-#endif
+        assertLongDocument(text + "\n" + message, lastLine: message)
         capture("preview-library-filed-light")
         waitForSaved()
 #if os(macOS)
