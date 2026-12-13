@@ -76,7 +76,7 @@ export function Workspace({
   brandImageSource?: ImageSourcePropType;
   initialNoteId?: string;
   synced?: boolean;
-  renderTransfers?: (props: { photos: Photos; dark: boolean }) => ReactNode;
+  renderTransfers?: (props: { photos: Photos; dark: boolean; onAudioReady: () => void }) => ReactNode;
   recordingEnvironment?: RecordingEnvironment;
 }) {
   const state = useSyncExternalStore(repository.subscribe, repository.getSnapshot, repository.getSnapshot);
@@ -353,7 +353,7 @@ export function Workspace({
         setCommand(action);
       }}
       renderReminders={({ dark }) => reminders(appColors(dark))}
-      renderTransfers={renderTransfers ? ({ dark }) => renderTransfers({ photos, dark }) : undefined}
+      renderTransfers={renderTransfers ? ({ dark }) => renderTransfers({ photos, dark, onAudioReady: () => void recordings?.recover() }) : undefined}
       renderSearch={({ dark, ...rest }) => (
         <SearchResults
           colors={appColors(dark)}

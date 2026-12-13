@@ -1,6 +1,8 @@
 import { test } from "node:test";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
-import { strToU8, zipSync } from "fflate";
+import { strToU8, strFromU8, zipSync } from "fflate";
+import { Input, BufferSource, OGG, MP4, EncodedPacketSink } from "mediabunny";
 import { getSchema } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskList, TaskItem } from "@tiptap/extension-list";
@@ -370,4 +372,125 @@ test("only Saved Messages are added to their original days, preserving the exist
   assert.equal(dailyCaptures(repo.getSnapshot().notes[0]).length, 2);
   assert.match(raw!, /example.org\/plan/);
   assert.doesNotMatch(raw!, /Группа/);
+});
+
+test("only Saved Messages voice clips are remuxed, keeping packets, day and caption through a retry", async () => {
+  // Synthetic 1.2 s, 660 Hz sine recorded with libopus. No personal data.
+  const ogg = new Uint8Array(await readFile("apps/web/test/fixtures/telegram.ogg"));
+  const broken = ogg.slice();
+  broken[broken.length - 30] ^= 128;
+  const message = {
+    type: "message",
+    id: 21,
+    date: "2026-11-08T11:00:00",
+    file: "voice/a.ogg",
+    media_type: "voice_message",
+    text: "Мысль в дороге",
+  };
+  const manifest = JSON.stringify({
+    chats: {
+      list: [
+        {
+          type: "saved_messages",
+          id: 7,
+          messages: [
+            message,
+            { ...message, id: 22, text: "Уцелела подпись", file: "voice/b.opus" },
+            { ...message, id: 23, text: "", file: "voice/missing.ogg" },
+            { ...message, id: 24, text: "", file: "voice/music.ogg", media_type: "audio_file" },
+          ],
+        },
+        {
+          type: "private_group",
+          id: 8,
+          messages: [{ ...message, file: "private.ogg", text: "Чужая переписка" }],
+        },
+      ],
+    },
+  });
+  const file = new File(
+    [
+      zipSync({
+        "Takeout/result.json": strToU8(manifest),
+        "Takeout/voice/a.ogg": ogg,
+        "Takeout/voice/b.opus": broken,
+        "Takeout/voice/music.ogg": ogg,
+        "Takeout/private.ogg": ogg,
+      }).slice().buffer,
+    ],
+    "Telegram.zip",
+  );
+  const source = await collectFiles([file], () => {});
+  assert.deepEqual([...source.files.keys()].sort(), [
+    "Takeout/result.json",
+    "Takeout/voice/a.ogg",
+    "Takeout/voice/b.opus",
+  ]);
+  const duplicate = new File(
+    [
+      zipSync({
+        "Takeout/result.json": strToU8(manifest),
+        "Takeout/voice/a.ogg": ogg,
+        "./Takeout/voice/a.ogg": ogg,
+      }).slice().buffer,
+    ],
+    "duplicate.zip",
+  );
+  await assert.rejects(
+    collectFiles([duplicate], () => {}),
+    /Повторяющийся путь/,
+  );
+  const plan = await inspectImport([file], []);
+  assert.equal(plan.messages.length, 3);
+  assert.equal(plan.voices.length, 1);
+  assert.equal(plan.problems, 3);
+  assert.equal(plan.voices[0].dailyDate, "2026-11-08");
+  assert.ok(Math.abs(plan.voices[0].durationMs - 1200) < 30);
+  async function packets(data: Uint8Array) {
+    const input = new Input({ formats: [OGG, MP4], source: new BufferSource(data) });
+    try {
+      const track = (await input.getAudioTracks())[0];
+      assert.equal(await track.getCodec(), "opus");
+      const list = [];
+      for await (const packet of new EncodedPacketSink(track).packets()) list.push(Buffer.from(packet.data));
+      return list;
+    } finally {
+      input.dispose();
+    }
+  }
+  const bytes = new Uint8Array(plan.voices[0].bytes);
+  assert.equal(strFromU8(bytes.slice(4, 8)), "ftyp");
+  const originals = await packets(ogg);
+  assert.ok(originals.length > 50);
+  assert.deepEqual(await packets(bytes), originals);
+  const { telegramVoice } = await import("./telegram-voice");
+  assert.deepEqual((await telegramVoice(ogg)).bytes, plan.voices[0].bytes);
+  await assert.rejects(telegramVoice(ogg.slice(0, -2)));
+  await assert.rejects(telegramVoice(new Uint8Array([...ogg, ...ogg])));
+  await assert.rejects(telegramVoice(broken));
+  const repo = new NotesRepository(
+    {
+      async getItem() {
+        return null;
+      },
+      async setItem() {},
+    },
+    "voice",
+  );
+  await repo.load();
+  const captionOnly = await inspectImport([new File([manifest], "result.json")], []);
+  assert.equal(repo.importNotes([], captionOnly.messages), 2);
+  const remaining = await inspectImport([file], repo.getSnapshot().notes);
+  assert.equal(repo.importNotes([], remaining.messages), 1);
+  assert.equal(repo.importNotes([], plan.messages), 0);
+  await repo.flush();
+  const note = repo.getSnapshot().notes[0];
+  const retry = await inspectImport([file], [note]);
+  assert.equal(retry.voices.length, 0);
+  assert.equal(retry.messages.length, 0);
+  assert.equal(dailyCaptures(note).filter((entry) => entry.kind === "audio").length, 1);
+  assert.match(documentText(note.content), /Уцелела подпись/);
+  assert.doesNotMatch(JSON.stringify(note), /Чужая переписка|private\.ogg|base64|ftyp/);
+  schema.nodeFromJSON(note.content).check();
+  parseNote(note, note.id);
 });

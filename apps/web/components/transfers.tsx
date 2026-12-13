@@ -21,11 +21,13 @@ export function Transfers({
   repository,
   photos,
   userId,
+  onAudioReady,
   dark,
 }: {
   repository: NotesRepository;
   photos: Photos;
   userId: string;
+  onAudioReady: () => void;
   dark: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -48,7 +50,9 @@ export function Transfers({
     setProgress("Читаю файлы…");
     try {
       const { inspectImport, preparePictures } = await import("../lib/client/import-package");
-      const data = await inspectImport(files, repository.getSnapshot().notes);
+      const data = await inspectImport(files, repository.getSnapshot().notes, (n) =>
+        setProgress("Проверяю голосовые · " + n),
+      );
       await preparePictures(data, (n, total) => setProgress("Проверяю фото · " + n + " из " + total));
       setPreview(data);
     } catch (reason) {
@@ -67,9 +71,10 @@ export function Transfers({
     setProgress("Сохраняю…");
     try {
       const { commitImport } = await import("../lib/client/import-package");
-      const count = await commitImport(preview, repository, photos, (n) =>
-        setProgress("Фото · " + n + " из " + preview.images.size),
+      const count = await commitImport(preview, repository, photos, userId, (n) =>
+        setProgress("Вложения · " + n + " из " + (preview.images.size + preview.voices.length)),
       );
+      if (preview.voices.length) onAudioReady();
       setStatus("Добавлено на устройство · " + count + ". Статус синхронизации виден выше.");
       setPreview(null);
     } catch {
@@ -129,7 +134,8 @@ export function Transfers({
       />
       <Text style={[controls.subtitle, { color: colors.muted }]}>
         Архив Notion с подстраницами в Markdown и CSV, календарь ICS, заметки TXT или экспорт «Избранного»
-        Telegram в JSON. До 120 МБ за раз.
+        Telegram в JSON. Для переноса фото и голосовых выбери ZIP с result.json и вложениями. До 120 МБ за
+        раз.
       </Text>
       <Text style={[controls.caption, { color: colors.muted }]}>
         Предпросмотр работает в этом браузере. Данные попадут в Doompile после подтверждения.
@@ -149,6 +155,7 @@ export function Transfers({
               preview.messages.length +
               "\nФото · " +
               preview.images.size +
+              (preview.voices.length ? "\nГолосовые · " + preview.voices.length : "") +
               "\nУже есть · " +
               preview.duplicates}
           </Text>

@@ -1,11 +1,17 @@
 import type { JSONContent } from "@tiptap/core";
 import { heading, meetingDocument, paragraph, slotId } from "../../../../packages/app/src/agenda";
-import { dailyCaptures, localDateKey, quickCaptureNode } from "../../../../packages/app/src/daily";
+import { storeImportedVoice, type ImportedVoice } from "../../../../packages/app/src/browser-recording";
+import {
+  dailyCaptures,
+  localDateKey,
+  quickCaptureNode,
+  voiceCaptureNode,
+} from "../../../../packages/app/src/daily";
 import { newNote, type Note } from "../../../../packages/app/src/model";
 import type { NotesRepository } from "../../../../packages/app/src/repository";
 import { browserPhoto, type Photos } from "../../../../packages/app/src/photos";
 import { documentPreview, documentTitle } from "../../../../packages/editor/src/content";
-import { collectFiles, relativePath } from "./import-archive";
+import { collectFiles, relativePath, voicePath } from "./import-archive";
 import { calendarEntries } from "./calendar";
 import { csvBlocks, markdownBlocks } from "./import-markdown";
 
@@ -72,6 +78,7 @@ export type ImportPlan = {
   messages: ImportedMessage[];
   files: Map<string, Uint8Array>;
   images: Map<string, JSONContent[]>;
+  voices: ImportedVoice[];
   prepared: Map<string, string>;
   stored: Map<string, string>;
   pending?: number;
@@ -81,7 +88,11 @@ export type ImportPlan = {
   problems: number;
 };
 
-export async function inspectImport(input: File[], known: Note[]): Promise<ImportPlan> {
+export async function inspectImport(
+  input: File[],
+  known: Note[],
+  onVoice?: (processed: number) => void,
+): Promise<ImportPlan> {
   let problems = 0,
     duplicates = 0,
     meetings = 0;
@@ -96,6 +107,8 @@ export async function inspectImport(input: File[], known: Note[]): Promise<Impor
   const notes: Note[] = [],
     messages: ImportedMessage[] = [];
   const images = new Map<string, JSONContent[]>();
+  const voices: ImportedVoice[] = [];
+  let voiceBytes = 0;
   const fullPaths = new Map<string, string>();
   const folders = new Map<string, string>();
   const decode = (path: string) => new TextDecoder("utf-8", { fatal: true }).decode(files.get(path)!);
@@ -211,7 +224,35 @@ export async function inspectImport(input: File[], known: Note[]): Promise<Impor
               warn("Пропуск сообщения без даты или номера");
               continue;
             }
-            const id = await stableId("tg:" + String(chat.id ?? "") + "/" + item.id);
+            const key = "tg:" + String(chat.id ?? "") + "/" + item.id;
+            const id = await stableId(key);
+            const isVoice = item.media_type === "voice_message" && !item.photo;
+            const capturedAt = timestamp.toISOString();
+            const day = localDateKey(timestamp);
+            if (isVoice) {
+              // Keep a caption separate so a prior text-only import can still gain the recording.
+              const audioId = await stableId(key + "/voice");
+              const source = typeof item.file === "string" ? relativePath(path, item.file) : null;
+              const data =
+                source && voicePath.test(source) && owner.get(source) === path ? files.get(source) : null;
+              if (captures.has(audioId)) duplicates++;
+              else if (!data) warn("Нет файла голосового сообщения " + item.id + " или он больше 12 МБ");
+              else if ((voiceBytes += data.byteLength) > 160 * 1024 * 1024 || voices.length >= 2000)
+                warn("Слишком много голосовых. Раздели перенос на части.");
+              else {
+                onVoice?.(voices.length + 1);
+                try {
+                  const { telegramVoice } = await import("./telegram-voice");
+                  const sound = await telegramVoice(data);
+                  const voice = { id: audioId, startedAt: capturedAt, dailyDate: day, ...sound };
+                  voices.push(voice);
+                  messages.push({ day, node: voiceCaptureNode(voice) });
+                  captures.add(audioId);
+                } catch {
+                  warn("Пропуск голосового " + item.id + " · нужен целый файл Ogg Opus до 30 минут");
+                }
+              }
+            }
             if (captures.has(id)) {
               duplicates++;
               continue;
@@ -227,17 +268,16 @@ export async function inspectImport(input: File[], known: Note[]): Promise<Impor
               })
               .join("")
               .trim();
-            const capturedAt = timestamp.toISOString();
             const photo =
               typeof item.photo === "string"
                 ? image(path, item.photo, value, { captureId: id, capturedAt })
                 : null;
-            if (!photo && (item.photo || item.file || !value))
+            if (!isVoice && !photo && (item.photo || item.file || !value))
               warn("Вложение сообщения " + item.id + " пропущено");
             if (!photo && !value) continue;
             captures.add(id);
             messages.push({
-              day: localDateKey(timestamp),
+              day,
               node: photo || quickCaptureNode(id, value, capturedAt),
             });
           }
@@ -260,6 +300,7 @@ export async function inspectImport(input: File[], known: Note[]): Promise<Impor
     messages,
     files,
     images,
+    voices,
     meetings,
     duplicates,
     problems,
@@ -322,6 +363,7 @@ export async function commitImport(
   plan: ImportPlan,
   repository: NotesRepository,
   photos: Photos,
+  userId: string,
   progress: (value: number) => void,
 ) {
   let done = 0;
@@ -335,6 +377,10 @@ export async function commitImport(
       plan.prepared.delete(path);
     }
     for (const node of refs) node.attrs!.photoId = id;
+    progress(++done);
+  }
+  for (const voice of plan.voices) {
+    await storeImportedVoice(userId, voice);
     progress(++done);
   }
   const retry = plan.pending !== undefined;

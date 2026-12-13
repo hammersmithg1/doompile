@@ -125,6 +125,52 @@ async function changeStored(
   });
 }
 
+export type ImportedVoice = {
+  id: string;
+  startedAt: string;
+  dailyDate: string;
+  durationMs: number;
+  bytes: ArrayBuffer;
+};
+
+/** Confirmed imports use the same local playback and upload queue as recordings.
+ * The daily block is written by the importer, never recreated by recovery. */
+export async function storeImportedVoice(userId: string, voice: ImportedVoice) {
+  const { bytes, ...metadata } = voice;
+  if (!userId || userId.includes("|") || !bytes.byteLength)
+    throw new Error("Не удалось определить владельца голосового сообщения.");
+  const owner = "|" + userId;
+  const key = owner + "|" + voice.id;
+  await changeStored(key, (saved, chunks) => {
+    if (saved) {
+      // A retry or a second tab must preserve the upload status.
+      if (saved.cancelled || saved.owner !== owner || saved.recording.bytes !== bytes.byteLength ||
+          saved.recording.status !== "ready" || saved.recording.startedAt !== voice.startedAt)
+        throw new Error("Голосовое сообщение с этим номером уже существует.");
+      return saved;
+    }
+    chunks.put({ key: key + "|0000000000", bytes });
+    return {
+      key,
+      owner,
+      recording: {
+        ...metadata,
+        kind: "voice",
+        userId,
+        apiOrigin: "",
+        status: "ready",
+        mimeType: "audio/mp4",
+        source: "browser",
+        bytes: bytes.byteLength,
+        imported: true,
+        uploaded: false,
+        playable: true,
+      },
+      chunks: 1,
+    };
+  });
+}
+
 /** Chunks are the durable audio source; note JSON never carries bytes or URLs. */
 export class BrowserRecordingDriver implements RecordingDriver {
   private owner = "";

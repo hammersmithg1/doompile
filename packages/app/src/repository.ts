@@ -666,7 +666,10 @@ export class NotesRepository {
         if (isCaptureNode(block)) captures.add(block.attrs!.captureId);
     }
     for (const { day, node } of messages) {
-      if (!isCaptureNode(node) || !["paragraph", "photo"].includes(node.type ?? ""))
+      const audio = node.type === "audio" && node.attrs?.id === node.attrs?.audioId &&
+        node.attrs?.id === node.attrs?.captureId && node.attrs?.startedAt === node.attrs?.capturedAt &&
+        validRecordingMetadata({ id: node.attrs?.id, startedAt: node.attrs?.startedAt, durationMs: node.attrs?.durationMs });
+      if (!isCaptureNode(node) || (!audio && !["paragraph", "photo"].includes(node.type ?? "")))
         throw new Error("Проверь формат сообщения.");
       if (captures.has(node.attrs!.captureId)) continue;
       captures.add(node.attrs!.captureId);

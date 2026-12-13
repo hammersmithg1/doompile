@@ -4,14 +4,17 @@ const MB = 1024 * 1024;
 const maxInput = 120 * MB;
 const maxExpanded = 180 * MB;
 const maxEntries = 8000;
+export const voicePath = /\.(?:ogg|opus|oga)$/i;
 const maxEntry = (path: string) =>
   /\.zip$/i.test(path)
     ? maxInput
     : /\.(?:png|jpe?g|gif|webp|heic|heif)$/i.test(path)
       ? 40 * MB
-      : /\.(?:json|ics)$/i.test(path)
-        ? 18 * MB
-        : 2 * MB;
+      : voicePath.test(path)
+        ? 12 * MB
+        : /\.(?:json|ics)$/i.test(path)
+          ? 18 * MB
+          : 2 * MB;
 const accepted = /\.(?:md|markdown|csv|txt|ics|png|jpe?g|gif|webp|heic|heif)$|(?:^|\/)result\.json$/i;
 const unsupported = "Выбери ZIP, Markdown, текст, CSV, result.json или календарь ICS.";
 
@@ -167,9 +170,9 @@ export async function collectFiles(files: File[], warn: (message: string) => voi
   const countEntry = () => {
     if (++count > maxEntries) throw new Error("Слишком много файлов. Раздели экспорт на части.");
   };
-  const supported = (path: string, nested: boolean) => {
+  const supported = (path: string, nested: boolean, voice = false) => {
     if (path.endsWith("/") || hidden.test(path)) return false;
-    if (!accepted.test(path) && !(nested && /\.zip$/i.test(path))) {
+    if (!voice && !accepted.test(path) && !(nested && /\.zip$/i.test(path))) {
       warn("Пропуск · " + path.slice(-90));
       return false;
     }
@@ -180,7 +183,7 @@ export async function collectFiles(files: File[], warn: (message: string) => voi
     const entries = directory(archive);
     // Telegram can contain arbitrary attachments from other conversations,
     // including calendars, plain text, zip files and even another result.json.
-    // Read the outer index first and only inflate its Saved Messages photos.
+    // Read the outer index first and only inflate Saved Messages attachments.
     const indexes = entries
       .filter(({ path }) => telegramIndex.test(path) && !hidden.test(path))
       .sort((a, b) => a.path.split("/").length - b.path.split("/").length);
@@ -198,12 +201,16 @@ export async function collectFiles(files: File[], warn: (message: string) => voi
             item !== first && /(?:\.(?:md|txt|ics|csv|markdown|zip)$|(?:^|\/)result\.json$)/i.test(item.path),
         )
       )
-        warn("Из ZIP с result.json берём только «Избранное» и его фото. Другие документы выбери отдельно.");
+        warn(
+          "Из ZIP с result.json берём только «Избранное», его фото и голосовые. Другие документы выбери отдельно.",
+        );
     }
     for (const { path, size, method, crc, bytes } of entries) {
       countEntry();
       if (manifest && path !== manifest && !allowed.has(path)) continue;
-      if (!supported(path, depth === 0)) continue;
+      const voice = allowed.has(path) && voicePath.test(path);
+      if (voice && size > maxEntry(path)) continue;
+      if (!supported(path, depth === 0, voice)) continue;
       allocate(path, size);
       if (method !== 0 && method !== 8)
         throw new Error("Метод сжатия не поддерживается · " + path.slice(-90));
@@ -241,18 +248,16 @@ export async function collectFiles(files: File[], warn: (message: string) => voi
         const folder = path.slice(0, path.lastIndexOf("/") + 1);
         for (const chat of telegram.get(path) ?? []) {
           for (const item of chat.messages) {
-            if (
-              !item ||
-              typeof item !== "object" ||
-              !("type" in item) ||
-              item.type !== "message" ||
-              !("photo" in item) ||
-              typeof item.photo !== "string"
-            )
-              continue;
-            const target = relativePath(path, item.photo);
-            if (target?.startsWith(folder) && /\.(?:png|jpe?g|gif|webp|heic|heif)$/i.test(target))
-              allowed.add(target);
+            if (!item || typeof item !== "object" || !("type" in item) || item.type !== "message") continue;
+            const data = item as Record<string, unknown>;
+            if (typeof data.photo === "string") {
+              const target = relativePath(path, data.photo);
+              if (target?.startsWith(folder) && /\.(?:png|jpe?g|gif|webp|heic|heif)$/i.test(target))
+                allowed.add(target);
+            } else if (data.media_type === "voice_message" && typeof data.file === "string") {
+              const target = relativePath(path, data.file);
+              if (target?.startsWith(folder) && voicePath.test(target)) allowed.add(target);
+            }
           }
         }
       }

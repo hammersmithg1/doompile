@@ -550,11 +550,22 @@ test("Review a private import, sync once, skip duplicates and export original me
   const telegram = Buffer.from(
     zipSync({
       "chats/5/files/Other.txt": strToU8("Вложение из другого чата"),
+      "voice_messages/1.ogg": new Uint8Array(await readFile(resolve("apps/web/test/fixtures/telegram.ogg"))),
       "result.json": strToU8(
         JSON.stringify({
           type: "saved_messages",
           id: 10,
-          messages: [{ type: "message", id: 3, date: day + "T09:00:00", text: "Запись на ходу" }],
+          messages: [
+            { type: "message", id: 3, date: day + "T09:00:00", text: "Запись на ходу" },
+            {
+              type: "message",
+              id: 4,
+              date: day + "T09:01:00",
+              media_type: "voice_message",
+              file: "voice_messages/1.ogg",
+              text: "",
+            },
+          ],
         }),
       ),
     }),
@@ -573,6 +584,11 @@ test("Review a private import, sync once, skip duplicates and export original me
       "END:VCALENDAR",
     ].join("\r\n"),
   );
+  const writes: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "PUT" && req.url().includes("/api/v2/media/"))
+      writes.push(req.headers()["content-type"]);
+  });
   const load = () =>
     id("import-files").setInputFiles([
       { name: "Notion.zip", mimeType: "application/zip", buffer: archive },
@@ -582,19 +598,22 @@ test("Review a private import, sync once, skip duplicates and export original me
   await load();
   const preview = id("import-preview");
   await expect(preview).toContainText("Заметки · 2", { timeout: 20000 });
-  for (const name of ["Встречи", "Сообщения", "Фото"]) await expect(preview).toContainText(name + " · 1");
+  for (const name of ["Встречи", "Голосовые", "Фото"]) await expect(preview).toContainText(name + " · 1");
+  await expect(preview).toContainText("Сообщения · 2");
+  expect(writes).toEqual([]);
   expect(await notes(page)).toEqual([]);
   await id("import-warnings").click();
-  await expect(preview).toContainText("только «Избранное» и его фото");
+  await expect(preview).toContainText("только «Избранное», его фото и голосовые");
   await expect(preview).not.toContainText("Other.txt");
   await id("import-confirm").scrollIntoViewIfNeeded();
   await capture(page, info, "import-preview");
   await id("import-confirm").click();
-  await expect(id("transfer-status")).toContainText("Добавлено на устройство · 4", { timeout: 15000 });
+  await expect(id("transfer-status")).toContainText("Добавлено на устройство · 5", { timeout: 15000 });
   await expect.poll(async () => (await notes(page)).length, { timeout: 20000 }).toBe(4);
   expect(JSON.stringify(await notes(page))).not.toContain("Вложение из другого чата");
   await load();
-  await expect(preview).toContainText("Уже есть · 4");
+  await expect(preview).toContainText("Уже есть · 5");
+  await expect.poll(() => writes.filter((type) => type === "audio/mp4").length).toBe(1);
   await expect(id("import-confirm")).toHaveCount(0);
   await id("import-dismiss").click();
   await id("show-export").click();
@@ -610,12 +629,48 @@ test("Review a private import, sync once, skip duplicates and export original me
   expect(child.content.attrs.parentId).toBe(parent.id);
   const markdown = strFromU8(output["notes/" + parent.id + ".md"]);
   expect(markdown).toContain("(" + child.id + ".md)");
-  const filename = Object.keys(output).find((file) => file.startsWith("media/"))!;
+  const recording = Object.keys(output).find((file) => file.startsWith("media/") && file.endsWith(".m4a"))!;
+  expect(strFromU8(output[recording].slice(4, 8))).toBe("ftyp");
+  expect(output[recording].length).toBeGreaterThan(1900);
+  const filename = Object.keys(output).find((file) => file.startsWith("media/") && file !== recording)!;
   expect(markdown).toContain("(../" + filename + ")");
   expect(output[filename].byteLength).toBeGreaterThan(100);
   expect(strFromU8(output["calendar.ics"])).toContain("RRULE:FREQ=WEEKLY");
   await id("nav-daily").click();
   await expect(page.getByText("Запись на ходу", { exact: true })).toBeVisible();
+  const voice = page.getByRole("button", { name: /^Воспроизвести голосовое сообщение,/ });
+  await expect(voice).toHaveCount(1);
+  await voice.evaluate((element) => element.scrollIntoView({ block: "center", behavior: "instant" }));
+  await expect(voice).toBeInViewport({ ratio: 1 });
+  await capture(page, info, "imported-messages");
+
+  // Watch the real off-DOM player. A changed icon alone doesn't prove the
+  // browser decoded the file, and a short recording can end before a poll.
+  await page.evaluate(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      HTMLMediaElement.prototype.play = play;
+      this.addEventListener(
+        "ended",
+        () => {
+          if (this.currentSrc.startsWith("blob:")) document.body.dataset.voiceEnd = String(this.currentTime);
+        },
+        { once: true },
+      );
+      return play.call(this);
+    };
+  });
+  await page.context().setOffline(true);
+  try {
+    await voice.click();
+    await expect
+      .poll(() => page.evaluate(() => Number(document.body.dataset.voiceEnd || 0)), {
+        timeout: 10000,
+      })
+      .toBeGreaterThan(1);
+  } finally {
+    await page.context().setOffline(false);
+  }
   await expect(page.locator('[data-testid^="event-"]').first()).toContainText("Синхронизация");
   if (info.project.name === "desktop") {
     const original = page.viewportSize()!;
