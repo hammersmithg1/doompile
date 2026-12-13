@@ -2607,6 +2607,12 @@ final class PreviewTests: XCTestCase {
 #endif
 
     func testEditorPreview() {
+#if os(iOS)
+        // Cold Simulator took 64s to reach the list and 119s to open
+        // the restored meeting after the theme change. Keep the existing
+        // 180s case cap for its AX checks and the isolated account cleanup.
+        executionTimeAllowance = 180
+#endif
         enableInterruptedMeetingFixture()
         let title = "Следующий шаг"
         let text = title + "\nОдна заметка. Одна хорошая идея."
