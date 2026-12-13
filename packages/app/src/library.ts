@@ -10,6 +10,7 @@ import {
 import { documentText, type Note } from "./model";
 import type { NoteSummary } from "./types";
 import { eventForNote } from "./agenda";
+import { isBlockDocument, noteDocument } from "../../editor/src/content";
 
 export type Task = {
   key: string;
@@ -48,6 +49,61 @@ const ownText = (node: JSONContent) =>
     ...node,
     content: node.content?.filter((child) => child.type !== "taskList"),
   }).trim();
+export type Source = { task: Pick<Task, "path" | "text"> } | { query: string } | { captureId: string };
+export type OpenSource = (id: string, source?: Source) => void;
+
+/** Locate blocks against the document that the editor actually opens. For
+ * older notes that includes an extra title, without migrating them on read.
+ * Only the path and an opaque request ID enter the embedded editor. */
+export function sourcePath(note: Note, source: Source): number[] | undefined {
+  const doc = noteDocument(note);
+  if ("task" in source) {
+    const path = source.task.path.split(".").map(Number);
+    if (!isBlockDocument(note.content) && note.title) path[0]++;
+    let item: JSONContent | undefined = doc;
+    for (const i of path) item = item?.content?.[i];
+    if (item?.type === "taskItem" && ownText(item) === source.task.text) return path;
+    // A concurrent edit may have moved the task. Avoid pointing to the wrong
+    // item when its new position cannot be identified uniquely.
+    const candidates = library([note]).tasks.filter(t => t.text === source.task.text);
+    if (candidates.length !== 1) return;
+    const updated = candidates[0].path.split(".").map(Number);
+    if (!isBlockDocument(note.content) && note.title) updated[0]++;
+    return updated;
+  }
+  const terms = "query" in source ? termsFor(source.query).slice(0, 24) : [];
+  if ("query" in source && !terms.length) return;
+  let found: number[] | undefined;
+  let score = 0;
+  function walk(node: JSONContent, path: number[]) {
+    if ("captureId" in source) {
+      if (node.attrs?.captureId === source.captureId) {
+        found = path;
+        return;
+      }
+    } else if (node.type !== "text") {
+      const leaf = ["paragraph", "heading", "codeBlock"].includes(node.type || "");
+      // Match the exact body, including text split by marks, only on the
+      // smallest readable block. A list itself can be many screens long.
+      const content = leaf ? documentText(node) : String(node.attrs?.title || node.attrs?.caption || "");
+      const links = node.content?.flatMap(child => child.marks?.map(mark => mark.attrs?.href) || []) || [];
+      const value = normalize(content + " " + links.join(" "));
+      const count = terms.filter(term => value.includes(term)).length;
+      if (count > score) {
+        score = count;
+        found = path;
+      }
+    }
+    const children = node.content ?? [];
+    for (let i = 0; i < children.length; i++) {
+      if (found && score === terms.length) return;
+      if (children[i].type !== "text") walk(children[i], [...path, i]);
+    }
+  }
+  walk(doc, []);
+  return found?.length ? found : undefined;
+}
+
 function canRenameTask(node: JSONContent) {
   const [first, ...rest] = node.content ?? [];
   return (

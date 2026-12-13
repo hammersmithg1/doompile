@@ -1673,9 +1673,8 @@ final class PreviewTests: XCTestCase {
     /// individual notes. Do not rely on notes from the recording fixture.
     func testPlanningPreview() {
 #if os(iOS)
-        // The cold simulator reached the first relaunch at 115 s in run
-        // 49047737555. Leave time for the single-date edit and cleanup.
-        executionTimeAllowance = 170
+        // Both relaunches and cleanup took 172.6 s in run 49050509593.
+        executionTimeAllowance = 180
 #endif
         launch(dark: false, reset: true, awaitDailyEditor: false)
         tapControl("capture-options")
@@ -1729,7 +1728,56 @@ final class PreviewTests: XCTestCase {
         XCTAssertFalse(event.exists)
     }
 
+    /// Exercise both paths into the same ordinary note, starting with no data.
+    func testLibraryPreview() {
+#if os(iOS)
+        // The cold task + search round trip took 108 s before a second input.
+        executionTimeAllowance = 180
+#endif
+        let text = "План поездки\n" + (1...24).map { "День \($0)" }.joined(separator: "\n") + "\nСмета"
+        let message = "Взять билеты"
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("daily-composer")
+        enter(text, in: control("daily-composer"))
+        assertInput("daily-composer", equals: text)
+        capture("preview-library-multiline-light")
+        tapControl("expand-draft")
+        assertDocument(text)
+        waitForSaved()
+        capture("preview-library-draft-note-light")
+#if os(macOS)
+        tapControl("nav-daily")
+        let feed = app.scrollViews.containing(.button, identifier: "daily-open-note-\(dayKey())").firstMatch
+#else
+        tapControl("back-to-notes")
+        let feed = control("daily-scroll")
+#endif
+        tapControl("daily-composer")
+        enter(message, in: control("daily-composer"))
+        assertInput("daily-composer", equals: message)
+        tapControl("send-capture")
+        let row = app.buttons.matching(NSPredicate(format: "label == %@", message)).firstMatch
+        reveal(row, in: feed)
+        row.tap()
+        tapControl("file-capture")
+        let target = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH 'capture-target-' AND label CONTAINS %@", "План поездки")).firstMatch
+        require(target, "the only long note just created from the draft")
+        capture("preview-library-choose-light")
+        target.tap()
+        assertDocument(text + "\n" + message)
+        capture("preview-library-filed-light")
+        waitForSaved()
+        app.terminate()
+        launch(dark: true, reset: true, awaitDailyEditor: false)
+        XCTAssertFalse(row.exists)
+    }
+
     func testTaskSearchPreview() {
+#if os(iOS)
+        // 108 s on a cold Simulator with one task, now with another input.
+        executionTimeAllowance = 165
+#endif
         launch(dark: false, reset: true, awaitDailyEditor: false)
         tapControl("nav-tasks")
         tapControl("new-task")
@@ -1744,6 +1792,14 @@ final class PreviewTests: XCTestCase {
         let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", phrase)).firstMatch
         require(task, "the task aggregated from its original day")
         capture("preview-tasks-light")
+        tapControl("new-task")
+        tapControl("task-title")
+        enter("Купить билеты", in: field)
+        assertInput("task-title", equals: "Купить билеты")
+        tapControl("save-task")
+        tapControl("tasks-by-note")
+        require(task, "the first task grouped by its day")
+        capture("preview-tasks-group-light")
         task.tap()
         tapControl("tasks-done")
         require(task, "the completed task")
@@ -1775,9 +1831,11 @@ final class PreviewTests: XCTestCase {
 
 #if os(iOS)
     func testSharePreview() {
+        // The first Photos launch took 68 s before share selection in 49053046210.
+        executionTimeAllowance = 180
         let id = UUID().uuidString.lowercased()
         app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] = "doompile:v2:https://preview.invalid:share:" + id
-        launch(dark: false, reset: true)
+        launch(dark: false, reset: true, awaitDailyEditor: false)
         let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
         func screen(_ name: String) {
             let item = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -1785,17 +1843,15 @@ final class PreviewTests: XCTestCase {
             item.lifetime = .keepAlways
             add(item)
         }
-        defer {
-            if (testRun?.failureCount ?? 0) > 0 {
-                screen("failure")
-                if photos.state == .runningForeground {
-                    let diagnostic = XCTAttachment(string: photos.debugDescription)
-                    diagnostic.name = "preview-share-accessibility"
-                    diagnostic.lifetime = .keepAlways
-                    add(diagnostic)
-                }
+        defer { photos.terminate() }
+        func diagnosePhotos() {
+            screen("failure")
+            if photos.state == .runningForeground {
+                let diagnostic = XCTAttachment(string: photos.debugDescription)
+                diagnostic.name = "preview-share-accessibility"
+                diagnostic.lifetime = .keepAlways
+                add(diagnostic)
             }
-            photos.terminate()
         }
         // Photos is now in front. Querying the host's accessibility tree here
         // can bring Doompile back to the foreground before the extension opens.
@@ -1804,22 +1860,40 @@ final class PreviewTests: XCTestCase {
                 element.exists && element.isEnabled && element.isHittable
             }, object: nil)
             guard XCTWaiter.wait(for: [ready], timeout: 15) == .completed else {
+                diagnosePhotos()
                 XCTFail("Photos did not expose " + description, line: line)
                 return false
             }
             return true
         }
-        photos.launch()
+        photos.activate()
+        // The first launch of Photos may cover the whole grid with ITS
+        // notifications prompt. Decline only this prompt on the test device.
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func dismissPhotosPrompt(_ timeout: TimeInterval) {
+            let alert = springboard.alerts.firstMatch
+            let title = NSPredicate(format: "label CONTAINS[c] 'Photos' OR label CONTAINS[c] 'Фото'")
+            if alert.waitForExistence(timeout: timeout),
+               alert.label.contains("Photos") || alert.label.contains("Фото")
+                   || alert.staticTexts.matching(title).firstMatch.exists {
+                let decline = alert.buttons.matching(NSPredicate(format:
+                    "label IN %@", ["Don’t Allow", "Don't Allow", "Не разрешать"])).firstMatch
+                if decline.exists && decline.isHittable { decline.tap() }
+            }
+        }
+        dismissPhotosPrompt(4)
         let next = photos.buttons.matching(NSPredicate(format: "label IN %@", ["Continue", "Продолжить"])).firstMatch
         if next.waitForExistence(timeout: 3), next.isHittable { next.tap() }
+        dismissPhotosPrompt(2)
         let library = photos.buttons.matching(NSPredicate(format: "label IN %@", ["Library", "Медиатека"])).firstMatch
         if library.exists && library.isHittable { library.tap() }
-        let picture = photos.collectionViews.cells.matching(NSPredicate(format:
-            "label CONTAINS[c] 'photo' OR label CONTAINS[c] 'фото' OR label CONTAINS[c] 'image'")).firstMatch
-        let cell = picture.waitForExistence(timeout: 6) ? picture : photos.collectionViews.cells.firstMatch
-        guard visible(cell, "a local image in Photos") else { return }
+        let pictures = photos.descendants(matching: .any).matching(NSPredicate(format:
+            "label BEGINSWITH[c] 'photo' OR label BEGINSWITH[c] 'фото' OR label BEGINSWITH[c] 'image'"))
+        let cell = photos.collectionViews.cells.firstMatch
+        let picture = cell.waitForExistence(timeout: 5) ? cell : pictures.firstMatch
+        guard visible(picture, "a local image in Photos") else { return }
         screen("library")
-        cell.tap()
+        picture.tap()
         let share = photos.buttons.matching(NSPredicate(format:
             "identifier == 'Share' OR label BEGINSWITH 'Share' OR label BEGINSWITH 'Поделиться'")).firstMatch
         guard visible(share, "the Photos share button") else { return }
@@ -1875,6 +1949,10 @@ final class PreviewTests: XCTestCase {
 #endif
 
     func testPhotoPreview() throws {
+#if os(iOS)
+        // In 49053051479 the system picker was still loading at t = 78 s.
+        executionTimeAllowance = 180
+#endif
         launch(dark: false, reset: true, awaitDailyEditor: false)
 #if os(macOS)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("Doompile-\(UUID().uuidString).png")
@@ -1899,7 +1977,7 @@ final class PreviewTests: XCTestCase {
         tapControl("pick-photo")
         // The workflow seeds the disposable Simulator's Photos library.
         let cell = app.collectionViews.cells.firstMatch
-        XCTAssertTrue(cell.waitForExistence(timeout: 15))
+        require(cell, "a loaded image inside the system photo picker", timeout: 65)
         capture("preview-system-picker-light")
         cell.tap()
 #endif

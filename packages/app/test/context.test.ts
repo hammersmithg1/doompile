@@ -21,7 +21,7 @@ import {
   paragraph,
   slotId,
 } from "../src/agenda";
-import { library, noteTree, patchTask, searchNotes, taskFolders } from "../src/library";
+import { library, noteTree, patchTask, searchNotes, sourcePath, taskFolders } from "../src/library";
 
 const date = "2026-12-11";
 const next = "2026-12-18";
@@ -100,6 +100,11 @@ test("file a message in an existing note atomically without overwriting newer ed
   assert.equal(target.title, plan.title);
   assert.equal(eventForNote(target)?.repeat, plan.repeat);
   assert.match(documentText(target.content), /Оставить два часа/);
+  const targetPath = [target.content.content!.length - 2];
+  assert.deepEqual(sourcePath(target, {captureId:mid}), targetPath);
+  assert.deepEqual(sourcePath(target, {query:"оставить часа"}), targetPath);
+  assert.deepEqual(sourcePath(target, {query:"новый раздел"}), [0,0]);
+  assert.equal(sourcePath(target, {query:"пусто"}), undefined);
   assert.equal(dailyCaptures(find(day.id))[0].noteId, id);
   assert.equal(notes().length, 2);
 });
@@ -125,6 +130,31 @@ test("today's first capture and its promotion each take a single durable transac
   const draft = repo.createFromDraft(date, "Заголовок\n\nТекст");
   assert.equal(find(draft).title, "Заголовок");
   assert.equal(find(draft).preview, "Текст");
+});
+
+test("source navigation follows nested tasks, formatted text, links and legacy headings without editing", () => {
+  const block = { type: "taskList", content: [
+    { type: "taskItem", content: [paragraph("Верхняя"), { type: "taskList", content: [
+      { type: "taskItem", content: [paragraph("Вложенная")] },
+    ] }] },
+  ] };
+  const doc = { ...newNote(), title: "Заголовок", content: { type:"doc", content:[
+    block,
+    { type: "paragraph", content: [
+      { type: "text", text: "Сол" },
+      { type: "text", text: "нце", marks: [{type:"link", attrs:{ href:"https://site.test/path" }}] },
+    ] },
+  ] } };
+  const original = JSON.stringify(doc);
+  const task = library([doc]).tasks[1];
+  assert.deepEqual(sourcePath(doc,{task}),[1,0,1,0]);
+  assert.deepEqual(sourcePath(doc,{query:"солнце"}),[2]);
+  assert.deepEqual(sourcePath(doc,{query:"site.test"}),[2]);
+  const moved = {...doc, content:{type:"doc",content:[paragraph("Новый абзац"),block]}};
+  assert.deepEqual(sourcePath(moved,{task}),[2,0,1,0]);
+  const ambiguous = {...doc, content:{type:"doc",content:[paragraph("Новый абзац"),block,block]}};
+  assert.equal(sourcePath(ambiguous,{task}),undefined);
+  assert.equal(JSON.stringify(doc), original);
 });
 
 test("convert to a task preserves text and removes only that message", async () => {

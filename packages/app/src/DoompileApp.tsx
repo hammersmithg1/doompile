@@ -188,10 +188,10 @@ function Notes({
           <View style={s.empty}>
             <Icon name="file" size={36} color={colors.muted} />
             <Text style={[s.emptyTitle, { color: colors.text }]}>
-              Здесь будут ваши заметки
+              Здесь будут твои заметки
             </Text>
             <Text style={[s.emptyBody, { color: colors.muted }]}>
-              Добавьте первую заметку кнопкой с карандашом.
+              Создай заметку кнопкой с карандашом.
             </Text>
           </View>
         ) : (
@@ -392,7 +392,7 @@ export function DoompileApp(props: DoompileAppProps) {
   const renderPage = (which: AppPage, active = true) => {
     if (which === "notes") {
       return desktop
-        ? props.renderSearch?.({ dark, query: "", onOpen: select, browse: true, onCreate: () => create() })
+        ? props.renderSearch?.({ dark, query: "", onOpen: select, browse: true, onCreate: props.loading ? undefined : () => create() })
         : <Notes props={pageProps} colors={colors} closed={closedSections} setClosed={setClosedSections} collapsed={collapsedNotes} setCollapsed={setCollapsedNotes} />;
     }
     if (which === "daily") return props.renderDaily?.({ dark, onOpen: select, onTasks: () => changePage("tasks"), desktop, active: active && !searchOpen });

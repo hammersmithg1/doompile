@@ -66,6 +66,8 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
   try {
     for (const target of [page, second]) {
       await target.goto(`/notes/${id}`);
+      // A new browser storage and the sandboxed editor both start cold.
+      await expect(body(target)).toBeEditable({timeout:45000});
       await expect(body(target).locator("p")).toHaveCount(3);
       await synced(target);
     }

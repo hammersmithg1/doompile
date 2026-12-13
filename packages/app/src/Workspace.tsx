@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { JSONContent } from "@tiptap/core";
 import { Appearance, AppState, Platform, type ImageSourcePropType } from "react-native";
-import { dayLabel, library } from "./library";
+import { dayLabel, library, sourcePath, type OpenSource } from "./library";
 import { agendaIndex, eventForNote, type Event } from "./agenda";
 import { SearchResults, TaskPanel } from "./LibraryViews";
 import { MeetingContext, MeetingSheet } from "./MeetingViews";
@@ -92,6 +92,16 @@ export function Workspace({
   const [selectedId, setSelectedId] = useState<string | null>(
     initialNoteId ?? null,
   );
+  const [destination, setDestination] = useState<{noteId:string; key:string; path:number[]} | null>(null);
+  const openSource = (open: (id: string) => void): OpenSource => (id, source) => {
+    const note = source && repository.getSnapshot().notes.find(item => item.id === id);
+    const path = note && source ? sourcePath(note, source) : undefined;
+    setDestination(path ? { noteId: id, path, key: uuid() } : null);
+    open(id);
+  };
+  useEffect(() => {
+    if (destination && destination.noteId !== selectedId) setDestination(null);
+  }, [selectedId, destination]);
   const [theme,setTheme]=useState<boolean|undefined>();
   const themeKey="doompile:prefs:theme:"+repository.key;
   const didChoose=useRef(false);
@@ -116,6 +126,7 @@ export function Workspace({
     drafts.load().then(values => {
       if (!alive) return;
       setDailySession(old => ({ ...old, ...values,
+        draftVersion: (old.draftVersion ?? 0) + 1,
         taskInputs:Object.fromEntries(Object.keys(values.taskDrafts).map(day=>[day,true])) }));
       setDraftState("ready");
     }).catch(() => { if (alive) setDraftState("error"); });
@@ -161,7 +172,12 @@ export function Workspace({
       if (latest) return { content: props.embedded ? dailyBodyDocument(latest) : noteDocument(latest), resetKey };
       return props.embedded ? { content: props.note.content, resetKey } : undefined;
     },
-    ...(recordings ? { mediaState: recordings.editorState(props.note), onMediaAction: (action: EditorMediaAction) => { void recordings.editorAction(action, props.note, props.readOnly); } } : {}),
+    mediaState: {
+      ...recordings?.editorState(props.note),
+      ...(!props.readOnly && !props.embedded && destination?.noteId === props.note.id
+        ? { reveal: { key: destination.key, path: destination.path } } : {}),
+    },
+    ...(recordings ? { onMediaAction: (action: EditorMediaAction) => { void recordings.editorAction(action, props.note, props.readOnly); } } : {}),
   }} />;
   const selected = state.notes.find((n) => n.id === selectedId) ?? null;
   useEffect(() => {
@@ -221,8 +237,8 @@ export function Workspace({
       }}
       renderReminders={({dark})=>reminders(appColors(dark))}
       renderTransfers={renderTransfers ? ({dark}) => renderTransfers({photos,dark}) : undefined}
-      renderSearch={({ dark, ...rest }) => <SearchResults colors={appColors(dark)} rows={index.rows} {...rest} />}
-      renderTasks={({ dark, ...rest }) => <TaskPanel openDue={openDue} clearOpenDue={() => setOpenDue(false)} colors={appColors(dark)} tasks={index.tasks} repository={repository} today={today} {...rest} />}
+      renderSearch={({ dark, ...rest }) => <SearchResults colors={appColors(dark)} rows={index.rows} {...rest} onOpen={openSource(rest.onOpen)} />}
+      renderTasks={({ dark, ...rest }) => <TaskPanel openDue={openDue} clearOpenDue={() => setOpenDue(false)} colors={appColors(dark)} tasks={index.tasks} repository={repository} today={today} {...rest} onOpen={openSource(rest.onOpen)} />}
       renderNoteContext={selected ? ({ dark, onOpen, onDay }) => <MeetingContext key={"meeting-" + selected.id} colors={appColors(dark)}
         note={selected} agenda={agenda} repository={repository} onOpen={onOpen} onDay={onDay} edit={setEditing} /> : undefined}
       onScheduleNote={selected && !eventForNote(selected) ? ()=>setScheduleSelected(true):undefined}
@@ -245,7 +261,7 @@ export function Workspace({
           void photos.sync();
         } catch { setPhotoError("Не удалось добавить фото. Проверь файл и свободное место."); }
       }}
-      renderDaily={({ dark, desktop, active, onOpen, onTasks }) => draftState === "loading" ? null : (
+      renderDaily={({ dark, desktop, active, onOpen, onTasks }) => (
         <DailyInbox
           onTasks={() => { setOpenDue(true); onTasks(); }}
           command={command}
@@ -264,8 +280,8 @@ export function Workspace({
           dark={dark}
           desktop={desktop}
           active={active}
-          onOpen={onOpen}
-          loading={!state.ready}
+          onOpen={openSource(onOpen)}
+          loading={!state.ready || draftState === "loading"}
         />
       )}
       onHistory={() => setHistoryOpen(true)}

@@ -10,6 +10,7 @@ export type EditorMediaAction =
   | { type: 'note-open'; noteId: string };
 
 export type EditorMediaState = {
+  reveal?: { key: string; path: number[] };
   photos?: Record<string, string | null>;
   recording?: { meetingId?: string; id: string; status: 'recording' | 'interrupted'; durationMs: number } | null;
   playback?: { id: string; status: 'playing' | 'paused' | 'stopped'; durationMs: number; positionMs: number } | null;

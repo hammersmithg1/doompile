@@ -403,9 +403,9 @@ export class NotesRepository {
     const original = daily.content.content?.find(n => n.attrs?.captureId === captureId);
     if (!this.writable || !original || !isCaptureNode(original) || (expected && !equal(original, expected))) return "";
     if (original.type === "noteLink" || original.type === "meetingLink") return original.attrs?.noteId as string;
-    const block = { ...original, attrs: { ...original.attrs } };
-    delete block.attrs.captureId;
-    delete block.attrs.capturedAt;
+    // Retain the immutable capture identity so its inbox link can find the
+    // exact block again, even if the destination document has grown.
+    const block = original;
     const target = targetId ? this.notes.get(targetId) : undefined;
     if (targetId && (!target || target.deletedAt || dailyNoteDate(target))) return "";
     const doc = target ? noteDocument(target) : {

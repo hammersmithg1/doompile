@@ -3,7 +3,7 @@ import { Keyboard, Linking, Text } from "react-native";
 import { Action, Field, Sheet } from "./Controls";
 import { PhotoPreview } from "./PhotoViews";
 import { dailyNoteDate, noteIsFavorite, type DailyCapture } from "./daily";
-import { normalize, sourceLabel } from "./library";
+import { normalize, sourceLabel, type OpenSource } from "./library";
 import type { Photos } from "./photos";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
@@ -32,7 +32,7 @@ export function CaptureActions({
   close: () => void;
   repository: NotesRepository;
   photos: Photos;
-  onOpen: (id: string) => void;
+  onOpen: OpenSource;
 }) {
   const [mode, setMode] = useState<"read" | "edit" | "delete" | "file">("read");
   const [query, setQuery] = useState("");
@@ -53,7 +53,7 @@ export function CaptureActions({
       return;
     }
     done(true);
-    onOpen(id);
+    onOpen(id, targetId ? { captureId: item.id } : undefined);
   };
   const link = item.kind === "text" ? linkIn(item.text) : null;
   const plain =

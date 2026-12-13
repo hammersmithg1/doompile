@@ -13,6 +13,7 @@ import {
   taskFolders,
   termsFor,
   type IndexedNote,
+  type OpenSource,
   type Scope,
   type Task,
   type TaskPatch,
@@ -35,7 +36,7 @@ export function SearchResults({
   rows: IndexedNote[];
   query: string;
   colors: AppColors;
-  onOpen: (id: string) => void;
+  onOpen: OpenSource;
   browse?: boolean;
   onCreate?: () => void;
 }) {
@@ -115,7 +116,7 @@ export function SearchResults({
               testID={"result-" + note.id}
               accessibilityRole="button"
               accessibilityLabel={title}
-              onPress={() => onOpen(note.id)}
+              onPress={() => onOpen(note.id, { query: deferred })}
               style={({ pressed }) => [
                 styles.result,
                 { borderColor: colors.line, backgroundColor: pressed ? colors.tool : "transparent" },
@@ -242,7 +243,7 @@ export function TaskPanel({
   tasks: Task[];
   repository: NotesRepository;
   colors: AppColors;
-  onOpen: (id: string) => void;
+  onOpen: OpenSource;
   today: string;
   active: boolean;
 }) {
@@ -366,6 +367,7 @@ export function TaskPanel({
             label="Новая задача"
             colors={colors}
             testID="new-task"
+            disabled={!repository.getSnapshot().ready}
             style={{ backgroundColor: colors.lime }}
             iconColor={colors.onLime}
             onPress={() => {
@@ -447,7 +449,7 @@ export function TaskPanel({
                   style={{ flex: 1, paddingVertical: 12, gap: 4 }}
                   accessibilityRole="button"
                   accessibilityLabel={"Открыть источник " + task.source}
-                  onPress={() => onOpen(task.noteId)}
+                  onPress={() => onOpen(task.noteId, { task })}
                 >
                   <Text
                     style={{

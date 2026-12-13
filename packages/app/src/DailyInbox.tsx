@@ -40,6 +40,7 @@ import {
 } from "./daily";
 import { DayAgenda, MeetingSheet, Upcoming, WeekAgenda } from "./MeetingViews";
 import { Action, Choice, controls, Sheet } from "./Controls";
+import type { OpenSource } from "./library";
 import { CaptureActions } from "./CaptureActions";
 import { sendDraft } from "./drafts";
 import { localTime, type AgendaIndex, type Event } from "./agenda";
@@ -571,7 +572,7 @@ function Day({
   dark: boolean;
   repository: NotesRepository;
   renderEditor: (props: EditorProps) => ReactNode;
-  onOpen: (id: string) => void;
+  onOpen: OpenSource;
   task: string;
   onTask: (value: string) => void;
   taskInput: boolean;
@@ -813,7 +814,7 @@ function Day({
             if (capture.kind === 'audio' && capture.audioId && recordings) {
               if (audioPlaying(capture.audioId)) void recordings.pause();
               else void recordings.play(capture.audioId);
-            } else if (capture.noteId) onOpen(capture.noteId);
+            } else if (capture.noteId) onOpen(capture.noteId, { captureId: capture.id });
             else { Keyboard.dismiss(); onCapture(date,capture); }
           }}
           style={[s.capture, { opacity: capture.missing || capture.kind === 'audio' && recordingState?.active ? 0.55 : 1 }]}
@@ -894,7 +895,7 @@ export function DailyInbox({
   renderEditor: (props: EditorProps) => ReactNode;
   colors: AppColors;
   dark: boolean;
-  onOpen: (id: string) => void;
+  onOpen: OpenSource;
   loading?: boolean;
   session: DailySession;
   setSession: React.Dispatch<React.SetStateAction<DailySession>>;

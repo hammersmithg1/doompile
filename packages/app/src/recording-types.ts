@@ -38,6 +38,7 @@ export type AudioPlayback = {
   positionMs: number;
 };
 export type EditorMediaState = {
+  reveal?: { key: string; path: number[] };
   photos?: Record<string, string | null>;
   recording?: {
     meetingId?: string;

@@ -4,6 +4,7 @@ import { TaskItem, TaskList } from '@tiptap/extension-list';
 import Placeholder from '@tiptap/extension-placeholder';
 import { BlockDocument } from './blocks';
 import { createBlockDocument } from './content';
+import { installSourceNavigation } from './source-navigation';
 import { EditorControls } from './controls';
 import { Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard } from './media';
 import './bridge';
@@ -148,6 +149,7 @@ window.addEventListener('message', event => {
 window.addEventListener('doompile-active', () => setActive(window.__DOOMPILE_ACTIVE__ !== false));
 window.addEventListener('doompile-document-patch', event => applyDocumentPatch((event as CustomEvent<DocumentMediaPatch>).detail ?? window.__DOOMPILE_DOCUMENT_PATCH__));
 setActive(active);
+if (!readOnly && !options.embedded) installSourceNavigation(editor, () => active);
 document.addEventListener('click', event => {
   const link = (event.target as Element).closest('a');
   if (link && !window.ReactNativeWebView) event.preventDefault();
