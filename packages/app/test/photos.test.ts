@@ -11,6 +11,7 @@ import {
 import { Photos, photoIds, photoMime } from "../src/photos";
 import { type Storage, uuid } from "../src/model";
 import { NotesRepository } from "../src/repository";
+import { dailyCaptures } from "../src/daily";
 
 const photo =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFgAI/ScL1owAAAABJRU5ErkJggg==";
@@ -54,6 +55,77 @@ test("local text, photo and task drafts survive a restart and stay isolated by a
   await Promise.all([drafts.save(values), drafts.save({ drafts: {}, taskDrafts: {}, photoDrafts: {} })]);
   assert.deepEqual((await repo().load()).drafts, {});
 });
+test("rapid sends release the field immediately but keep a recoverable draft until the local commit", async () => {
+  const { storage } = fixture();
+  const repo = new NotesRepository(storage, "library");
+  await repo.load();
+  const photos = new Photos(storage, { apiOrigin: "", userId: uuid(), offline: true });
+  const session = new DailySessionStore();
+  const saved = new DailyDrafts(storage, draftPrefix("local"));
+  const type = (text: string) => session.update((s) => ({ ...s, date: day, drafts: { [day]: text } }));
+  const send = (text: string) => {
+    type(text);
+    return sendDraft(repo, photos, { date: day, text, photo: "", kind: "message" }, () => {}, session);
+  };
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const update = storage.updateItem!;
+  storage.updateItem = async (key, fn) => {
+    if (key === "library") await gate;
+    return update(key, fn);
+  };
+  const writes = [send("Спросить")];
+  assert.equal(session.getSnapshot().drafts[day], "");
+  await saved.save(session.forStorage());
+  assert.equal((await saved.load()).drafts[day], "Спросить");
+  writes.push(send("Спросить"), send("Записать"));
+  assert.equal(session.getSnapshot().drafts[day], "");
+  type("Записать"); // An intentional new draft can match the preceding message.
+  release();
+  assert.equal(new Set(await Promise.all(writes)).size, 3);
+  assert.equal(session.getSnapshot().drafts[day], "Записать");
+  await saved.save(session.forStorage());
+  assert.equal((await saved.load()).drafts[day], "Записать");
+  const restored = new NotesRepository(storage, "library");
+  await restored.load();
+  assert.deepEqual(dailyCaptures(restored.getSnapshot().notes[0]).map((c) => c.text), [
+    "Спросить", "Спросить", "Записать",
+  ]);
+  await send("Ещё одна");
+  await saved.save(session.forStorage());
+  assert.deepEqual((await saved.load()).drafts, {});
+});
+
+test("a failed fast send restores only its own field and retry never posts a duplicate", async () => {
+  for (const edit of [false, true]) {
+    const { storage } = fixture();
+    const update = storage.updateItem!;
+    const repo = new NotesRepository(storage, "library");
+    await repo.load();
+    const photos = new Photos(storage, { apiOrigin: "", userId: uuid(), offline: true });
+    const session = new DailySessionStore();
+    const text = "Номер заказа";
+    const type = (value: string) => session.update((s) => ({ ...s, date: day, drafts: { [day]: value } }));
+    const send = () => sendDraft(repo, photos, { date: day, text, kind: "message", photo: "" }, () => {}, session);
+    storage.updateItem = async () => { throw new Error("Quota"); };
+    type(text);
+    const attempt = send();
+    assert.equal(session.getSnapshot().drafts[day], "");
+    if (edit) type("Новый черновик");
+    await assert.rejects(attempt, PendingWrite);
+    assert.equal(session.getSnapshot().drafts[day], edit ? "Новый черновик" : text);
+    storage.updateItem = update;
+    if (edit) {
+      await repo.retryLocalWrite();
+      await confirmRecoveredDrafts(repo, session);
+    } else await send();
+    assert.equal(session.getSnapshot().drafts[day], edit ? "Новый черновик" : "");
+    const restored = new NotesRepository(storage, "library");
+    await restored.load();
+    assert.deepEqual(dailyCaptures(restored.getSnapshot().notes[0]).map((c) => c.text), [text]);
+  }
+});
+
 test("retrying a full disk failure submits the same text, picture, note or task only once", async () => {
   for (const kind of ["message", "task", "note"] as const) {
     const { storage, values } = fixture();

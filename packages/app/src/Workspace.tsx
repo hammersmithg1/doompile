@@ -156,7 +156,7 @@ export function Workspace({
     if (draftState !== "ready") return;
     let active = true;
     const save = () => {
-      void drafts.save(dailySession.getSnapshot()).then(
+      void drafts.save(dailySession.forStorage()).then(
         () => {
           if (active) setDraftError(false);
         },
@@ -530,7 +530,7 @@ export function Workspace({
           setDraftAttempt((value) => value + 1);
         }
         if (draftError)
-          void drafts.save(dailySession.getSnapshot()).then(
+          void drafts.save(dailySession.forStorage()).then(
             () => setDraftError(false),
             () => setDraftError(true),
           );

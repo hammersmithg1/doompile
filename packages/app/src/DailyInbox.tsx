@@ -1523,7 +1523,10 @@ export function DailyInbox(props: DailyInboxProps) {
     setInputHeight(44);
     haptic();
   }
-  async function send(as: "message" | "note" | "task" = "message", submitted = draft) {
+  async function send(
+    as: "message" | "note" | "task" = "message",
+    submitted = store.getSnapshot().drafts[date] ?? "",
+  ) {
     const value = submitted.trim();
     if (
       loading ||
@@ -1539,13 +1542,27 @@ export function DailyInbox(props: DailyInboxProps) {
       setError("Слишком длинная подпись. Открой текст и фото как заметку.");
       return;
     }
-    inFlight.current = true;
+    const quick = as === "message" && !photo;
+    if (!quick) inFlight.current = true;
     if (photo) setSending(true);
     try {
-      const id = await sendDraft(repository, photos, { date, text: value, photo, kind: as }, (captureId) => {
-        revealId.current = captureId;
-      });
-      clearDraft(submitted);
+      const id = await sendDraft(
+        repository,
+        photos,
+        { date, text: value, photo, kind: as },
+        (captureId) => {
+          revealId.current = captureId;
+          if (!quick) return;
+          const current = store.getSnapshot();
+          if (current.date === date && !current.drafts[date]) {
+            if (Platform.OS !== "web") composerRef.current?.clear();
+            setInputHeight(44);
+          }
+          haptic();
+        },
+        quick ? store : undefined,
+      );
+      if (!quick) clearDraft(submitted);
       if (as === "note" && isActive.current) {
         Keyboard.dismiss();
         onOpen(id);
@@ -1554,8 +1571,10 @@ export function DailyInbox(props: DailyInboxProps) {
     } catch (error) {
       if (!(error instanceof PendingWrite)) setError(draftMessage(error));
     } finally {
-      inFlight.current = false;
-      setSending(false);
+      if (!quick) {
+        inFlight.current = false;
+        setSending(false);
+      }
     }
   }
   async function recordMeeting() {

@@ -395,6 +395,46 @@ test("Multiline paste in a blank document keeps the title, caret and single undo
   await capture(page, info, "plain-paste-paragraph");
 });
 
+test("An offline burst keeps each message separate and leaves the next draft intact", async ({
+  workspace: page,
+}, info) => {
+  const box = page.getByTestId("daily-composer");
+  const button = page.getByTestId("send-capture");
+  const texts = ["Встреча в пятницу", "Ключи", "Ключи", "Велосипед 🚲"];
+  const next = "Велосипед 🚲";
+  await page.context().setOffline(true);
+  try {
+    await box.focus();
+    for (const text of texts) {
+      // No wait for the preceding write, animation or network response.
+      if (info.project.name === "iphone") await box.focus();
+      await page.keyboard.insertText(text);
+      if (info.project.name === "iphone") await button.click();
+      else await page.keyboard.press("Control+Enter");
+    }
+    if (info.project.name === "iphone") await box.focus();
+    await page.keyboard.insertText(next);
+    await expect(box).toHaveValue(next);
+    for (const text of new Set(texts)) {
+      const row = page.getByRole("button", { name: text, exact: true });
+      await expect(row).toHaveCount(texts.filter((s) => s === text).length);
+    }
+    await capture(page, info, "inbox-quick-offline");
+  } finally {
+    await page.context().setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  }
+  await expect
+    .poll(async () => {
+      const daily = (await notes(page)).find((n) => n.content.attrs?.dailyDate === day);
+      return daily?.content.content?.filter((item) => item.attrs?.captureId).length;
+    }, { timeout: 30000 })
+    .toBe(texts.length);
+  await page.reload();
+  await expect(box).toHaveValue(next, { timeout: 30000 });
+  await expect(page.locator('[data-testid^="daily-capture-"]')).toHaveCount(texts.length);
+});
+
 test("A failed draft read can be retried without overwriting the saved inbox", async ({
   workspace: page,
 }, info) => {

@@ -29,6 +29,7 @@ const initialDailySession = (): DailySession => ({
 export class DailySessionStore {
   private snapshot = initialDailySession();
   private listeners = new Set<() => void>();
+  private writing = new Map<string, { original: string }>();
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -39,9 +40,44 @@ export class DailySessionStore {
   update = (change: (previous: DailySession) => DailySession) => {
     const next = change(this.snapshot);
     if (this.snapshot === next) return;
+    for (const date of this.writing.keys()) {
+      if (next.drafts[date] || next.photoDrafts[date]) this.writing.delete(date);
+    }
     this.snapshot = next;
     for (const listener of this.listeners) listener();
   };
+
+  /** The field is free as soon as the repository accepts a message. Keep the
+   * last draft on disk until the note is durable or the user types again. */
+  forStorage() {
+    if (!this.writing.size) return this.snapshot;
+    const drafts = { ...this.snapshot.drafts };
+    for (const [date, pending] of this.writing) drafts[date] = pending.original;
+    return { ...this.snapshot, drafts };
+  }
+
+  acceptText(date: string, text: string) {
+    const original = this.snapshot.drafts[date];
+    if (!original || original.trim() !== text || this.snapshot.photoDrafts[date]) return;
+    const pending = { original };
+    this.writing.set(date, pending);
+    this.update((s) => ({ ...s, drafts: { ...s.drafts, [date]: "" } }));
+    return (saved: boolean) => {
+      // A newer draft, even an identical message, owns the field now.
+      if (this.writing.get(date) !== pending) return false;
+      this.writing.delete(date);
+      this.update((s) =>
+        saved
+          ? { ...s }
+          : {
+              ...s,
+              drafts: { ...s.drafts, [date]: original },
+              draftVersion: (s.draftVersion ?? 0) + (s.date === date ? 1 : 0),
+            },
+      );
+      return true;
+    };
+  }
 }
 
 type Submission = {
@@ -107,16 +143,24 @@ export async function sendDraft(
   photos: Photos,
   input: Submission,
   reveal: (id: string) => void,
+  composer?: DailySessionStore,
 ) {
   const { date, text, photo, kind } = input;
   const byDay = unconfirmed.get(repository) ?? new Map<string, Pending>();
   unconfirmed.set(repository, byDay);
   const key = date + ":" + (input.inline ? "inline" : kind);
   const previous = byDay.get(key);
-  const repeat = previous && previous.text === text && previous.photo === photo && previous.kind === kind;
+  const quick = kind === "message" && !photo && composer;
+  const repeat =
+    previous &&
+    (!quick || previous.failed) &&
+    previous.text === text &&
+    previous.photo === photo &&
+    previous.kind === kind;
   let pending: Pending;
   if (repeat) {
     pending = previous;
+    if (quick) pending.failed = false;
   } else {
     const photoId = photo ? await photos.store(photo) : undefined;
     const id =
@@ -130,15 +174,19 @@ export async function sendDraft(
     if (!id) throw new RejectedDraft();
     pending = { ...input, id };
     byDay.set(key, pending);
-    if (kind === "message") reveal(id);
   }
+  const settle = quick ? quick.acceptText(date, text) : undefined;
+  if (kind === "message" && (!repeat || quick)) reveal(pending.id);
   try {
     if (repeat) await repository.retryLocalWrite();
     else await repository.flush();
   } catch {
-    pending.failed = true;
+    if (settle && !settle(false)) {
+      if (byDay.get(key) === pending) byDay.delete(key);
+    } else pending.failed = true;
     throw new PendingWrite();
   }
+  settle?.(true);
   if (byDay.get(key) === pending) byDay.delete(key);
   if (photo) void photos.sync();
   return pending.id;
