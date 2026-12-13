@@ -1211,7 +1211,14 @@ final class PreviewTests: XCTestCase {
     func testMeetingRecordingPreview() throws {
         // One independent case on each surface. Real AVAudioRecorder is required:
         // denied permission or missing Simulator hardware must fail, never fake a pass.
+#if os(iOS)
+        // Cold iOS reached the dark relaunch at 179s with real recording, a
+        // background round trip and first keyboard setup. Still exercise the
+        // complete pause/resume/end/replay sequence and same-owner cleanup.
+        executionTimeAllowance = 300
+#else
         executionTimeAllowance = 180
+#endif
         enableInterruptedMeetingFixture()
         do {
             let fixture = try XCTUnwrap(Bundle(for: PreviewTests.self).url(forResource: "browser-compat", withExtension: "mp4"),
@@ -1427,13 +1434,15 @@ final class PreviewTests: XCTestCase {
         notes.tap()
         let thought = "Проверить протокол."
 #if os(iOS)
-        dismissKeyboardIntroduction()
         // The keyboard tip changes the real WK viewport. The inner AX TextView
         // center can then sit beneath the sticky toolbar; reveal its paragraph
         // and send events through the outer TextView that owns keyboard focus.
         let webView = app.webViews.firstMatch
         var revealedParagraph = false
         for _ in 0..<6 {
+            // The first-run keyboard tip can appear during the initial scroll,
+            // after the keyboard has already rendered its keys. Remeasure after dismissal.
+            dismissKeyboardIntroduction()
             let body = command("Заметки встречи")
             let paragraph = body.descendants(matching: .other).firstMatch
             let viewport = webView.frame.intersection(app.frame)
