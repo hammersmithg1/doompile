@@ -1,4 +1,4 @@
-// Host-only public Vision helper, initially prepared without a macOS SDK.
+// Host-only public Vision helper for Watch UI tests.
 // Mandatory host compilation and real-image preflight must pass before live UI.
 // Optional overlay annotations are zero-based indices into observations.
 import Foundation
@@ -123,12 +123,20 @@ func recognize(_ data: Data, using request: VNRecognizeTextRequest) throws -> Re
     var textBytes = 0
     for value in results {
         guard let candidate = value.topCandidates(1).first else { continue }
-        let box = value.boundingBox
-        let numbers = [box.origin.x, box.origin.y, box.width, box.height]
-        guard numbers.allSatisfy({ $0.isFinite }), box.width > 0, box.height > 0,
-              box.minX >= 0, box.minY >= 0, box.maxX <= 1, box.maxY <= 1,
-              candidate.confidence.isFinite, candidate.confidence >= 0, candidate.confidence <= 1 else {
-            throw Failure(code: "bounds", message: "Vision returned invalid confidence or non-unit/finite bounds.")
+        guard candidate.confidence.isFinite, candidate.confidence >= 0, candidate.confidence <= 1 else {
+            throw Failure(code: "confidence", message: "Vision returned invalid confidence.")
+        }
+        let raw = value.boundingBox
+        let numbers = [raw.origin.x, raw.origin.y, raw.size.width, raw.size.height]
+        guard numbers.allSatisfy({ $0.isFinite }), raw.size.width > 0, raw.size.height > 0,
+              raw.width <= 1, raw.height <= 1 else {
+            throw Failure(code: "bounds", message: "Vision returned invalid text dimensions.")
+        }
+        // The watch face can show a partial date at the edge of Smart Stack.
+        // Retain visible text for ambiguity checks. An edge box cannot authorize a tap.
+        let box = raw.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !box.isNull, !box.isEmpty else {
+            throw Failure(code: "bounds", message: "Vision returned text outside the image.")
         }
         textBytes += candidate.string.utf8.count
         guard candidate.string.utf8.count <= 4096, textBytes <= 32768 else {

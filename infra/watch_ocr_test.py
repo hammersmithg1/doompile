@@ -214,14 +214,33 @@ if mode=='eof3': sys.exit(3)
     def test_public_preflight_fixtures_preserve_real_source_provenance(self):
         manifest_path = ocr.ROOT/'.agents/ci/watch-ocr-fixtures/provenance.json'
         manifest = json.loads(manifest_path.read_text())
-        self.assertGreaterEqual(len(manifest['fixtures']), 2)
+        self.assertGreaterEqual(len(manifest['fixtures']), 3)
         for value in manifest['fixtures']:
             data = (manifest_path.parent/value['file']).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), value['sha256'])
+            self.assertEqual(data[:8], b'\x89PNG\r\n\x1a\n')
+            self.assertEqual((int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')),
+                             (value['pixelWidth'], value['pixelHeight']))
             self.assertEqual((value['pixelWidth'], value['pixelHeight']), (422, 514))
             self.assertEqual((value['pointWidth'], value['pointHeight']), (211, 257))
             self.assertTrue(value['source']['run']); self.assertTrue(value['source']['commit'])
         self.assertIn('Featured', [value['expectedText'] for value in manifest['fixtures']])
+        self.assertIn(('installed-stack.png', 'Doompile'),
+                      [(v['file'], v['expectedText']) for v in manifest['fixtures']])
+
+    def test_preflight_cannot_authorize_an_edge_label(self):
+        def clipped(worker, image, *args, **kwargs):
+            value = self.result(image)
+            word = value['observations'][0]
+            word['text'] = {'preflight-featured.png': 'Featured', 'preflight-installed-stack.png': 'Doompile'}.get(image.name, 'Записать встречу')
+            word['normalizedBox']['x'] = 0
+            return value
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(ocr, 'VisionWorker') as worker, \
+                patch.object(ocr, 'recognize', side_effect=clipped):
+            with self.assertRaisesRegex(ValueError, 'image edge'):
+                ocr.preflight(Path(directory), None)
+            worker.return_value.close.assert_called_once_with(failed=True)
 
     def test_point_mapping_bottom_left_has_independent_x_y_scales(self):
         # This is coordinate policy only, never generated OCR/application proof.

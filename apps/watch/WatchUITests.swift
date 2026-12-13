@@ -63,6 +63,9 @@ final class WatchUITests: XCTestCase {
         let text: String
         let confidence: Double
         let box: CGRect
+        var fullyVisible: Bool {
+            box.minX > 0 && box.minY > 0 && box.maxX < 1 && box.maxY < 1
+        }
     }
     private struct OCRFrame {
         let id: String
@@ -131,7 +134,9 @@ final class WatchUITests: XCTestCase {
         let allowed = Set(labels.map { normalized($0) })
         let values = frame.words.filter { $0.confidence >= 0.75 && allowed.contains(normalized($0.text)) }
         guard values.count <= 1 else { throw ocrFailure("Ambiguous exact OCR target in actual frame") }
-        return values.first
+        // Check both frames of every tap. Clipped labels still count as duplicate
+        // or forbidden text, but cannot supply a tap coordinate.
+        return values.first.flatMap { $0.fullyVisible ? $0 : nil }
     }
     private func point(_ word: OCRWord, frame: OCRFrame) -> CGPoint {
         CGPoint(x: frame.viewport.minX + word.box.midX * frame.viewport.width,

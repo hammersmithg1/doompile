@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "status": "Real immutable screenshots; OCR helper not compiled or run on macOS yet. No OCR success claimed.",
-  "overlayAnnotations": "Zero-based indices refer to observations; PNG source is never modified.",
+  "status": "The macOS preflight checks the original screenshots before live Watch UI tests. Only live tests can confirm a recording.",
+  "overlayAnnotations": "Zero-based indices refer to observations. The source PNG stays unchanged.",
   "fixtures": [
     {
       "file": "featured.png",
@@ -41,6 +41,25 @@
       },
       "visuallyReviewed": true,
       "requiredForPreflight": false,
+      "verifyWhenLanguageAvailable": true
+    },
+    {
+      "file": "installed-stack.png",
+      "expectedText": "Doompile",
+      "minConfidence": 0.75,
+      "expectedLanguage": "en",
+      "pixelWidth": 422,
+      "pixelHeight": 514,
+      "pointWidth": 211,
+      "pointHeight": 257,
+      "sha256": "463f837fbff284e8cf23ae07ed5ce9eb923c9baa6592add2766e86e191d86953",
+      "source": {
+        "run": 49099656895,
+        "commit": "b92cf40be70ecdf322e030bddb6ccb42e8d78fd0",
+        "attachment": "Watch-OCR/9841c2f5-7584-41f4-b4c1-e76aba36829f.png"
+      },
+      "visuallyReviewed": true,
+      "requiredForPreflight": true,
       "verifyWhenLanguageAvailable": true
     }
   ],

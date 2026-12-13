@@ -198,6 +198,10 @@ def preflight(output, binary):
             matches = [value for value in result['observations'] if normalize(value['text']) == normalize(fixture['expectedText']) and value['confidence'] >= fixture['minConfidence']]
             if supported and len(matches) != 1:
                 raise ValueError('Actual Vision preflight did not uniquely recognize ' + fixture['expectedText'])
+            if supported:
+                box = matches[0]['normalizedBox']
+                if (min(box['x'], box['y']) <= 0 or box['x'] + box['width'] >= 1 or box['y'] + box['height'] >= 1):
+                    raise ValueError('Actual Vision preflight target touches an image edge')
             if not supported and fixture.get('expectedLanguage') != 'ru':
                 raise ValueError('English OCR support is required')
             results.append({'fixture': fixture['file'], 'expectedLanguage': fixture.get('expectedLanguage'), 'supported': supported, 'matched': len(matches) == 1,
