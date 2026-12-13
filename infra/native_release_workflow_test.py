@@ -11,6 +11,12 @@ def workflow(name):
 
 
 class NativeReleaseWorkflowTests(unittest.TestCase):
+    def test_runner_dependencies_are_pinned_to_reviewed_commits(self):
+        for path in (ROOT / '.github/workflows').glob('*.yml'):
+            for ref in re.findall(r'^\s*(?:-\s*)?uses:\s+([^\s#]+)', path.read_text(), re.M):
+                if not ref.startswith('./'):
+                    self.assertRegex(ref, r'^[^@]+@[0-9a-f]{40}$', str(path))
+
     def test_only_the_five_gate_main_release_requests_reuse(self):
         main = workflow('web')
         self.assertIn('cancel-in-progress: false', main)

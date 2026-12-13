@@ -123,7 +123,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         self.assertLess(self.guard_position, self.source.index('- name: Identify native inputs'))
 
     def test_light_evidence_keeps_capture_layout_and_full_diagnostics_remain_available(self):
-        uploads = re.findall(r'- uses: actions/upload-artifact@v4\n(.*?)(?=\n      - |\Z)', self.source, re.S)
+        uploads = re.findall(r'- uses: actions/upload-artifact@[^\n]+\n(.*?)(?=\n      - |\Z)', self.source, re.S)
         light = next(step for step in uploads if 'name: native-preview-evidence-${{ matrix.platform }}' in step)
         full = next(step for step in uploads if 'name: native-preview-${{ matrix.platform }}\n' in step)
         self.assertIn('if: always()', light)
@@ -306,7 +306,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                     self.assertIn('${{ env.PREVIEW_OUTPUT }}/*.json', self.source)
 
     def test_unsupported_task_targets_fail_before_native_cache_access(self):
-        self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@v4'))
+        self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@'))
         for requested, actual in (('macos', 'macos'), ('both', 'ios'),
                                   ('both', 'macos'), ('ios', 'macos')):
             with self.subTest(requested=requested, actual=actual):
@@ -315,7 +315,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 self.assertIn('The task scenario requires platform ios.', result.stderr)
 
     def test_safari_is_ios_only_before_native_cache_access(self):
-        self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@v4'))
+        self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@'))
         for scenario in ('safari', 'safari-recovery'):
             for requested, actual in (('macos', 'macos'), ('both', 'ios'), ('both', 'macos'), ('ios', 'macos')):
                 with self.subTest(scenario=scenario, requested=requested, actual=actual):

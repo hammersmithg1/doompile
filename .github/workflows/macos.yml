@@ -63,10 +63,10 @@ jobs:
         run: |
           test "$GITHUB_REF" = refs/heads/main
           case "$GITHUB_EVENT_NAME" in push|workflow_dispatch) ;; *) exit 1 ;; esac
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.18.0
           cache: npm
@@ -78,7 +78,7 @@ jobs:
             sudo xcode-select -s /Applications/Xcode_26.1.app/Contents/Developer
           fi
           xcodebuild -version
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/Library/Caches/CocoaPods
@@ -90,7 +90,7 @@ jobs:
           echo "CCACHE_BINARY=$(command -v ccache)" >> "$GITHUB_ENV"
           ccache --max-size=1G
           env -u CCACHE_DIR ccache --max-size=1G
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: ccache
         with:
           path: |
@@ -122,7 +122,7 @@ jobs:
           if [[ -d "$RUNNER_TEMP/MacNotes.xcresult" ]]; then
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/MacNotes.xcresult" --output-path "$RUNNER_TEMP/MacNotes-attachments"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && !inputs.reuse_validation
         with:
           name: macos-notes-review${{ (inputs.publish_release || inputs.signed_release) && '-release' || '' }}
@@ -162,7 +162,7 @@ jobs:
           env -u CCACHE_DIR ccache --show-stats
       - name: Preserve native compilation cache
         if: always() && steps.universal.outcome != 'skipped' && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ github.workspace }}/.agents/local/ccache
@@ -180,7 +180,7 @@ jobs:
       - name: Package unsigned developer build
         if: steps.universal.outcome == 'success'
         run: ditto -c -k --keepParent "$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app" "$RUNNER_TEMP/Doompile-macOS-unsigned.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.universal.outcome == 'success'
         with:
           name: Doompile-macOS-unsigned${{ (inputs.publish_release || inputs.signed_release) && '-release' || '' }}
@@ -195,7 +195,7 @@ jobs:
           age --encrypt --recipient "$DOOMPILE_DELIVERY_RECIPIENT" </dev/null >/dev/null
       - name: Connect signing runner to Tailscale with GitHub identity
         if: inputs.publish_release || inputs.signed_release
-        uses: tailscale/github-action@v4
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           log-mode: quiet
           oauth-client-id: ${{ secrets.DOOMPILE_TS_CLIENT_ID || vars.DOOMPILE_TS_CLIENT_ID }}
@@ -229,7 +229,7 @@ jobs:
       - name: Upload private native artifact
         id: sealed
         if: inputs.publish_release || inputs.signed_release
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: doompile-native-macos-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native.tar.age
@@ -242,7 +242,7 @@ jobs:
         run: python3 infra/release_receipt.py macos "$RUNNER_TEMP/delivery.json" --artifact-id "$ARTIFACT_ID"
       - name: Hand release to the delivery server
         if: (inputs.publish_release || inputs.signed_release) && vars.DOOMPILE_MACOS_UPDATE_PUBLISH_ENABLED == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: doompile-delivery-macos-${{ github.run_attempt }}
           path: ${{ runner.temp }}/delivery.json

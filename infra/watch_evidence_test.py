@@ -221,7 +221,7 @@ class WatchEvidenceTests(unittest.TestCase):
 
     def test_workflow_uploads_small_evidence_before_unchanged_full_diagnostics(self):
         source = WORKFLOW.read_text()
-        blocks = re.findall(r'- uses: actions/upload-artifact@v4\n(.*?)(?=\n      - |\Z)', source, re.S)
+        blocks = re.findall(r'- uses: actions/upload-artifact@[^\n]+\n(.*?)(?=\n      - |\Z)', source, re.S)
         light = next(block for block in blocks if 'name: watch-recording-evidence\n' in block)
         full = next(block for block in blocks if 'name: watch-recording-review\n' in block)
         self.assertLess(source.index(light), source.index(full))

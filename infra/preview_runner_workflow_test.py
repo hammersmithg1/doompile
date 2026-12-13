@@ -17,7 +17,7 @@ class RunnerRefreshWorkflowTests(unittest.TestCase):
     def test_seed_uses_the_saved_path_then_moves_before_refresh(self):
         source = WORKFLOW.read_text()
         restore = re.search(
-            r'- uses: actions/cache/restore@v4\n        id: runner_seed\n(.*?)(?=\n      - )',
+            r'- uses: actions/cache/restore@[^\n]+\n        id: runner_seed\n(.*?)(?=\n      - )',
             source, re.S,
         )
         self.assertIsNotNone(restore)
@@ -76,7 +76,7 @@ class RunnerRefreshWorkflowTests(unittest.TestCase):
         normalization = source.index('- name: Normalize generated native inputs')
         fingerprint = source.index('- name: Identify native inputs')
         self.assertLess(normalization, fingerprint)
-        self.assertLess(fingerprint, source.index('- uses: actions/cache/restore@v4'))
+        self.assertLess(fingerprint, source.index('- uses: actions/cache/restore@'))
         self.assertIn('python3 .agents/ci/normalize_preview_inputs.py "$PREVIEW_PLATFORM" > "$PREVIEW_OUTPUT/input-normalization.json"', source)
         guard = re.search(
             r'- name: Verify native inputs stayed stable\n(.*?)        run: \|\n(.*?)(?=\n      - )',
@@ -86,7 +86,7 @@ class RunnerRefreshWorkflowTests(unittest.TestCase):
         self.assertIn('PREVIEW_INITIAL_CACHE_KEY: ${{ steps.fingerprint.outputs.key }}', guard[1])
         self.assertIn('PREVIEW_VALIDATED_CACHE_KEY: ${{ steps.hydrate.outputs.cache_key }}', guard[1])
         self.assertLess(source.index('id: hydrate'), guard.start())
-        save = re.search(r'- uses: actions/cache/save@v4\n(.*?)(?=\n      - )', source, re.S)
+        save = re.search(r'- uses: actions/cache/save@[^\n]+\n(.*?)(?=\n      - )', source, re.S)
         self.assertIsNotNone(save)
         self.assertLess(guard.start(), save.start())
         self.assertIn('key: ${{ steps.hydrate.outputs.cache_key }}', save[1])
