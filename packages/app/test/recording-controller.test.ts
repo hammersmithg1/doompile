@@ -437,7 +437,37 @@ test("one failed upload does not starve a later recording", async () => {
   assert.deepEqual(driver.uploadCalls, [first, second]);
   assert.notEqual(driver.pending.get(first)?.uploaded, true);
   assert.equal(controller.getSnapshot().pendingUploads, 1);
-  assert.match(controller.getSnapshot().uploadError!, /original retained/);
+  assert.equal(controller.getSnapshot().uploadError, "Не удалось отправить аудио. Запись на устройстве.");
+  driver.uploadFailures.clear();
+  await controller.retry();
+  await until(() => controller.getSnapshot().pendingUploads === 0);
+  assert.deepEqual(driver.uploadCalls, [first, second, first]);
+  assert.equal(controller.getSnapshot().uploadError, null);
+});
+
+test("URLSession network loss defers audio after local ACK and retry keeps one note", async () => {
+  const { controller, driver, repository } = await setup({ offline: false });
+  driver.pending.set(first, recording(first, { kind: "voice" }));
+  let attempts = 0;
+  driver.upload = async () => {
+    if (++attempts === 1)
+      throw Object.assign(new Error("The Internet connection appears to be offline."), {
+        domain: "NSURLErrorDomain",
+        code: "recording_error",
+        userInfo: { NSUnderlyingError: { code: "-1009" } },
+      });
+  };
+  await controller.recover();
+  await until(() => attempts === 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(driver.acknowledged, [first]);
+  assert.equal(controller.getSnapshot().uploadError, null);
+  assert.equal(controller.getSnapshot().pendingUploads, 1);
+  await controller.recover();
+  await until(() => controller.getSnapshot().pendingUploads === 0);
+  assert.equal(attempts, 2);
+  assert.equal(repository.getSnapshot().notes.length, 1);
+  assert.deepEqual(driver.acknowledged, [first]);
 });
 
 test("stale asynchronous state cannot clear a newly started recording", async () => {

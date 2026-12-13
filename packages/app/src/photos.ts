@@ -3,7 +3,7 @@ import { byteLength, toByteArray } from "base64-js";
 import { uuidPattern } from "./daily";
 import { uuid, type Storage } from "./model";
 import type { RecordingEnvironment } from "./recording-types";
-import { fetchWithTimeout } from "./network";
+import { deviceOffline, disconnectedDuringUpload, fetchWithTimeout } from "./network";
 
 const maxBytes = 4 * 1024 * 1024;
 export const photoMime = (data: string) => {
@@ -137,7 +137,8 @@ export class Photos {
         result = update(await this.storage.getItem(key));
         await this.storage.setItem(key, result);
       }
-      this.set(queue(result).size, false);
+      const pending = queue(result).size;
+      this.set(pending, pending > 0 && this.state.error);
     });
     this.saving = work.catch(() => {});
     return work;
@@ -210,16 +211,30 @@ export class Photos {
       for (;;) {
         await this.saving;
         const ids = queue(await this.storage.getItem(this.prefix + "pending"));
-        this.set(ids.size, failed);
+        if (deviceOffline()) {
+          this.set(ids.size, ids.size > 0 && (failed || this.state.error));
+          return;
+        }
         const id = [...ids].find((id) => !seen.has(id));
-        if (!id) return;
+        if (!id) {
+          this.set(ids.size, failed && ids.size > 0);
+          return;
+        }
+        // Keep the existing action stable while an automatic retry is running.
+        this.set(ids.size, failed || this.state.error);
         seen.add(id);
         const data = await this.storage.getItem(this.prefix + id);
         if (!data) {
           failed = true;
           continue;
         }
-        const response = await this.request(id, "PUT", data);
+        let response: Response;
+        try {
+          response = await this.request(id, "PUT", data);
+        } catch (error) {
+          if (disconnectedDuringUpload(error)) return;
+          throw error;
+        }
         if (!response.ok) {
           failed = true;
           if (response.status >= 500 || response.status === 401) throw new Error();

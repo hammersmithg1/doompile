@@ -230,6 +230,49 @@ test("photos remain separate from the notebook and offline cross-account reads f
   await assert.rejects(other.get(photoId));
   assert.throws(() => photoMime("data:image/svg+xml;base64,aa"));
 });
+test("known disconnection defers uploads but keeps the queue, a rejected PUT still needs a retry", async (t) => {
+  const { storage } = fixture();
+  const env = { userId: uuid(), apiOrigin: "https://example.test" };
+  const photos = new Photos(storage, env);
+  const id = await photos.store(photo);
+  let attempts = 0;
+  let online = false;
+  const previous = Object.getOwnPropertyDescriptor(navigator, "onLine");
+  Object.defineProperty(navigator, "onLine", { configurable: true, get: () => online });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, "onLine", previous);
+    else Reflect.deleteProperty(navigator, "onLine");
+  });
+  t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
+    if (++attempts === 1) {
+      online = false;
+      throw new TypeError("Failed to fetch");
+    }
+    if (attempts === 2) return new Response(null, { status: 413 });
+    return Response.json({
+      asset: { id, mimeType: "image/png", size: (options.body as ArrayBuffer).byteLength },
+    });
+  });
+  const queued = new Photos(storage, env);
+  await queued.sync();
+  assert.equal(attempts, 0);
+  assert.equal(queued.snapshot().pending, 1);
+  assert.equal(queued.snapshot().error, false);
+  assert.equal(await queued.get(id), photo);
+  online = true;
+  await queued.sync();
+  assert.equal(queued.snapshot().error, false);
+  assert.equal(queued.snapshot().pending, 1);
+  online = true;
+  await queued.sync();
+  assert.equal(queued.snapshot().error, true);
+  assert.equal(queued.snapshot().pending, 1);
+  await queued.sync();
+  assert.equal(attempts, 3);
+  assert.equal(queued.snapshot().error, false);
+  assert.equal(queued.snapshot().pending, 0);
+});
+
 test("an interrupted upload stays queued across relaunch and is only acknowledged for its owner", async (t) => {
   const { storage } = fixture();
   const env = { userId: uuid(), apiOrigin: "https://example.test" };

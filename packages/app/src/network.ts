@@ -20,6 +20,26 @@ export async function responseError(response: Response): Promise<Error> {
   return new RemoteError(response.status, message);
 }
 
+// A configured offline workspace never transfers media. A temporary loss of
+// service in a synced workspace only suspends its durable upload queue.
+export function deviceOffline() {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+export function disconnectedDuringUpload(error: unknown) {
+  if (error instanceof TypeError) {
+    if (deviceOffline()) return true;
+    // RN fetch strips the native error on connection loss. An actual HTTP
+    // response (even a 4xx or 5xx) takes the normal retry path instead.
+    if (typeof navigator !== 'undefined' && navigator.product === 'ReactNative' &&
+        error.message === 'Network request failed') return true;
+  }
+  // URLSession sends its underlying CFNetwork code through the RN bridge.
+  const native = error as { domain?: string; code?: unknown; userInfo?: { NSUnderlyingError?: { code?: unknown } } } | null;
+  return native?.domain === 'NSURLErrorDomain' &&
+    [native.code, native.userInfo?.NSUnderlyingError?.code].some((code) => String(code) === '-1009');
+}
+
 export async function fetchWithTimeout(url: string, init: RequestInit = {}, milliseconds = 15000): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), milliseconds);

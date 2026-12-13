@@ -1,9 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RemoteError, responseError } from "../src/network";
+import { disconnectedDuringUpload, RemoteError, responseError } from "../src/network";
 import { apiRemote } from "../src/remote";
 import { emptyDocument, newNote, type Storage } from "../src/model";
 import { NotesRepository, type Remote } from "../src/repository";
+
+test("native connection loss can wait, while local and HTTP failures stay actionable", (t) => {
+  const product = Object.getOwnPropertyDescriptor(navigator, "product");
+  Object.defineProperty(navigator, "product", { configurable: true, value: "ReactNative" });
+  t.after(() => {
+    if (product) Object.defineProperty(navigator, "product", product);
+    else Reflect.deleteProperty(navigator, "product");
+  });
+  assert.equal(disconnectedDuringUpload(new TypeError("Network request failed")), true);
+  assert.equal(disconnectedDuringUpload(new Error("Network request failed")), false);
+  assert.equal(disconnectedDuringUpload(new RemoteError(403, "Доступ закрыт.")), false);
+  assert.equal(disconnectedDuringUpload(new TypeError("Invalid media")), false);
+  assert.equal(disconnectedDuringUpload({ domain: "NSURLErrorDomain", code: -1200 }), false);
+  assert.equal(disconnectedDuringUpload(null), false);
+});
 
 test("permanent server rejection is a bounded Russian error, not offline state", async () => {
   for (const status of [400, 403, 413, 426]) {

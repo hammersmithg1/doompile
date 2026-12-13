@@ -68,6 +68,10 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await expect(message("Забрать посылку")).toHaveCount(0);
   await drag("Книжный на углу", -115);
   await expect(message("Книжный на углу")).toHaveCount(0);
+  await expect(id("undo-delete")).toBeVisible();
+  const input = (await composer.boundingBox())!;
+  expect(input.y + input.height).toBeLessThan((await id("undo-delete").boundingBox())!.y);
+  await capture(page, info, "undo-action");
   await id("undo-delete").click();
   await expect(message("Книжный на углу")).toHaveCount(1);
   const idea = message("Идея для поездки");
@@ -356,6 +360,69 @@ test("Search finds unopened checkboxes and task details, with one result per tas
   await details.getByRole("checkbox", { name: title }).click();
   await expect(details.getByRole("checkbox", { name: title })).toBeChecked();
   await capture(page, info, "task-search-details");
+});
+
+test("Queued photos keep the draft usable offline, retry a refused upload and send it once", async ({
+  workspace: page,
+}, info) => {
+  const box = page.getByTestId("daily-composer");
+  const rows = page.locator('[data-testid^="daily-capture-"]');
+  const alert = page.getByTestId("save-error");
+  // Let the notebook sync normally but refuse the first media upload.
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = function (input, init) {
+      if (init?.method === "PUT" && String(input).includes("/api/v2/media/")) {
+        window.fetch = original;
+        return Promise.resolve(new Response(null, { status: 503 }));
+      }
+      return original.call(this, input instanceof URL ? input.href : input, init);
+    };
+  });
+  const draft = "Ещё одна мысль";
+  await page.context().setOffline(true);
+  try {
+    const choosing = page.waitForEvent("filechooser");
+    await page.getByTestId("quick-photo").click();
+    await (await choosing).setFiles(resolve("apps/web/public/brand/app-192.png"));
+    await expect(page.getByTestId("draft-photo")).toBeVisible();
+    await page.getByTestId("send-capture").click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.locator('[data-testid^="photo-"]')).toBeVisible();
+    await box.fill(draft);
+    if (info.project.name === "iphone")
+      await expect(page.getByTestId("daily-day-" + day).getByText("Ожидает синхронизации")).toBeVisible();
+    else await expect(page.getByTestId("save-status")).toContainText("ожидает отправки");
+    await expect(alert).toHaveCount(0);
+    await capture(page, info, "photo-queued");
+  } finally {
+    await page.context().setOffline(false);
+  }
+  await expect(alert).toContainText("Не удалось отправить фото");
+  await box.click();
+  await page.keyboard.press("End");
+  await page.keyboard.insertText("!");
+  await expect(box).toHaveValue(draft + "!");
+  await expect(page.getByTestId("send-capture")).toBeInViewport({ ratio: 1 });
+  const input = (await box.boundingBox())!;
+  const warning = (await alert.boundingBox())!;
+  expect(input.y + input.height).toBeLessThan(warning.y);
+  const composer = (await page.getByTestId("composer-shell").boundingBox())!;
+  expect(Math.abs(composer.x + composer.width / 2 - warning.x - warning.width / 2)).toBeLessThan(2);
+  await capture(page, info, "photo-retry");
+  const uploaded = page.waitForResponse((response) =>
+    response.url().includes("/api/v2/media/") && response.request().method() === "PUT" && response.ok(),
+  );
+  await alert.getByRole("button", { name: "Повторить" }).click();
+  const id = (await uploaded).url().split("/").at(-1)!;
+  await expect(alert).toHaveCount(0);
+  await expect(rows).toHaveCount(1);
+  await expect(box).toHaveValue(draft + "!");
+  await expect.poll(async () => {
+    const daily = (await notes(page)).find((n) => n.content.attrs?.dailyDate === day);
+    return daily?.content.content?.filter((item) => item.attrs?.photoId === id).length;
+  }).toBe(1);
+  await expect.poll(async () => (await page.request.get("/api/v2/media/" + id)).ok()).toBe(true);
 });
 
 test("Quick photos use their own footprint and a caption shares the row with the thumbnail", async ({ workspace: page }, info) => {

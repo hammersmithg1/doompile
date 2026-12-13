@@ -722,6 +722,36 @@ export function DoompileApp(props: DoompileAppProps) {
         </View>
       )
     ) : null;
+  const feedback = (props.error || props.canUndo) && (
+    <View style={[s.banners, desktop && s.desktopBanners]} pointerEvents="box-none">
+      {props.error && (
+        <View
+          testID="save-error"
+          accessibilityRole="alert"
+          style={[s.banner, { backgroundColor: colors.urgent, borderColor: colors.danger }]}
+        >
+          <Text style={{ color: colors.text, flex: 1, fontSize: 13, paddingVertical: 6 }}>{props.error}</Text>
+          <Pressable accessibilityRole="button" onPress={props.onRetry} style={s.bannerAction}>
+            <Text style={{ color: colors.danger }}>Повторить</Text>
+          </Pressable>
+        </View>
+      )}
+      {props.canUndo && (
+        <View style={[s.banner, { backgroundColor: colors.text, borderColor: colors.text }]}>
+          <Text style={{ color: colors.background, flex: 1 }}>{props.undoMessage ?? "Заметка удалена"}</Text>
+          <Pressable
+            testID="undo-delete"
+            accessibilityRole="button"
+            accessibilityLabel="Отменить удаление"
+            onPress={props.onUndo}
+            style={s.bannerAction}
+          >
+            <Text style={{ color: colors.background, fontWeight: "600" }}>Отменить</Text>
+          </Pressable>
+        </View>
+      )}
+    </View>
+  );
   return (
     <View testID="doompile-app" style={[s.root, { backgroundColor: colors.background }]}>
       <SheetHost>
@@ -785,6 +815,7 @@ export function DoompileApp(props: DoompileAppProps) {
               {!selected && renderPage(page)}
             </View>
             {props.renderRecording?.({ dark })}
+            {feedback}
           </DesktopShell>
         ) : selected ? (
           mobileEditor
@@ -813,6 +844,7 @@ export function DoompileApp(props: DoompileAppProps) {
           </View>
         )}
         {!desktop && props.renderRecording?.({ dark })}
+        {!desktop && feedback}
         {noteMenu && (
           <Pressable
             accessibilityRole="button"
@@ -827,35 +859,6 @@ export function DoompileApp(props: DoompileAppProps) {
         {noteMenu}
         {props.renderOverlay?.({ dark })}
         {capturePrompt(colors)}
-        {(props.error || props.canUndo) && (
-          <View style={s.banners} pointerEvents="box-none">
-            {props.error && (
-              <View
-                accessibilityRole="alert"
-                style={[s.banner, { backgroundColor: colors.urgent, borderColor: colors.danger }]}
-              >
-                <Text style={{ color: colors.text, flex: 1, fontSize: 13 }}>{props.error}</Text>
-                <Pressable accessibilityRole="button" onPress={props.onRetry} style={s.bannerAction}>
-                  <Text style={{ color: colors.danger }}>Повторить</Text>
-                </Pressable>
-              </View>
-            )}
-            {props.canUndo && (
-              <View style={[s.banner, { backgroundColor: colors.text, borderColor: colors.text }]}>
-                <Text style={{ color: colors.background, flex: 1 }}>{props.undoMessage ?? "Заметка удалена"}</Text>
-                <Pressable
-                  testID="undo-delete"
-                  accessibilityRole="button"
-                  accessibilityLabel="Отменить удаление"
-                  onPress={props.onUndo}
-                  style={s.bannerAction}
-                >
-                  <Text style={{ color: colors.background, fontWeight: "600" }}>Отменить</Text>
-                </Pressable>
-              </View>
-            )}
-          </View>
-        )}
       </SheetHost>
     </View>
   );
@@ -1009,23 +1012,23 @@ const s = StyleSheet.create({
   settingName: { flexDirection: "row", gap: 14, alignItems: "center" },
   systemTheme: { minHeight: 44, justifyContent: "center", paddingLeft: 36 },
   banners: {
-    position: "absolute",
-    bottom: 85,
-    left: 18,
-    right: 18,
-    gap: 8,
+    // Reserve room for actions even with the keyboard or recorder open.
+    paddingHorizontal: 12,
+    paddingBottom: 10,
+    gap: 4,
     alignItems: "center",
   },
+  desktopBanners: { paddingHorizontal: 28, paddingBottom: 16 },
   banner: {
-    maxWidth: 680,
+    maxWidth: 780,
     width: "100%",
     flexDirection: "row",
     alignItems: "center",
     borderWidth: 1,
     borderRadius: 15,
-    paddingLeft: 15,
-    paddingRight: 7,
-    minHeight: 54,
+    paddingLeft: 14,
+    paddingRight: 6,
+    minHeight: 46,
     gap: 8,
   },
   bannerAction: {

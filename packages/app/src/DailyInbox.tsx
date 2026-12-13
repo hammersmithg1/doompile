@@ -555,6 +555,24 @@ function DateHeader({
   );
 }
 
+// Don't flash an offline indicator on every short local write.
+function InboxCount({ count, waiting, colors }: { count: number; waiting?: boolean; colors: AppColors }) {
+  const [delayed, setDelayed] = useState(false);
+  useEffect(() => {
+    if (!waiting) {
+      setDelayed(false);
+      return;
+    }
+    const timer = setTimeout(() => setDelayed(true), 1500);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  return (
+    <Text style={{ color: colors.muted, fontVariant: ["tabular-nums"], fontSize: 13, flexShrink: 1 }}>
+      {waiting && delayed ? "Ожидает синхронизации" : count}
+    </Text>
+  );
+}
+
 function Day({
   date,
   note,
@@ -575,6 +593,7 @@ function Day({
   desktop = false,
   active = true,
   previous = false,
+  waitingForSync,
   showInboxHint,
   recordings,
   recordingState,
@@ -617,6 +636,7 @@ function Day({
   desktop?: boolean;
   active?: boolean;
   previous?: boolean;
+  waitingForSync?: boolean;
   showInboxHint: boolean;
   recordings?: RecordingController | null;
   recordingState?: RecordingSnapshot;
@@ -946,9 +966,7 @@ function Day({
                 Инбокс
               </Text>
               {captures.length > 0 && (
-                <Text style={{ color: colors.muted, fontVariant: ["tabular-nums"], fontSize: 13 }}>
-                  {captures.length}
-                </Text>
+                <InboxCount count={captures.length} waiting={waitingForSync} colors={colors} />
               )}
             </View>
           )}
@@ -985,6 +1003,7 @@ function Day({
 }
 
 type DailyInboxProps = {
+  waitingForSync?: boolean;
   onDeleted: (id: string) => void;
   notes: Note[];
   onTasks: () => void;
@@ -1796,6 +1815,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 }}
                 wide={desktop && feedWidth >= 720}
                 previous={day !== days[0]}
+                waitingForSync={day === days[0] && props.waitingForSync}
                 showInboxHint={showInboxHint}
                 task={session.taskDrafts[day] ?? ""}
                 taskInput={session.taskInputs[day] ?? false}

@@ -307,12 +307,15 @@ export function Workspace({
       void photos.sync(force);
     };
     void photos.sync();
+    const reconnect = () => void photos.sync(true);
+    if (Platform.OS === "web") window.addEventListener("online", reconnect);
     const timer = setInterval(() => refresh(), 15000);
     const sub = AppState.addEventListener("change", (value) => {
       if (value === "active") refresh(true);
     });
     return () => {
       clearInterval(timer);
+      if (Platform.OS === "web") window.removeEventListener("online", reconnect);
       sub.remove();
     };
   }, [repository, today, photos, setDailySession]);
@@ -339,7 +342,7 @@ export function Workspace({
           ? "Не удалось открыть черновики. Повтори загрузку, чтобы продолжить."
           : null) ||
         (draftError ? "Не удалось сохранить черновик на устройстве." : null) ||
-        (images.error ? "Не все фото отправлены. Оригиналы на устройстве." : null)
+        (images.error ? "Не удалось отправить фото." : null)
       }
       saveStatus={state.status}
       statusLabel={
@@ -476,6 +479,11 @@ export function Workspace({
       }}
       renderDaily={({ dark, desktop, active, onOpen, onOpenDraft, onTasks }) => (
         <DailyInbox
+          waitingForSync={
+            !desktop && synced &&
+            (state.status === "offline" || (images.pending > 0 && !images.error) ||
+              (audio.pendingUploads > 0 && !audio.uploadError && !audio.recoveryError))
+          }
           onOpenDraft={onOpenDraft}
           onTasks={() => {
             setOpenDue(true);

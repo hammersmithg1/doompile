@@ -1,5 +1,6 @@
 import type { JSONContent } from "@tiptap/core";
 import { localDateKey, validDateKey } from "./daily";
+import { deviceOffline, disconnectedDuringUpload } from "./network";
 import { uuid, type Note } from "./model";
 import type { NotesRepository } from "./repository";
 import type {
@@ -530,7 +531,7 @@ export class RecordingController {
             .slice(0, 2)
             .join(" ") || null,
       });
-      if (!this.environment.offline) void this.upload();
+      if (!this.environment.offline && !deviceOffline()) void this.upload();
     })()
       .catch((error) => {
         this.set({
@@ -556,19 +557,26 @@ export class RecordingController {
         )
           continue;
         if (!recording.imported && !this.imported.has(recording.id)) continue;
+        if (deviceOffline()) break;
         try {
           await this.driver.upload(recording.id, this.url(recording.id), {
             ...this.headers(),
             "Content-Type": recording.mimeType,
           });
-          await this.driver.markUploaded(recording.id);
         } catch (error) {
+          if (disconnectedDuringUpload(error)) break;
+          const detail = message(error, "");
           failures.push(
-            message(
-              error,
-              "Аудио сохранено на устройстве. Не удалось синхронизировать запись.",
-            ),
+            /[А-Яа-яЁё]/.test(detail) && detail.length <= 160
+              ? detail
+              : "Не удалось отправить аудио. Запись на устройстве.",
           );
+          continue;
+        }
+        try {
+          await this.driver.markUploaded(recording.id);
+        } catch {
+          failures.push("Не удалось обновить статус отправки аудио на устройстве.");
         }
       }
       const pending = await this.driver.listPending();
