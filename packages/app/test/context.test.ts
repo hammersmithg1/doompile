@@ -172,6 +172,27 @@ test("a filed message never takes the destination with it or overwrites later pa
   assert.equal(other.getSnapshot().trash.length, 0);
 });
 
+test("Filing reuses the editor's last blank line without moving indentation or capture links", async () => {
+  const { repo, find } = await fixture();
+  for (const [attrs, reuse] of [
+    [{ indent: 0, captureId: null, capturedAt: null }, true],
+    [{ indent: 1 }, false],
+    [{ indent: 0, captureId: uuid(), capturedAt: new Date().toISOString() }, false],
+  ] as const) {
+    const page = repo.createFromDraft(date, "Маршрут\nСмета");
+    const doc = find(page).content;
+    const tail = { type: "paragraph", attrs };
+    repo.update(page, { content: { ...doc, content: [...doc.content!.slice(0, -1), tail] } });
+    const clip = repo.appendDailyCapture(date, "Взять билеты");
+    assert.equal(repo.promoteCapture(date, clip, undefined, page), page);
+    const blocks = find(page).content.content!;
+    assert.equal(blocks.length, reuse ? 4 : 5);
+    assert.deepEqual(blocks[reuse ? 3 : 2], tail);
+    assert.equal(blocks.at(-2)?.attrs?.captureId, clip);
+    assert.equal(documentText(blocks[1]), "Смета");
+  }
+});
+
 test("Linked inbox rows resolve the live filed fragment without confusing the owner or another clip", async () => {
   const { repo, notes, find } = await fixture();
   const page = repo.createFromDraft(date, "Путеводитель");

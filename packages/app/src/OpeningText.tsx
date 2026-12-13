@@ -7,29 +7,38 @@ import { webA11y } from "./Ui";
 // The host is transparent until WebKit paints. Draw the visible end of the
 // actual document behind it. The editor owns hit testing and accessibility
 // throughout, even if its first ready event is delayed.
-export function OpeningText({ content, dark, continuing }: {
+export function OpeningText({ content, dark, continuing, revealPath }: {
   content: JSONContent;
   dark: boolean;
   continuing: boolean;
+  revealPath?: readonly number[];
 }) {
   const viewport = useWindowDimensions();
   const [width, setWidth] = useState(viewport.width);
   const phone = width <= 600;
   const color = appColors(dark).text;
   const blocks = content.content ?? [];
+  // A filed message ends the note, usually followed by the editor's
+  // empty paragraph. Keep that line under the real reveal without taking
+  // focus, including when a link to this fragment is opened again.
+  const tail = blocks.at(-1);
+  const last = blocks.length - (tail?.type === "paragraph" && !tail.content?.length ? 2 : 1);
+  const filed = revealPath?.length === 1 && revealPath[0] === last ? blocks[last] : undefined;
+  const followEnd = continuing || (filed?.type === "paragraph" && !!filed.attrs?.captureId &&
+    filed.content?.length === 1 && filed.content[0].type === "text");
   const lines = [];
   let remaining = 2000;
   // Match simple text in editor.css. Stop at a complex block so we never
   // substitute the next paragraph for a photo, task or meeting.
   for (let i = 0; i < Math.min(blocks.length, 32) && remaining; i++) {
-    const index = continuing ? blocks.length - i - 1 : i;
+    const index = followEnd ? blocks.length - i - 1 : i;
     const block = blocks[index];
     const title = index === 0 && block.type === "heading" && block.attrs?.level === 1;
     if ((!title && block.type !== "paragraph") || block.attrs?.indent) break;
     const value = block.content ?? [];
     if (value.length > 1 || (value.length && value[0].type !== "text")) break;
     const raw = value[0]?.text ?? "";
-    const text = continuing ? raw.slice(-remaining) : raw.slice(0, remaining);
+    const text = followEnd ? raw.slice(-remaining) : raw.slice(0, remaining);
     remaining -= text.length;
     lines.push(
       <Text
@@ -58,7 +67,7 @@ export function OpeningText({ content, dark, continuing }: {
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       style={[StyleSheet.absoluteFillObject, {
         bottom: tools, overflow: "hidden", alignItems: "center",
-        justifyContent: continuing ? "flex-end" : "flex-start",
+        justifyContent: followEnd ? "flex-end" : "flex-start",
       }]}
     >
       <View
@@ -69,9 +78,9 @@ export function OpeningText({ content, dark, continuing }: {
           paddingBottom: phone ? 56 : 120,
         }}
       >
-        {continuing ? lines.reverse() : lines}
+        {followEnd ? lines.reverse() : lines}
       </View>
-      {continuing && <View style={{ flex: 1 }} />}
+      {followEnd && <View style={{ flex: 1 }} />}
     </View>
   );
 }

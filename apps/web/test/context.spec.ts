@@ -116,10 +116,11 @@ test("Inbox gestures act on the intended item and trash restores the actual note
 
 test("A long draft is visible through editor startup without a second editable copy", async ({ workspace: page }, info) => {
   const title = "План поездки";
-  const body = [...Array.from({ length: 24 }, (_, i) => "День " + (i + 1)), "Смета"];
+  const body = [...Array.from({ length: 43 }, (_, i) => "День " + (i + 1)), "Смета"];
   await page.getByTestId("daily-composer").fill([title, ...body].join("\n"));
   // Sample the commit that mounts the frame, even when WebKit starts in one tick.
-  await page.evaluate(() => {
+  const observeOpening = () => page.evaluate(() => {
+    delete document.body.dataset.opening;
     const observer = new MutationObserver(() => {
       const frame = document.querySelector('iframe[title="Редактор заметки"]');
       if (!frame) return;
@@ -131,10 +132,11 @@ test("A long draft is visible through editor startup without a second editable c
     });
     observer.observe(document.body, { childList: true, subtree: true });
   });
+  await observeOpening();
   await page.getByTestId("expand-draft").click();
   const editor = noteEditor(page);
   await expect(editor.locator("h1")).toHaveText(title);
-  await expect(page.locator("body")).toHaveAttribute("data-opening", /День 24Смета/);
+  await expect(page.locator("body")).toHaveAttribute("data-opening", /День 43Смета/);
   await expect(page.getByTestId("opening-text")).toHaveCount(0);
   expect((await editor.locator("p").allTextContents()).filter(Boolean)).toEqual(body);
   const last = editor.locator("p").nth(body.length - 1);
@@ -152,6 +154,24 @@ test("A long draft is visible through editor startup without a second editable c
   await page.keyboard.insertText(" на неделю");
   await expect(last).toHaveText("Смета на неделю");
   await expect(editor.locator("h1")).toHaveText(title);
+
+  // Close the pane so the cold path also runs on desktop. A 45-line note
+  // is longer than the opening preview. Its end should appear before the
+  // editor scrolls, and following a link should not summon the keyboard.
+  if (info.project.name === "desktop") await page.getByRole("button", { name: "Закрыть вкладку " + title }).click();
+  else await back(page, info);
+  const clip = "Взять билеты";
+  await page.getByTestId("daily-composer").fill(clip);
+  await page.getByTestId("send-capture").click();
+  await page.locator('[data-testid^="daily-capture-"]').filter({ hasText: clip }).click();
+  await page.getByTestId("file-capture").click();
+  await expect(page.locator('iframe[title="Редактор заметки"]')).toHaveCount(0);
+  await observeOpening();
+  await page.locator('[data-testid^="capture-target-"]').filter({ hasText: title }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-opening", /Смета на неделюВзять билеты/);
+  await expect(editor.getByText(clip, { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(editor).not.toBeFocused();
+  await expect(page.getByTestId("opening-text")).toHaveCount(0);
 });
 
 test("The first inbox row stays in reach when a draft fills the phone keyboard viewport", async ({

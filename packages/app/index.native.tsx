@@ -85,7 +85,7 @@ function RichEditor({
   return (
     <>
       {active && document.openingContent && (
-        <OpeningText content={document.openingContent} dark={dark} continuing={autoFocus} />
+        <OpeningText content={document.openingContent} dark={dark} continuing={autoFocus} revealPath={mediaState?.reveal?.path} />
       )}
       <EditorView
         onReady={onReady}

@@ -512,8 +512,10 @@ export class NotesRepository {
     const last = blocks.at(-1);
     // Keep the trailing editing line instead of adding a blank line between
     // every pair of filed items. Leave the first block and all anchors intact.
+    // Tiptap writes indent: 0 when a document is first edited.
     const reuseEnd = blocks.length > 1 && last?.type === "paragraph" &&
-      !last.content?.length && !last.marks?.length && Object.values(last.attrs ?? {}).every((v) => v == null);
+      !last.content?.length && !last.marks?.length &&
+      Object.entries(last.attrs ?? {}).every(([key, value]) => value == null || (key === "indent" && value === 0));
     const draft = this.changedDocument(target ?? newNote(), {
       ...doc,
       content: reuseEnd ? [...blocks.slice(0, -1), block, last] : [...blocks, block, paragraph()],
