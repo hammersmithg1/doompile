@@ -74,14 +74,48 @@ class NativePreviewWorkflowTests(unittest.TestCase):
             capture_output=True, text=True,
         )
 
-    def test_ios_preserves_project_signing_and_installs_the_share_group_before_photos(self):
+    def test_ios_preserves_project_signing_and_checks_share_group_and_photo_before_exercise(self):
         source = self.source
         self.assertEqual(source.count('CODE_SIGN_ENTITLEMENTS='), 1)
         self.assertIn('if [ "$PREVIEW_PLATFORM" = macos ]; then signing+=(CODE_SIGN_ENTITLEMENTS=); fi', source)
         self.assertIn('"${signing[@]}" build-for-testing', source)
         group_check = source.index('get_app_container "$PREVIEW_SIMULATOR" app.doompile group.app.doompile')
         self.assertLess(source.index('Verify the installed iOS share container'), group_check)
-        self.assertLess(group_check, source.index('Seed the disposable Simulator with a local photo'))
+        start = source.index('run: bash .agents/ci/preview_photo.sh start')
+        check = source.index('run: bash .agents/ci/preview_photo.sh check')
+        self.assertLess(source.index('Start preview destination'), start)
+        self.assertLess(start, source.index('id: shell'))
+        self.assertLess(group_check, check)
+        self.assertLess(check, source.index('Exercise selected native UI'))
+        selector = "if: matrix.platform == 'ios' && (inputs.scenario == 'photo' || inputs.scenario == 'share')"
+        for position in (start, check):
+            self.assertEqual(source[:position].rstrip().splitlines()[-1].strip(), selector)
+
+    def test_simulator_photo_is_loaded_once_and_boot_or_add_failure_stops_the_run(self):
+        script = WORKFLOW.parents[2] / '.agents/ci/preview_photo.sh'
+        for fail in ('', 'bootstatus', 'addmedia'):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                command = root / 'xcrun'
+                command.write_text(
+                    '#!/bin/bash\n'
+                    'echo "$*" >>"$RUNNER_TEMP/calls"\n'
+                    'if [ "$2" = "$FAIL" ]; then exit 7; fi\n'
+                    'for n in {1..100}; do test ! -f "$RUNNER_TEMP/ready" || exit 0; sleep 0.05; done\n'
+                    'exit 9\n'
+                )
+                command.chmod(0o755)
+                env = {**os.environ, 'RUNNER_TEMP': temp, 'PREVIEW_SIMULATOR': 'test-device',
+                       'FAIL': fail, 'PATH': temp + os.pathsep + os.environ['PATH']}
+                subprocess.run(['bash', script, 'start'], env=env, check=True, timeout=4)
+                (root / 'ready').touch()
+                check = subprocess.run(['bash', script, 'check'], env=env, capture_output=True,
+                                       text=True, timeout=10)
+                self.assertEqual(check.returncode, 1 if fail else 0, check.stderr)
+                expected = ['simctl bootstatus test-device -b']
+                if fail != 'bootstatus':
+                    expected.append('simctl addmedia test-device apps/web/public/brand/app-192.png')
+                self.assertEqual((root / 'calls').read_text().splitlines(), expected)
 
     def test_supported_scenarios_pass_the_early_guard(self):
         for platform, scenario in CASES:

@@ -115,6 +115,9 @@ jobs:
           else
             echo "PREVIEW_DESTINATION=platform=macOS,arch=${{ steps.fingerprint.outputs.arch }}" >> "$GITHUB_ENV"
           fi
+      - name: Start loading the local photo on the disposable Simulator
+        if: matrix.platform == 'ios' && (inputs.scenario == 'photo' || inputs.scenario == 'share')
+        run: bash .agents/ci/preview_photo.sh start
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: shell
         with:
@@ -294,9 +297,9 @@ jobs:
           xcrun simctl install "$PREVIEW_SIMULATOR" "$PREVIEW_CURRENT_APP"
           group=$(xcrun simctl get_app_container "$PREVIEW_SIMULATOR" app.doompile group.app.doompile)
           test -d "$group" || { echo "Missing Doompile App Group on Simulator"; exit 1; }
-      - name: Seed the disposable Simulator with a local photo
+      - name: Check that the selected Simulator accepted the photo
         if: matrix.platform == 'ios' && (inputs.scenario == 'photo' || inputs.scenario == 'share')
-        run: xcrun simctl addmedia "$PREVIEW_SIMULATOR" apps/web/public/brand/app-192.png
+        run: bash .agents/ci/preview_photo.sh check
       - name: Exercise selected native UI without compiling
         # Simulator/XCTest bootstrap can take several minutes before the
         # individually bounded tests start; leave time to finalize xcresult.
