@@ -146,6 +146,20 @@ const samePayload = (a: Note, b: Note) =>
   a.deletedAt === b.deletedAt &&
   (Boolean(a.deletedAt && b.deletedAt) || equal(a.content, b.content));
 
+export class MergeLimitError extends Error {
+  constructor() {
+    super("После объединения заметка превысит лимит блоков. Сократи её или перенеси часть текста в другую заметку.");
+  }
+}
+
+/** Both inputs can fit separately while the merged document exceeds the
+ * local schema. Reject the transaction before replacing either copy. */
+export function mergeForStorage(base: Note | null, left: Note, right: Note): Note {
+  const merged = mergeNotes(base, left, right);
+  if (!validNote(merged)) throw new MergeLimitError();
+  return merged;
+}
+
 /** Apply only this writer's changes, preserving unrelated notes and queues. */
 export function mergeCache(
   base: Cache,
@@ -178,7 +192,7 @@ export function mergeCache(
         !sameMutation(diskPending, nextPending) &&
         !sameDraft
       ) {
-        const note = mergeNotes(
+        const note = mergeForStorage(
           old ?? nextPending.baseNote ?? diskPending.baseNote ?? null,
           nextPending.note,
           diskPending.note,
@@ -217,7 +231,7 @@ export function mergeCache(
         revision: Math.max(nextPending.note.revision, revision),
       };
       if (old && disk && !samePayload(old, disk) && !samePayload(note, disk))
-        note = { ...mergeNotes(old, note, disk), revision: note.revision };
+        note = { ...mergeForStorage(old, note, disk), revision: note.revision };
       notes.set(id, note);
       queue.set(id, {
         ...nextPending,
@@ -232,7 +246,7 @@ export function mergeCache(
       // An acknowledgement must not erase a newer edit from another tab.
       if (next && oldPending && samePayload(next, oldPending.note)) {
         const note = {
-          ...mergeNotes(oldPending.note, diskPending.note, next),
+          ...mergeForStorage(oldPending.note, diskPending.note, next),
           revision: Math.max(diskPending.note.revision, next.revision),
         };
         notes.set(id, note);

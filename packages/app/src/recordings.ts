@@ -585,6 +585,10 @@ export class RecordingController {
       });
     }
   }
+  viewed(id: string) {
+    if (this.snapshot.recentNoteId === id)
+      this.set({ recentNoteId: undefined });
+  }
   openRecent() {
     const id = this.snapshot.recentNoteId;
     if (

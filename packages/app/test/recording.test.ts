@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mergeNotes } from "../src/merge";
 import { NotesRepository } from "../src/repository";
 import {
   documentText,
@@ -237,4 +238,39 @@ test("recording validation refuses bad metadata and flush never acknowledges a f
   failed.createDailyMeeting(day, recording);
   await assert.rejects(() => failed.flush(), /disk full/);
   assert.equal(failed.getSnapshot().status, "error");
+});
+
+
+test("concurrent recording continuations keep both takes and exactly one copy of the previous segment", async () => {
+  const { storage } = memory();
+  const repo = new NotesRepository(storage, "meeting");
+  await repo.load();
+  const id = repo.createDailyMeeting(day, recording);
+  await repo.flush();
+  const original = repo.getSnapshot().notes.find(note => note.id === id)!;
+  const branch = async (second: boolean) => {
+    const disk = memory().storage;
+    await disk.setItem("meeting", (await storage.getItem("meeting"))!);
+    const client = new NotesRepository(disk, "meeting");
+    await client.load();
+    const startedAt = second ? "2026-11-29T11:02:00.000Z" : "2026-11-29T11:01:00.000Z";
+    const next = {
+      ...recording, startedAt,
+      id: second ? "6b757aac-8876-4bfc-8782-67f384d4fa5a" : "be746d4f-26b8-4884-8e26-73447d63b416",
+      status: second ? "ready" as const : "interrupted" as const,
+      durationMs: second ? recording.durationMs : 3421,
+    };
+    assert.ok(client.attachMeetingRecording(id, recording.id, next));
+    await client.flush();
+    return { ...client.getSnapshot().notes.find(note => note.id === id)!, updatedAt: startedAt };
+  };
+  const a = await branch(false), b = await branch(true);
+  const merged = mergeNotes(original, a, b);
+  assert.deepEqual(merged, mergeNotes(original, b, a));
+  const block = merged.content.content![0];
+  assert.deepEqual(block.attrs, b.content.content![0].attrs);
+  const segments = block.content!.filter(node => node.type === "audio");
+  assert.deepEqual(segments.map(node => node.attrs!.audioId), [recording.id, a.content.content![0].attrs!.audioId]);
+  assert.equal(segments[1].attrs!.durationMs, 3421);
+  assert.deepEqual(mergeNotes(original, merged, a).content, merged.content);
 });

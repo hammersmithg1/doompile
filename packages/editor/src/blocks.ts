@@ -111,6 +111,7 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
         capturedAt: { default: null, rendered: false, keepOnSplit: false },
       } },
       { types: ['taskItem'], attributes: {
+        taskId: { default: null, rendered: false, keepOnSplit: false },
         dueDate: { default: null, rendered: false, keepOnSplit: false },
         priority: { default: false, rendered: false, keepOnSplit: false },
       } },

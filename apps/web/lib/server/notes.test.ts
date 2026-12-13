@@ -7,6 +7,7 @@ import { GET as list } from "../../app/api/v2/notes/route";
 import { GET as get, PUT as put } from "../../app/api/v2/notes/[id]/route";
 import { GET as history } from "../../app/api/v2/notes/[id]/history/route";
 import { GET as version, PUT as archive } from "../../app/api/v2/notes/[id]/history/[version]/route";
+import { dailyNoteId, dailyTasks, emptyDailyDocument } from "../../../../packages/app/src/daily";
 import { documentText } from "../../../../packages/app/src/model";
 
 const origin = "https://notes.example.test";
@@ -236,7 +237,9 @@ test("old editors can sync plain text but cannot open or overwrite new document 
       { type: "doc", content: [{ type: "photo", attrs: { photoId: randomUUID() } }] },
       { type: "doc", content: [{ type: "noteLink", attrs: { noteId: randomUUID(), title: "Заметка", startedAt: time(0), durationMs: 0 } }] },
       { ...plain.content, attrs: { eventDate: "2026-12-01", eventMinutes: 45, eventTime: "10:00", repeat: "weekly" } },
-      { type: "doc", content: [{ type: "taskList", content: [{ type: "taskItem", attrs: { priority: true }, content: plain.content.content }] }] },
+      ...[{ priority: true }, { dueDate: "" }, { taskId: randomUUID() }].map(attrs => ({
+        type: "doc", content: [{ type: "taskList", content: [{ type: "taskItem", attrs, content: plain.content.content }] }],
+      })),
     ]) {
       const item = { ...draft(), content };
       const stored = await put(device(request(account.token, item, 0), true), context(item.id));
@@ -266,4 +269,34 @@ test("reimporting offline leaves edits and deletions on another device intact", 
     const c=await save({...b,deletedAt:time(9),updatedAt:time(9)},b.revision);
     assert.deepEqual(await save({...imported,updatedAt:time(11)},0),c);
   }finally{fixture.cleanup();}
+});
+
+
+test("daily tasks created offline converge in either request order and retries never duplicate them", async () => {
+  const fixture = testEnvironment();
+  try {
+    for (const reversed of [true, false]) {
+      const account = fixture.account("quick-tasks-" + reversed), date = "2026-11-28";
+      const day = { ...draft(), id: dailyNoteId(date), title: "" };
+      const task = (text: string, tick: number, taskId: string = randomUUID()) => ({
+        ...day, updatedAt: time(tick), content: {
+          ...emptyDailyDocument(date),
+          content: [{ type: "taskList", attrs: { dailyTasks: true }, content: [
+            { type: "taskItem", attrs: { taskId, checked: false }, content: lines(text).content }
+          ] }, { type: "paragraph" }],
+        },
+      });
+      const incoming = [task("Подготовить вопросы", 2), task("Подтвердить время", 3)];
+      if (reversed) incoming.reverse();
+      for (const note of [...incoming, ...incoming]) {
+        const response = await put(request(account.token, note, 0), context(day.id));
+        assert.equal(response.status, 200);
+      }
+      const saved = notes(account.user.id).get(day.id)!;
+      assert.deepEqual(dailyTasks(saved).map(item => item.text), ["Подготовить вопросы", "Подтвердить время"]);
+      assert.equal(saved.revision, 2);
+      const invalid = task("Ошибка", 4, "bad-id");
+      assert.throws(() => parseNote(invalid, day.id));
+    }
+  } finally { fixture.cleanup(); }
 });

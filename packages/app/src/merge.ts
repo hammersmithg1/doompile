@@ -2,7 +2,7 @@ import { diffArrays } from "diff";
 import { eventForNote, meetingDocument, scheduleFields, slotId, validSchedule } from "./agenda";
 import type { JSONContent } from "@tiptap/core";
 import { documentText, type Note } from "./model";
-import { dailyNoteDate, emptyDailyDocument, isCaptureNode } from "./daily";
+import { dailyNoteDate, emptyDailyDocument, isCaptureNode, isDailyTaskList, uuidPattern } from "./daily";
 import { documentTitle, documentPreview, isBlockDocument, noteDocument } from "../../editor/src/content";
 
 export const canonical = (value: unknown): string =>
@@ -31,8 +31,13 @@ export const versionKey = (note: Note): string =>
 type Hunk<T> = { start: number; end: number; value: T[] };
 function changes<T>(base: T[], next: T[]): Hunk<T>[] {
   // Bound worst-case work for completely replaced, very large documents.
+  const keys = new Map<T, string>();
+  const key = (item: T) => {
+    if (!keys.has(item)) keys.set(item, canonical(item));
+    return keys.get(item);
+  };
   const diff = diffArrays(base, next, {
-    comparator: equal,
+    comparator: (a, b) => a === b || key(a) === key(b),
     maxEditLength: 2048,
   });
   if (!diff) return [{ start: 0, end: base.length, value: next }];
@@ -93,6 +98,7 @@ function mergeArray<T>(
   b: T[],
   resolve: (base: T, a: T, b: T) => T,
   preferA: boolean,
+  insertTogether?: (earlier: T[], later: T[]) => T[],
 ): T[] {
   if (equal(a, b) || equal(b, base)) return a;
   if (equal(a, base)) return b;
@@ -131,6 +137,8 @@ function mergeArray<T>(
         av = apply(base, start, end, ls),
         bv = apply(base, start, end, rs);
       if (equal(av, bv)) result.push(...av);
+      else if (!original.length && insertTogether)
+        result.push(...(preferA ? insertTogether(bv, av) : insertTogether(av, bv)));
       else if (original.length === av.length && av.length === bv.length)
         result.push(
           ...original.map((item, index) => resolve(item, av[index], bv[index])),
@@ -148,6 +156,38 @@ function mergeArray<T>(
     }
   }
   result.push(...base.slice(position));
+  return result;
+}
+
+// Two insertions at the same offset do not replace any existing block.
+// Align their shared parts (e.g. the empty paragraph after a filed message).
+// Inline text conflicts still follow the ordinary line merge.
+function insertBlocks(earlier: JSONContent[], later: JSONContent[]): JSONContent[] {
+  const key = (node: JSONContent) => {
+    if (isCaptureNode(node)) return "capture:" + node.attrs!.captureId;
+    if (node.type === "audio" && node.attrs?.audioId) return "audio:" + node.attrs.audioId;
+    return canonical(node);
+  };
+  const a = earlier.map(key), b = later.map(key);
+  const diff = diffArrays(a, b, { maxEditLength: 2048 });
+  if (!diff) {
+    const remaining = new Map<string, number>();
+    for (const id of b) remaining.set(id, (remaining.get(id) ?? 0) + 1);
+    return [...earlier.filter((_, i) => {
+      const count = remaining.get(a[i]) ?? 0;
+      if (count) remaining.set(a[i], count - 1);
+      return !count;
+    }), ...later];
+  }
+  const result: JSONContent[] = [];
+  let left = 0, right = 0;
+  for (const part of diff) {
+    const length = part.value.length;
+    if (part.removed) result.push(...earlier.slice(left, left + length));
+    else result.push(...later.slice(right, right + length));
+    if (!part.added) left += length;
+    if (!part.removed) right += length;
+  }
   return result;
 }
 
@@ -188,25 +228,51 @@ function mergeDocument(
         : preferA
           ? av
           : bv;
-  // Captures are independent messages. Concurrent appends must survive even
-  // when both devices insert at the same document offset.
+  // A Daily note has a single quick list and independent messages. Resolve
+  // new tasks by identity, including tasks made from the same message on
+  // two devices. Keep old unkeyed list items in the structural merge.
   if (separateCaptures && base.type === "doc" && a.type === "doc" && b.type === "doc" &&
       typeof a.attrs?.dailyDate === "string" && a.attrs.dailyDate === b.attrs?.dailyDate) {
-    const split = (document: JSONContent) => ({
-      body: { ...document, content: (document.content ?? []).filter(node => !isCaptureNode(node)) },
-      captures: new Map((document.content ?? []).filter(isCaptureNode).map(node => [String(node.attrs!.captureId), node])),
-    });
+    const split = (document: JSONContent) => {
+      const blocks = document.content ?? [];
+      const list = blocks.find(isDailyTaskList);
+      const tasks = new Map<string, JSONContent>();
+      const legacy = list?.content?.filter(item => {
+        const id = item.attrs?.taskId;
+        if (item.type !== "taskItem" || typeof id !== "string" || !uuidPattern.test(id) || tasks.has(id)) return true;
+        tasks.set(id, item);
+        return false;
+      });
+      return {
+        body: { ...document, content: blocks.filter(node => node !== list && !isCaptureNode(node)) },
+        captures: new Map(blocks.filter(isCaptureNode).map(node => [String(node.attrs!.captureId), node])),
+        list: list && { ...list, content: legacy ?? [] },
+        tasks,
+      };
+    };
     const original = split(base), left = split(a), right = split(b);
     const body = mergeDocument(original.body, left.body, right.body, preferA, false);
-    const captures: JSONContent[] = [];
-    for (const id of new Set([...original.captures.keys(), ...left.captures.keys(), ...right.captures.keys()])) {
-      const before = original.captures.get(id), av = left.captures.get(id), bv = right.captures.get(id);
-      const node = before && av && bv ? mergeDocument(before, av, bv, preferA) : pick(before, av, bv);
-      if (node) captures.push(node);
-    }
+    const byId = (kind: "tasks" | "captures") => {
+      const items: JSONContent[] = [];
+      const first = preferA ? right : left, last = preferA ? left : right;
+      for (const id of new Set([...original[kind].keys(), ...first[kind].keys(), ...last[kind].keys()])) {
+        const before = original[kind].get(id), av = left[kind].get(id), bv = right[kind].get(id);
+        const item = before && av && bv ? mergeDocument(before, av, bv, preferA) : pick(before, av, bv);
+        if (item) items.push(item);
+      }
+      return items;
+    };
+    const empty = { type: "taskList", attrs: { dailyTasks: true } };
+    const list = left.list && right.list
+      ? mergeDocument(original.list ?? empty, left.list, right.list, preferA)
+      : pick(original.list, left.list, right.list);
+    const tasks = [...(list?.content ?? []), ...byId("tasks")];
+    const captures = byId("captures");
     captures.sort((av, bv) => String(av.attrs?.capturedAt ?? "").localeCompare(String(bv.attrs?.capturedAt ?? "")) ||
       String(av.attrs?.captureId).localeCompare(String(bv.attrs?.captureId)));
-    return { ...body, content: [...(body.content ?? []), ...captures] };
+    const blocks = [...(body.content ?? []), ...captures];
+    if (tasks.length) blocks.unshift({ ...(list ?? empty), content: tasks });
+    return { ...body, content: blocks };
   }
   const textBlock = (node: JSONContent) =>
     ["paragraph", "heading", "codeBlock"].includes(node.type ?? "");
@@ -262,7 +328,22 @@ function mergeDocument(
       b.content ?? [],
       (original, av, bv) => mergeDocument(original, av, bv, preferA),
       preferA,
+      insertBlocks,
     );
+  // Two devices can both resume the same meeting. Keep one coherent
+  // recording in the player and retain the other as an audio block.
+  if (node.type === "meeting" && a.attrs?.id === b.attrs?.id && a.attrs?.audioId !== b.attrs?.audioId) {
+    const main = a.attrs?.audioId === attrs.audioId ? a.attrs : b.attrs;
+    const other = main === a.attrs ? b.attrs : a.attrs;
+    if (main?.audioId) {
+      for (const key of ["durationMs", "startedAt", "status"]) attrs[key] = main[key];
+      if (other?.audioId && other.audioId !== base.attrs?.audioId &&
+          !node.content.some(child => child.type === "audio" && child.attrs?.audioId === other.audioId)) {
+        const { audioId, durationMs, startedAt } = other;
+        node.content = [...node.content, { type: "audio", attrs: { id: audioId, audioId, durationMs, startedAt } }];
+      }
+    }
+  }
   if (!node.content.length && node.type !== "doc") delete node.content;
   return node;
 }

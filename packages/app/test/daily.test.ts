@@ -169,3 +169,73 @@ test('body checklists stay editable in place and do not become the dedicated dai
   assert.deepEqual(dailyBodyDocument(repo.getSnapshot().notes[0]).content, [checklist, ...body.content]);
   assert.equal(dailyCaptures(repo.getSnapshot().notes[0]).length, 1);
 });
+
+
+test('two quick lists converge offline, even when both devices also edit their common last task', async () => {
+  for (const existing of [false, true]) {
+    const disk = memory();
+    const seed = new NotesRepository(disk, 'daily');
+    await seed.load();
+    if (existing) seed.addDailyTask(date, 'Подготовить расчёт');
+    await seed.flush();
+    const original = seed.getSnapshot().notes[0] ?? null;
+    const branch = async (second: boolean) => {
+      const storage = memory();
+      const raw = await disk.getItem('daily');
+      if (raw) await storage.setItem('daily', raw);
+      const repo = new NotesRepository(storage, 'daily');
+      await repo.load();
+      if (existing) {
+        if (second) repo.updateDailyBody(date, body);
+        else repo.toggleDailyTask(date, 0);
+      }
+      repo.addDailyTask(date, second ? 'Забрать ключи' : 'Получить ответ', { pinned: second });
+      repo.addDailyTask(date, 'Позвонить');
+      await repo.flush();
+      return { ...repo.getSnapshot().notes[0], updatedAt: second ? '2026-11-28T15:00:00Z' : '2026-11-28T12:00:00Z' };
+    };
+    const a = await branch(false), b = await branch(true);
+    const merged = mergeNotes(original, a, b);
+    assert.deepEqual(merged, mergeNotes(original, b, a));
+    assert.deepEqual(dailyTasks(merged).map(task => task.text), [
+      ...(existing ? ['Подготовить расчёт'] : []), 'Получить ответ', 'Позвонить', 'Забрать ключи', 'Позвонить'
+    ]);
+    if (existing) {
+      assert.equal(dailyTasks(merged)[0].checked, true);
+      assert.equal(dailyBodyDocument(merged).content?.[0].content?.[0].text, 'План дня');
+    }
+    const items = merged.content.content![0].content!;
+    assert.equal(items.at(-2)?.attrs?.priority, true);
+    assert.equal(new Set(items.map(item => item.attrs?.taskId)).size, items.length);
+    assert.deepEqual(mergeNotes(original, merged, a).content, merged.content);
+  }
+});
+
+test('legacy quick lists and simultaneous conversion of the same capture preserve exactly one task per intent', async () => {
+  const block = (text: string) => ({ type: 'taskItem', content: [
+    { type: 'paragraph', content: [{ type: 'text', text }] }
+  ] });
+  const legacy = (text: string) => daily({ ...emptyDailyDocument(date), content: [
+    { type: 'taskList', attrs: { dailyTasks: true }, content: [block(text)] }, { type: 'paragraph' }
+  ] });
+  const first = mergeNotes(null, legacy('Забрать ключи'), legacy('Заказать такси'));
+  assert.equal(first.content.content?.filter(node => node.type === 'taskList').length, 1);
+  assert.deepEqual(dailyTasks(first).map(task => task.text).sort(), ['Забрать ключи', 'Заказать такси']);
+  const original = { ...first, content: { ...first.content, content: [...first.content.content!, captureA] } };
+  const branch = async (text: string) => {
+    const storage = memory();
+    await storage.setItem('daily', JSON.stringify({ version: 2, notes: [original], pending: [] }));
+    const repo = new NotesRepository(storage, 'daily');
+    await repo.load();
+    assert.ok(repo.captureToTask(date, captureA.attrs!.captureId, captureA));
+    repo.addDailyTask(date, text);
+    await repo.flush();
+    return repo.getSnapshot().notes[0];
+  };
+  const a = await branch('Проверить рейс'), b = await branch('Взять паспорт');
+  const result = mergeNotes(original, a, b);
+  assert.deepEqual(result, mergeNotes(original, b, a));
+  assert.equal(dailyCaptures(result).length, 0);
+  assert.equal(dailyTasks(result).length, 5);
+  assert.equal(dailyTasks(result).filter(task => task.text === 'С телефона').length, 1);
+});

@@ -4,6 +4,7 @@ import { NotesRepository, type Remote } from "../src/repository";
 import { emptyDocument, newNote, uuid, type Storage } from "../src/model";
 import { mergeCache, readCache, type Cache } from "../src/cache";
 import { RemoteError } from "../src/network";
+import { dailyTasks } from "../src/daily";
 import { documentText } from "../src/model";
 
 class AtomicStorage implements Storage {
@@ -401,4 +402,42 @@ test("deletion clears a rejected oversized draft and undo retains its original t
     readCache(value).pending[0].note.content.content?.[0].content?.[0].text,
     text,
   );
+});
+
+
+test("two simultaneous quick tasks persist in one queue entry and survive reopening both tabs", async () => {
+  const disk = new AtomicStorage();
+  const day = "2026-11-28";
+  const a = new NotesRepository(disk, "daily", offline), b = new NotesRepository(disk, "daily", offline);
+  await Promise.all([a.load(), b.load()]);
+  a.addDailyTask(day, "Взять конверт");
+  b.addDailyTask(day, "Забрать ключи");
+  await until(() => a.getSnapshot().status === "offline" && b.getSnapshot().status === "offline");
+  const saved = readCache(disk.value);
+  assert.equal(saved.notes.length, 1);
+  assert.equal(saved.pending.length, 1);
+  assert.deepEqual(saved.notes[0], saved.pending[0].note);
+  const reopened = new NotesRepository(disk, "daily", offline);
+  await reopened.load();
+  assert.deepEqual(dailyTasks(reopened.getSnapshot().notes[0]).map(task => task.text).sort(), ["Взять конверт", "Забрать ключи"]);
+});
+
+
+
+test("a concurrent merge cannot poison the durable cache with a document over the node limit", () => {
+  const base = { ...newNote(), content: { type: "doc", content: Array(19_999).fill({ type: "paragraph" }) } };
+  const branch = (text: string): Cache => {
+    const content = [...base.content.content];
+    content.pop();
+    content.pop();
+    content.push({ type: "paragraph", content: [{ type: "text", text }] });
+    const note = { ...base, content: { ...base.content, content } };
+    return { version: 3, notes: [note], pending: [{ note, mutationId: uuid(), baseRevision: 0 }], history: [] };
+  };
+  const a = branch("Лист A"), b = branch("Лист Б");
+  readCache(JSON.stringify(a));
+  readCache(JSON.stringify(b));
+  const common: Cache = { ...a, notes: [{ ...base, content: { ...base.content, content: base.content.content.slice(2) } }], pending: [] };
+  assert.throws(() => mergeCache(common, a, b), /лимит блоков/);
+  assert.equal(readCache(JSON.stringify(a)).notes[0].content.content!.length, 19_998);
 });

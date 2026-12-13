@@ -210,6 +210,7 @@ for (const width of [390, 1440])
         exact: true,
       });
       await expect(notes).toBeVisible();
+      await expect(page.getByTestId("open-recorded-meeting")).toHaveCount(0);
       await notes.locator("p").first().click();
       await page.keyboard.insertText(
         "Решения встречи: следующий шаг записан вручную.",

@@ -14,6 +14,7 @@ import { isBlockDocument, noteDocument } from "../../editor/src/content";
 
 export type Task = {
   key: string;
+  taskId?: string;
   noteId: string;
   path: string;
   text: string;
@@ -143,7 +144,8 @@ function indexNote(note: Note) {
       const text = ownText(node);
       if (text)
         tasks.push({
-          key: note.id + "/" + path,
+          key: note.id + "/" + (node.attrs?.taskId ?? path),
+          taskId: node.attrs?.taskId ?? undefined,
           noteId: note.id,
           path,
           text,
@@ -289,6 +291,7 @@ export function patchTask(note: Note, task: Task, patch: TaskPatch): JSONContent
     if (depth === path.length) {
       if (
         node.type !== "taskItem" ||
+        (node.attrs?.taskId ?? undefined) !== task.taskId ||
         ownText(node) !== task.text ||
         (node.attrs?.checked === true) !== task.checked ||
         taskDate(node, dailyNoteDate(note)) !== task.date ||

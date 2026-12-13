@@ -6,7 +6,7 @@ export function documentKey(content: JSONContent): string {
   const canonical = (node: JSONContent): JSONContent => {
     const result = { ...node };
     const attrs = Object.fromEntries(Object.entries(node.attrs ?? {}).filter(([key, value]) => {
-      if (['dailyDate', 'parentId', 'captureId', 'capturedAt', 'dueDate', ...metadataFields].includes(key) && value === null) return false;
+      if (['dailyDate', 'parentId', 'captureId', 'capturedAt', 'taskId', 'dueDate', ...metadataFields].includes(key) && value === null) return false;
       if (['favorite', 'dailyTasks', 'priority'].includes(key) && value === false || key === 'indent' && value === 0) return false;
       if (['meeting', 'audio', 'meetingLink', 'noteLink'].includes(node.type ?? '')) {
         if (['id', 'audioId', 'startedAt'].includes(key) && value === null || key === 'durationMs' && value === 0) return false;

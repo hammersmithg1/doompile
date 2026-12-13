@@ -259,6 +259,9 @@ export function Workspace({
   );
   const selected = state.notes.find((n) => n.id === selectedId) ?? null;
   useEffect(() => {
+    if (selectedId && selectedId === audio.recentNoteId) recordings?.viewed(selectedId);
+  }, [recordings, audio.recentNoteId, selectedId]);
+  useEffect(() => {
     if (initialNoteId) setSelectedId(initialNoteId);
   }, [initialNoteId]);
   useEffect(() => {

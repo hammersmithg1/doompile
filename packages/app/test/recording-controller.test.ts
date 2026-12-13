@@ -328,6 +328,10 @@ test("locked voice creates one meeting and daily link before acknowledgement", a
   assert.equal(driver.acknowledged.length, 1);
   assert.equal(repository.getSnapshot().notes.length, 2);
   assert.equal(controller.getSnapshot().recentNoteId, driver.acknowledged[0]);
+  controller.viewed("unrelated");
+  assert.equal(controller.getSnapshot().recentNoteId, driver.acknowledged[0]);
+  controller.viewed(driver.acknowledged[0]);
+  assert.equal(controller.getSnapshot().recentNoteId, undefined);
 });
 
 test("failed note disk commit retains audio without ACK and retry imports it once", async () => {
@@ -503,4 +507,26 @@ test("meeting links resolve a current title and report a deleted target", async 
   await controller.editorAction({ type: "note-open", noteId: first }, daily);
   assert.match(controller.getSnapshot().error!, /недоступна/);
   await repository.flush();
+});
+
+
+test("a full day keeps the original audio pending until the entire document fits again", async () => {
+  const { controller, driver, storage, repository } = await setup();
+  const day = "2026-11-29";
+  repository.updateDailyBody(day, { type: "doc", content: Array(19_999).fill({ type: "paragraph" }) });
+  await repository.flush();
+  const prior = storage.value;
+  await controller.start({ kind: "meeting", dailyDate: day });
+  await controller.finish();
+  assert.equal(driver.acknowledged.length, 0);
+  assert.equal(driver.pending.size, 1);
+  assert.equal(storage.value, prior);
+  assert.equal(repository.getSnapshot().notes.length, 1);
+  assert.match(controller.getSnapshot().error ?? controller.getSnapshot().recoveryError ?? "", /Аудио осталось/);
+  repository.updateDailyBody(day, { type: "doc", content: [{ type: "paragraph" }] });
+  await controller.retry();
+  await controller.recover();
+  assert.equal(driver.acknowledged.length, 1);
+  assert.equal(repository.getSnapshot().notes.length, 2);
+  assert.equal(JSON.parse(storage.value!).notes.length, 2);
 });

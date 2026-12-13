@@ -21,7 +21,7 @@ export function legacyEditor(request: Request) {
 function requiresUpgrade(node: Note["content"]): boolean {
   if (node.type === "photo" || node.type === "noteLink") return true;
   if (node.type === "doc" && metadataFields.some(field => node.attrs?.[field] != null)) return true;
-  if (node.type === "taskItem" && (node.attrs?.dueDate || node.attrs?.priority)) return true;
+  if (node.type === "taskItem" && (node.attrs?.taskId || node.attrs?.dueDate != null || node.attrs?.priority)) return true;
   return node.content?.some(requiresUpgrade) ?? false;
 }
 
@@ -81,7 +81,8 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
       }
     }
     if (node.type === "taskItem" && metadata) {
-      if ((metadata.dueDate != null && metadata.dueDate !== "" && !validDateKey(metadata.dueDate)) ||
+      if ((metadata.taskId != null && (typeof metadata.taskId !== "string" || !noteID.test(metadata.taskId))) ||
+          (metadata.dueDate != null && metadata.dueDate !== "" && !validDateKey(metadata.dueDate)) ||
           (metadata.priority != null && typeof metadata.priority !== "boolean")) {
         throw new RequestError("Проверь срок и приоритет задачи.");
       }

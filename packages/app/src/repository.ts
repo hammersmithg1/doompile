@@ -48,13 +48,15 @@ import {
   emptyCache,
   readCache,
   mergeCache,
+  mergeForStorage,
+  MergeLimitError,
   sameMutation,
   validNote,
   validVersion,
   type Cache,
   type Pending,
 } from "./cache";
-import { equal, mergeNotes, versionKey } from "./merge";
+import { equal, versionKey } from "./merge";
 import {
   checkpoint,
   archiveFits,
@@ -189,8 +191,8 @@ export class NotesRepository {
         await this.pullStorage();
       } while (this.refreshRequested);
     })()
-      .catch(() => {
-        this.emit("error", readError);
+      .catch((error) => {
+        this.emit("error", error instanceof MergeLimitError ? error.message : readError);
       })
       .finally(() => {
         this.refreshing = null;
@@ -301,6 +303,10 @@ export class NotesRepository {
       this.emit("error", readError);
       return;
     }
+    if (!notes.every(validNote)) {
+      this.emit("error", "Не удалось сохранить заметку. Проверь её размер и количество блоков.");
+      return;
+    }
     const history: CachedVersion[] = [];
     for (const note of notes) {
       this.blocked.delete(note.id);
@@ -334,8 +340,9 @@ export class NotesRepository {
           this.emit(this.remote && this.pending.size ? "offline" : "saved", null);
         if (this.remote) void this.sync();
       })
-      .catch(() => {
-        if (generation === this.generation) this.emit("error", writeError);
+      .catch((error) => {
+        if (generation === this.generation)
+          this.emit("error", error instanceof MergeLimitError ? error.message : writeError);
       });
   }
   create(parentId?: string | null) {
@@ -378,9 +385,14 @@ export class NotesRepository {
   }
   private saveDraftNotes(...notes: Note[]): boolean {
     // Preflight both sides of the link. A rejected draft stays in the composer.
-    if (!notes.every((note) => validNote(note) && archiveFits(note))) return false;
+    if (!this.writable || !notes.every((note) => validNote(note) && archiveFits(note))) return false;
     this.mutateMany(notes);
     return true;
+  }
+  private saveRecording(...notes: Note[]) {
+    // A caller may acknowledge the underlying audio only after flush().
+    if (!this.saveDraftNotes(...notes))
+      throw new Error("Заметка заполнена. Аудио осталось на устройстве. Освободи место в заметке и повтори сохранение.");
   }
   appendDailyCapture(date: string, text: string, photoId?: string): string {
     const value = text.trim();
@@ -429,13 +441,10 @@ export class NotesRepository {
     const note = this.notes.get(id);
     if (!note || note.deletedAt || !uuidPattern.test(photoId)) return false;
     const doc = noteDocument(note);
-    this.update(id, {
-      content: {
-        ...doc,
-        content: [...(doc.content ?? []), { type: "photo", attrs: { photoId, caption: "" } }, paragraph()],
-      },
-    });
-    return true;
+    return this.saveDraftNotes(this.changedDocument(note, {
+      ...doc,
+      content: [...(doc.content ?? []), { type: "photo", attrs: { photoId, caption: "" } }, paragraph()],
+    }));
   }
 
   private noteLink(target: Note, captureId: string, capturedAt: string): JSONContent {
@@ -475,16 +484,14 @@ export class NotesRepository {
       ...doc,
       content: [...(doc.content ?? []), block, paragraph()],
     });
-    if (!validNote(draft) || !archiveFits(draft)) return "";
     const link = this.noteLink(draft, captureId, original.attrs?.capturedAt || draft.createdAt);
-    this.mutateMany([
+    return this.saveDraftNotes(
       draft,
       this.changedDocument(daily, {
         ...daily.content,
         content: daily.content.content!.map((n) => (n === original ? link : n)),
       }),
-    ]);
-    return draft.id;
+    ) ? draft.id : "";
   }
 
   captureToTask(date: string, captureId: string, expected?: JSONContent) {
@@ -499,8 +506,9 @@ export class NotesRepository {
     )
       return false;
     const content = daily.content.content!.filter((n) => n !== node);
-    this.mutate(this.withTask(daily, content, { ...node, attrs: undefined }));
-    return true;
+    return this.saveDraftNotes(
+      this.withTask(daily, content, { ...node, attrs: undefined }, { taskId: captureId }),
+    );
   }
 
   changeCapture(date: string, captureId: string, text: string | null, expected?: JSONContent) {
@@ -513,13 +521,12 @@ export class NotesRepository {
         ? []
         : [quickCaptureNode(captureId, text.trim(), node.attrs?.capturedAt || daily.createdAt)];
     this.versions = mergeHistory(this.versions, [checkpoint(daily)]);
-    this.mutate(
+    return this.saveDraftNotes(
       this.changedDocument(daily, {
         ...daily.content,
         content: daily.content.content!.flatMap((n) => (n === node ? replacement : [n])),
       }),
     );
-    return true;
   }
 
   patchTask(task: Task, patch: TaskPatch) {
@@ -534,8 +541,7 @@ export class NotesRepository {
     if (!this.writable) return "";
     if (!id) {
       const note = newNote();
-      this.mutate(this.changedDocument(note, meetingDocument(note.id, plan)));
-      return note.id;
+      return this.saveDraftNotes(this.changedDocument(note, meetingDocument(note.id, plan))) ? note.id : "";
     }
     const note = this.notes.get(id);
     if (!note || note.deletedAt) return "";
@@ -557,14 +563,11 @@ export class NotesRepository {
               },
         )
       : [template.content![0], ...(noteDocument(note).content || []), ...template.content!.slice(1)];
-    this.update(id, {
-      content: {
-        ...note.content,
-        attrs: { ...note.content.attrs, editorVersion: 2, ...planAttrs(plan) },
-        content,
-      },
-    });
-    return id;
+    return this.saveDraftNotes(this.changedDocument(note, {
+      ...note.content,
+      attrs: { ...note.content.attrs, editorVersion: 2, ...planAttrs(plan) },
+      content,
+    })) ? id : "";
   }
 
   openOccurrence(event: Event): string {
@@ -707,7 +710,7 @@ export class NotesRepository {
       ...note.content,
       content: [...(note.content.content ?? []), voiceCaptureNode(recording)],
     };
-    this.mutate(this.changedDocument(note, content));
+    this.saveRecording(this.changedDocument(note, content));
     return recording.id;
   }
   createDailyMeeting(date: string, recording: RecordingMetadata): string {
@@ -734,7 +737,7 @@ export class NotesRepository {
       ...daily.content,
       content: [...(daily.content.content ?? []), meetingCaptureNode(meeting.id, recording)],
     };
-    this.mutateMany([meeting, this.changedDocument(daily, dailyContent)]);
+    this.saveRecording(meeting, this.changedDocument(daily, dailyContent));
     return meeting.id;
   }
   attachMeetingRecording(noteId: string, meetingId: string, recording: RecordingMetadata): boolean {
@@ -792,7 +795,7 @@ export class NotesRepository {
       return node.content ? { ...node, content: node.content.map(attach) } : node;
     };
     const content = attach(note.content);
-    if (changed) this.mutate(this.changedDocument(note, content));
+    if (changed) this.saveRecording(this.changedDocument(note, content));
     return matched;
   }
   /** Wait only for local durability; network availability cannot block Watch ACK. */
@@ -852,13 +855,14 @@ export class NotesRepository {
     note: Note,
     blocks: JSONContent[],
     body: JSONContent,
-    options?: { undated?: boolean; pinned?: boolean },
+    options?: { undated?: boolean; pinned?: boolean; taskId?: string },
   ) {
     const content = [...blocks];
     const task: JSONContent = {
       type: "taskItem",
       attrs: {
         checked: false,
+        taskId: options?.taskId ?? uuid(),
         ...(options?.undated ? { dueDate: "" } : {}),
         ...(options?.pinned ? { priority: true } : {}),
       },
@@ -1050,8 +1054,8 @@ export class NotesRepository {
     try {
       await this.persist();
       await this.settledDisk();
-    } catch {
-      this.emit("error", writeError);
+    } catch (error) {
+      this.emit("error", error instanceof MergeLimitError ? error.message : writeError);
       return;
     }
     if (this.remote) await this.sync();
@@ -1092,7 +1096,7 @@ export class NotesRepository {
         history.push(checkpoint(latest.note));
         if (result.current) history.push(checkpoint(result.current, true));
         const note = result.current
-          ? mergeNotes(operation.baseNote ?? null, latest.note, result.current)
+          ? mergeForStorage(operation.baseNote ?? null, latest.note, result.current)
           : { ...latest.note, revision: 0 };
         this.notes.set(note.id, note);
         this.pending.set(note.id, {
@@ -1113,7 +1117,7 @@ export class NotesRepository {
     } else if (latest) {
       history.push(checkpoint(latest.note));
       const note = {
-        ...mergeNotes(operation.note, latest.note, result.note),
+        ...mergeForStorage(operation.note, latest.note, result.note),
         revision: result.note.revision,
       };
       this.notes.set(note.id, note);
@@ -1210,7 +1214,8 @@ export class NotesRepository {
         rejections[0]?.message ?? null,
       );
     } catch (error) {
-      if (this.durableGeneration !== this.generation) this.emit("error", writeError);
+      if (error instanceof MergeLimitError) this.emit("error", error.message);
+      else if (this.durableGeneration !== this.generation) this.emit("error", writeError);
       else if (error instanceof RemoteError) this.emit("error", error.message);
       else this.emit("offline", null);
     }

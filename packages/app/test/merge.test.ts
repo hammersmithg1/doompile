@@ -228,3 +228,29 @@ test("history diff includes full changed lines and title", () => {
     diff.some((line) => line.kind === "same" && line.text === "Позвонить маме"),
   );
 });
+
+
+test("filing messages from two devices preserves both blocks, shared suffixes and the normal paragraph order", () => {
+  const original = base();
+  const file = (id: string, text: string, tick: number) => ({
+    ...original, updatedAt: at(tick),
+    content: { ...original.content, content: [
+      ...original.content.content!,
+      { ...document(text).content[0], attrs: { captureId: id, capturedAt: at(tick) } },
+      { type: "paragraph" },
+    ] },
+  });
+  const a = file(newNote().id, "С телефона", 2), b = file(newNote().id, "С компьютера", 3);
+  const merged = mergeNotes(original, a, b);
+  assert.deepEqual(merged, mergeNotes(original, b, a));
+  assert.deepEqual(merged.content.content!.slice(-3), [
+    a.content.content.at(-2), b.content.content.at(-2), { type: "paragraph" },
+  ]);
+  assert.deepEqual(mergeNotes(original, a, merged).content, merged.content);
+  const paragraph = (text: string, tick: number) => ({
+    ...original, updatedAt: at(tick),
+    content: { type: "doc", content: [...original.content.content!, ...document(text).content] },
+  });
+  const result = mergeNotes(original, paragraph("Один", 4), paragraph("Два", 5));
+  assert.equal(documentText(result.content), documentText(original.content) + "\nОдин\nДва");
+});
