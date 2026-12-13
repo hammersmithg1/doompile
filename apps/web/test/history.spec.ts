@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { noteAction } from "./editor-helpers";
+import { noteAction, selectText } from "./editor-helpers";
 
 test("offline devices merge lines, retain a late-arriving earlier conflict and restore history", async ({
   page,
@@ -54,14 +54,36 @@ test("offline devices merge lines, retain a late-arriving earlier conflict and r
   const focus = (target: typeof page) =>
     target.evaluate(() => window.dispatchEvent(new Event("focus")));
   const synced = (target: typeof page) =>
-    expect(target.getByTestId('save-status').first()).toHaveAttribute('aria-label', "Синхронизировано");
+    // The local Next dev server compiles the history route on the first write.
+    // Keep the hosted production assertion on Playwright's standard timeout.
+    expect(target.getByTestId("save-status").first()).toHaveAttribute(
+      "aria-label",
+      "Синхронизировано",
+      process.env.CI ? {} : { timeout: 15_000 },
+    );
   const editLine = async (target: typeof page, index: number, text: string) => {
-    // A paragraph inherits contenteditable but cannot itself receive focus.
-    // Focus the real editor before replacing the selected paragraph text.
-    await body(target).click();
-    await body(target).locator("p").nth(index).fill(text);
-    await expect(body(target).locator("p").nth(index)).toHaveText(text);
-    await expect(body(target).locator("p")).toHaveCount(3);
+    const paragraphs = body(target).locator("p");
+    await expect(paragraphs).toHaveCount(3);
+    const expected = await paragraphs.allTextContents();
+    // Paragraphs inherit contenteditable. WebKit's fill() can re-focus the
+    // parent and insert at a previous caret instead of the selected line.
+    await body(target).focus();
+    await selectText(target, expected[index]);
+    await expect
+      .poll(() =>
+        paragraphs.nth(index).evaluate((paragraph) => {
+          const selection = window.getSelection();
+          return selection &&
+            paragraph.contains(selection.anchorNode) &&
+            paragraph.contains(selection.focusNode)
+            ? selection.toString()
+            : "";
+        }),
+      )
+      .toBe(expected[index]);
+    await target.keyboard.insertText(text);
+    expected[index] = text;
+    await expect(paragraphs).toHaveText(expected);
   };
   try {
     for (const target of [page, second]) {
