@@ -1006,84 +1006,29 @@ final class PreviewTests: XCTestCase {
     }
 
 #if os(macOS)
-    private func handleMacMicrophoneDialog() -> Bool {
-        let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        screen.name = "preview-mac-microphone-system-screen"
-        screen.lifetime = .keepAlways
-        add(screen)
-        let frame = app.windows.firstMatch.frame
-        let ownPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "app.doompile.macos").map(\.processIdentifier))
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        var lines = ["Target app window=\(frame)"]
-        var candidates: [String: CGFloat] = [:]
-        for window in windows {
-            let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1
-            let owner = NSRunningApplication(processIdentifier: pid)
-            let bundle = owner?.bundleIdentifier ?? "<none>"
-            let name = window[kCGWindowOwnerName as String] as? String ?? "<none>"
-            let bounds = window[kCGWindowBounds as String] as? [String: Any] ?? [:]
-            let rect = CGRect(x: (bounds["X"] as? NSNumber)?.doubleValue ?? 0,
-                              y: (bounds["Y"] as? NSNumber)?.doubleValue ?? 0,
-                              width: (bounds["Width"] as? NSNumber)?.doubleValue ?? 0,
-                              height: (bounds["Height"] as? NSNumber)?.doubleValue ?? 0)
-            let title = window[kCGWindowName as String] as? String ?? "<redacted>"
-            lines.append("pid=\(pid), bundle=\(bundle), owner=\(name), bounds=\(rect), title=\(title)")
-            if !ownPIDs.contains(pid), rect.width >= 80, rect.height >= 80,
-               rect.intersects(frame), let identifier = owner?.bundleIdentifier {
-                candidates[identifier] = min(candidates[identifier] ?? .greatestFiniteMagnitude, rect.width * rect.height)
-            }
+    // The hosted macOS image presents TCC in UserNotificationCenter.
+    // Only the foreground dialog asking for Doompile microphone access is
+    // relevant. Never inspect unrelated applications or their window titles.
+    private func macMicrophoneButton() -> XCUIElement? {
+        let owner = "com.apple.UserNotificationCenter"
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: owner).isEmpty else { return nil }
+        let proxy = XCUIApplication(bundleIdentifier: owner)
+        guard proxy.state != .notRunning else { return nil }
+        for dialog in proxy.dialogs.allElementsBoundByIndex {
+            guard dialog.exists, dialog.frame.intersects(app.windows.firstMatch.frame) else { continue }
+            let text = ([dialog.label] + dialog.staticTexts.allElementsBoundByIndex.flatMap {
+                [$0.label, $0.value as? String ?? ""]
+            }).joined(separator: "\n")
+            guard text.localizedCaseInsensitiveContains("Doompile"),
+                  text.localizedCaseInsensitiveContains("microphone") || text.localizedCaseInsensitiveContains("микрофон") else { continue }
+            let allowed = dialog.buttons.matching(NSPredicate(
+                format: "label == %@ OR label == %@ OR title == %@ OR title == %@",
+                "Allow", "Разрешить", "Allow", "Разрешить"))
+            guard allowed.count == 1 else { continue }
+            let allow = allowed.firstMatch
+            if allow.isEnabled && allow.isHittable { return allow }
         }
-        for running in NSWorkspace.shared.runningApplications {
-            let bundle = running.bundleIdentifier ?? "<none>"
-            let name = running.localizedName ?? "<none>"
-            lines.append("Registered pid=\(running.processIdentifier), bundle=\(bundle), name=\(name)")
-        }
-        let details = lines.joined(separator: "\n")
-        print("Actual Mac microphone window owners:\n\(details)")
-        let owners = XCTAttachment(string: details)
-        owners.name = "preview-mac-permission-window-owners"
-        owners.lifetime = .keepAlways
-        add(owners)
-        // Inspect at most four actual on-screen owners, smallest window first.
-        // Never launch or activate helper apps, and never guess a bundle ID.
-        for identifier in candidates.keys.sorted(by: { candidates[$0]! < candidates[$1]! }).prefix(4) {
-            let proxy = XCUIApplication(bundleIdentifier: identifier)
-            guard proxy.state != .notRunning else { continue }
-            let hierarchy = proxy.debugDescription
-            print("Discovered Mac dialog owner \(identifier):\n\(hierarchy)")
-            let tree = XCTAttachment(string: identifier + "\n" + hierarchy)
-            tree.name = "preview-mac-permission-owner-" + identifier
-            tree.lifetime = .keepAlways
-            add(tree)
-            // Match the permission text and its button inside the same actual
-            // dialog, sheet or window. An owner's unrelated Allow button must
-            // never be selected from its application-wide accessibility tree.
-            let containers = proxy.dialogs.allElementsBoundByIndex + proxy.alerts.allElementsBoundByIndex +
-                proxy.sheets.allElementsBoundByIndex + proxy.windows.allElementsBoundByIndex
-            for container in containers.prefix(12) {
-                guard container.exists, container.frame.intersects(frame) else { continue }
-                let text = ([container.label] + container.staticTexts.allElementsBoundByIndex.flatMap {
-                    [$0.label, $0.value as? String ?? ""]
-                }).joined(separator: "\n")
-                guard text.localizedCaseInsensitiveContains("Doompile"),
-                      text.localizedCaseInsensitiveContains("microphone") || text.localizedCaseInsensitiveContains("микрофон") else { continue }
-                let allowed = container.buttons.matching(NSPredicate(
-                    format: "label == %@ OR label == %@ OR title == %@ OR title == %@",
-                    "Allow", "Разрешить", "Allow", "Разрешить"))
-                guard allowed.count == 1 else { continue }
-                let allow = allowed.firstMatch
-                guard allow.isEnabled, allow.isHittable else { continue }
-                print("Approve actual microphone dialog: owner=\(identifier), container=\(text), button=\(allow.debugDescription)")
-                allow.click()
-                let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    !container.exists || !allow.exists
-                }, object: nil)
-                XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed,
-                               "The actual microphone consent dialog must disappear after approval")
-                return true
-            }
-        }
-        return false
+        return nil
     }
 #endif
 
@@ -1183,11 +1128,28 @@ final class PreviewTests: XCTestCase {
         XCTAssertTrue(saved.waitForExistence(timeout: 8), "The preview note must be saved before relaunch")
     }
 
-    private func waitForRecordingIdle(file: StaticString = #filePath, line: UInt = #line) {
+    @discardableResult
+    private func waitForRecordingIdle(acceptMicrophonePrompt: Bool = false,
+                                      file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        var approved: XCUIElement?
         let idle = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let microphone = self.control("record-microphone")
-            return microphone.exists && microphone.isEnabled &&
-                (microphone.value as? String) == "Готов к записи" &&
+            guard microphone.exists else { return false }
+            let status = microphone.value as? String
+#if os(macOS)
+            if acceptMicrophonePrompt && approved == nil && status == "Запускается микрофон",
+               let button = self.macMicrophoneButton() {
+                let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                screen.name = "preview-mac-microphone-system-screen"
+                screen.lifetime = .keepAlways
+                self.add(screen)
+                approved = button
+                button.click()
+                return false
+            }
+            if approved?.exists == true { return false }
+#endif
+            return microphone.isEnabled && status == "Готов к записи" &&
                 !self.control("voice-recording-state").exists &&
                 !self.control("meeting-recording-bar").exists
         }, object: nil)
@@ -1195,6 +1157,7 @@ final class PreviewTests: XCTestCase {
                        "The real audio session must settle before the next gesture", file: file, line: line)
         XCTAssertFalse(control("retry-recording").exists,
                        "Native microphone/recording failed; inspect the failure screenshot and accessibility tree", file: file, line: line)
+        return approved != nil
     }
 
     private func enableInterruptedMeetingFixture() {
@@ -1315,20 +1278,18 @@ final class PreviewTests: XCTestCase {
             XCTAssertEqual(advancedResult, .completed, "AVPlayer must actually play the fixture, not merely prepare")
             XCTAssertGreaterThan(playedSeconds, 0.5, "The actual playback position must advance")
         }
+#if os(iOS)
         let permission = addUIInterruptionMonitor(withDescription: "Microphone permission") { alert in
             print("Microphone permission interruption: \(alert.debugDescription)")
             let allow = alert.buttons.matching(NSPredicate(
                 format: "label == %@ OR label == %@ OR label == %@ OR label == %@",
                 "Allow", "OK", "Разрешить", "ОК")).firstMatch
             guard allow.exists else { return false }
-#if os(macOS)
-            allow.click()
-#else
             allow.tap()
-#endif
             return true
         }
         defer { removeUIInterruptionMonitor(permission) }
+#endif
         launch(dark: false, reset: true, awaitDailyEditor: false)
         resetWorkspaceAfterTest = true
         let day = dayKey()
@@ -1344,7 +1305,7 @@ final class PreviewTests: XCTestCase {
 #else
         tapPoint.tap()
 #endif
-        waitForRecordingIdle()
+        waitForRecordingIdle(acceptMicrophonePrompt: true)
         XCTAssertEqual(captures.count, 0, "An accidental tap must not create a voice capture")
         capture("preview-meeting-short-tap-discarded-light")
 
@@ -1353,22 +1314,17 @@ final class PreviewTests: XCTestCase {
         // XCTest's press/tap coordinate APIs target Touch Bar on Mac. Use a
         // real mouse hold and harmless 1px jitter inside the same microphone.
         voiceStart.click(forDuration: 6.2, thenDragTo: voiceStart.withOffset(CGVector(dx: 1, dy: 0)))
-        // The first real hold may be consumed by the permission request. A
-        // short tap did not expose any consent window in the actual run, and
-        // macOS marks the application AX node Disabled even without a modal.
-        // Discover the real scoped dialog here; never use that flag or an
-        // unrelated navigation click as a substitute for actual consent.
-        let permissionApproved = handleMacMicrophoneDialog()
-        if permissionApproved {
+        // Depending on scheduling, macOS requests access on the short tap
+        // or consumes the first hold. Repeat only a hold consumed by TCC.
+        let approved = waitForRecordingIdle(acceptMicrophonePrompt: true)
+        if approved && captures.count == 0 {
+            voiceStart.click(forDuration: 6.2, thenDragTo: voiceStart.withOffset(CGVector(dx: 1, dy: 0)))
             waitForRecordingIdle()
-            if captures.count == 0 {
-                voiceStart.click(forDuration: 6.2, thenDragTo: voiceStart.withOffset(CGVector(dx: 1, dy: 0)))
-            }
         }
 #else
         voiceStart.press(forDuration: 6.2)
-#endif
         waitForRecordingIdle()
+#endif
         let voice = app.buttons.matching(NSPredicate(format:
             "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "daily-capture-", "Воспроизвести голосовое сообщение")).firstMatch
 #if os(macOS)
@@ -2111,17 +2067,31 @@ final class PreviewTests: XCTestCase {
         } else {
             picture = photos.collectionViews.cells.firstMatch
         }
+        // A slow first launch may expose the grid before What's New appears.
+        // Photos keeps the assets in AX even when the introduction covers them.
+        func clearIntroduction() -> Bool {
+            guard next.exists && next.isHittable else { return false }
+            next.tap()
+            dismissPhotosPrompt(2)
+            return true
+        }
+        _ = clearIntroduction()
         guard let point = photoCenter(picture, in: photos, timeout: 12) else {
             diagnosePhotos()
             XCTFail("No complete photo inside the system library")
             return
         }
+        _ = clearIntroduction()
         screen("library")
         point.tap()
-        screen("selected")
         let share = photos.buttons.matching(NSPredicate(format:
             "identifier == 'Share' OR label BEGINSWITH 'Share' OR label BEGINSWITH 'Поделиться'")).firstMatch
+        if !share.waitForExistence(timeout: 3), clearIntroduction(),
+           !share.waitForExistence(timeout: 2), let retry = photoCenter(picture, in: photos, timeout: 5) {
+            retry.tap()
+        }
         guard visible(share, "the Photos share button") else { return }
+        screen("selected")
         share.tap()
         let apps = photos.descendants(matching: .any)
         let target = apps.matching(NSPredicate(format: "label == 'Doompile' OR identifier == 'app.doompile.share'")).firstMatch
