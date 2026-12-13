@@ -1,5 +1,4 @@
 import {
-  forwardRef,
   memo,
   useCallback,
   useEffect,
@@ -26,7 +25,6 @@ import {
   useWindowDimensions,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
-  type TextInputProps,
 } from "react-native";
 import type { EditorProps, EditorCaret, EditorViewport } from "./Workspace";
 import type { Note } from "./model";
@@ -42,7 +40,7 @@ import {
   localDateKey,
 } from "./daily";
 import { DayAgenda, MeetingSheet, Upcoming, WeekAgenda } from "./MeetingViews";
-import { Action, Choice, controls, Sheet } from "./Controls";
+import { Action, Choice, controls, DraftInput, Sheet } from "./Controls";
 import type { OpenSource } from "./library";
 import { CaptureActions } from "./CaptureActions";
 import { draftMessage, PendingWrite, sendDraft, type DailySessionStore } from "./drafts";
@@ -66,20 +64,6 @@ const idleAudio: RecordingSnapshot = {
   pendingUploads: 0,
   unassigned: [],
 };
-
-const DraftInput = forwardRef<TextInput, TextInputProps>(function DraftInput({ value, ...props }, ref) {
-  // Native text stays owned by the input while editing. Echoing each draft
-  // render back into UIKit can overwrite keystrokes that are still arriving.
-  const initialValue = useRef(value ?? props.defaultValue);
-  return (
-    <TextInput
-      {...props}
-      ref={ref}
-      value={Platform.OS === "web" ? value : undefined}
-      defaultValue={Platform.OS === "web" ? props.defaultValue : initialValue.current}
-    />
-  );
-});
 
 const weekDays = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
 const monthFormat = new Intl.DateTimeFormat("ru", {

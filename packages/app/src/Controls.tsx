@@ -1,8 +1,10 @@
 import {
   createContext,
+  forwardRef,
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -25,14 +27,14 @@ import { Icon, IconButton, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import { dayLabel } from "./library";
 
-type PanelOutlet = (id: object, sheet: ReactNode) => void;
+type PanelOutlet = (id: string, sheet: ReactNode) => void;
 const SheetOutlet = createContext<PanelOutlet | null>(null);
 const SheetFocus = createContext<((field: TextInput, active: boolean) => void) | null>(null);
 
 /** Render a sheet above both navigation and content. Keeping its source
  * mounted preserves a draft, selection and the scroll position underneath. */
 export function SheetHost({ children }: { children: ReactNode }) {
-  const [panels, setPanels] = useState(new Map<object, ReactNode>());
+  const [panels, setPanels] = useState(new Map<string, ReactNode>());
   const show = useCallback<PanelOutlet>((id, element) => {
     setPanels((old) => {
       if (!element && !old.has(id)) return old;
@@ -62,13 +64,13 @@ export function SheetHost({ children }: { children: ReactNode }) {
 
 export function Sheet(props: Parameters<typeof Panel>[0]) {
   const show = useContext(SheetOutlet);
-  const id = useRef({});
+  const id = useId();
   useLayoutEffect(() => {
-    const key = id.current;
-    return () => show?.(key, null);
-  }, [show]);
+    return () => show?.(id, null);
+  }, [id, show]);
   useLayoutEffect(() => {
-    show?.(id.current, <Panel key={props.title} {...props} />);
+    // Different meetings can share a panel title. Each sheet owns its inputs.
+    show?.(id, <Panel key={id + props.title} {...props} />);
   });
   return show ? null : <Panel {...props} />;
 }
@@ -341,7 +343,31 @@ export function Action({
     </Pressable>
   );
 }
-export function Field({ colors, style, ...props }: TextInputProps & { colors: AppColors }) {
+// A sheet's text passes through the outlet one render after the input event.
+// Writing that stale value back to UIKit can drop several characters at once.
+// Only seed free text on mount. Explicit resets use clear() or a new key.
+export const DraftInput = forwardRef<TextInput, TextInputProps>(function DraftInput(
+  { value, ...props },
+  ref,
+) {
+  const initialValue = useRef(value ?? props.defaultValue);
+  return (
+    <TextInput
+      {...props}
+      ref={ref}
+      value={Platform.OS === "web" ? value : undefined}
+      defaultValue={Platform.OS === "web" ? props.defaultValue : initialValue.current}
+    />
+  );
+});
+
+export function Field({
+  colors,
+  style,
+  draft,
+  ...props
+}: TextInputProps & { colors: AppColors; draft?: boolean }) {
+  const Input = draft ? DraftInput : TextInput;
   const track = useContext(SheetFocus);
   const input = useRef<TextInput>(null);
   useEffect(() => {
@@ -351,7 +377,7 @@ export function Field({ colors, style, ...props }: TextInputProps & { colors: Ap
     return () => track(node, false);
   }, [track]);
   return (
-    <TextInput
+    <Input
       ref={input}
       placeholderTextColor={colors.muted}
       {...props}

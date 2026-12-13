@@ -63,6 +63,7 @@ export function CaptureActions({
       <Sheet colors={colors} title="Добавить в заметку" close={close}>
         <Field
           colors={colors}
+          draft
           autoFocus
           placeholder="Найти по названию"
           accessibilityLabel="Найти по названию"
@@ -116,6 +117,7 @@ export function CaptureActions({
       {mode === "edit" ? (
         <Field
           autoFocus
+          draft
           testID="capture-edit-text"
           multiline
           accessibilityLabel="Текст сообщения"

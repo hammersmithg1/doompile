@@ -336,7 +336,9 @@ test("Scheduled meetings share the previous brief while keeping separate editabl
   await id("add-meeting-" + day).click();
   await expect(page.getByRole("dialog", { name: "Новая встреча" })).toHaveCount(1);
   await expect(id("nav-daily").locator("xpath=ancestor::*[@inert]")).toHaveCount(1);
-  await id("meeting-title").fill("Планирование недели");
+  const meetingName = "Планирование недели";
+  await id("meeting-title").pressSequentially(meetingName);
+  await expect(id("meeting-title")).toHaveValue(meetingName);
   await id("meeting-time").fill("1030");
   await id("meeting-repeat").click();
   await id("repeat-weekly").click();
@@ -708,8 +710,9 @@ test("Review a private import, sync once, skip duplicates and export original me
   }
   await id("nav-tasks").click();
   await id("new-task").click();
-  await id("task-title").fill("Обычная задача");
-  await id("save-task").click();
+  await id("task-title").pressSequentially("Обычная задача");
+  await id("task-title").press("Enter");
+  await expect(page.getByRole("checkbox", { name: "Обычная задача" })).toHaveCount(1);
   await id("tasks-by-note").click();
   await expect(id("task-group-" + parent.id)).toHaveText(/Проект/);
   await expect(id("task-group-daily")).toBeVisible();

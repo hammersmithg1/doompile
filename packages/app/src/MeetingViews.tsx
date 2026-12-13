@@ -117,6 +117,7 @@ export function MeetingSheet({
     >
       <Field
         colors={colors}
+        draft
         testID="meeting-title"
         value={values.title}
         onChangeText={(title) => change({ title })}
@@ -338,6 +339,7 @@ export function MeetingSheet({
         (more ? (
           <Field
             colors={colors}
+            draft
             value={values.agenda}
             onChangeText={(agenda) => change({ agenda })}
             style={{ minHeight: 82, maxHeight: 160, textAlignVertical: "top" }}

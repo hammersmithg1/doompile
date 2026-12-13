@@ -326,10 +326,12 @@ export function TaskPanel({
   const update = (task: Task, patch: TaskPatch) => {
     setNotice(repository.patchTask(task, patch) ? "" : "Задача изменилась. Выбери её ещё раз.");
   };
-  const save = () => {
-    if (editing) update(editing, { date: due, pinned: pin, ...(editing.canRename ? { text: title } : {}) });
-    else if (draft.trim()) {
-      if (!repository.addDailyTask(due || today, draft, { undated: due === null, pinned: pin }))
+  const save = (text = editing ? title : draft) => {
+    if (editing) {
+      if (editing.canRename && !text.trim()) return;
+      update(editing, { date: due, pinned: pin, ...(editing.canRename ? { text } : {}) });
+    } else if (text.trim()) {
+      if (!repository.addDailyTask(due || today, text, { undated: due === null, pinned: pin }))
         return setFull(true);
       setDraft("");
       setQuery("");
@@ -507,7 +509,7 @@ export function TaskPanel({
           footer={
             <Action
               colors={colors}
-              onPress={save}
+              onPress={() => save()}
               primary
               label={adding ? "Добавить" : "Сохранить"}
               disabled={adding ? !draft.trim() : Boolean(editing?.canRename && !title.trim())}
@@ -519,13 +521,12 @@ export function TaskPanel({
             editing.canRename ? (
               <Field
                 colors={colors}
+                draft
                 testID="task-rename"
                 value={title}
                 onChangeText={setTitle}
                 accessibilityLabel="Текст задачи"
-                onSubmitEditing={() => {
-                  if (title.trim()) save();
-                }}
+                onSubmitEditing={({ nativeEvent }) => save(nativeEvent.text)}
               />
             ) : (
               <Text style={{ fontSize: 17, lineHeight: 23, color: colors.text }}>{editing.text}</Text>
@@ -533,10 +534,11 @@ export function TaskPanel({
           ) : (
             <Field
               colors={colors}
+              draft
               testID="task-title"
               value={draft}
               onChangeText={setDraft}
-              onSubmitEditing={save}
+              onSubmitEditing={({ nativeEvent }) => save(nativeEvent.text)}
               accessibilityLabel="Текст задачи"
               placeholder="Что нужно сделать?"
               autoFocus
