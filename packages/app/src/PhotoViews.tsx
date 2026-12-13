@@ -84,10 +84,36 @@ export function PhotoPreview({
   const data = useImages(store, [id], active)[id];
   const [aspect, setAspect] = useState(1);
   const size = full ? 350 : thumbnail ? 66 : 128;
-  return data ? (
+  if (!data)
+    return (
+      <View
+        style={{
+          backgroundColor: colors.tool,
+          borderRadius: 12,
+          padding: 8,
+          minHeight: thumbnail ? 66 : 104,
+          minWidth: thumbnail ? 60 : 110,
+          alignItems: "center",
+          gap: 6,
+          paddingBottom: full || thumbnail ? 8 : 32,
+        }}
+      >
+        <Icon name="image" color={colors.muted} />
+        {data === null && (
+          <Pressable accessibilityRole="button" onPress={() => void store.sync(true)}>
+            <Text style={{ color: colors.accent, fontSize: 14 }}>Загрузить ещё раз</Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  // A native inbox photo fills its button edge to edge. Expose one target,
+  // with the caption and actions on the button, including for VoiceOver.
+  const decorative = !full && Platform.OS !== "web";
+  const image = (
     <Image
-      accessibilityLabel="Фотография"
-      testID={"photo-" + id}
+      accessible={!decorative}
+      accessibilityLabel={decorative ? undefined : "Фотография"}
+      testID={decorative ? undefined : "photo-" + id}
       source={{ uri: data }}
       style={{
         width: full ? "100%" : thumbnail ? 66 : Math.min(244, Math.max(108, Math.round(size * aspect))),
@@ -96,21 +122,25 @@ export function PhotoPreview({
         borderRadius: 12,
         backgroundColor: colors.tool,
       }}
-      onLoad={full || thumbnail ? undefined : ({ nativeEvent: { source } }) => {
-        if (source?.height && source.width) setAspect(source.width / source.height);
-      }}
+      onLoad={
+        full || thumbnail
+          ? undefined
+          : ({ nativeEvent: { source } }) => {
+              if (source?.height && source.width) setAspect(source.width / source.height);
+            }
+      }
       resizeMode="contain"
     />
-  ) : (
+  );
+  if (!decorative) return image;
+  return (
     <View
-      style={{ backgroundColor: colors.tool, borderRadius: 12, padding: 8, minHeight: thumbnail ? 66 : 104, minWidth: thumbnail ? 60 : 110, alignItems: "center", gap: 6, paddingBottom: full || thumbnail ? 8 : 32 }}
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      collapsable={false}
     >
-      <Icon name="image" color={colors.muted} />
-      {data === null && (
-        <Pressable accessibilityRole="button" onPress={() => void store.sync(true)}>
-          <Text style={{ color: colors.accent, fontSize: 14 }}>Загрузить ещё раз</Text>
-        </Pressable>
-      )}
+      {image}
     </View>
   );
 }

@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { strToU8, strFromU8, unzipSync, zipSync } from "fflate";
 import type { Note } from "../../../packages/app/src/model";
 import { setBrowserDate } from "./browser-date";
-import { noteEditor, editorFrame, selectText, setAppTheme } from "./editor-helpers";
+import { noteEditor, editorFrame, selectText, setAppTheme, expectSettledMobilePage } from "./editor-helpers";
 
 const day = "2030-05-15";
 const notes = async (page: Page): Promise<Note[]> =>
@@ -99,11 +99,16 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await page.reload();
   await expect(composer).toBeEditable({ timeout: 20000 });
   await id("nav-notes").click();
+  if (info.project.name === "iphone") await expectSettledMobilePage(page, "notes");
   await expect(page.locator('[data-testid^="note-"]').filter({ hasText: "Идея для поездки" })).toHaveCount(0);
   await id("trash").click();
+  const restore = page.getByRole("button", { name: "Восстановить Идея для поездки" });
+  await expect(restore).toBeVisible();
   await capture(page, info, "trash");
-  await page.getByRole("button", { name: "Восстановить Идея для поездки" }).click();
+  await restore.click();
+  await expect(restore).toBeHidden();
   await id("nav-daily").click();
+  if (info.project.name === "iphone") await expectSettledMobilePage(page, "daily");
   await expect(message("Идея для поездки")).toHaveCount(1);
   await message("Идея для поездки").click();
   await expect(noteEditor(page)).toContainText("Идея для поездки");

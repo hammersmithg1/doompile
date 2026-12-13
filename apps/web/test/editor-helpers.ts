@@ -1,6 +1,23 @@
 import { expect, type Page } from '@playwright/test';
 import designTokens from '../../../packages/design/tokens.json';
 
+export async function expectSettledMobilePage(page: Page, name: 'notes' | 'daily' | 'tasks' | 'profile') {
+  const panes = page.locator('[data-testid^="mobile-page-"]:visible');
+  const active = page.getByTestId(`mobile-page-${name}`);
+  await expect(panes).toHaveCount(1);
+  await expect(active).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => active.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    return Math.max(Math.abs(rect.left), Math.abs(rect.right - window.innerWidth));
+  })).toBeLessThan(1);
+  const inactive = page.locator(`[data-testid^="mobile-page-"]:not([data-testid="mobile-page-${name}"])`);
+  for (const pane of await inactive.all()) {
+    await expect(pane).toBeHidden();
+    await expect(pane).toHaveAttribute('aria-hidden', 'true');
+    await expect(pane).toHaveAttribute('inert', '');
+  }
+}
+
 export const editorFrame = (page: Page) => page.frameLocator('iframe[title="Редактор заметки"]:visible');
 export const noteEditor = (page: Page) => editorFrame(page).getByRole('textbox', { name: 'Текст заметки' });
 export async function editFirstLine(page: Page, title: string) {

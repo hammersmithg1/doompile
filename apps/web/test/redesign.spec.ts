@@ -2,7 +2,7 @@ import { expect, type Page, type TestInfo } from '@playwright/test';
 import { isolated as base } from './isolated';
 import { randomUUID } from 'node:crypto';
 import { addDays, dailyNoteId, quickCaptureNode } from '../../../packages/app/src/daily';
-import { editFirstLine, noteAction, noteEditor, openNotes, setAppTheme, expectAppTheme } from './editor-helpers';
+import { editFirstLine, noteAction, noteEditor, openNotes, expectSettledMobilePage, setAppTheme, expectAppTheme } from './editor-helpers';
 import { setBrowserDate } from './browser-date';
 
 const test = base.extend<{ navigationNote: { id: string; title: string } }>({
@@ -285,23 +285,6 @@ test('desktop wheel bridge requires continuous effort before adding the previous
   await expect(page.locator('[data-testid^="daily-day-"]')).toHaveCount(2);
   await capture(page, info, 'wheel-previous-day');
 });
-
-async function expectSettledMobilePage(page: Page, name: 'notes' | 'daily' | 'tasks' | 'profile') {
-  const panes = page.locator('[data-testid^="mobile-page-"]:visible');
-  const active = page.getByTestId(`mobile-page-${name}`);
-  await expect(panes).toHaveCount(1);
-  await expect(active).toBeInViewport({ ratio: 1 });
-  await expect.poll(() => active.evaluate(element => {
-    const rect = element.getBoundingClientRect();
-    return Math.max(Math.abs(rect.left), Math.abs(rect.right - window.innerWidth));
-  })).toBeLessThan(1);
-  const inactive = page.locator(`[data-testid^="mobile-page-"]:not([data-testid="mobile-page-${name}"])`);
-  for (const pane of await inactive.all()) {
-    await expect(pane).toBeHidden();
-    await expect(pane).toHaveAttribute('aria-hidden', 'true');
-    await expect(pane).toHaveAttribute('inert', '');
-  }
-}
 
 test('mobile navigation settles slides, retains drafts and restores pages after search', async ({ page, navigationNote }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
