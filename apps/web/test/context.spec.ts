@@ -210,7 +210,9 @@ test("Scheduled meetings share the previous brief while keeping separate editabl
   await expect(editor).toContainText("Подготовить смету");
 });
 
-test("Task, search and filed messages open their own blocks inside a long document", async ({ page }, info) => {
+test("Task, search and filed messages open their own blocks inside a long document", async ({
+  page,
+}, info) => {
   const id = (key: string) => page.getByTestId(key);
   const mobile = info.project.name === "iphone";
   const title = "Весенняя поездка";
@@ -218,30 +220,44 @@ test("Task, search and filed messages open their own blocks inside a long docume
   const now = new Date().toISOString();
   const task = "Записаться на экскурсию";
   const match = "Встретиться у фонтана";
-  const paragraph = (text: string) => ({ type: "paragraph", content: [{type: "text", text}] });
-  const filler = Array.from({length: 35}, (_, i) => paragraph("Вариант маршрута " + (i+1)));
-  const note = { id:noteId, title, createdAt:now, updatedAt:now, deletedAt:null, content:{
-    type:"doc", attrs:{ editorVersion:2 }, content:[
-      {...paragraph(title), type:"heading", attrs:{level:1}},
-      ...filler,
-      paragraph(match),
-      ...filler,
-      {type:"taskList",content:[{type:"taskItem",attrs:{checked:false},content:[paragraph(task)]}]},
-      ...filler,
-    ],
-  }};
-  const result = await page.request.put("/api/v2/notes/" + noteId, {data:{note,baseRevision:0}});
+  const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+  const filler = Array.from({ length: 35 }, (_, i) => paragraph("Вариант маршрута " + (i + 1)));
+  const note = {
+    id: noteId,
+    title,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    content: {
+      type: "doc",
+      attrs: { editorVersion: 2 },
+      content: [
+        { ...paragraph(title), type: "heading", attrs: { level: 1 } },
+        ...filler,
+        paragraph(match),
+        ...filler,
+        {
+          type: "taskList",
+          content: [{ type: "taskItem", attrs: { checked: false }, content: [paragraph(task)] }],
+        },
+        ...filler,
+      ],
+    },
+  };
+  const result = await page.request.put("/api/v2/notes/" + noteId, { data: { note, baseRevision: 0 } });
   expect(result.ok()).toBe(true);
   await page.goto("/doompile");
-  await expect(id("daily-composer")).toBeEditable({timeout:45000});
+  await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
   await id("nav-tasks").click();
-  await id("tasks-list").getByRole("button", {name: "Открыть источник " + title}).click();
+  await id("tasks-list")
+    .getByRole("button", { name: "Открыть источник " + title })
+    .click();
   const editor = noteEditor(page);
   const checkLocation = async (label: string) => {
-    const target = editor.locator("p").filter({hasText: label});
-    await expect(target).toBeInViewport({ratio:0.95,timeout:15000});
+    const target = editor.locator("p").filter({ hasText: label });
+    await expect(target).toBeInViewport({ ratio: 0.95, timeout: 15000 });
     await expect(editor).not.toBeFocused();
-    expect(await editor.evaluate(el => el.closest(".editor-scroll")!.scrollTop)).toBeGreaterThan(300);
+    expect(await editor.evaluate((el) => el.closest(".editor-scroll")!.scrollTop)).toBeGreaterThan(300);
   };
   await checkLocation(task);
   await capture(page, info, "task-location");
@@ -252,7 +268,9 @@ test("Task, search and filed messages open their own blocks inside a long docume
   const input = id(mobile ? "search-input" : "desktop-search-input");
   await input.click();
   await input.fill("фонтана");
-  await id("search-results").getByTestId("result-" + noteId).click();
+  await id("search-results")
+    .getByTestId("result-" + noteId)
+    .click();
   await checkLocation(match);
   await capture(page, info, "search-location");
   expect((await notes(page))[0].revision).toBe(1);
@@ -266,7 +284,7 @@ test("Task, search and filed messages open their own blocks inside a long docume
   await id("file-capture").click();
   await id("capture-target-" + noteId).click();
   await checkLocation(last);
-  await back(page,info);
+  await back(page, info);
   await row.click();
   await checkLocation(last);
 });

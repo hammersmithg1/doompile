@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import {
   allDay,
+  dailyAgenda,
+  happeningNow,
   endsAt,
   eventForNote,
   initialMeeting,
@@ -367,6 +369,7 @@ export function DayAgenda({
   date,
   label,
   showEmpty = false,
+  limit = 2,
 }: {
   events: Event[];
   colors: AppColors;
@@ -376,8 +379,20 @@ export function DayAgenda({
   date: string;
   label?: string;
   showEmpty?: boolean;
+  limit?: number;
 }) {
-  const now = localTime();
+  const [expanded, setExpanded] = useState(false);
+  const [now, setNow] = useState(() => localTime());
+  const today = localDateKey();
+  const live = !disabled && events.length > 0 && today === date;
+  useEffect(() => {
+    if (!live) return;
+    const update = () => setNow(localTime());
+    update();
+    const timer = setInterval(update, 15000);
+    return () => clearInterval(timer);
+  }, [live]);
+  const shown = expanded ? events : dailyAgenda(events, limit, today, now);
   return (
     <View style={{ gap: 3 }}>
       <View style={[controls.row, { minHeight: 44 }]}>
@@ -402,24 +417,22 @@ export function DayAgenda({
           style={({ pressed }) => [styles.add, { opacity: pressed ? 0.6 : 1 }]}
         >
           <Icon name="plus" size={19} color={colors.accent} />
-          <Text style={{ color: colors.accent, fontSize: 15, fontWeight: "600" }}>{label ? "Встреча" : "Добавить"}</Text>
+          <Text style={{ color: colors.accent, fontSize: 15, fontWeight: "600" }}>
+            {label ? "Встреча" : "Добавить"}
+          </Text>
         </Pressable>
       </View>
       {showEmpty && !events.length && (
         <Text style={{ color: colors.muted, fontSize: 15, paddingVertical: 4 }}>День свободен</Text>
       )}
-      {events.map((item) => {
-        const current =
-          !allDay(item) &&
-          item.date === localDateKey() &&
-          item.time <= now &&
-          (endsAt(item).includes("+1") || endsAt(item) > now);
+      {shown.map((item) => {
+        const current = happeningNow(item, today, now);
         return (
           <Pressable
             key={item.rootId + item.occurrence}
             testID={"event-" + item.rootId + "-" + item.occurrence}
             disabled={disabled}
-            accessibilityLabel={item.time + " " + item.title}
+            accessibilityLabel={(allDay(item) ? "Весь день" : item.time) + " " + item.title}
             accessibilityRole="button"
             onPress={() => onOpen(item)}
             style={({ pressed }) => [
@@ -462,6 +475,17 @@ export function DayAgenda({
           </Pressable>
         );
       })}
+      {events.length > limit && (
+        <View style={controls.wrap}>
+          <Choice
+            colors={colors}
+            testID={"all-meetings-" + date}
+            label={expanded ? "Свернуть" : "Все встречи · " + events.length}
+            disabled={disabled}
+            onPress={() => setExpanded((value) => !value)}
+          />
+        </View>
+      )}
     </View>
   );
 }
@@ -561,7 +585,13 @@ export function MeetingContext({
               </Text>
             )}
             <View style={controls.wrap}>
-              <Choice testID="open-previous-meeting" label="Открыть" icon="arrow-up-right" colors={colors} onPress={() => open(past)} />
+              <Choice
+                testID="open-previous-meeting"
+                label="Открыть"
+                icon="arrow-up-right"
+                colors={colors}
+                onPress={() => open(past)}
+              />
               {prev && prev.date !== past.date && (
                 <Choice label={dayLabel(prev.date)} colors={colors} onPress={() => open(prev)} />
               )}

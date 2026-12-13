@@ -1728,6 +1728,104 @@ final class PreviewTests: XCTestCase {
         XCTAssertFalse(event.exists)
     }
 
+    /// Four ordinary meetings safely exceed both the phone and desktop summary.
+    func testAgendaPreview() {
+#if os(iOS)
+        // The schedule + two relaunches in 49050509593 used 172.6 seconds.
+        executionTimeAllowance = 180
+#endif
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        let day = dayKey()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'event-'"))
+        let all = "all-meetings-" + day
+        XCTAssertEqual(rows.count, 0)
+        for name in ["Обед", "Кофе", "Кино", "Бег"] {
+            tapControl("add-meeting-" + day)
+            tapControl("meeting-title")
+            enter(name, in: control("meeting-title"))
+            assertInput("meeting-title", equals: name)
+#if os(iOS)
+            control("meeting-title").typeText("\n")
+#endif
+            tapControl("meeting-now")
+            tapControl("meeting-save")
+            require(control("edit-event"), "scheduled note")
+#if os(macOS)
+            tapControl("nav-daily")
+#else
+            tapControl("back-to-notes")
+#endif
+        }
+        require(control(all), "expand the shortened agenda")
+#if os(macOS)
+        XCTAssertEqual(rows.count, 3)
+#else
+        XCTAssertEqual(rows.count, 2)
+#endif
+        capture("preview-agenda-summary-light")
+        tapControl(all)
+        let complete = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in rows.count == 4 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 8), .completed)
+        capture("preview-agenda-all-light")
+        tapControl("open-week")
+        require(control("week-day-" + day), "today in the weekly agenda")
+        capture("preview-agenda-week-light")
+        app.terminate()
+        launch(dark: true, reset: true, awaitDailyEditor: false)
+        XCTAssertEqual(rows.count, 0)
+        XCTAssertFalse(control(all).exists)
+    }
+
+    /// The two-page library deliberately has no duplicate Recent section.
+    func testOutlinePreview() {
+#if os(iOS)
+        // Two text entries and a relaunch follow the task/search round trip.
+        executionTimeAllowance = 165
+#endif
+        let parent = "Мастерская"
+        let child = "Эскизы"
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-notes")
+        tapControl("create-note")
+        let first = requireDocument("the new parent")
+        first.tap()
+        enter(parent, in: first)
+        assertDocument(parent)
+        tapControl("note-more")
+        tapControl("favorite-note")
+        tapControl("note-more")
+        tapControl("add-child")
+        let second = requireDocument("the child")
+        second.tap()
+        enter(child, in: second)
+        assertDocument(child)
+        waitForSaved()
+        app.terminate()
+        launch(dark: true, awaitDailyEditor: false)
+        tapControl("nav-notes")
+        let parents = app.buttons.matching(NSPredicate(
+            format: "(identifier BEGINSWITH %@ OR identifier BEGINSWITH %@) AND label == %@",
+            "note-", "desktop-favorite-", parent))
+        let children = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "note-", child))
+        require(children.firstMatch, "the only child under its parent")
+        XCTAssertEqual(parents.count, 2)
+        XCTAssertEqual(children.count, 1)
+        capture("preview-library-tree-dark")
+        app.buttons["Свернуть " + parent].tap()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in children.count == 0 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 8), .completed)
+        capture("preview-library-folded-dark")
+        app.buttons["Развернуть " + parent].tap()
+        require(children.firstMatch, "the child on expansion")
+        app.terminate()
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-notes")
+        require(control("create-note"), "empty library after cleanup")
+        XCTAssertEqual(parents.count, 0)
+        XCTAssertEqual(children.count, 0)
+    }
+
     /// Exercise both paths into the same ordinary note, starting with no data.
     func testLibraryPreview() {
 #if os(iOS)
@@ -1765,7 +1863,23 @@ final class PreviewTests: XCTestCase {
         require(target, "the only long note just created from the draft")
         capture("preview-library-choose-light")
         target.tap()
+#if os(iOS)
+        // The tall TextView starts at y = -432 after scrolling in 49055768538.
+        // Confirm the entire value AND the filed line inside the actual viewport.
+        let field = document()
+        let added = app.webViews.staticTexts[message].firstMatch
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard field.exists, field.isEnabled, added.exists, !added.frame.isEmpty,
+                  let value = field.value as? String else { return false }
+            return self.normalized(value) == self.normalized(text + "\n" + message)
+                && self.app.webViews.firstMatch.frame.contains(added.frame)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 45), .completed,
+                       "The appended line should be on screen at the end of the complete note")
+        XCTAssertFalse(control("redbox-error").exists)
+#else
         assertDocument(text + "\n" + message)
+#endif
         capture("preview-library-filed-light")
         waitForSaved()
         app.terminate()
@@ -1887,13 +2001,21 @@ final class PreviewTests: XCTestCase {
         dismissPhotosPrompt(2)
         let library = photos.buttons.matching(NSPredicate(format: "label IN %@", ["Library", "Медиатека"])).firstMatch
         if library.exists && library.isHittable { library.tap() }
-        let pictures = photos.descendants(matching: .any).matching(NSPredicate(format:
-            "label BEGINSWITH[c] 'photo' OR label BEGINSWITH[c] 'фото' OR label BEGINSWITH[c] 'image'"))
-        let cell = photos.collectionViews.cells.firstMatch
-        let picture = cell.waitForExistence(timeout: 5) ? cell : pictures.firstMatch
+        // The iOS 26 AX tree in 49055042812 exposes the assets as images.
+        // "photo.fill..." is a tab icon, and the group spans the entire grid.
+        let grid = photos.images.matching(identifier: "PXGGridLayout-Info")
+        let first = grid.firstMatch
+        let picture: XCUIElement
+        if first.waitForExistence(timeout: 8) {
+            // The test fixture is the latest asset in this disposable library.
+            picture = grid.allElementsBoundByIndex.last ?? first
+        } else {
+            picture = photos.collectionViews.cells.firstMatch
+        }
         guard visible(picture, "a local image in Photos") else { return }
         screen("library")
         picture.tap()
+        screen("selected")
         let share = photos.buttons.matching(NSPredicate(format:
             "identifier == 'Share' OR label BEGINSWITH 'Share' OR label BEGINSWITH 'Поделиться'")).firstMatch
         guard visible(share, "the Photos share button") else { return }
@@ -1976,8 +2098,10 @@ final class PreviewTests: XCTestCase {
         tapControl("capture-options")
         tapControl("pick-photo")
         // The workflow seeds the disposable Simulator's Photos library.
-        let cell = app.collectionViews.cells.firstMatch
-        require(cell, "a loaded image inside the system photo picker", timeout: 65)
+        // In the picker the newest asset comes first. The remote photos
+        // grid exposes images, not collection view cells, on iOS 26.
+        let cell = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        require(cell, "a loaded image inside the system photo picker", timeout: 55)
         capture("preview-system-picker-light")
         cell.tap()
 #endif

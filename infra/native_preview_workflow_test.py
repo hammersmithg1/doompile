@@ -19,7 +19,8 @@ CASES = {
     ('ios', 'task'): ['testNativeTaskInputPreview'],
     ('ios', 'meeting'): ['testMeetingRecordingPreview'],
     ('ios', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
-    ('ios', 'library'): ['testLibraryPreview'],
+    ('ios', 'agenda'): ['testAgendaPreview'],
+    ('ios', 'library'): ['testLibraryPreview', 'testOutlinePreview'],
     ('ios', 'photo'): ['testPhotoPreview'],
     ('ios', 'share'): ['testSharePreview'],
     ('ios', 'safari'): ['testSafariSearchPreview'],
@@ -30,7 +31,8 @@ CASES = {
     ('macos', 'navigation'): ['testNavigationPreview'],
     ('macos', 'meeting'): ['testMeetingRecordingPreview'],
     ('macos', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
-    ('macos', 'library'): ['testLibraryPreview'],
+    ('macos', 'agenda'): ['testAgendaPreview'],
+    ('macos', 'library'): ['testLibraryPreview', 'testOutlinePreview'],
     ('macos', 'photo'): ['testPhotoPreview'],
 }
 
@@ -48,7 +50,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         script = textwrap.dedent(step[1])
         recording = script.index('if [ "$PREVIEW_PLATFORM" = ios ]; then\n  xcrun simctl io')
         cls.selection = script[:recording]
-        cls.result_guard = script[script.index('python3 - "$PREVIEW_OUTPUT/tests.json"'):]
+        cls.result_guard = cls.selection + script[script.index('python3 - "$PREVIEW_OUTPUT/tests.json"'):]
         options = re.search(
             r'- name: Validate preview options\n        run: \|\n(.*?)(?=\n      - )',
             cls.source, re.S,
@@ -76,7 +78,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 result = self.check_options(platform, platform, scenario)
                 self.assertEqual(result.returncode, 0, result.stderr)
         for platform in ('ios', 'macos'):
-            for scenario in ('daily', 'both', 'meeting', 'context', 'library', 'photo'):
+            for scenario in ('daily', 'both', 'meeting', 'context', 'agenda', 'library', 'photo'):
                 with self.subTest(requested='both', platform=platform, scenario=scenario):
                     result = self.check_options('both', platform, scenario)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -332,6 +334,15 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 self.assertEqual(result.stdout.splitlines(), [
                     '-only-testing:DoompileUITests/PreviewTests/' + method for method in methods
                 ])
+
+    def test_unknown_scenario_never_launches_an_unfiltered_xctest(self):
+        result = subprocess.run(
+            ['bash', '-e', '-c', self.selection],
+            env={**os.environ, 'PREVIEW_PLATFORM': 'ios', 'PREVIEW_SCENARIO': 'unknown'},
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('No native preview selected', result.stderr)
 
     def check_summary(self, platform, scenario, summary):
         with tempfile.TemporaryDirectory() as directory:

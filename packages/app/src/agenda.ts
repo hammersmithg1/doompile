@@ -66,25 +66,41 @@ export function planAttrs(plan: Plan) {
   };
 }
 export const scheduleFields = [
-  "eventDate", "eventTime", "eventMinutes", "repeat", "repeatDays", "repeatUntil", "exceptDates",
-  "seriesId", "occurrence",
+  "eventDate",
+  "eventTime",
+  "eventMinutes",
+  "repeat",
+  "repeatDays",
+  "repeatUntil",
+  "exceptDates",
+  "seriesId",
+  "occurrence",
 ] as const;
 
 /** A schedule is optional. When present it must describe a complete local
  * date and time, and an instance must identify its original series slot. */
 export function validSchedule(attrs: JSONContent["attrs"]) {
-  if (!attrs || !scheduleFields.some(key => attrs[key] != null)) return true;
+  if (!attrs || !scheduleFields.some((key) => attrs[key] != null)) return true;
   if (attrs.dailyDate || (attrs.exceptDates != null && typeof attrs.exceptDates !== "string")) return false;
   if (attrs.seriesId != null || attrs.occurrence != null) {
-    if (typeof attrs.seriesId !== "string" || !uuidPattern.test(attrs.seriesId) ||
-        !validDateKey(attrs.occurrence) || attrs.repeat !== "none") return false;
+    if (
+      typeof attrs.seriesId !== "string" ||
+      !uuidPattern.test(attrs.seriesId) ||
+      !validDateKey(attrs.occurrence) ||
+      attrs.repeat !== "none"
+    )
+      return false;
   }
   if (attrs.repeatDays != null && typeof attrs.repeatDays !== "string") return false;
   if (attrs.repeatUntil != null && !validDateKey(attrs.repeatUntil)) return false;
   return planValid({
-    date: attrs.eventDate, time: attrs.eventTime, minutes: attrs.eventMinutes,
-    repeat: attrs.repeat ?? "none", weekdays: attrs.repeatDays ?? undefined,
-    until: attrs.repeatUntil ?? undefined, except: attrs.exceptDates?.split(",") ?? [],
+    date: attrs.eventDate,
+    time: attrs.eventTime,
+    minutes: attrs.eventMinutes,
+    repeat: attrs.repeat ?? "none",
+    weekdays: attrs.repeatDays ?? undefined,
+    until: attrs.repeatUntil ?? undefined,
+    except: attrs.exceptDates?.split(",") ?? [],
   });
 }
 
@@ -226,6 +242,29 @@ export type AgendaIndex = ReturnType<typeof agendaIndex>;
 export function slotId(rootId: string, date: string) {
   if (!uuidPattern.test(rootId) || !validDateKey(date)) throw new Error("Некорректная серия.");
   return rootId.slice(0, 14) + "8" + rootId.slice(15, 28) + date.replace(/-/g, "");
+}
+
+export function happeningNow(item: Plan, today: string, time: string) {
+  if (item.date !== today || allDay(item) || item.time > time) return false;
+  const end = endsAt(item);
+  return end.includes("+1") || end > time;
+}
+
+/** Daily highlights the current and nearest future appointments first.
+ * "All" and the week view always keep the complete chronological order. */
+export function dailyAgenda(events: Event[], limit: number, today: string, time: string) {
+  if (events.length <= limit || events[0]?.date !== today) return events.slice(0, limit);
+  const timed = events.filter((event) => !allDay(event));
+  const pending = timed.filter((event) => event.time > time || happeningNow(event, today, time));
+  const days = events.filter(allDay);
+  const shown = [...pending.slice(0, limit), ...days.slice(0, Math.max(0, limit - pending.length))];
+  if (shown.length < limit) {
+    const next = new Set(pending);
+    const elapsed = timed.filter((event) => !next.has(event));
+    shown.push(...elapsed.slice(shown.length - limit));
+  }
+  const visible = new Set(shown);
+  return events.filter((event) => visible.has(event));
 }
 
 export function paragraph(text = ""): JSONContent {

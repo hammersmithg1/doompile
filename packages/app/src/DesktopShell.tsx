@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
   Keyboard,
   PanResponder,
@@ -16,9 +16,9 @@ import {
 import type { AppColors } from "./theme";
 import type { NoteSummary } from "./types";
 import type { AppPage, OpenDocumentTab } from "./navigation";
-import { noteTree } from "./library";
+import { libraryOutline } from "./library";
 import { Choice } from "./Controls";
-import { Icon, IconButton, webA11y } from "./Ui";
+import { Icon, IconButton, useListAction, webA11y } from "./Ui";
 
 export interface DesktopShellProps {
   colors: AppColors;
@@ -54,143 +54,149 @@ const sectionTabs = {
 const label = (note: NoteSummary) => note.title.trim() || "Без названия";
 const clampWidth = (width: number) => Math.min(360, Math.max(224, width));
 
-function NoteTree({
-  notes,
-  colors,
-  selectedId,
-  onSelect,
-  loading,
-  onCreate,
-  collapsed,
-  onToggle,
-}: {
-  notes: NoteSummary[];
-  colors: AppColors;
-  selectedId: string | null;
-  onSelect: (id: string) => void;
-  loading: boolean;
-  onCreate: () => void;
-  collapsed: Set<string>;
-  onToggle: (id: string) => void;
-}) {
-  const { entries, favorites, branches } = noteTree(notes, collapsed);
-  const [limit, setLimit] = useState(60);
-  function row(note: NoteSummary, depth = 0, tree = false): ReactNode {
-    const nested = branches.get(note.id) ?? [];
-    const expanded = !collapsed.has(note.id);
-    const selected = selectedId === note.id;
-    return (
-      <View key={note.id}>
-        <View
-          style={[
-            styles.treeRow,
-            {
-              paddingLeft: tree ? Math.min(depth, 8) * 14 : 0,
-              backgroundColor: selected ? colors.tool : "transparent",
-            },
-          ]}
-        >
-          {tree && nested.length > 0 ? (
+const NoteTree = memo(
+  function NoteTree({
+    notes,
+    colors,
+    selectedId,
+    onSelect,
+    loading,
+    onCreate,
+    expansion,
+    onToggle,
+  }: {
+    notes: NoteSummary[];
+    colors: AppColors;
+    selectedId: string | null;
+    onSelect: (id: string) => void;
+    loading: boolean;
+    onCreate: () => void;
+    expansion: Map<string, boolean>;
+    onToggle: (id: string, open: boolean) => void;
+  }) {
+    const { entries, favorites, branches, collapsed } = useMemo(
+      () => libraryOutline(notes, expansion),
+      [notes, expansion],
+    );
+    const [limit, setLimit] = useState(60);
+    function row(note: NoteSummary, depth = 0, tree = false): ReactNode {
+      const nested = branches.get(note.id) ?? [];
+      const expanded = !collapsed.has(note.id);
+      const selected = selectedId === note.id;
+      return (
+        <View key={note.id}>
+          <View
+            style={[
+              styles.treeRow,
+              {
+                paddingLeft: tree ? Math.min(depth, 8) * 14 : 0,
+                backgroundColor: selected ? colors.tool : "transparent",
+              },
+            ]}
+          >
+            {tree && nested.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${expanded ? "Свернуть" : "Развернуть"} ${label(note)}`}
+                accessibilityState={{ expanded }}
+                {...webA11y({ expanded })}
+                onPress={() => onToggle(note.id, !expanded)}
+                style={styles.treeChevron}
+              >
+                <Icon name="chevron-right" size={14} rotate={expanded ? 90 : 0} color={colors.muted} />
+              </Pressable>
+            ) : tree ? (
+              <View style={styles.treeChevron} />
+            ) : null}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${expanded ? "Свернуть" : "Развернуть"} ${label(note)}`}
-              accessibilityState={{ expanded }}
-              {...webA11y({ expanded })}
-              onPress={() => onToggle(note.id)}
-              style={styles.treeChevron}
+              accessibilityLabel={label(note)}
+              accessibilityState={{ selected }}
+              {...webA11y({ selected })}
+              testID={`${tree ? "note" : "desktop-favorite"}-${note.id}`}
+              onPress={() => onSelect(note.id)}
+              style={({ pressed }) => [styles.treeLink, { opacity: pressed ? 0.6 : 1 }]}
             >
               <Icon
-                name="chevron-right"
-                size={14}
-                rotate={expanded ? 90 : 0}
-                color={colors.muted}
+                name={nested.length ? "folder" : "file"}
+                size={18}
+                color={selected ? colors.text : colors.muted}
               />
+              <Text numberOfLines={1} style={[styles.treeText, { color: colors.text }]}>
+                {label(note)}
+              </Text>
             </Pressable>
-          ) : tree ? (
-            <View style={styles.treeChevron} />
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={label(note)}
-            accessibilityState={{ selected }}
-            {...webA11y({ selected })}
-            testID={`${tree ? "note" : "desktop-favorite"}-${note.id}`}
-            onPress={() => onSelect(note.id)}
-            style={({ pressed }) => [
-              styles.treeLink,
-              { opacity: pressed ? 0.6 : 1 },
-            ]}
-          >
-            <Icon
-              name={nested.length ? "folder" : "file"}
-              size={18}
-              color={selected ? colors.text : colors.muted}
-            />
-            <Text
-              numberOfLines={1}
-              style={[styles.treeText, { color: colors.text }]}
-            >
-              {label(note)}
-            </Text>
-          </Pressable>
+          </View>
         </View>
-      </View>
-    );
-  }
-  return (
-    <ScrollView
-      testID="desktop-note-tree"
-      style={{ flex: 1 }}
-      contentContainerStyle={styles.treeContent}
-      keyboardShouldPersistTaps="handled"
-    >
-      {favorites.length > 0 && (
-        <View style={styles.treeSection}>
-          <Text style={[styles.sectionLabel, { color: colors.muted }]}>
-            Избранное
-          </Text>
-          {favorites.slice(0, limit).map((note) => row(note))}
-          {favorites.length > limit && <Choice colors={colors} label="Показать ещё" onPress={() => setLimit(n => n + 60)}/>}
-        </View>
-      )}
-      <View style={styles.treeSection}>
-        <View style={styles.sectionHeading}>
-          <Text
-            style={[
-              styles.sectionLabel,
-              { color: colors.muted, marginBottom: 0 },
-            ]}
-          >
-            Мои заметки
-          </Text>
-          <IconButton
-            colors={colors}
-            name="square-pen"
-            label="Новая заметка"
-            testID="create-note"
-            disabled={loading}
-            onPress={onCreate}
-            style={styles.smallButton}
-          />
-        </View>
-        {loading ? (
-          <Text style={[styles.emptyTree, { color: colors.muted }]}>
-            Загружаем заметки…
-          </Text>
-        ) : entries.length ? (
-          <>
-            {entries.slice(0,limit).map(entry => row(entry.note, entry.depth, true))}
-            {entries.length > limit && <Choice colors={colors} label="Показать ещё" onPress={() => setLimit(n => n + 60)}/>}
-          </>
-        ) : (
-          <Text style={[styles.emptyTree, { color: colors.muted }]}>
-            Создай заметку кнопкой с карандашом.
-          </Text>
+      );
+    }
+    return (
+      <ScrollView
+        testID="desktop-note-tree"
+        style={{ flex: 1 }}
+        contentContainerStyle={styles.treeContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        {favorites.length > 0 && (
+          <View style={styles.treeSection}>
+            <Text style={[styles.sectionLabel, { color: colors.muted }]}>Избранное</Text>
+            {favorites.slice(0, limit).map((note) => row(note))}
+            {favorites.length > limit && (
+              <Choice colors={colors} label="Показать ещё" onPress={() => setLimit((n) => n + 60)} />
+            )}
+          </View>
         )}
-      </View>
-    </ScrollView>
-  );
-}
+        <View style={styles.treeSection}>
+          <View style={styles.sectionHeading}>
+            <Text style={[styles.sectionLabel, { color: colors.muted, marginBottom: 0 }]}>Мои заметки</Text>
+            <IconButton
+              colors={colors}
+              name="square-pen"
+              label="Новая заметка"
+              testID="create-note"
+              disabled={loading}
+              onPress={onCreate}
+              style={styles.smallButton}
+            />
+          </View>
+          {loading ? (
+            <Text style={[styles.emptyTree, { color: colors.muted }]}>Загружаем заметки…</Text>
+          ) : entries.length ? (
+            <>
+              {entries.slice(0, limit).map((entry) => row(entry.note, entry.depth, true))}
+              {entries.length > limit && (
+                <Choice colors={colors} label="Показать ещё" onPress={() => setLimit((n) => n + 60)} />
+              )}
+            </>
+          ) : (
+            <Text style={[styles.emptyTree, { color: colors.muted }]}>
+              Создай заметку кнопкой с карандашом.
+            </Text>
+          )}
+        </View>
+      </ScrollView>
+    );
+  },
+  (a, b) =>
+    a.colors === b.colors &&
+    a.selectedId === b.selectedId &&
+    a.loading === b.loading &&
+    a.expansion === b.expansion &&
+    a.onSelect === b.onSelect &&
+    a.onCreate === b.onCreate &&
+    a.onToggle === b.onToggle &&
+    (a.notes === b.notes ||
+      (a.notes.length === b.notes.length &&
+        a.notes.every((entry, i) => {
+          const next = b.notes[i];
+          return (
+            entry.id === next.id &&
+            entry.title === next.title &&
+            entry.parentId === next.parentId &&
+            entry.favorite === next.favorite
+          );
+        }))),
+);
 
 export function DesktopShell({
   colors,
@@ -219,7 +225,7 @@ export function DesktopShell({
   const [collapsed, setCollapsed] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(272);
-  const [treeCollapsed, setTreeCollapsed] = useState<Set<string>>(new Set());
+  const [expansion, setExpansion] = useState<Map<string, boolean>>(new Map());
   const widthRef = useRef(sidebarWidth);
   widthRef.current = sidebarWidth;
   const dragStart = useRef(272);
@@ -243,49 +249,49 @@ export function DesktopShell({
   }, [searchOpen, shown, compact]);
   useEffect(() => {
     const x = !searchOpen && selectedNoteId ? tabPositions.current[selectedNoteId] : 0;
-    if (x !== undefined)
-      tabScroll.current?.scrollTo({ x: Math.max(0, x - 36), animated: false });
+    if (x !== undefined) tabScroll.current?.scrollTo({ x: Math.max(0, x - 36), animated: false });
   }, [selectedNoteId, searchOpen]);
   const resizing = useMemo(
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: (_, gesture) =>
-          Math.abs(gesture.dx) > Math.abs(gesture.dy),
+        onMoveShouldSetPanResponder: (_, gesture) => Math.abs(gesture.dx) > Math.abs(gesture.dy),
         onPanResponderGrant: () => {
           dragStart.current = widthRef.current;
         },
-        onPanResponderMove: (_, gesture) =>
-          setSidebarWidth(clampWidth(dragStart.current + gesture.dx)),
+        onPanResponderMove: (_, gesture) => setSidebarWidth(clampWidth(dragStart.current + gesture.dx)),
       }),
     [],
   );
   // React Native Web forwards DOM pointer events here; the shared ViewProps
   // describe native pointer events, which do not expose DOM pointer capture.
-  const webResizing: ViewProps = Platform.OS === "web" ? ({
-    onPointerDown: (event: PointerEvent<HTMLElement>) => {
-      if (event.button !== 0 || !event.isPrimary) return;
-      event.preventDefault();
-      pointerResize.current = { id: event.pointerId, x: event.clientX, width: widthRef.current };
-      event.currentTarget.setPointerCapture(event.pointerId);
-    },
-    onPointerMove: (event: PointerEvent<HTMLElement>) => {
-      const start = pointerResize.current;
-      if (!start || start.id !== event.pointerId || !(event.buttons & 1)) return;
-      setSidebarWidth(clampWidth(start.width + event.clientX - start.x));
-    },
-    onPointerUp: (event: PointerEvent<HTMLElement>) => {
-      if (pointerResize.current?.id !== event.pointerId) return;
-      pointerResize.current = null;
-      if (event.currentTarget.hasPointerCapture(event.pointerId))
-        event.currentTarget.releasePointerCapture(event.pointerId);
-    },
-    onPointerCancel: (event: PointerEvent<HTMLElement>) => {
-      if (pointerResize.current?.id === event.pointerId) pointerResize.current = null;
-      if (event.currentTarget.hasPointerCapture(event.pointerId))
-        event.currentTarget.releasePointerCapture(event.pointerId);
-    },
-  } as unknown as ViewProps) : resizing.panHandlers;
+  const webResizing: ViewProps =
+    Platform.OS === "web"
+      ? ({
+          onPointerDown: (event: PointerEvent<HTMLElement>) => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            event.preventDefault();
+            pointerResize.current = { id: event.pointerId, x: event.clientX, width: widthRef.current };
+            event.currentTarget.setPointerCapture(event.pointerId);
+          },
+          onPointerMove: (event: PointerEvent<HTMLElement>) => {
+            const start = pointerResize.current;
+            if (!start || start.id !== event.pointerId || !(event.buttons & 1)) return;
+            setSidebarWidth(clampWidth(start.width + event.clientX - start.x));
+          },
+          onPointerUp: (event: PointerEvent<HTMLElement>) => {
+            if (pointerResize.current?.id !== event.pointerId) return;
+            pointerResize.current = null;
+            if (event.currentTarget.hasPointerCapture(event.pointerId))
+              event.currentTarget.releasePointerCapture(event.pointerId);
+          },
+          onPointerCancel: (event: PointerEvent<HTMLElement>) => {
+            if (pointerResize.current?.id === event.pointerId) pointerResize.current = null;
+            if (event.currentTarget.hasPointerCapture(event.pointerId))
+              event.currentTarget.releasePointerCapture(event.pointerId);
+          },
+        } as unknown as ViewProps)
+      : resizing.panHandlers;
   const selectPage = (page: AppPage) => {
     search.current?.blur();
     Keyboard.dismiss();
@@ -305,6 +311,12 @@ export function DesktopShell({
     onCreateNote();
     if (compact) setOverlayOpen(false);
   };
+  const treeSelect = useListAction(selectNote);
+  const treeCreate = useListAction(createNote);
+  const treeToggle = useListAction((id: string, open: boolean) =>
+    setExpansion((old) => new Map(old).set(id, open)),
+  );
+  const ordinaryNotes = useMemo(() => notes.filter((note) => !note.dailyDate), [notes]);
   const closeSearch = () => {
     search.current?.blur();
     Keyboard.dismiss();
@@ -351,11 +363,13 @@ export function DesktopShell({
             value={searchQuery}
             onFocus={onSearchOpen}
             onChangeText={onSearchChange}
-            onKeyPress={event => { if (event.nativeEvent.key === "Escape") closeSearch(); }}
+            onKeyPress={(event) => {
+              if (event.nativeEvent.key === "Escape") closeSearch();
+            }}
             style={[
               styles.searchInput,
               { color: colors.text },
-              Platform.OS === "web" ? { outlineStyle: "none" } as unknown as ViewStyle : {},
+              Platform.OS === "web" ? ({ outlineStyle: "none" } as unknown as ViewStyle) : {},
             ]}
           />
           {searchOpen && (
@@ -379,60 +393,53 @@ export function DesktopShell({
           />
         )}
       </View>
-      {compact && searchOpen ? <View style={{flex:1,minHeight:0}}>{searchOverlay}</View> : <>
-      <View style={styles.sections}>
-        {(
-          [
-            ["daily", "Daily Inbox", "inbox"],
-            ["tasks", "Задачи", "circle-check"],
-            ["notes", "Заметки", "layers"],
-          ] as const
-        ).map(([page, text, icon]) => (
-          <Pressable
-            key={page}
-            accessibilityRole="button"
-            accessibilityLabel={text}
-            accessibilityState={{
-              selected: !searchOpen && activePage === page,
-            }}
-            {...webA11y({ selected: !searchOpen && activePage === page })}
-            testID={`nav-${page}`}
-            onPress={() => selectPage(page)}
-            style={({ pressed }) => [
-              styles.sectionButton,
-              {
-                backgroundColor:
-                  !searchOpen && activePage === page
-                    ? colors.tool
-                    : "transparent",
-                opacity: pressed ? 0.6 : 1,
-              },
-            ]}
-          >
-            <Icon name={icon} size={19} color={colors.text} />
-            <Text style={[styles.sectionText, { color: colors.text }]}>
-              {text}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
-      <NoteTree
-        notes={notes}
-        colors={colors}
-        selectedId={searchOpen ? null : selectedNoteId}
-        onSelect={selectNote}
-        loading={loading}
-        onCreate={createNote}
-        collapsed={treeCollapsed}
-        onToggle={(id) =>
-          setTreeCollapsed((old) => {
-            const next = new Set(old);
-            next.has(id) ? next.delete(id) : next.add(id);
-            return next;
-          })
-        }
-      />
-      </>}
+      {compact && searchOpen ? (
+        <View style={{ flex: 1, minHeight: 0 }}>{searchOverlay}</View>
+      ) : (
+        <>
+          <View style={styles.sections}>
+            {(
+              [
+                ["daily", "Daily Inbox", "inbox"],
+                ["tasks", "Задачи", "circle-check"],
+                ["notes", "Заметки", "layers"],
+              ] as const
+            ).map(([page, text, icon]) => (
+              <Pressable
+                key={page}
+                accessibilityRole="button"
+                accessibilityLabel={text}
+                accessibilityState={{
+                  selected: !searchOpen && activePage === page,
+                }}
+                {...webA11y({ selected: !searchOpen && activePage === page })}
+                testID={`nav-${page}`}
+                onPress={() => selectPage(page)}
+                style={({ pressed }) => [
+                  styles.sectionButton,
+                  {
+                    backgroundColor: !searchOpen && activePage === page ? colors.tool : "transparent",
+                    opacity: pressed ? 0.6 : 1,
+                  },
+                ]}
+              >
+                <Icon name={icon} size={19} color={colors.text} />
+                <Text style={[styles.sectionText, { color: colors.text }]}>{text}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <NoteTree
+            notes={ordinaryNotes}
+            colors={colors}
+            selectedId={searchOpen ? null : selectedNoteId}
+            onSelect={treeSelect}
+            loading={loading}
+            onCreate={treeCreate}
+            expansion={expansion}
+            onToggle={treeToggle}
+          />
+        </>
+      )}
       <View style={[styles.sidebarFooter, { borderTopColor: colors.line }]}>
         <Pressable
           testID="nav-profile"
@@ -445,19 +452,14 @@ export function DesktopShell({
             styles.footerLink,
             {
               opacity: pressed ? 0.6 : 1,
-              backgroundColor:
-                activePage === "profile" ? colors.tool : "transparent",
+              backgroundColor: activePage === "profile" ? colors.tool : "transparent",
             },
           ]}
         >
           <Icon name="settings" size={19} color={colors.text} />
-          <Text style={[styles.treeText, { color: colors.text }]}>
-            Настройки
-          </Text>
+          <Text style={[styles.treeText, { color: colors.text }]}>Настройки</Text>
         </Pressable>
-        {footerStatus && (
-          <View style={styles.footerStatus}>{footerStatus}</View>
-        )}
+        {footerStatus && <View style={styles.footerStatus}>{footerStatus}</View>}
       </View>
     </View>
   );
@@ -471,8 +473,7 @@ export function DesktopShell({
           "aria-valuemax": 360,
           "aria-valuenow": sidebarWidth,
           onKeyDown: (event: { key: string; preventDefault: () => void }) => {
-            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
-              return;
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
             event.preventDefault();
             setSidebarWidth((value) =>
               event.key === "Home"
@@ -485,10 +486,7 @@ export function DesktopShell({
         }
       : {};
   return (
-    <View
-      testID="desktop-shell"
-      style={[styles.root, { backgroundColor: colors.background }]}
-    >
+    <View testID="desktop-shell" style={[styles.root, { backgroundColor: colors.background }]}>
       {!compact && shown && sidebar}
       {!compact && shown && (
         <View
@@ -508,10 +506,7 @@ export function DesktopShell({
           ]}
           onAccessibilityAction={(event) =>
             setSidebarWidth((value) =>
-              clampWidth(
-                value +
-                  (event.nativeEvent.actionName === "increment" ? 16 : -16),
-              ),
+              clampWidth(value + (event.nativeEvent.actionName === "increment" ? 16 : -16)),
             )
           }
           {...resizeKeyboard}
@@ -533,9 +528,7 @@ export function DesktopShell({
         style={styles.workspace}
         pointerEvents={compact && shown ? "none" : "auto"}
         accessibilityElementsHidden={compact && shown}
-        importantForAccessibility={
-          compact && shown ? "no-hide-descendants" : "auto"
-        }
+        importantForAccessibility={compact && shown ? "no-hide-descendants" : "auto"}
         {...webA11y({ hidden: compact && shown })}
       >
         <View
@@ -566,8 +559,17 @@ export function DesktopShell({
               style={styles.chromeButton}
             />
           )}
-          {(!shown || compact) && <IconButton name="inbox" label="Daily Inbox" testID={!shown ? "nav-daily" : undefined} colors={colors}
-            onPress={() => selectPage("daily")} style={styles.chromeButton} active={!searchOpen && !selectedNoteId && activePage === "daily"}/>}
+          {(!shown || compact) && (
+            <IconButton
+              name="inbox"
+              label="Daily Inbox"
+              testID={!shown ? "nav-daily" : undefined}
+              colors={colors}
+              onPress={() => selectPage("daily")}
+              style={styles.chromeButton}
+              active={!searchOpen && !selectedNoteId && activePage === "daily"}
+            />
+          )}
           <ScrollView
             ref={tabScroll}
             horizontal
@@ -579,9 +581,11 @@ export function DesktopShell({
             keyboardShouldPersistTaps="handled"
           >
             {(searchOpen || !selectedNoteId) && (
-              <View style={[styles.documentTab, {borderBottomColor: colors.accent}]}>
+              <View style={[styles.documentTab, { borderBottomColor: colors.accent }]}>
                 <Icon name={sectionIcon} color={colors.muted} size={18} />
-                <Text testID="desktop-section-title" style={[styles.tabTitle, {color:colors.text}]}>{sectionTitle}</Text>
+                <Text testID="desktop-section-title" style={[styles.tabTitle, { color: colors.text }]}>
+                  {sectionTitle}
+                </Text>
               </View>
             )}
             {documents.map((document) => {
@@ -591,8 +595,7 @@ export function DesktopShell({
                 <View
                   key={document.noteId}
                   onLayout={(event) => {
-                    tabPositions.current[document.noteId] =
-                      event.nativeEvent.layout.x;
+                    tabPositions.current[document.noteId] = event.nativeEvent.layout.x;
                     if (active)
                       tabScroll.current?.scrollTo({
                         x: Math.max(0, event.nativeEvent.layout.x - 36),
@@ -618,10 +621,7 @@ export function DesktopShell({
                     style={styles.tabSelect}
                   >
                     <Icon name="file" size={18} color={colors.text} />
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.tabTitle, { color: colors.text }]}
-                    >
+                    <Text numberOfLines={1} style={[styles.tabTitle, { color: colors.text }]}>
                       {title}
                     </Text>
                   </Pressable>
@@ -646,17 +646,13 @@ export function DesktopShell({
               style={styles.chromeButton}
             />
           </ScrollView>
-          {!searchOpen && headerActions && (
-            <View style={styles.headerActions}>{headerActions}</View>
-          )}
+          {!searchOpen && headerActions && <View style={styles.headerActions}>{headerActions}</View>}
         </View>
         <View
           style={styles.content}
           pointerEvents={searchOpen ? "none" : "auto"}
           accessibilityElementsHidden={searchOpen}
-          importantForAccessibility={
-            searchOpen ? "no-hide-descendants" : "auto"
-          }
+          importantForAccessibility={searchOpen ? "no-hide-descendants" : "auto"}
           {...webA11y({ hidden: searchOpen })}
         >
           {children}
@@ -679,10 +675,7 @@ export function DesktopShell({
               if (searchOpen) closeSearch();
               setOverlayOpen(false);
             }}
-            style={[
-              StyleSheet.absoluteFill,
-              { backgroundColor: dark ? "#0008" : "#0003" },
-            ]}
+            style={[StyleSheet.absoluteFill, { backgroundColor: dark ? "#0008" : "#0003" }]}
           />
           {sidebar}
         </View>

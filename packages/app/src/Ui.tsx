@@ -1,13 +1,5 @@
-import { createElement } from "react";
-import {
-  Image,
-  Platform,
-  Pressable,
-  StyleSheet,
-  View,
-  NativeModules,
-  type ViewStyle,
-} from "react-native";
+import { createElement, memo, useCallback, useLayoutEffect, useRef } from "react";
+import { Image, Platform, Pressable, StyleSheet, View, NativeModules, type ViewStyle } from "react-native";
 import iconRegistry from "../../design/icons.json";
 type IconName = keyof typeof iconRegistry.icons;
 const iconNodes = iconRegistry.icons;
@@ -36,7 +28,17 @@ export function webA11y(state: {
 export function haptic() {
   if (Platform.OS !== "web") NativeModules.DPEditor?.selectionHaptic?.();
 }
-export function Icon({
+/** A list row can keep its event handler across renders while opening the
+ * current version of a message. Invoke only from user input after layout. */
+export function useListAction<Args extends unknown[]>(callback: (...args: Args) => void) {
+  const latest = useRef(callback);
+  useLayoutEffect(() => {
+    latest.current = callback;
+  }, [callback]);
+  return useCallback((...args: Args) => latest.current(...args), []);
+}
+
+export const Icon = memo(function Icon({
   name,
   color,
   size = 22,
@@ -73,9 +75,7 @@ export function Icon({
         createElement(tag as string, {
           ...Object.fromEntries(
             Object.entries(attrs).map(([key, value]) => [
-              key.replace(/-([a-z])/g, (_, letter: string) =>
-                letter.toUpperCase(),
-              ),
+              key.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()),
               value,
             ]),
           ),
@@ -96,7 +96,7 @@ export function Icon({
       }}
     />
   );
-}
+});
 export function IconButton({
   name,
   label,
@@ -144,11 +144,7 @@ export function IconButton({
   );
 }
 export function Rule({ colors }: { colors: AppColors }) {
-  return (
-    <View
-      style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.line }}
-    />
-  );
+  return <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.line }} />;
 }
 const styles = StyleSheet.create({
   button: {

@@ -10,24 +10,23 @@ const subscribeToAppearance = (onStoreChange: () => void) => {
 // Read the current value on every render, including renders caused by layout.
 // RN Web's state-based hook can retain an older value if a change is missed.
 export function useAppColorScheme() {
-  return useSyncExternalStore(
-    subscribeToAppearance,
-    Appearance.getColorScheme,
-    () => null,
-  );
+  return useSyncExternalStore(subscribeToAppearance, Appearance.getColorScheme, () => null);
 }
 
 export type AppColors = {
   [Key in keyof typeof designTokens.colors]: string;
 };
 
-export function appColors(dark: boolean): AppColors {
+function palette(dark: boolean): AppColors {
   return Object.fromEntries(
-    Object.entries(designTokens.colors).map(([name, values]) => [
-      name,
-      values[dark ? 1 : 0],
-    ]),
+    Object.entries(designTokens.colors).map(([name, values]) => [name, values[dark ? 1 : 0]]),
   ) as AppColors;
+}
+
+const lightColors = palette(false);
+const darkColors = palette(true);
+export function appColors(dark: boolean): AppColors {
+  return dark ? darkColors : lightColors;
 }
 
 export const appLayout = {

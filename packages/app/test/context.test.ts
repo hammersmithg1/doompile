@@ -12,6 +12,8 @@ import { documentText, newNote, uuid, type Storage } from "../src/model";
 import { captureLink, meetingAlerts } from "../src/reminders";
 import {
   agendaIndex,
+  dailyAgenda,
+  happeningNow,
   overlaps,
   endsAt,
   eventForNote,
@@ -21,7 +23,16 @@ import {
   paragraph,
   slotId,
 } from "../src/agenda";
-import { library, noteTree, patchTask, searchNotes, sourcePath, taskFolders } from "../src/library";
+import { DailySessionStore } from "../src/drafts";
+import {
+  library,
+  libraryOutline,
+  noteTree,
+  patchTask,
+  searchNotes,
+  sourcePath,
+  taskFolders,
+} from "../src/library";
 
 const date = "2026-12-11";
 const next = "2026-12-18";
@@ -101,10 +112,10 @@ test("file a message in an existing note atomically without overwriting newer ed
   assert.equal(eventForNote(target)?.repeat, plan.repeat);
   assert.match(documentText(target.content), /Оставить два часа/);
   const targetPath = [target.content.content!.length - 2];
-  assert.deepEqual(sourcePath(target, {captureId:mid}), targetPath);
-  assert.deepEqual(sourcePath(target, {query:"оставить часа"}), targetPath);
-  assert.deepEqual(sourcePath(target, {query:"новый раздел"}), [0,0]);
-  assert.equal(sourcePath(target, {query:"пусто"}), undefined);
+  assert.deepEqual(sourcePath(target, { captureId: mid }), targetPath);
+  assert.deepEqual(sourcePath(target, { query: "оставить часа" }), targetPath);
+  assert.deepEqual(sourcePath(target, { query: "новый раздел" }), [0, 0]);
+  assert.equal(sourcePath(target, { query: "пусто" }), undefined);
   assert.equal(dailyCaptures(find(day.id))[0].noteId, id);
   assert.equal(notes().length, 2);
 });
@@ -133,28 +144,105 @@ test("today's first capture and its promotion each take a single durable transac
 });
 
 test("source navigation follows nested tasks, formatted text, links and legacy headings without editing", () => {
-  const block = { type: "taskList", content: [
-    { type: "taskItem", content: [paragraph("Верхняя"), { type: "taskList", content: [
-      { type: "taskItem", content: [paragraph("Вложенная")] },
-    ] }] },
-  ] };
-  const doc = { ...newNote(), title: "Заголовок", content: { type:"doc", content:[
-    block,
-    { type: "paragraph", content: [
-      { type: "text", text: "Сол" },
-      { type: "text", text: "нце", marks: [{type:"link", attrs:{ href:"https://site.test/path" }}] },
-    ] },
-  ] } };
+  const block = {
+    type: "taskList",
+    content: [
+      {
+        type: "taskItem",
+        content: [
+          paragraph("Верхняя"),
+          { type: "taskList", content: [{ type: "taskItem", content: [paragraph("Вложенная")] }] },
+        ],
+      },
+    ],
+  };
+  const doc = {
+    ...newNote(),
+    title: "Заголовок",
+    content: {
+      type: "doc",
+      content: [
+        block,
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Сол" },
+            {
+              type: "text",
+              text: "нце",
+              marks: [{ type: "link", attrs: { href: "https://site.test/path" } }],
+            },
+          ],
+        },
+      ],
+    },
+  };
   const original = JSON.stringify(doc);
   const task = library([doc]).tasks[1];
-  assert.deepEqual(sourcePath(doc,{task}),[1,0,1,0]);
-  assert.deepEqual(sourcePath(doc,{query:"солнце"}),[2]);
-  assert.deepEqual(sourcePath(doc,{query:"site.test"}),[2]);
-  const moved = {...doc, content:{type:"doc",content:[paragraph("Новый абзац"),block]}};
-  assert.deepEqual(sourcePath(moved,{task}),[2,0,1,0]);
-  const ambiguous = {...doc, content:{type:"doc",content:[paragraph("Новый абзац"),block,block]}};
-  assert.equal(sourcePath(ambiguous,{task}),undefined);
+  assert.deepEqual(sourcePath(doc, { task }), [1, 0, 1, 0]);
+  assert.deepEqual(sourcePath(doc, { query: "солнце" }), [2]);
+  assert.deepEqual(sourcePath(doc, { query: "site.test" }), [2]);
+  const moved = { ...doc, content: { type: "doc", content: [paragraph("Новый абзац"), block] } };
+  assert.deepEqual(sourcePath(moved, { task }), [2, 0, 1, 0]);
+  const ambiguous = { ...doc, content: { type: "doc", content: [paragraph("Новый абзац"), block, block] } };
+  assert.equal(sourcePath(ambiguous, { task }), undefined);
   assert.equal(JSON.stringify(doc), original);
+});
+
+test("per-account drafts survive a disconnected view without updating unrelated listeners", () => {
+  const local = new DailySessionStore();
+  const other = new DailySessionStore();
+  let calls = 0;
+  const unsubscribe = local.subscribe(() => calls++);
+  const start = local.getSnapshot();
+  local.update((old) => old);
+  assert.equal(calls, 0);
+  local.update((old) => ({ ...old, drafts: { ...old.drafts, [date]: "Заметка" } }));
+  assert.equal(calls, 1);
+  assert.equal(local.getSnapshot().days, start.days);
+  assert.equal(local.getSnapshot().taskInputs, start.taskInputs);
+  unsubscribe();
+  local.update((old) => ({ ...old, scrollOffset: 28 }));
+  assert.equal(calls, 1);
+  assert.equal(local.getSnapshot().drafts[date], "Заметка");
+  assert.deepEqual(other.getSnapshot().drafts, {});
+});
+
+test("a busy day shows the active meeting and upcoming ones without losing earlier dates", async () => {
+  const { repo, notes } = await fixture();
+  for (const time of ["00:00", "09:00", "10:30", "11:30", "12:00", "23:50"]) {
+    repo.schedule({ ...plan, time, minutes: time === "00:00" ? 1440 : 45 });
+  }
+  const events = agendaIndex(notes()).on(date);
+  const visible = (at: string) => dailyAgenda(events, 2, date, at).map((e) => e.time);
+  assert.deepEqual(visible("11:00"), ["10:30", "11:30"]);
+  assert.deepEqual(visible("11:15"), ["11:30", "12:00"]);
+  assert.deepEqual(visible("23:55"), ["00:00", "23:50"]);
+  assert.equal(happeningNow(events[0], date, "11:00"), false);
+  assert.equal(happeningNow(events[5], date, "23:58"), true);
+  assert.equal(happeningNow(events[5], next, "23:58"), false);
+  assert.deepEqual(
+    dailyAgenda(events.slice(1, 5), 2, date, "17:00").map((e) => e.time),
+    ["11:30", "12:00"],
+  );
+  assert.deepEqual(dailyAgenda(events, 2, next, "11:00"), events.slice(0, 2));
+  assert.equal(events.length, 6);
+  assert.equal(searchNotes(library(notes()).rows, "Дизайн")[0].excerpt, "Новый раздел");
+  assert.equal(searchNotes(library(notes()).rows, "к следующей").length, 6);
+});
+
+test("large folders start folded and respect the user's explicit expansion", () => {
+  const parent = newNote();
+  const other = newNote();
+  const children = Array.from({ length: 100 }, () => ({ ...newNote(), parentId: parent.id }));
+  const items = [parent, ...children, other];
+  assert.deepEqual(
+    libraryOutline(items, new Map()).entries.map((e) => e.note.id),
+    [parent.id, other.id],
+  );
+  assert.equal(libraryOutline(items, new Map([[parent.id, true]])).entries.length, 102);
+  assert.equal(libraryOutline([parent, children[0]], new Map()).entries.length, 2);
+  assert.equal(libraryOutline([parent, children[0]], new Map([[parent.id, false]])).entries.length, 1);
 });
 
 test("convert to a task preserves text and removes only that message", async () => {

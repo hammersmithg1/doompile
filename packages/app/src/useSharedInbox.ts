@@ -10,7 +10,12 @@ export function clearSharedDestination() {
   void bridge?.bind("").catch(() => {});
 }
 
-export function useSharedInbox(repository: NotesRepository, photos: Photos, ready: boolean, enabled: boolean) {
+export function useSharedInbox(
+  repository: NotesRepository,
+  photos: Photos,
+  ready: boolean,
+  enabled: boolean,
+) {
   const [error, setError] = useState("");
   const refresh = useRef<() => void>(() => {});
   useEffect(() => {
@@ -19,7 +24,10 @@ export function useSharedInbox(repository: NotesRepository, photos: Photos, read
     let busy = false;
     let pending = false;
     const consume = async () => {
-      if (busy) { pending = true; return; }
+      if (busy) {
+        pending = true;
+        return;
+      }
       busy = true;
       try {
         do {
@@ -29,12 +37,17 @@ export function useSharedInbox(repository: NotesRepository, photos: Photos, read
           if (active) setError("");
         } while (active && pending);
       } catch {
-        if (active) setError("Не удалось принять отправленное через «Поделиться». Проверь место на устройстве и повтори.");
+        if (active)
+          setError(
+            "Не удалось принять отправленное через «Поделиться». Проверь место на устройстве и повтори.",
+          );
       } finally {
         busy = false;
       }
     };
-    refresh.current = () => { void consume(); };
+    refresh.current = () => {
+      void consume();
+    };
     void consume();
     const subscription = AppState.addEventListener("change", (status) => {
       if (status === "active") void consume();

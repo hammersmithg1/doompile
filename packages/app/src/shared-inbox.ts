@@ -24,11 +24,19 @@ export async function receiveSharedItems(
     if (!active() || !item) break;
     const { id, day, capturedAt, text, photo } = item;
     if (
-      !uuidPattern.test(id) || !validDateKey(day) || !Number.isFinite(Date.parse(capturedAt)) ||
-      typeof text !== "string" || text.length > 8192 || (!text.trim() && !photo)
-    ) throw new Error("Проверь сохранённый материал.");
+      !uuidPattern.test(id) ||
+      !validDateKey(day) ||
+      !Number.isFinite(Date.parse(capturedAt)) ||
+      typeof text !== "string" ||
+      text.length > 8192 ||
+      (!text.trim() && !photo)
+    )
+      throw new Error("Проверь сохранённый материал.");
     const node = photo
-      ? { type: "photo", attrs: { photoId: await photos.store(photo, id), caption: text, captureId: id, capturedAt } }
+      ? {
+          type: "photo",
+          attrs: { photoId: await photos.store(photo, id), caption: text, captureId: id, capturedAt },
+        }
       : quickCaptureNode(id, text, capturedAt);
     if (!active()) break;
     received += repository.importNotes([], [{ day, node }]);

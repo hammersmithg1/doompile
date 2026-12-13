@@ -65,7 +65,7 @@ export function sourcePath(note: Note, source: Source): number[] | undefined {
     if (item?.type === "taskItem" && ownText(item) === source.task.text) return path;
     // A concurrent edit may have moved the task. Avoid pointing to the wrong
     // item when its new position cannot be identified uniquely.
-    const candidates = library([note]).tasks.filter(t => t.text === source.task.text);
+    const candidates = library([note]).tasks.filter((t) => t.text === source.task.text);
     if (candidates.length !== 1) return;
     const updated = candidates[0].path.split(".").map(Number);
     if (!isBlockDocument(note.content) && note.title) updated[0]++;
@@ -86,9 +86,10 @@ export function sourcePath(note: Note, source: Source): number[] | undefined {
       // Match the exact body, including text split by marks, only on the
       // smallest readable block. A list itself can be many screens long.
       const content = leaf ? documentText(node) : String(node.attrs?.title || node.attrs?.caption || "");
-      const links = node.content?.flatMap(child => child.marks?.map(mark => mark.attrs?.href) || []) || [];
+      const links =
+        node.content?.flatMap((child) => child.marks?.map((mark) => mark.attrs?.href) || []) || [];
       const value = normalize(content + " " + links.join(" "));
-      const count = terms.filter(term => value.includes(term)).length;
+      const count = terms.filter((term) => value.includes(term)).length;
       if (count > score) {
         score = count;
         found = path;
@@ -159,10 +160,25 @@ function indexNote(note: Note) {
   }
   note.content.content?.forEach((node, i) => visit(node, String(i), Boolean(day && isDailyTaskList(node))));
   const full = [documentText(note.content), ...extra].join(" ").replace(/\s+/g, " ").trim();
+  // Titles and the empty meeting template already have their own UI.
+  // Keep the full index for lookup, but show useful supporting text.
+  const text = event
+    ? (note.content.content ?? [])
+        .map((node) => {
+          if (node.type === "heading" && ["Итоги", "К следующей встрече"].includes(documentText(node)))
+            return "";
+          return documentText(node);
+        })
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim()
+    : full;
+  const preview = text === source || text.startsWith(source + " ") ? text.slice(source.length).trim() : text;
   return {
     note,
     title: source,
     body: full,
+    preview,
     titleKey: normalize(source),
     bodyKey: normalize(full),
     meta: normalize([day, event?.date, event?.time].filter(Boolean).join(" ")),
@@ -200,10 +216,18 @@ export function searchNotes(rows: IndexedNote[], query: string, scope: Scope = "
         )
       )
         return [];
-      const positions = terms.map((term) => row.bodyKey.indexOf(term)).filter((n) => n >= 0);
+      const previewKey = terms.length && row.preview !== row.body ? normalize(row.preview) : row.bodyKey;
+      const full =
+        terms.length &&
+        !terms.every(
+          (term) => row.titleKey.includes(term) || previewKey.includes(term) || row.meta.includes(term),
+        );
+      const body = full ? row.body : row.preview;
+      const key = full ? row.bodyKey : previewKey;
+      const positions = terms.map((term) => key.indexOf(term)).filter((n) => n >= 0);
       const start = positions.length ? Math.max(0, Math.min(...positions) - 48) : 0;
       const excerpt =
-        (start ? "…" : "") + row.body.slice(start, start + 188) + (row.body.length > start + 188 ? "…" : "");
+        (start ? "…" : "") + body.slice(start, start + 188) + (body.length > start + 188 ? "…" : "");
       const score =
         (phrase && row.titleKey === phrase
           ? 12
@@ -293,6 +317,20 @@ export function patchTask(note: Note, task: Task, patch: TaskPatch): JSONContent
     return { ...node, content };
   }
   return visit(note.content, 0);
+}
+
+/** Small folders open by default. A large import should show the other
+ * projects immediately, even when the first folder contains 100 pages. */
+export function libraryOutline(notes: NoteSummary[], expanded: ReadonlyMap<string, boolean>) {
+  const count = new Map<string, number>();
+  for (const note of notes) {
+    if (!note.dailyDate && note.parentId) count.set(note.parentId, (count.get(note.parentId) ?? 0) + 1);
+  }
+  const collapsed = new Set<string>();
+  for (const [id, children] of count) {
+    if (!(expanded.get(id) ?? children < 12)) collapsed.add(id);
+  }
+  return { ...noteTree(notes, collapsed), collapsed };
 }
 
 /** Shared non-recursive tree for both sidebars. Cycles from independently

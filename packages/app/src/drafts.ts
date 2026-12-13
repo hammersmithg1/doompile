@@ -1,7 +1,48 @@
 import type { Storage } from "./model";
-import { validDateKey } from "./daily";
+import { localDateKey, validDateKey } from "./daily";
 import { photoMime, type Photos } from "./photos";
 import type { NotesRepository } from "./repository";
+
+export type DailySession = {
+  date: string;
+  days: string[];
+  drafts: Record<string, string>;
+  taskDrafts: Record<string, string>;
+  photoDrafts: Record<string, string>;
+  taskInputs: Record<string, boolean>;
+  scrollOffset: number;
+  draftVersion?: number;
+};
+const initialDailySession = (): DailySession => ({
+  date: localDateKey(),
+  days: [localDateKey()],
+  drafts: {},
+  taskDrafts: {},
+  photoDrafts: {},
+  taskInputs: {},
+  scrollOffset: 0,
+});
+
+/** Daily owns its typing state. Only the composer and persistence subscribe to
+ * input, so the global navigation and unrelated editors stay quiet. The store
+ * outlives the page, including navigation away while a save is in flight. */
+export class DailySessionStore {
+  private snapshot = initialDailySession();
+  private listeners = new Set<() => void>();
+  getSnapshot = () => this.snapshot;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+  update = (change: (previous: DailySession) => DailySession) => {
+    const next = change(this.snapshot);
+    if (this.snapshot === next) return;
+    this.snapshot = next;
+    for (const listener of this.listeners) listener();
+  };
+}
 
 type Submission = {
   date: string;

@@ -977,56 +977,34 @@ final class NotesTests: XCTestCase {
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
         XCTAssertTrue(locallySaved.waitForExistence(timeout: 15))
         returnToPage("notes")
-#if os(macOS)
-        // A desktop note also has a document tab. Restrict tree assertions to
-        // the actual sidebar rows, including the parent's favorite entry.
+        // Select tree rows explicitly. The compact library has no duplicate
+        // Recent section until the sixth document. Desktop tabs and results
+        // can also carry exactly these titles.
         let parents = app.buttons.matching(NSPredicate(
             format: "(identifier BEGINSWITH %@ OR identifier BEGINSWITH %@) AND label == %@",
             "note-", "desktop-favorite-", parentTitle))
         let children = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label == %@", "note-", childTitle))
-#else
-        let parents = app.buttons.matching(NSPredicate(format: "label == %@", parentTitle))
-        let children = app.buttons.matching(NSPredicate(format: "label == %@", childTitle))
-#endif
         XCTAssertTrue(parents.firstMatch.waitForExistence(timeout: 15))
-#if os(macOS)
         XCTAssertEqual(parents.count, 2, "Parent appears in Favorites and the tree")
         XCTAssertEqual(children.count, 1, "Child appears beneath its parent in the tree")
-#else
-        XCTAssertGreaterThanOrEqual(parents.count, 3, "Parent appears in Recent, Favorites and the tree")
-        XCTAssertGreaterThanOrEqual(children.count, 2, "Child appears in Recent and nested beneath its parent")
-#endif
         capture("notes-tree-favorite-light")
         app.terminate()
         launch(dark: true)
         XCTAssertTrue(parents.firstMatch.waitForExistence(timeout: 15))
-#if os(macOS)
         XCTAssertEqual(parents.count, 2)
         XCTAssertEqual(children.count, 1)
-#else
-        XCTAssertGreaterThanOrEqual(parents.count, 3)
-        XCTAssertGreaterThanOrEqual(children.count, 2)
-#endif
         capture("notes-tree-favorite-dark")
         let collapse = app.buttons["Свернуть " + parentTitle]
         waitForInteraction(collapse)
         collapse.tap()
         let collapsed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-#if os(macOS)
             children.count == 0
-#else
-            children.count == 1
-#endif
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [collapsed], timeout: 10), .completed)
         app.buttons["Развернуть " + parentTitle].tap()
         let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-#if os(macOS)
             children.count == 1
-#else
-            children.count >= 2
-#endif
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 10), .completed)
     }
