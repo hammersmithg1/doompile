@@ -15,6 +15,7 @@ CASES = {
     ('ios', 'daily'): ['testDailyPreview'],
     ('ios', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('ios', 'editor'): ['testEditorPreview'],
+    ('ios', 'history'): ['testHistoryPreview'],
     ('ios', 'navigation'): ['testNavigationPreview'],
     ('ios', 'task'): ['testNativeTaskInputPreview'],
     ('ios', 'meeting'): ['testMeetingRecordingPreview'],
@@ -120,7 +121,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
     def test_only_extended_ios_scenarios_have_larger_per_test_caps(self):
         self.assertIn('-maximum-test-execution-time-allowance "$maximum"', self.source)
         self.assertRegex(self.source, r'Exercise selected native UI without compiling\n(?: *#.*\n)* *timeout-minutes: 12\n')
-        limits = {('ios', 'meeting'): 300, ('ios', 'context'): 240}
+        limits = {('ios', 'meeting'): 300, ('ios', 'context'): 240, ('ios', 'history'): 240}
         for platform, scenario in CASES:
             with self.subTest(platform=platform, scenario=scenario):
                 cap = subprocess.check_output(
@@ -249,7 +250,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(choices)
         self.assertIn('both', [choice.strip() for choice in choices[1].split(',')])
         self.assertIn('meeting', [choice.strip() for choice in choices[1].split(',')])
-        self.assertIn('safari-recovery', [choice.strip() for choice in choices[1].split(',')])
+        self.assertEqual({name for _, name in CASES}, {choice.strip() for choice in choices[1].split(',')})
 
     def test_meeting_microphone_setup_installs_validated_app_and_propagates_grant_failure(self):
         step = re.search(
@@ -361,9 +362,9 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('The task scenario requires platform ios.', result.stderr)
 
-    def test_safari_is_ios_only_before_native_cache_access(self):
+    def test_ios_only_scenarios_reject_other_platforms_before_native_cache_access(self):
         self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@'))
-        for scenario in ('safari', 'safari-recovery'):
+        for scenario in ('history', 'share', 'safari', 'safari-recovery'):
             for requested, actual in (('macos', 'macos'), ('both', 'ios'), ('both', 'macos'), ('ios', 'macos')):
                 with self.subTest(scenario=scenario, requested=requested, actual=actual):
                     result = self.check_options(requested, actual, scenario)

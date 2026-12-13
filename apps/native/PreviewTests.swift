@@ -2406,6 +2406,94 @@ final class PreviewTests: XCTestCase {
 #endif
     }
 
+#if os(iOS)
+    /// Keep the real touch and keyboard path of testMinimalNotebookAndEditorPersist.
+    /// The second cold open, after restoring a formatted version, matters here.
+    func testHistoryPreview() {
+        // The release test reached the second edit at 131 s. Allow another
+        // history pass (~40 s), delete/undo, cold keyboard and cleanup.
+        executionTimeAllowance = 240
+        let title = "С чистого листа"
+        let body = "Одна мысль. Одна заметка. И немного важного."
+        let original = title + "\n" + body
+        let changed = title + " — правка\n" + body
+        let padding = CGVector(dx: 0.95, dy: 0.95)
+        func openNotes(dark: Bool, reset: Bool = false) {
+            launch(dark: dark, reset: reset, awaitDailyEditor: false)
+            control("nav-notes").tap()
+            require(app.buttons["create-note"], "the note list")
+        }
+        func replace(_ value: String, sample: String) {
+            let field = requireDocument("the reopened editor")
+            field.coordinate(withNormalizedOffset: padding).tap()
+            capture("preview-history-caret-\(sample)")
+            app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: original.count + 4))
+            assertDocument("")
+            app.typeText(value)
+            assertDocument(value)
+        }
+        resetWorkspaceAfterTest = true
+        openNotes(dark: false, reset: true)
+        app.buttons["create-note"].tap()
+        let field = requireDocument("the new note")
+        field.tap()
+        dismissKeyboardIntroduction()
+        app.typeText(original)
+        assertDocument(original)
+        field.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 100, dy: 100)).doubleTap()
+        let bold = command("Жирный")
+        require(bold, "bold for the selected word")
+        capture("preview-history-selection-light")
+        bold.tap()
+        field.coordinate(withNormalizedOffset: padding).tap()
+        assertDocument(original)
+        waitForSaved()
+        capture("preview-history-formatted-light")
+        for dark in [false, true] {
+            let theme = dark ? "dark" : "light"
+            app.terminate()
+            openNotes(dark: dark)
+            let note = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+            require(note, "the formatted note")
+            note.tap()
+            assertDocument(original)
+            capture("preview-history-open-\(theme)")
+            replace(changed, sample: theme)
+            app.buttons["note-more"].tap()
+            require(app.buttons["note-history"], "version history")
+            app.buttons["note-history"].tap()
+            let previous = app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label ENDSWITH %@", "history-version-", ". " + title)).firstMatch
+            require(previous, "the old title in version history")
+            previous.tap()
+            let version = command("Текст версии")
+            let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                version.exists && self.normalized(version.value as? String ?? "") == self.normalized(original)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 15), .completed)
+            app.buttons["history-diff"].tap()
+            for label in ["Добавлено: " + title, "Убрано: " + title + " — правка"] {
+                let line = app.descendants(matching: .any).matching(NSPredicate(
+                    format: "label == %@ OR value == %@", label, label)).firstMatch
+                XCTAssertTrue(line.waitForExistence(timeout: 10))
+            }
+            capture("preview-history-diff-\(theme)")
+            app.buttons["history-restore"].tap()
+            assertDocument(original)
+            waitForSaved()
+            capture("preview-history-restored-\(theme)")
+        }
+        app.buttons["note-more"].tap()
+        require(app.buttons["delete-note"], "delete the restored note")
+        app.buttons["delete-note"].tap()
+        XCTAssertTrue(app.buttons["undo-delete"].waitForExistence(timeout: 10))
+        app.buttons["undo-delete"].tap()
+        assertDocument(original)
+        replace(title + " — очень длинная первая строка заметки, которая занимает несколько строк и прокручивается вместе со всем документом\n" + body + "\nПродолжаем писать с открытой клавиатурой.", sample: "undo-dark")
+        capture("preview-history-long-dark")
+    }
+#endif
+
     func testEditorPreview() {
         enableInterruptedMeetingFixture()
         let title = "Следующий шаг"

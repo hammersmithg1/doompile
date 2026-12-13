@@ -12,7 +12,7 @@ on:
       scenario:
         description: Short isolated UI scenario
         type: choice
-        options: [both, daily, editor, navigation, task, meeting, context, agenda, library, links, photo, share, safari, safari-recovery]
+        options: [both, daily, editor, history, navigation, task, meeting, context, agenda, library, links, photo, share, safari, safari-recovery]
         default: daily
       request_id:
         description: Optional dispatch identifier for the server CLI
@@ -91,7 +91,7 @@ jobs:
           import os, re
           if os.environ['PREVIEW_SCENARIO'] == 'task' and (os.environ['PREVIEW_REQUESTED_PLATFORM'] != 'ios' or os.environ['PREVIEW_PLATFORM'] != 'ios'):
               raise SystemExit('The task scenario requires platform ios.')
-          if os.environ['PREVIEW_SCENARIO'] in ('share', 'safari', 'safari-recovery') and (os.environ['PREVIEW_REQUESTED_PLATFORM'] != 'ios' or os.environ['PREVIEW_PLATFORM'] != 'ios'):
+          if os.environ['PREVIEW_SCENARIO'] in ('history', 'share', 'safari', 'safari-recovery') and (os.environ['PREVIEW_REQUESTED_PLATFORM'] != 'ios' or os.environ['PREVIEW_PLATFORM'] != 'ios'):
               raise SystemExit(f"The {os.environ['PREVIEW_SCENARIO']} scenario requires platform ios.")
           key = os.environ['PREVIEW_RUNNER_SEED_KEY']
           if key and (not re.fullmatch('[0-9a-f]{64}', key) or os.environ['PREVIEW_SEED_RUN'] or os.environ['PREVIEW_REQUESTED_PLATFORM'] not in ('ios', 'macos') or os.environ['PREVIEW_REQUESTED_PLATFORM'] != os.environ['PREVIEW_PLATFORM']):
@@ -308,7 +308,7 @@ jobs:
           # Match the measured XCTest budgets without extending the step.
           case "$PREVIEW_PLATFORM/$PREVIEW_SCENARIO" in
             ios/meeting) maximum=300 ;;
-            ios/context) maximum=240 ;;
+            ios/context|ios/history) maximum=240 ;;
             *) maximum=180 ;;
           esac
           filters=()
@@ -320,6 +320,9 @@ jobs:
           fi
           if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = editor ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testEditorPreview")
+          fi
+          if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = history ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testHistoryPreview")
           fi
           if [ "$PREVIEW_SCENARIO" = context ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testPlanningPreview")

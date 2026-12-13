@@ -1,5 +1,63 @@
 import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { isolated } from './isolated';
 import { noteAction, openNotes, editFirstLine, editorFrame, noteEditor, selectText, enterParagraph } from './editor-helpers';
+
+isolated('tapping below a reopened note continues at the last block without changing the title', async ({ page }, info) => {
+  const id = randomUUID(), title = 'С чистого листа', body = 'Одна заметка. И немного важного.';
+  const content = {
+    type: 'doc', attrs: { editorVersion: 2 },
+    content: [
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: title }] },
+      { type: 'paragraph', content: [
+        { type: 'text', text: 'Одна ' }, { type: 'text', marks: [{ type: 'bold' }], text: 'мысль' },
+        { type: 'text', text: '. ' + body },
+      ] },
+      { type: 'paragraph' },
+    ],
+  };
+  expect((await page.request.put('/api/v2/notes/' + id, { data: {
+    note: { id, title, content, updatedAt: new Date().toISOString(), deletedAt: null }, baseRevision: 0,
+  } })).ok()).toBe(true);
+  const editor = noteEditor(page), stage = editorFrame(page).locator('.editor-stage');
+  const press = async (x: number, y: number) => {
+    if (info.project.use.hasTouch) await page.touchscreen.tap(x, y);
+    else await page.mouse.click(x, y);
+  };
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.goto('/notes/' + id);
+    await expect(editor).toBeEditable({ timeout: 45000 });
+    await expect(editorFrame(page).locator('html')).toHaveAttribute('data-theme', theme);
+    const box = (await editor.boundingBox())!, area = (await stage.boundingBox())!;
+    const target = theme === 'light' ? box : area;
+    await press(target.x + target.width * .95, target.y + target.height * .95);
+    await expect(editor).toBeFocused();
+    await expect.poll(() => editor.evaluate(root => {
+      const sel = getSelection();
+      return sel?.isCollapsed && root.lastElementChild?.contains(sel.focusNode);
+    })).toBe(true);
+    await expect(editor.locator('p')).toHaveCount(2);
+    await page.screenshot({path: info.outputPath('editor-bottom-' + theme + '.png')});
+    await page.keyboard.press('Backspace');
+    await expect(editor.locator('p')).toHaveCount(1);
+    // Click a real line to move away, then resume beyond the final glyph.
+    const heading = (await editor.locator('h1').boundingBox())!;
+    await press(heading.x + 8, heading.y + heading.height / 2);
+    await expect.poll(() => editor.evaluate(root => root.firstElementChild?.contains(getSelection()?.focusNode ?? null))).toBe(true);
+    const end = (await editor.boundingBox())!;
+    await press(end.x + end.width / 2, end.y + end.height - 16);
+    await page.keyboard.insertText(' Далее.');
+    await expect(editor.locator('p')).toHaveText('Одна мысль. ' + body + (theme === 'dark' ? ' Далее. Далее.' : ' Далее.'));
+    await expect(editor.locator('strong')).toHaveText('мысль');
+    await expect(editor.locator('h1')).toHaveText(title);
+    if (theme === 'light') {
+      await enterParagraph(page);
+      await expect(editor.locator('p')).toHaveCount(2);
+      await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано', { timeout: 30000 });
+    }
+  }
+});
 
 test('slash blocks, Markdown, removable H1, swipe indentation and undo retain one document', async ({ page }, info) => {
   await page.request.post('/api/auth/development'); await page.goto('/doompile'); await openNotes(page);

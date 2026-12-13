@@ -43,6 +43,7 @@ class PreviewCLITests(unittest.TestCase):
             (['--scenario', 'links'], 'both', 'links'),
             (['--scenario', 'photo'], 'both', 'photo'),
             (['--platform', 'macos', '--scenario', 'meeting'], 'macos', 'meeting'),
+            (['--platform', 'ios', '--scenario', 'history'], 'ios', 'history'),
             (['--platform', 'ios', '--scenario', 'share'], 'ios', 'share'),
             (['--platform', 'ios', '--scenario', 'safari'], 'ios', 'safari'),
             (['--platform', 'ios', '--scenario', 'safari-recovery'], 'ios', 'safari-recovery'),
@@ -72,7 +73,7 @@ class PreviewCLITests(unittest.TestCase):
     @patch.object(cli, 'gh_json')
     def test_unsupported_task_scenario_stops_before_any_external_call(self, gh, output):
         for platform in ('both', 'macos'):
-            for scenario in ('task', 'share', 'safari', 'safari-recovery'):
+            for scenario in ('task', 'history', 'share', 'safari', 'safari-recovery'):
                 with self.subTest(platform=platform, scenario=scenario), self.assertRaisesRegex(ValueError, '--platform ios'):
                     cli.dispatch('main', platform, scenario)
         gh.assert_not_called()

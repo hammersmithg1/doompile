@@ -7,6 +7,7 @@ import { TextSelection } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
 import { blocksFromText, createBlockDocument } from './content';
 import { installLinks, PlainLinks } from './link-preview';
+import { installEndTap } from './end-tap';
 import { installSourceNavigation } from './source-navigation';
 import { EditorControls } from './controls';
 import { Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard } from './media';
@@ -192,7 +193,10 @@ window.addEventListener('message', event => {
 window.addEventListener('doompile-active', () => setActive(window.__DOOMPILE_ACTIVE__ !== false));
 window.addEventListener('doompile-document-patch', event => applyDocumentPatch((event as CustomEvent<DocumentMediaPatch>).detail ?? window.__DOOMPILE_DOCUMENT_PATCH__));
 setActive(active);
-if (!readOnly && !options.embedded) installSourceNavigation(editor, () => active);
+if (!readOnly && !options.embedded) {
+  installEndTap(editor);
+  installSourceNavigation(editor, () => active);
+}
 installLinks(() => active, href => send({ type: 'url-open', documentToken, href }));
 // A fresh note focuses the document. Reopening notes and history does not summon the keyboard.
 if (!readOnly && window.__DOOMPILE_AUTOFOCUS__) requestAnimationFrame(() => {
