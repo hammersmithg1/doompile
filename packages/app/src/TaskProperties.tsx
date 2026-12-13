@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Keyboard, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import { LinkChoices } from "./LinkChoices";
 import { dayLabel, type OpenSource, type Task, type TaskPatch } from "./library";
@@ -31,6 +31,10 @@ export function Segment<T extends string>({
   onChange: (value: T) => void;
   prefix: string;
 }) {
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width < 400 * fontScale;
+  const stacked =
+    compact && options.some(({ count }) => count !== undefined && (count >= 100 || fontScale > 1.15));
   return (
     <View style={[styles.track, { backgroundColor: colors.tool }]}>
       {options.map(({ key, label, count }) => {
@@ -46,6 +50,8 @@ export function Segment<T extends string>({
             onPress={() => onChange(key)}
             style={({ pressed }) => [
               styles.segment,
+              compact && count !== undefined && { flex: label.length + 3, gap: 3 },
+              stacked && { flexDirection: "column", gap: 0 },
               {
                 opacity: pressed ? 0.65 : 1,
                 backgroundColor: selected ? colors.surface : "transparent",
@@ -58,7 +64,7 @@ export function Segment<T extends string>({
               numberOfLines={1}
               style={{
                 color: selected ? colors.text : colors.muted,
-                fontSize: 14,
+                fontSize: width < 360 ? 13 : 14,
                 fontWeight: selected ? "600" : "500",
                 flexShrink: 1,
               }}

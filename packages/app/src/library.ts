@@ -56,7 +56,7 @@ const ownText = (node: JSONContent) =>
     ...node,
     content: node.content?.filter((child) => child.type !== "taskList"),
   }).trim();
-export type Source = { task: Pick<Task, "path" | "text"> } | { query: string } | { captureId: string };
+export type Source = { task: Pick<Task, "path" | "text" | "taskId"> } | { query: string } | { captureId: string };
 export type OpenSource = (id: string, source?: Source) => void;
 
 /** Locate blocks against the document that the editor actually opens. For
@@ -69,10 +69,12 @@ export function sourcePath(note: Note, source: Source): number[] | undefined {
     if (!isBlockDocument(note.content) && note.title) path[0]++;
     let item: JSONContent | undefined = doc;
     for (const i of path) item = item?.content?.[i];
-    if (item?.type === "taskItem" && ownText(item) === source.task.text) return path;
+    const id = source.task.taskId;
+    if (item?.type === "taskItem" && (id ? item.attrs?.taskId === id : ownText(item) === source.task.text))
+      return path;
     // A concurrent edit may have moved the task. Avoid pointing to the wrong
     // item when its new position cannot be identified uniquely.
-    const candidates = library([note]).tasks.filter((t) => t.text === source.task.text);
+    const candidates = library([note]).tasks.filter((t) => t.path && (id ? t.taskId === id : t.text === source.task.text));
     if (candidates.length !== 1) return;
     const updated = candidates[0].path.split(".").map(Number);
     if (!isBlockDocument(note.content) && note.title) updated[0]++;

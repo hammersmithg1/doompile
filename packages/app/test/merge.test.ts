@@ -2,9 +2,35 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { newNote, documentText, type Note } from "../src/model";
 import { mergeNotes, noteDiff } from "../src/merge";
+import { pageDocument } from "../src/task-pages";
 
 const at = (second: number) =>
   `2026-11-27T12:00:${String(second).padStart(2, "0")}.000Z`;
+
+test("the first offline open of the same checkbox never replaces details from another device", () => {
+  const task = newNote();
+  const title = "Забрать ключи";
+  const attrs = { taskSourceId: newNote().id, taskSourceItem: task.id, taskOnly: true };
+  const page = (second: number, body?: string): Note => {
+    const content = pageDocument(title, attrs);
+    if (body) content.content![1].content = [{ type: "text", text: body }];
+    return { ...task, title, content, updatedAt: at(second) };
+  };
+  const phone = page(1, "У консьержа");
+  phone.content.attrs!.taskStatus = "doing";
+  const empty = page(2);
+  for (const [a, b] of [[phone, empty], [empty, phone]]) {
+    const result = mergeNotes(null, a, b);
+    assert.equal(documentText(result.content), "Забрать ключи\nУ консьержа");
+    assert.equal(result.content.attrs?.taskStatus, "doing");
+  }
+  const desktop = page(3, "После 19 часов");
+  desktop.content.content![0].attrs!.indent = 0;
+  const merged = mergeNotes(null, phone, desktop);
+  assert.deepEqual(mergeNotes(null, desktop, phone), merged);
+  assert.equal(documentText(merged.content), "Забрать ключи\nУ консьержа\nПосле 19 часов");
+  assert.deepEqual(mergeNotes(null, phone, merged).content, merged.content);
+});
 const document = (...lines: string[]) => ({
   type: "doc",
   content: lines.map((text) => ({

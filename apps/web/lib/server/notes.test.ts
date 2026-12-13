@@ -9,6 +9,7 @@ import { GET as history } from "../../app/api/v2/notes/[id]/history/route";
 import { GET as version, PUT as archive } from "../../app/api/v2/notes/[id]/history/[version]/route";
 import { dailyNoteId, dailyTasks, emptyDailyDocument } from "../../../../packages/app/src/daily";
 import { documentText } from "../../../../packages/app/src/model";
+import { pageDocument } from "../../../../packages/app/src/task-pages";
 
 const origin = "https://notes.example.test";
 function draft() {
@@ -283,6 +284,28 @@ test("old editors can sync plain text but cannot open or overwrite new document 
     }
     const edit = device(request(account.token, { ...plain, content: lines("Ещё один абзац") }, 1));
     assert.equal((await put(edit, context(plain.id))).status, 200);
+  } finally { fixture.cleanup(); }
+});
+
+test("opening a task offline never erases another device's unsynced text on first upload or retry", async () => {
+  const fixture = testEnvironment();
+  try {
+    for (const reversed of [true, false]) {
+      const account = fixture.account("offline-task-" + reversed);
+      const initial = { ...draft(), title: "Забрать ключи", updatedAt: time(2) };
+      const attrs = { taskSourceId: randomUUID(), taskSourceItem: initial.id, taskOnly: true };
+      const empty = { ...initial, content: pageDocument(initial.title, attrs) };
+      const edited = { ...initial, updatedAt: time(1), content: pageDocument(initial.title, attrs) };
+      edited.content.content![1] = lines("У консьержа").content[0];
+      const uploads = reversed ? [empty, edited] : [edited, empty];
+      for (const note of [...uploads, ...uploads]) {
+        const response = await put(request(account.token, note, 0), context(initial.id));
+        assert.equal(response.status, 200);
+      }
+      const stored = notes(account.user.id).get(initial.id)!;
+      assert.equal(documentText(stored.content), "Забрать ключи\nУ консьержа");
+      assert.equal(stored.content.attrs?.taskSourceItem, initial.id);
+    }
   } finally { fixture.cleanup(); }
 });
 

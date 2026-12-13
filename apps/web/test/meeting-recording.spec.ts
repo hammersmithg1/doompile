@@ -225,6 +225,7 @@ for (const width of [390, 1440])
       await body.locator("p").first().click();
       await page.keyboard.insertText("Во время разговора. ");
       await expect(body).toContainText("Во время разговора.");
+      await expect(page.getByTestId("open-live-meeting")).toHaveCount(0);
       await capture(page, info, "meeting-live-edit");
       await page.getByTestId(width < 900 ? "back-to-notes" : "nav-daily").click();
       await page.getByTestId("stop-meeting").click();

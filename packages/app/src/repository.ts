@@ -19,7 +19,7 @@ import {
   type MeetingDraft,
 } from "./agenda";
 import { library, patchTask, type Task, type TaskPatch } from "./library";
-import { currentTask, isTaskNote, pageChanges, pageDocument, pageTask, taskOriginKey } from "./task-pages";
+import { currentTask, isTaskNote, legacyItemId, pageChanges, pageDocument, pageTask, taskOriginKey } from "./task-pages";
 import { RemoteError } from "./network";
 import {
   dailyCaptures,
@@ -92,6 +92,7 @@ const writeError = "Не удалось сохранить на устройст
 // only use a snapshot whose exact generation has already reached local storage.
 export class NotesRepository {
   private notes = new Map<string, Note>();
+  private taskPagesBySource = new Map<string, Note[]>();
   private pending = new Map<string, Pending>();
   private versions: CachedVersion[] = [];
   private checkpointAt = new Map<string, number>();
@@ -217,8 +218,19 @@ export class NotesRepository {
     if (this.emittedGeneration !== this.generation) {
       notes = [];
       trash = [];
+      this.taskPagesBySource.clear();
       for (const note of this.notes.values()) {
-        if (!note.deletedAt) (inTrash(note) ? trash : notes).push(note);
+        if (note.deletedAt) continue;
+        if (inTrash(note)) {
+          trash.push(note);
+          continue;
+        }
+        notes.push(note);
+        const source = note.content.attrs?.taskSourceId;
+        if (!source) continue;
+        const pages = this.taskPagesBySource.get(source) ?? [];
+        pages.push(note);
+        this.taskPagesBySource.set(source, pages);
       }
       notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       trash.sort((a, b) => String(b.content.attrs?.trashedAt).localeCompare(String(a.content.attrs?.trashedAt)));
@@ -616,7 +628,8 @@ export class NotesRepository {
     const used = new Set<string>();
     for (const task of library([source]).tasks) {
       if (!task.path) continue;
-      const id = task.taskId && !used.has(task.taskId) ? task.taskId : uuid();
+      const proposed = task.taskId || legacyItemId(task);
+      const id = used.has(proposed) || (!task.taskId && this.notes.has(proposed)) ? uuid() : proposed;
       used.add(id);
       if (id !== task.taskId) {
         const content = patchTask(source, task, {}, id);
@@ -633,8 +646,7 @@ export class NotesRepository {
    * parent was in Trash. Rejoin by stable item ID, never by title or index. */
   private rejoinTasks(source: Note): Note {
     const pages = new Map<string, Task>();
-    for (const note of this.snapshot.notes) {
-      if (note.content.attrs?.taskSourceId !== source.id) continue;
+    for (const note of this.taskPagesBySource.get(source.id) ?? []) {
       const task = pageTask(note);
       const key = taskOriginKey(note);
       if (task && key) pages.set(key, task);
@@ -765,9 +777,10 @@ export class NotesRepository {
     }
     const source = this.notes.get(task.noteId);
     if (!source || !task.path) return "";
-    const existing = task.taskId && this.snapshot.notes.find((n) => taskOriginKey(n) === task.key);
+    const existing = task.taskId && this.taskPagesBySource.get(source.id)?.find((n) => taskOriginKey(n) === task.key);
     if (existing) return existing.id;
-    const id = task.taskId || uuid();
+    const proposed = task.taskId || legacyItemId(task);
+    const id = !task.taskId && this.notes.has(proposed) ? uuid() : proposed;
     const verified = patchTask(source, task, {}, id);
     if (!verified) return "";
     const page = this.taskDocument(task, id);
@@ -790,7 +803,7 @@ export class NotesRepository {
     const edits = [this.changedDocument(note, content)];
     if (task.path) {
       const page = task.pageId ? this.notes.get(task.pageId)
-        : task.taskId ? this.snapshot.notes.find((n) => taskOriginKey(n) === task.key) : undefined;
+        : task.taskId ? this.taskPagesBySource.get(task.noteId)?.find((n) => taskOriginKey(n) === task.key) : undefined;
       if (page) {
         if (page.deletedAt || inTrash(page) || taskOriginKey(page) !== task.key ||
             (page.content.attrs?.taskUrl ?? undefined) !== task.sourceUrl) return false;
@@ -824,8 +837,8 @@ export class NotesRepository {
         }
       }
     }
-    const links = this.snapshot.notes.filter((n) => n.content.attrs?.taskSourceId === after.id);
-    if (!links.length) return edits;
+    const links = this.taskPagesBySource.get(after.id);
+    if (!links?.length) return edits;
     const old = new Map(library([before]).tasks.map((item) => [item.key, item]));
     const tasks = new Map(library([after]).tasks.map((item) => [item.key, item]));
     for (const page of links) {
@@ -1378,14 +1391,14 @@ export class NotesRepository {
     const current = this.notes.get(id);
     if (!current || current.deletedAt || inTrash(current) || version.note.id !== id || !validVersion(version) || inTrash(version.note)) return;
     this.versions = mergeHistory(this.versions, [checkpoint(current)]);
-    this.mutate({
+    this.mutateMany(this.taskEdits(current, {
       ...current,
       title: version.note.title,
       content: version.note.content,
       preview: documentText(version.note.content).slice(0, 280),
       updatedAt: new Date().toISOString(),
       deletedAt: null,
-    });
+    }));
   }
   async retry() {
     if (!this.writable) {

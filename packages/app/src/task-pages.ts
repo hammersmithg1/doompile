@@ -62,6 +62,16 @@ export function taskOriginKey(note: Note): string | undefined {
     return attrs.taskSourceId + "/" + attrs.taskSourceItem;
 }
 
+/** Before checkboxes had IDs, two devices could each open the same row for the
+ * first time offline. Derive the initial ID from its source and original path.
+ * After the first save, the ID stays on the item through moves and renames. */
+export function legacyItemId(task: Task) {
+  let hash = 0x811c9dc5;
+  const value = task.noteId + "/" + task.path + "/" + task.text;
+  for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, "0") + task.noteId.slice(8, 14) + "8" + task.noteId.slice(15);
+}
+
 export function pageDocument(text: string, attrs: Record<string, unknown> = {}): JSONContent {
   return {
     type: "doc",

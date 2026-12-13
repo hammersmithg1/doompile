@@ -228,6 +228,35 @@ test("standalone tasks are rich notes with optional properties and never create 
   assert.equal(documentKey(schema.nodeFromJSON(original.content).toJSON()), documentKey(original.content));
 });
 
+test("offline devices opening an old checklist independently agree on the item, including identical titles", async () => {
+  const { repo, notes, load } = await fixture();
+  const id = repo.create();
+  repo.update(id, { content: { type: "doc", attrs: { editorVersion: 2 },
+    content: [paragraph("Поездка"), { type: "taskList", content: [
+      { type: "taskItem", content: [paragraph("Позвонить")] },
+      { type: "taskItem", content: [paragraph("Позвонить")] },
+    ] }] } });
+  await repo.flush();
+  const other = await load();
+  const [first, second] = library(notes()).tasks;
+  const pageA = repo.openTask(second);
+  const pageB = other.openTask(second);
+  assert.ok(pageA);
+  assert.equal(pageA, pageB);
+  assert.notEqual(repo.openTask(first), pageA);
+  const source = notes().find((n) => n.id === id)!;
+  const [, list] = source.content.content!;
+  const target = library([source]).tasks[1];
+  const [one, two] = list.content!;
+  const replacement = { ...two, content: [paragraph("Проверить рейс")] };
+  const shifted = { ...source, content: { ...source.content, content: [
+    paragraph("Поездка"), { ...list, content: [replacement, one] },
+  ] } };
+  assert.deepEqual(sourcePath(shifted, { task: target }), [1, 0]);
+  const removed = { ...source, content: { ...source.content, content: [{ ...list, content: [one] }] } };
+  assert.equal(sourcePath(removed, { task: target }), undefined);
+});
+
 test("a legacy inline task gets one persistent page, two-way state and an exact source after reordering", async () => {
   const { repo, notes, find, load } = await fixture();
   const original = repo.create();

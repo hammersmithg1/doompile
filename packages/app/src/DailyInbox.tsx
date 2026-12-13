@@ -176,6 +176,7 @@ function DateHeader({
   marked,
   showWeek,
   agenda,
+  typing = false,
   desktop = false,
 }: {
   date: string;
@@ -184,9 +185,13 @@ function DateHeader({
   marked: Set<string>;
   showWeek: () => void;
   agenda: AgendaIndex;
+  typing?: boolean;
   desktop?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const { width, fontScale } = useWindowDimensions();
+  const slim = width < 360 * fontScale;
+  const compact = typing && !expanded;
   const scheduleButton = (
     <IconButton
       colors={colors}
@@ -424,16 +429,27 @@ function DateHeader({
           accessibilityState={{ expanded }}
           {...webA11y({ expanded })}
           testID="calendar-toggle"
-          onPress={() => setExpanded((v) => !v)}
-          style={s.monthButton}
+          onPress={() => {
+            if (typing) Keyboard.dismiss();
+            setExpanded((v) => !v);
+          }}
+          style={[s.monthButton, slim && { gap: 5 }]}
         >
-          <Icon name="calendar" color={colors.text} />
-          <Text testID="calendar-month" style={[s.monthLabel, { color: colors.text }]}>
-            {titleCase(
-              monthFormat
-                .format(dateFromKey(`${expanded ? month : date.slice(0, 7)}-01`))
-                .replace(/\s*г\.$/, ""),
-            )}
+          {!slim && <Icon name="calendar" color={colors.text} />}
+          <Text
+            testID="calendar-month"
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.85}
+            style={[s.monthLabel, { color: colors.text }]}
+          >
+            {compact && date !== localDateKey()
+              ? compactDate.format(dateFromKey(date))
+              : titleCase(
+                  monthFormat
+                    .format(dateFromKey(`${expanded ? month : date.slice(0, 7)}-01`))
+                    .replace(/\s*г\.$/, ""),
+                )}
           </Text>
           <Icon name="chevron-right" color={colors.muted} size={17} rotate={expanded ? -90 : 90} />
         </Pressable>
@@ -453,7 +469,7 @@ function DateHeader({
           </Pressable>
         </View>
       </View>
-      <View style={s.weekLabels}>
+      <View style={[s.weekLabels, compact && { display: "none" }]}>
         {weekDays.map((day) => (
           <Text key={day} style={[s.weekLabel, { color: colors.muted }]}>
             {day}
@@ -464,6 +480,7 @@ function DateHeader({
         testID="calendar-panel"
         style={[
           s.calendarPanel,
+          compact && { display: "none" },
           {
             height: height.interpolate({
               inputRange: [0, 1],
@@ -703,7 +720,7 @@ function Day({
         </View>
       )}
       <View style={wide && { flexDirection: "row", gap: 32, alignItems: "flex-start" }}>
-        <View style={wide && { flex: 0.88, minWidth: 292 }}>
+        <View style={wide && { width: "39%", minWidth: 276 }}>
           <DayAgenda
             date={date}
             label={
@@ -856,7 +873,7 @@ function Day({
         <View
           style={
             wide && {
-              flex: 1.28,
+              flex: 1,
               minWidth: 0,
               paddingLeft: 28,
               borderLeftColor: colors.line,
@@ -1039,6 +1056,7 @@ export function DailyInbox(props: DailyInboxProps) {
   const transport = hasTransport(recordingState);
   const holding = !!recordingState.held && recordingState.phase !== "idle";
   const [composerFocused, setComposerFocused] = useState(false);
+  const [shortViewport, setShortViewport] = useState(false);
   const [composerWidth, setComposerWidth] = useState(0);
   const [feedWidth, setFeedWidth] = useState(0);
   const [feedHeight, setFeedHeight] = useState(0);
@@ -1046,6 +1064,11 @@ export function DailyInbox(props: DailyInboxProps) {
   const isActive = useRef(active);
   isActive.current = active;
   const { width: viewportWidth } = useWindowDimensions();
+  const longDraft = draft.length > 90 || draft.includes("\n");
+  // Keep the text column and the send button in place when a long caption
+  // gets a second action. The side controls share the existing height.
+  const stacked = !desktop && viewportWidth < 430 && longDraft;
+  const compactCalendar = !desktop && shortViewport && composerFocused;
   useLayoutEffect(() => {
     if (Platform.OS !== "web" || !active) return;
     const input = composerRef.current as unknown as HTMLTextAreaElement | null;
@@ -1059,7 +1082,7 @@ export function DailyInbox(props: DailyInboxProps) {
     input.style.height = `${height}px`;
     input.scrollTop = caretAtEnd ? input.scrollHeight : previousScroll;
     setInputHeight(height);
-  }, [draft, viewportWidth, composerWidth, active, transport]);
+  }, [draft, viewportWidth, composerWidth, active, transport, photo]);
   const setDate = (value: string) => setSession((old) => ({ ...old, date: value }));
   const setDraft = (value: string) =>
     setSession((old) => ({ ...old, drafts: { ...old.drafts, [date]: value } }));
@@ -1606,6 +1629,7 @@ export function DailyInbox(props: DailyInboxProps) {
           marked={marked}
           showWeek={() => setWeek(true)}
           agenda={agenda}
+          typing={compactCalendar}
           desktop={desktop}
         />
         <ScrollView
@@ -1819,6 +1843,7 @@ export function DailyInbox(props: DailyInboxProps) {
       session.taskDrafts,
       session.taskInputs,
       marked,
+      compactCalendar,
       feedWidth,
       feedHeight,
       layoutDay,
@@ -1836,6 +1861,14 @@ export function DailyInbox(props: DailyInboxProps) {
   return (
     <View
       style={[s.root, desktop && s.desktopRoot]}
+      onLayout={
+        desktop
+          ? undefined
+          : (event) => {
+              const height = event.nativeEvent.layout.height;
+              if (height > 0) setShortViewport(height < 410);
+            }
+      }
       pointerEvents={active ? "auto" : "none"}
       accessibilityElementsHidden={!active}
       importantForAccessibility={active ? "auto" : "no-hide-descendants"}
@@ -1873,6 +1906,7 @@ export function DailyInbox(props: DailyInboxProps) {
             style={[
               s.composerShell,
               desktop && s.desktopComposerShell,
+              stacked && { minHeight: 102 },
               {
                 backgroundColor: colors.surface,
                 borderColor: composerFocused ? colors.accent : colors.line,
@@ -1887,7 +1921,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 disabled={sending}
                 accessibilityLabel="Убрать фото"
                 accessibilityRole="button"
-                style={s.thumb}
+                style={[s.thumb, stacked && { position: "absolute", left: 5, top: 5, width: 44 }]}
               >
                 <Image
                   source={{ uri: photo }}
@@ -1997,6 +2031,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 style={[
                   s.composerInput,
                   { height: inputHeight },
+                  stacked && !!photo && { paddingLeft: 8 },
                   {
                     color: colors.text,
                     backgroundColor: "transparent",
@@ -2004,7 +2039,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 ]}
               />
             )}
-            {(draft.length > 90 || draft.includes("\n")) && (
+            {longDraft && (
               <IconButton
                 name="maximize2"
                 colors={colors}
@@ -2012,7 +2047,11 @@ export function DailyInbox(props: DailyInboxProps) {
                 testID="expand-draft"
                 onPress={() => void send("note")}
                 disabled={sending}
-                style={{ width: desktop ? 36 : 44, height: 44 }}
+                style={{
+                  width: desktop ? 36 : 44,
+                  height: 44,
+                  ...(stacked ? { position: "absolute", right: 5, top: 5 } : {}),
+                }}
               />
             )}
             {!holding && !photo && !draft && (

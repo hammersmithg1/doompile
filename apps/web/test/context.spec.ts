@@ -129,6 +129,14 @@ test("Task pages show all statuses, deadline and a persistent body without creat
   await expect(done).toBeChecked();
   await expect(id("tasks-count")).toContainText("Готово1");
   await capture(page, info, "tasks-all");
+  if (info.project.name === "iphone") {
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 320, height: 568 });
+    const status = id("tasks-open").getByText("Открытые");
+    await expect.poll(() => status.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await capture(page, info, "tasks-narrow");
+    await page.setViewportSize(viewport);
+  }
   await id("tasks-open").click();
   await expect(done).toHaveCount(0);
   await id("tasks-all").click();
@@ -172,6 +180,17 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await id("pick-photo").click();
   await (await choosing).setFiles(resolve("apps/web/public/brand/app-192.png"));
   await expect(id("draft-photo")).toBeVisible();
+  if (info.project.name === "iphone") {
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 320, height: 340 });
+    await composer.fill("Подпись к фото\n" + "Утренний маршрут и план прогулки. ".repeat(5));
+    await expect.poll(async () => (await composer.boundingBox())!.width).toBeGreaterThan(180);
+    await expect(id("send-capture")).toBeInViewport({ ratio: 1 });
+    await expect(id("expand-draft")).toBeInViewport({ ratio: 1 });
+    await expect(id("calendar-month")).toHaveText(/май 2030/i);
+    await capture(page, info, "photo-small-keyboard");
+    await page.setViewportSize(viewport);
+  }
   await composer.fill("Утренний маршрут #прогулка");
   await capture(page, info, "photo-draft");
   await page.reload();
