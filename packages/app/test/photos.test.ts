@@ -86,3 +86,62 @@ test("an interrupted upload stays queued across relaunch and is only acknowledge
   assert.equal(second.snapshot().pending, 0);
   assert.equal(second.snapshot().error, false);
 });
+
+
+test("Share acknowledges only a durable note, reuses media and preserves the original day after restart", async () => {
+  const { storage, values } = fixture();
+  const id = uuid();
+  const { receiveSharedItems } = await import("../src/shared-inbox");
+  const owner = "share-owner";
+  const env = { apiOrigin: "", userId: uuid(), offline: true };
+  const photos = new Photos(storage, env);
+  let acknowledged = false, unavailable = true;
+  const item = { id, day, capturedAt: day + "T23:59:52.000Z", text: "Снимок", photo };
+  const bridge = {
+    async bind() { return true; },
+    async next(key: string) { return !acknowledged && key === owner ? item : null; },
+    async acknowledge(key: string, guid: string) {
+      assert.equal(key, owner);
+      assert.equal(guid, id);
+      assert.ok(values.get(owner)?.includes(id));
+      if (unavailable) throw new Error("interrupted");
+      acknowledged = true;
+    },
+  };
+  const receive = async (account = owner) => {
+    const repo = new NotesRepository(storage, account);
+    await repo.load();
+    await receiveSharedItems(bridge, repo, photos, () => true);
+    return repo.getSnapshot().notes;
+  };
+  assert.deepEqual(await receive("another account"), []);
+  await assert.rejects(receive(), /interrupted/);
+  assert.equal(acknowledged, false);
+  unavailable = false;
+  const [saved] = await receive();
+  assert.ok(acknowledged);
+  assert.equal(saved.content.attrs?.dailyDate, day);
+  assert.deepEqual(photoIds(saved.content), [id]);
+  assert.equal(saved.content.content?.filter((block) => block.attrs?.captureId === id).length, 1);
+  assert.equal(await photos.get(id), photo);
+  await assert.rejects(photos.store(photo.slice(0, -6) + "AAAA==", id), /уже существует/);
+  assert.equal(await photos.get(id), photo);
+});
+test("Share retains queued content when local storage fails or the account changes", async () => {
+  const { storage } = fixture();
+  const { receiveSharedItems } = await import("../src/shared-inbox");
+  const repo = new NotesRepository(storage, "share");
+  const photos = new Photos(storage, { apiOrigin: "", userId: uuid(), offline: true });
+  await repo.load();
+  let active = true, ack = 0;
+  const bridge = {
+    async bind() { return true; },
+    async next() { return { id: uuid(), day, capturedAt: new Date().toISOString(), text: "Ссылка" }; },
+    async acknowledge() { ack++; throw new Error("must not reach acknowledgement"); },
+  };
+  await receiveSharedItems({ ...bridge, next: async () => { active = false; return bridge.next(); } }, repo, photos, () => active);
+  assert.equal(repo.getSnapshot().notes.length, 0);
+  storage.setItem = storage.updateItem = async () => { throw new Error("full"); };
+  await assert.rejects(receiveSharedItems(bridge, repo, photos, () => true));
+  assert.equal(ack, 0);
+});

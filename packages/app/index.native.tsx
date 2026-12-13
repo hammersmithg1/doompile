@@ -6,6 +6,7 @@ import { NotesRepository } from './src/repository';
 import { photoIds, Photos } from "./src/photos";
 import { readCache } from "./src/cache";
 import { clearDeviceAlerts } from "./src/useDeviceActions";
+import { clearSharedDestination } from "./src/useSharedInbox";
 import { draftPrefix } from './src/drafts';
 import type { Storage } from './src/model';
 import { apiRemote } from './src/remote';
@@ -149,6 +150,9 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
       if (active.current && generation.current === attempt) { setError('Не удалось войти. Проверь подключение и попробуй ещё раз.'); setPairing(false); }
     }
   }
+  useEffect(() => {
+    if (ready && !reviewMode && !session) clearSharedDestination();
+  }, [ready, session, reviewMode]);
   const activeSession = useRef(session);
   activeSession.current = session;
   // Resolve local session/reset state before mounting either screen's Images.

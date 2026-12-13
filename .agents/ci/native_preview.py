@@ -111,10 +111,12 @@ def native_inputs(root, target, driver):
     search = [path for path in files_under(search_root)
               if search_root / 'Resources' in path.parents
               or path.parent == search_root and path.suffix in ('.swift', '.xcprivacy')] if target == 'ios' else []
+    share = [path for path in files_under(root / 'apps/ios/Share')
+             if path.suffix in ('.swift', '.xcprivacy')] if target == 'ios' else []
     assets = files_under(root / 'packages/design/BrandAssets.xcassets')
     if not assets:
         raise ValueError('Generated BrandAssets.xcassets are required for native preview')
-    return input_hashes(root, required + native + host + watch + search + assets)
+    return input_hashes(root, required + native + host + watch + search + share + assets)
 
 
 def command_output(command):

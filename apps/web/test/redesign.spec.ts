@@ -1,4 +1,5 @@
-import { test as base, expect, type Page, type TestInfo } from '@playwright/test';
+import { expect, type Page, type TestInfo } from '@playwright/test';
+import { isolated as base } from './isolated';
 import { randomUUID } from 'node:crypto';
 import { addDays, dailyNoteId, quickCaptureNode } from '../../../packages/app/src/daily';
 import { editFirstLine, noteAction, noteEditor, openNotes, setAppTheme, expectAppTheme } from './editor-helpers';
@@ -6,7 +7,6 @@ import { setBrowserDate } from './browser-date';
 
 const test = base.extend<{ navigationNote: { id: string; title: string } }>({
   navigationNote: async ({ page }, use, info) => {
-    await page.request.post('/api/auth/development');
     const note = { id: randomUUID(), title: `Навигация ${info.project.name} ${randomUUID().slice(0, 6)}` };
     const now = new Date().toISOString();
     expect((await page.request.put(`/api/v2/notes/${note.id}`, { data: {
@@ -19,22 +19,7 @@ const test = base.extend<{ navigationNote: { id: string; title: string } }>({
         ] },
       },
     } })).ok()).toBe(true);
-    try {
-      await use(note);
-    } finally {
-      // Stop this client before removing only its own synthetic note. The
-      // tree-retention check must also pass against a fresh, otherwise empty DB.
-      await page.goto('about:blank');
-      const response = await page.request.get(`/api/v2/notes/${note.id}`);
-      if (response.status() !== 404) {
-        expect(response.ok()).toBe(true);
-        const current = (await response.json()).note;
-        expect((await page.request.put(`/api/v2/notes/${note.id}`, { data: {
-          baseRevision: current.revision,
-          note: { ...current, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-        } })).ok()).toBe(true);
-      }
-    }
+    await use(note);
   },
 });
 
@@ -62,7 +47,6 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   const day = info.project.name === 'iphone' ? '2030-06-15' : '2030-05-15';
   const date = new Date(`${day}T12:00:00`);
   await setBrowserDate(page, date);
-  await page.request.post('/api/auth/development');
   const id = dailyNoteId(day), captureId = randomUUID();
   const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
   const initial = {
@@ -141,6 +125,10 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   const multilineDraft = Array.from({ length: 8 }, (_, index) => `Строка ${index + 1}: сохранить мысль`).join('\n');
   await composer.fill(multilineDraft);
   await expect(composer).toHaveCSS('height', '140px');
+  const box = await composer.boundingBox();
+  const expand = await page.getByTestId('expand-draft').boundingBox();
+  expect(expand!.x).toBeGreaterThanOrEqual(box!.x + box!.width - 1);
+  expect(expand!.y + expand!.height).toBeLessThanOrEqual(box!.y + box!.height + 1);
   await capture(page, info, 'daily-composer-multiline');
   await composer.fill('Короткая мысль');
   await expect(composer).toHaveCSS('height', '44px');
@@ -228,7 +216,8 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(composer).toHaveValue('Черновик сегодняшней мысли');
   if (mobile) await revealProfile(page, info);
   await page.getByTestId('nav-profile').click();
-  await expect(page.getByTestId('theme-toggle')).toBeVisible();
+  if (mobile) await expectSettledMobilePage(page, 'profile');
+  await expect(page.getByTestId('theme-toggle')).toBeInViewport();
   await capture(page, info, 'profile-settings-dark');
   await page.getByTestId('theme-toggle').click();
   await expectAppTheme(page, 'light');
@@ -241,7 +230,6 @@ test('desktop wheel bridge requires continuous effort before adding the previous
   const previous = addDays(day, -1);
   const id = dailyNoteId(day);
   const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
-  await page.request.post('/api/auth/development');
   const existing = (await (await page.request.get('/api/v2/notes')).json()).notes.find((note: { id: string }) => note.id === id);
   expect((await page.request.put(`/api/v2/notes/${id}`, { data: {
     note: {
@@ -389,7 +377,6 @@ test('mobile navigation settles slides, retains drafts and restores pages after 
 });
 
 test('notes tree creates a child and retains its favorite and parent after reload', async ({ page }, info) => {
-  await page.request.post('/api/auth/development');
   await page.goto('/doompile');
   await openNotes(page);
   const mobile = await page.getByTestId('nav-bar').count() > 0;

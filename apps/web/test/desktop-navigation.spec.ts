@@ -7,7 +7,8 @@ const test = base.extend<{ documents: DocumentFixture[] }>({
   documents: async ({ page }, use, info) => {
     const runtimeErrors: string[] = [];
     page.on('pageerror', error => runtimeErrors.push(error.message));
-    await page.request.post('/api/auth/development');
+    await page.request.post('/api/auth/development?fixture=' + randomUUID());
+    expect((await (await page.request.get('/api/v2/notes')).json()).notes).toEqual([]);
     const documents = [1, 2].map(index => ({
       id: randomUUID(),
       title: `Вкладка ${index} ${info.project.name} ${randomUUID().slice(0, 6)}`,

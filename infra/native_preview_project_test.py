@@ -52,6 +52,24 @@ class PreviewProjectTests(unittest.TestCase):
         self.assertNotIn('../native/PreviewTests.swift', project.read_text())
         self.assertNotIn('../native/fixtures/browser-compat.mp4', project.read_text())
 
+    def test_share_target_is_isolated_from_react_and_the_keychain(self):
+        generator.generate('ios')
+        root = self.root / 'apps/ios'
+        source = (root / 'Doompile.xcodeproj/project.pbxproj').read_text()
+        self.assertIn('name = "Embed Share"', source)
+        self.assertIn('PRODUCT_BUNDLE_IDENTIFIER = "app.doompile.share";', source)
+        self.assertIn('PROVISIONING_PROFILE_SPECIFIER = "$(DOOMPILE_PROFILE_SHARE)";', source)
+        info = plistlib.loads((root / 'Share/Info.plist').read_bytes())['NSExtension']
+        self.assertEqual(info['NSExtensionPointIdentifier'], 'com.apple.share-services')
+        self.assertEqual(info['NSExtensionAttributes']['NSExtensionActivationRule'], {
+            'NSExtensionActivationSupportsText': True, 'NSExtensionActivationSupportsWebURLWithMaxCount': 1,
+            'NSExtensionActivationSupportsImageWithMaxCount': 1,
+        })
+        self.assertEqual(plistlib.loads((root / 'Share/Share.entitlements').read_bytes()),
+                         {'com.apple.security.application-groups': ['group.app.doompile']})
+        for path in (ROOT / 'apps/ios/Share').glob('*.swift'):
+            self.assertNotRegex(path.read_text(), 'import React|URLSession|SecItem|Authorization')
+
     def test_watch_companion_widget_and_real_ui_test_are_distinct_targets(self):
         generator.generate('ios')
         source = (self.root / 'apps/ios/Doompile.xcodeproj/project.pbxproj').read_text()

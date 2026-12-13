@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Keyboard,
   Platform,
@@ -16,7 +16,52 @@ import { Icon, IconButton, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import { dayLabel } from "./library";
 
-export function Sheet({
+type PanelOutlet = (id: object, sheet: ReactNode) => void;
+const SheetOutlet = createContext<PanelOutlet | null>(null);
+
+/** Render a sheet above both navigation and content. Keeping its source
+ * mounted preserves a draft, selection and the scroll position underneath. */
+export function SheetHost({ children }: { children: ReactNode }) {
+  const [panels, setPanels] = useState(new Map<object, ReactNode>());
+  const show = useCallback<PanelOutlet>((id, element) => {
+    setPanels((old) => {
+      if (!element && !old.has(id)) return old;
+      const next = new Map(old);
+      if (element) next.set(id, element);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const blocked = panels.size > 0;
+  return (
+    <SheetOutlet.Provider value={show}>
+      <View style={{ flex: 1, minHeight: 0 }}
+        pointerEvents={blocked ? "none" : "auto"}
+        importantForAccessibility={blocked ? "no-hide-descendants" : "auto"}
+        accessibilityElementsHidden={blocked}
+        {...webA11y({ hidden: blocked })}
+        {...(Platform.OS === "web" ? { inert: blocked } : {})}>
+        {children}
+      </View>
+      {Array.from(panels.values()).at(-1)}
+    </SheetOutlet.Provider>
+  );
+}
+
+export function Sheet(props: Parameters<typeof Panel>[0]) {
+  const show = useContext(SheetOutlet);
+  const id = useRef({});
+  useLayoutEffect(() => {
+    const key = id.current;
+    return () => show?.(key, null);
+  }, [show]);
+  useLayoutEffect(() => {
+    show?.(id.current, <Panel key={props.title} {...props} />);
+  });
+  return show ? null : <Panel {...props} />;
+}
+
+function Panel({
   title,
   children,
   colors,
@@ -102,7 +147,7 @@ export function Sheet({
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           style={{ flexShrink: 1, flexGrow: 0 }}
-          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 16, gap: 12 }}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 20, gap: 12 }}
         >
           {children}
         </ScrollView>

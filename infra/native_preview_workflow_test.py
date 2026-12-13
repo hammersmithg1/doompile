@@ -20,6 +20,7 @@ CASES = {
     ('ios', 'meeting'): ['testMeetingRecordingPreview'],
     ('ios', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
     ('ios', 'photo'): ['testPhotoPreview'],
+    ('ios', 'share'): ['testSharePreview'],
     ('ios', 'safari'): ['testSafariSearchPreview'],
     ('ios', 'safari-recovery'): ['testSafariSearchRecoveryPreview'],
     ('macos', 'daily'): ['testDailyPreview'],

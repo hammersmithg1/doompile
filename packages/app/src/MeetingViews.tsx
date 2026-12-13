@@ -561,7 +561,7 @@ export function MeetingContext({
               </Text>
             )}
             <View style={controls.wrap}>
-              <Choice label="Открыть" icon="arrow-up-right" colors={colors} onPress={() => open(past)} />
+              <Choice testID="open-previous-meeting" label="Открыть" icon="arrow-up-right" colors={colors} onPress={() => open(past)} />
               {prev && prev.date !== past.date && (
                 <Choice label={dayLabel(prev.date)} colors={colors} onPress={() => open(prev)} />
               )}

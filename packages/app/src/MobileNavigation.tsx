@@ -227,11 +227,15 @@ export function MobileNavigation({
     inputRange: [0, 1],
     outputRange: [1, 0],
   });
-  // A revealed profile consumes one circular slot. The active label clips
-  // symmetrically at small widths while all touch targets remain 48 points.
+  // While the profile is revealed, make room for the selected title before
+  // its pill shrinks. Keep 48-point targets even on the narrowest phones.
   const available = Animated.subtract(Math.max(48, barWidth - 174), pull);
   const extra = Animated.subtract(available, 48);
   const compact = barWidth < 330;
+  const profileProgress = Animated.subtract(1, Animated.add(selection[0], Animated.add(selection[1], selection[2])));
+  const profileWidth = Animated.add(pull, Animated.multiply(Animated.multiply(extra, profileProgress), Animated.divide(pull, 56)));
+  const titleInset = pull.interpolate({ inputRange: [0, 40], outputRange: [41, 9], extrapolate: "clamp" });
+  const titleRight = pull.interpolate({ inputRange: [0, 40], outputRange: [34, 9], extrapolate: "clamp" });
   const compactTitle = pull.interpolate({
     inputRange: [0, 40],
     outputRange: [1, 0],
@@ -264,7 +268,8 @@ export function MobileNavigation({
             {...hidden(!revealed || searchOpen)}
             pointerEvents={revealed && !searchOpen ? "auto" : "none"}
             style={{
-              width: pull,
+              width: profileWidth,
+              paddingRight: Animated.divide(pull, 7),
               overflow: "hidden",
               opacity: pull.interpolate({
                 inputRange: [0, 40],
@@ -292,6 +297,7 @@ export function MobileNavigation({
               }}
               style={({ pressed }) => [
                 styles.circle,
+                { width: "100%", overflow: "hidden" },
                 {
                   backgroundColor:
                     page === "profile" ? colors.tool : colors.surface,
@@ -299,7 +305,10 @@ export function MobileNavigation({
                 },
               ]}
             >
-              <Icon name="user" color={colors.text} />
+              {!compact && page === "profile" ?
+                <Animated.View style={{ opacity: profileProgress }}>
+                  <Text accessible={false} numberOfLines={1} style={[styles.labelText, { color: colors.text }]}>Профиль</Text>
+                </Animated.View> : <Icon name="user" color={colors.text} />}
             </Pressable>
           </Animated.View>
           <Pressable
@@ -398,7 +407,9 @@ export function MobileNavigation({
                             inputRange: [0, 1],
                             outputRange: [12.5, 14],
                           }),
-                      opacity: compact ? Animated.subtract(1, titleOpacity) : 1,
+                      opacity: compact
+                        ? Animated.subtract(1, titleOpacity)
+                        : Animated.subtract(1, Animated.multiply(progress, Animated.subtract(1, compactTitle))),
                     }}
                   >
                     <Icon name={item.icon} color={colors.text} size={23} />
@@ -407,7 +418,7 @@ export function MobileNavigation({
                     pointerEvents="none"
                     style={[
                       styles.label,
-                      compact && styles.compactLabel,
+                      compact ? styles.compactLabel : { left: titleInset, right: titleRight },
                       { opacity: titleOpacity },
                     ]}
                   >

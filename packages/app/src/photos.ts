@@ -146,10 +146,13 @@ export class Photos {
     if (!this.env.offline) return;
     for (const id of ids) if (uuidPattern.test(id)) await this.storage.setItem(this.prefix + id, "");
   }
-  async store(data: string) {
+  async store(data: string, sharedId?: string) {
     photoMime(data);
-    const id = uuid();
-    await this.storage.setItem(this.prefix + id, data);
+    const id = sharedId ?? uuid();
+    if (!uuidPattern.test(id)) throw new Error("Проверь адрес фотографии.");
+    const previous = sharedId ? await this.storage.getItem(this.prefix + id) : null;
+    if (previous && previous !== data) throw new Error("Эта фотография уже существует.");
+    if (!previous) await this.storage.setItem(this.prefix + id, data);
     if (!this.env.offline) await this.maintain((ids) => ids.add(id));
     return id;
   }

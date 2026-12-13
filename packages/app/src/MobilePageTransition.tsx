@@ -35,8 +35,7 @@ export function MobilePageTransition({
   ]);
   const scenesRef = useRef(scenes);
   const previous = useRef(page);
-  const latestPage = useRef(page);
-  latestPage.current = page;
+
   const generation = useRef(0);
   const animations = useRef<Animated.CompositeAnimation[]>([]);
   const pending = useRef<Transition | null>(null);
@@ -88,8 +87,7 @@ export function MobilePageTransition({
     if (!transition || transition.scenes !== scenes) return;
     const current = () =>
       pending.current === transition &&
-      generation.current === transition.token &&
-      latestPage.current === transition.page;
+      generation.current === transition.token;
     const complete = () => {
       if (!current()) return;
       pending.current = null;
@@ -126,7 +124,11 @@ export function MobilePageTransition({
       // requested page visible. Superseded transitions fail current().
       Animated.parallel(started).start(complete);
     });
+    // WebKit can pause requestAnimationFrame while an editor loses focus
+    // or a keyboard changes the viewport. Never leave both pages exposed.
+    const settle = Platform.OS === "web" ? setTimeout(complete, 420) : undefined;
     return () => {
+      if (settle) clearTimeout(settle);
       cancelAnimationFrame(frame);
       started.forEach((animation) => animation.stop());
     };

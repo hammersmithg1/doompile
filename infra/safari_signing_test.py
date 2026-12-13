@@ -13,7 +13,7 @@ SCRIPT = ROOT / 'apps/ios/scripts/testflight.sh'
 PROFILE_CODE = next(block for block in re.findall(r"python3 - <<'PY'\n(.*?)\nPY", SCRIPT.read_text(), re.DOTALL)
                     if block.startswith('import os, plistlib, shutil'))
 TARGETS = {'app': 'app.doompile', 'watch-app': 'app.doompile.watchkitapp',
-           'watch-widget': 'app.doompile.watchkitapp.widgets', 'safari': 'app.doompile.safari'}
+           'watch-widget': 'app.doompile.watchkitapp.widgets', 'safari': 'app.doompile.safari', 'share': 'app.doompile.share'}
 
 
 class SafariSigningTests(unittest.TestCase):
@@ -28,6 +28,8 @@ class SafariSigningTests(unittest.TestCase):
         }
         for target, bundle in TARGETS.items():
             entitlements = {'application-identifier': 'TESTPREFIX.' + bundle}
+            if target in ('share', 'safari'):
+                entitlements['com.apple.security.application-groups'] = ['group.app.doompile']
             if target == 'app':
                 entitlements.update({'com.apple.security.application-groups': ['group.app.doompile'],
                                      'keychain-access-groups': ['TESTPREFIX.app.doompile.shared']})
@@ -45,7 +47,8 @@ class SafariSigningTests(unittest.TestCase):
         options = self.export_options()
         self.assertEqual(options['provisioningProfiles'], {bundle: target + '-uuid' for target, bundle in TARGETS.items()})
         installed = (self.directory / 'installed-profiles.txt').read_text().splitlines()
-        self.assertEqual(len(installed), 4)
+        self.assertEqual(len(installed), 5)
+        self.assertEqual((self.directory / 'share.uuid').read_text(), 'share-uuid')
         self.assertTrue(all(Path(path).is_file() for path in installed))
         self.assertEqual((self.directory / 'safari.uuid').read_text(), 'safari-uuid')
 
@@ -55,6 +58,15 @@ class SafariSigningTests(unittest.TestCase):
         profile['Entitlements']['application-identifier'] = 'TESTPREFIX.app.other.safari'
         path.write_bytes(plistlib.dumps(profile))
         with self.assertRaisesRegex(SystemExit, 'bundle does not match app.doompile.safari'):
+            self.export_options()
+        self.assertFalse((self.directory / 'ExportOptions.plist').exists())
+
+    def test_share_profile_requires_the_shared_container(self):
+        path = self.directory / 'share.plist'
+        profile = plistlib.loads(path.read_bytes())
+        del profile['Entitlements']['com.apple.security.application-groups']
+        path.write_bytes(plistlib.dumps(profile))
+        with self.assertRaisesRegex(SystemExit, 'App Group'):
             self.export_options()
         self.assertFalse((self.directory / 'ExportOptions.plist').exists())
 
@@ -71,3 +83,4 @@ class SafariSigningTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.assertIn('IOS_PROFILE_SAFARI_BASE64', module.NAMES)
+        self.assertIn('IOS_PROFILE_SHARE_BASE64', module.NAMES)

@@ -25,7 +25,7 @@ import { MobileNavigation } from "./MobileNavigation";
 import { MobilePageTransition } from "./MobilePageTransition";
 import { AgenticSearchSettings } from "./AgenticSearchSettings";
 import { noteTree, normalize } from "./library";
-import { Choice, Field } from "./Controls";
+import { Choice, Field, SheetHost } from "./Controls";
 import { agenticSearchProviderLabel } from "./agentic-search";
 
 const title = (note: NoteSummary) => note.title.trim() || "Без названия";
@@ -498,6 +498,7 @@ export function DoompileApp(props: DoompileAppProps) {
   ) : null;
   return (
     <View testID="doompile-app" style={[s.root, { backgroundColor: colors.background }]}>
+      <SheetHost>
       {desktop ? (
         <DesktopShell colors={colors} dark={dark} notes={props.notes} activePage={selected ? (selected.dailyDate ? "daily" : "notes") : page} selectedNoteId={selected?.id ?? null}
           documents={openNotes.map((note) => ({ noteId: note.id, title: title(note) }))}
@@ -554,6 +555,7 @@ export function DoompileApp(props: DoompileAppProps) {
           <Text style={{ color: colors.background, fontWeight: "600" }}>Отменить</Text>
         </Pressable>
       </View>}
+      </SheetHost>
     </View>
   );
 }

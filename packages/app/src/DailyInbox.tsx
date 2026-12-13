@@ -359,7 +359,7 @@ function DateHeader({
                 {titleCase(
                   monthFormat
                     .format(dateFromKey(`${month}-01`))
-                    .replace(" г.", ""),
+                    .replace(/\s*г\.$/, ""),
                 )}
               </Text>
               <IconButton
@@ -417,7 +417,7 @@ function DateHeader({
                 .format(
                   dateFromKey(`${expanded ? month : date.slice(0, 7)}-01`),
                 )
-                .replace(" г.", ""),
+                .replace(/\s*г\.$/, ""),
             )}
           </Text>
           <Icon
@@ -838,7 +838,7 @@ function Day({
           </Text>
         </Pressable>
         <IconButton colors={colors} name="more-horizontal" label="Действия с сообщением" testID={"capture-actions-" + capture.id}
-          disabled={interactionDisabled} onPress={() => { Keyboard.dismiss(); onCapture(date,capture); }} style={{width:36,height:42}}/>
+          disabled={interactionDisabled} onPress={() => { Keyboard.dismiss(); onCapture(date,capture); }} style={{width:desktop ? 36 : 44,height:44}}/>
         </View>
       ))}
       {captures.length > messageLimit && <Choice colors={colors} label="Показать ещё" onPress={() => setMessageLimit(n=>n+30)} />}
@@ -1569,6 +1569,7 @@ export function DailyInbox({
               ? (event) => setComposerWidth(event.nativeEvent.layout.width)
               : undefined
           }
+          testID="composer-shell"
           style={[
             s.composerShell,
             desktop && s.desktopComposerShell,
@@ -1623,7 +1624,7 @@ export function DailyInbox({
             ]}
           />}
           {(draft.length > 90 || draft.includes("\n")) && <IconButton name="maximize2" colors={colors} label="Продолжить в заметке"
-            testID="expand-draft" onPress={() => void send("note")} disabled={sending} style={{width:36,height:42}}/>}
+            testID="expand-draft" onPress={() => void send("note")} disabled={sending} style={{width:desktop ? 36 : 44,height:44}}/>}
           {desktop && attachmentButton}
           {desktop && sendButton}
         </View>
@@ -1743,7 +1744,7 @@ const s = StyleSheet.create({
     paddingVertical: 4,
     gap: 3,
   },
-  desktopComposerInput: { flex: 1, width: 0, paddingLeft: 15, paddingRight: 8 },
+  desktopComposerInput: { paddingLeft: 15, paddingRight: 8 },
   desktopComposerButton: { width: 36, height: 36, borderRadius: 8 },
   calendar: { paddingHorizontal: 20, paddingTop: 5 },
   calendarTitle: {
@@ -1857,6 +1858,8 @@ const s = StyleSheet.create({
     paddingBottom: 14,
   },
   composerShell: {
+    flexDirection: "row",
+    alignItems: "flex-end",
     flex: 1,
     minWidth: 0,
     minHeight: 44,
@@ -1866,7 +1869,9 @@ const s = StyleSheet.create({
     overflow: "hidden",
   },
   composerInput: {
-    width: "100%",
+    flex: 1,
+    width: 0,
+    minWidth: 0,
     minHeight: 44,
     maxHeight: 140,
     borderWidth: 0,

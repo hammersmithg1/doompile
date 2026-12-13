@@ -1,5 +1,5 @@
-import { test as base, expect, type Page, type TestInfo } from "@playwright/test";
-import { randomUUID } from "node:crypto";
+import { expect, type Page, type TestInfo } from "@playwright/test";
+import { isolated as base } from "./isolated";
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { strToU8, strFromU8, unzipSync, zipSync } from "fflate";
@@ -13,34 +13,15 @@ const notes = async (page: Page): Promise<Note[]> =>
 const test = base.extend<{ workspace: Page }>({
   workspace: async ({ page }, use) => {
     await setBrowserDate(page, new Date(day + "T11:00:00"));
-    await page.request.post("/api/auth/development?fixture=" + randomUUID());
-    expect(await notes(page)).toEqual([]);
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
     page.on("console", (message) => {
       if (message.type() === "error" && message.text().includes("same key")) errors.push(message.text());
     });
-    try {
-      await page.goto("/doompile");
-      await expect(page.getByTestId("daily-composer")).toBeEditable({ timeout: 45000 });
-      await use(page);
-      expect(errors).toEqual([]);
-    } finally {
-      await page.goto("about:blank");
-      // The fixture is private to this test. Only its notes are removed here.
-      // The loopback server discards the whole temporary account, including media.
-      for (const note of await notes(page)) {
-        if (note.deletedAt) continue;
-        const now = new Date().toISOString();
-        const response = await page.request.put("/api/v2/notes/" + note.id, {
-          data: {
-            baseRevision: note.revision,
-            note: { ...note, deletedAt: now, updatedAt: now },
-          },
-        });
-        expect(response.ok()).toBe(true);
-      }
-    }
+    await page.goto("/doompile");
+    await expect(page.getByTestId("daily-composer")).toBeEditable({ timeout: 45000 });
+    await use(page);
+    expect(errors).toEqual([]);
   },
 });
 async function capture(page: Page, info: TestInfo, name: string) {
@@ -143,6 +124,8 @@ test("Scheduled meetings share the previous brief while keeping separate editabl
 }, info) => {
   const id = (name: string) => page.getByTestId(name);
   await id("add-meeting-" + day).click();
+  await expect(page.getByRole("dialog", { name: "Новая встреча" })).toHaveCount(1);
+  await expect(id("nav-daily").locator("xpath=ancestor::*[@inert]")).toHaveCount(1);
   await id("meeting-title").fill("Планирование недели");
   await id("meeting-time").fill("1030");
   await id("meeting-repeat").click();

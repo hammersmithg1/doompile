@@ -89,7 +89,12 @@ def generate(platform):
     sources = [app_source, file('../native/DPEditor.mm', 'sourcecode.cpp.objcpp'), file('../native/NotesStorage.mm', 'sourcecode.cpp.objcpp'), file('../native/AudioRecordingStore.swift', 'sourcecode.swift'), file('../native/DPAudioRecorder.swift', 'sourcecode.swift'), file('../native/DPAudioRecorder.mm', 'sourcecode.cpp.objcpp')]
     sources.extend([file('../native/DPInbox.swift', 'sourcecode.swift'), file('../native/DPInbox.mm', 'sourcecode.cpp.objcpp')])
     sources.extend([file('../native/DPPhotos.swift', 'sourcecode.swift'), file('../native/DPPhotos.mm', 'sourcecode.cpp.objcpp')])
+    photo_source = file('../native/PhotoData.swift', 'sourcecode.swift')
+    sources.append(photo_source)
     if not mac:
+        shared_inbox = file('Share/SharedInbox.swift', 'sourcecode.swift')
+        sources.extend([shared_inbox, file('Doompile/DPSharedInbox.swift', 'sourcecode.swift'),
+                        file('Doompile/DPSharedInbox.mm', 'sourcecode.cpp.objcpp')])
         sources.append(file('Doompile/DoompileWatchTransport.swift', 'sourcecode.swift'))
         sources.append(file('../native/DPAgenticSearch.mm', 'sourcecode.cpp.objcpp'))
     resources = [file('Doompile/Assets.xcassets', 'folder.assetcatalog'),
@@ -190,6 +195,49 @@ def generate(platform):
         app_phases.append(obj('phase:embedgigasearch', 'PBXCopyFilesBuildPhase', buildActionMask='2147483647', dstPath=q(''), dstSubfolderSpec='13', files=arr([embed_search]), name=q('Embed GigaChat Search'), runOnlyForDeploymentPostprocessing='0'))
         extension_targets.append(search)
         extension_products.append(search_product)
+
+        share_root = root / 'Share'
+        share_root.mkdir(parents=True, exist_ok=True)
+        share_info = {
+            **search_info, 'CFBundleDisplayName': 'Doompile',
+            'NSExtension': {
+                'NSExtensionPointIdentifier': 'com.apple.share-services',
+                'NSExtensionPrincipalClass': '$(PRODUCT_MODULE_NAME).ShareViewController',
+                'NSExtensionAttributes': {'NSExtensionActivationRule': {
+                    'NSExtensionActivationSupportsText': True,
+                    'NSExtensionActivationSupportsWebURLWithMaxCount': 1,
+                    'NSExtensionActivationSupportsImageWithMaxCount': 1,
+                }},
+            },
+        }
+        (share_root / 'Info.plist').write_bytes(plistlib.dumps(share_info, sort_keys=False))
+        (share_root / 'Share.entitlements').write_bytes(plistlib.dumps({
+            'com.apple.security.application-groups': ['group.app.doompile'],
+        }))
+        file('Share/Info.plist', 'text.plist.xml')
+        file('Share/Share.entitlements', 'text.plist.entitlements')
+        share_product = obj('product:share', 'PBXFileReference', explicitFileType=q('wrapper.app-extension'),
+                            includeInIndex='0', path=q('DoompileShare.appex'), sourceTree=q('BUILT_PRODUCTS_DIR'))
+        share_settings = {
+            **search_settings, 'PRODUCT_BUNDLE_IDENTIFIER': q('app.doompile.share'),
+            'INFOPLIST_FILE': q('Share/Info.plist'), 'CODE_SIGN_ENTITLEMENTS': q('Share/Share.entitlements'),
+            'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_SHARE)'),
+        }
+        share_sources = [shared_inbox, photo_source, file('Share/ShareViewController.swift', 'sourcecode.swift')]
+        share = obj('target:share', 'PBXNativeTarget', buildConfigurationList=configs('share', share_settings),
+                    buildPhases=arr([phase('sources:share', 'PBXSourcesBuildPhase', share_sources),
+                                     phase('frameworks:share', 'PBXFrameworksBuildPhase', [])]),
+                    buildRules='()', dependencies='()', name=q('DoompileShare'), productName=q('DoompileShare'),
+                    productReference=share_product, productType=q('com.apple.product-type.app-extension'))
+        share_proxy = obj('proxy:share', 'PBXContainerItemProxy', containerPortal=ident('project'), proxyType='1',
+                          remoteGlobalIDString=share, remoteInfo=q('DoompileShare'))
+        app_dependencies.append(obj('dependency:share', 'PBXTargetDependency', target=share, targetProxy=share_proxy))
+        embed_share = obj('embed:share', 'PBXBuildFile', fileRef=share_product, settings='{ATTRIBUTES = (RemoveHeadersOnCopy,);}')
+        app_phases.append(obj('phase:embedshare', 'PBXCopyFilesBuildPhase', buildActionMask='2147483647', dstPath=q(''),
+                              dstSubfolderSpec='13', files=arr([embed_share]), name=q('Embed Share'),
+                              runOnlyForDeploymentPostprocessing='0'))
+        extension_targets.append(share)
+        extension_products.append(share_product)
     if not mac:
         watch_root = REPO / 'apps/watch'
         watch_catalog = watch_root / 'DoompileWatch/Assets.xcassets'

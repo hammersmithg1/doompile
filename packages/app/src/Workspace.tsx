@@ -13,6 +13,7 @@ import { agendaIndex, eventForNote, type Event } from "./agenda";
 import { SearchResults, TaskPanel } from "./LibraryViews";
 import { MeetingContext, MeetingSheet } from "./MeetingViews";
 import { Photos } from "./photos";
+import { useSharedInbox } from "./useSharedInbox";
 import { PhotoEditor, choosePhoto } from "./PhotoViews";
 import { DoompileApp } from "./DoompileApp";
 import { NotesRepository } from "./repository";
@@ -133,6 +134,7 @@ export function Workspace({
   const photos = useMemo(() => new Photos(repository.storage, recordingEnvironment ?? {
     apiOrigin: "", userId: repository.key, offline: true,
   }), [repository, recordingEnvironment?.userId, recordingEnvironment?.token, recordingEnvironment?.apiOrigin]);
+  const shared = useSharedInbox(repository, photos, state.ready, Boolean(synced || repository.key.startsWith("doompile:v2:https://preview.invalid:share:")));
   const images = useSyncExternalStore(photos.subscribe, photos.snapshot, photos.snapshot);
   const openDay = (date: string) => setDailySession(old => ({ ...old, date, days: [date], scrollOffset: 0 }));
   const summaries = useMemo(() => state.notes.map(note => {
@@ -200,7 +202,7 @@ export function Workspace({
       notes={summaries}
       selectedNote={summaries.find(note=>note.id === selectedId) ?? null}
       loading={!state.ready}
-      error={state.error || photoError || (draftError || draftState === "error" ? "Не удалось сохранить черновик на устройстве." : null) || (images.error ? "Не все фото отправлены. Оригиналы на устройстве." : null)}
+      error={state.error || shared.error || photoError || (draftError || draftState === "error" ? "Не удалось сохранить черновик на устройстве." : null) || (images.error ? "Не все фото отправлены. Оригиналы на устройстве." : null)}
       saveStatus={state.status}
       statusLabel={
         state.status === 'saved' && synced ? images.pending > 0 ? "Есть фото только на устройстве" : audio.pendingUploads > 0 ? 'Есть аудио только на устройстве' : 'Синхронизировано' : undefined
@@ -292,6 +294,7 @@ export function Workspace({
       }}
       onRetry={() => {
         setPhotoError("");
+        shared.retry();
         void photos.sync(true);
         if (recordings) void recordings.retry();
         else void repository.retry().catch(() => {});

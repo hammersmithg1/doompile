@@ -52,28 +52,10 @@ final class DPPhotos: NSObject {
     }
 
     private func prepare(_ url: URL) {
-        let photo = Self.encode(url)
+        let photo = PhotoData.encode(url).map { "data:image/jpeg;base64," + $0.base64EncodedString() }
         DispatchQueue.main.async { [weak self] in
             self?.completion?(photo, photo == nil ? CocoaError(.fileReadCorruptFile) : nil)
         }
-    }
-
-    private static func encode(_ url: URL) -> String? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 2400
-              ] as CFDictionary) else { return nil }
-        for quality in [0.87, 0.68, 0.5] {
-            let buffer = NSMutableData()
-            guard let target = CGImageDestinationCreateWithData(buffer as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-            CGImageDestinationAddImage(target, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-            if CGImageDestinationFinalize(target), buffer.length <= 4 * 1024 * 1024 {
-                return "data:image/jpeg;base64," + (buffer as Data).base64EncodedString()
-            }
-        }
-        return nil
     }
 }
 

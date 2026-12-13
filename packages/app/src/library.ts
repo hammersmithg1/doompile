@@ -29,7 +29,7 @@ export const scopes: Record<Scope, string> = {
   favorites: "Избранное",
 };
 const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short", year: "numeric" });
-export const dayLabel = (date: string) => shortDate.format(dateFromKey(date)).replace(/ г\.$/, "");
+export const dayLabel = (date: string) => shortDate.format(dateFromKey(date)).replace(/\s*г\.$/, "");
 export const sourceLabel = (note: Note) => {
   const day = dailyNoteDate(note);
   return day ? dayLabel(day) : note.title.trim() || "Без названия";

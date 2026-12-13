@@ -1672,7 +1672,12 @@ final class PreviewTests: XCTestCase {
     /// Start with an empty isolated store, schedule a series and navigate its
     /// individual notes. Do not rely on notes from the recording fixture.
     func testPlanningPreview() {
-        launch(dark: false, reset: true)
+#if os(iOS)
+        // The cold simulator reached the first relaunch at 115 s in run
+        // 49047737555. Leave time for the single-date edit and cleanup.
+        executionTimeAllowance = 170
+#endif
+        launch(dark: false, reset: true, awaitDailyEditor: false)
         tapControl("capture-options")
         require(control("schedule-meeting"), "capture actions")
         capture("preview-capture-actions-light")
@@ -1699,7 +1704,7 @@ final class PreviewTests: XCTestCase {
         require(control("previous-meeting"), "the previous meeting context")
         requireDocument("the next meeting note")
         tapControl("previous-meeting")
-        XCTAssertTrue(control("previous-brief").waitForExistence(timeout: 10))
+        require(control("open-previous-meeting"), "open the previous document from its expanded brief")
         capture("preview-planning-previous-light")
         waitForSaved()
         app.terminate()
@@ -1767,6 +1772,107 @@ final class PreviewTests: XCTestCase {
         require(control("new-task"), "empty task list after cleanup")
         XCTAssertFalse(task.exists)
     }
+
+#if os(iOS)
+    func testSharePreview() {
+        let id = UUID().uuidString.lowercased()
+        app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] = "doompile:v2:https://preview.invalid:share:" + id
+        launch(dark: false, reset: true)
+        let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
+        func screen(_ name: String) {
+            let item = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            item.name = "preview-share-" + name
+            item.lifetime = .keepAlways
+            add(item)
+        }
+        defer {
+            if (testRun?.failureCount ?? 0) > 0 {
+                screen("failure")
+                if photos.state == .runningForeground {
+                    let diagnostic = XCTAttachment(string: photos.debugDescription)
+                    diagnostic.name = "preview-share-accessibility"
+                    diagnostic.lifetime = .keepAlways
+                    add(diagnostic)
+                }
+            }
+            photos.terminate()
+        }
+        // Photos is now in front. Querying the host's accessibility tree here
+        // can bring Doompile back to the foreground before the extension opens.
+        func visible(_ element: XCUIElement, _ description: String, line: UInt = #line) -> Bool {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                element.exists && element.isEnabled && element.isHittable
+            }, object: nil)
+            guard XCTWaiter.wait(for: [ready], timeout: 15) == .completed else {
+                XCTFail("Photos did not expose " + description, line: line)
+                return false
+            }
+            return true
+        }
+        photos.launch()
+        let next = photos.buttons.matching(NSPredicate(format: "label IN %@", ["Continue", "Продолжить"])).firstMatch
+        if next.waitForExistence(timeout: 3), next.isHittable { next.tap() }
+        let library = photos.buttons.matching(NSPredicate(format: "label IN %@", ["Library", "Медиатека"])).firstMatch
+        if library.exists && library.isHittable { library.tap() }
+        let picture = photos.collectionViews.cells.matching(NSPredicate(format:
+            "label CONTAINS[c] 'photo' OR label CONTAINS[c] 'фото' OR label CONTAINS[c] 'image'")).firstMatch
+        let cell = picture.waitForExistence(timeout: 6) ? picture : photos.collectionViews.cells.firstMatch
+        guard visible(cell, "a local image in Photos") else { return }
+        screen("library")
+        cell.tap()
+        let share = photos.buttons.matching(NSPredicate(format:
+            "identifier == 'Share' OR label BEGINSWITH 'Share' OR label BEGINSWITH 'Поделиться'")).firstMatch
+        guard visible(share, "the Photos share button") else { return }
+        share.tap()
+        let apps = photos.descendants(matching: .any)
+        let target = apps.matching(NSPredicate(format: "label == 'Doompile' OR identifier == 'app.doompile.share'")).firstMatch
+        let more = photos.buttons.matching(NSPredicate(format: "label IN %@", ["More", "Ещё", "Еще"])).firstMatch
+        _ = target.waitForExistence(timeout: 5)
+        screen("activities")
+        if !target.exists || !target.isHittable {
+            if more.exists && more.isHittable { more.tap() }
+            else {
+                // Scroll the horizontal app row, not the actions underneath.
+                let anchor = photos.descendants(matching: .any).matching(NSPredicate(format: "label IN %@",
+                    ["AirDrop", "Messages", "Сообщения", "Mail", "Почта"])).firstMatch
+                if anchor.exists {
+                    let y = anchor.frame.midY / photos.frame.height
+                    let from = photos.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: y))
+                    let to = photos.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: y))
+                    for _ in 0..<4 {
+                        from.press(forDuration: 0.06, thenDragTo: to)
+                        if target.exists && target.isHittable { break }
+                        if more.exists && more.isHittable { more.tap(); break }
+                    }
+                }
+            }
+        }
+        guard visible(target, "Doompile in the iOS share sheet") else { return }
+        target.tap()
+        let save = apps.matching(identifier: "share-save").firstMatch
+        guard visible(save, "the active destination and decoded image") else { return }
+        screen("extension")
+        save.tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !save.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 12), .completed)
+        app.activate()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'"))
+        require(rows.firstMatch, "a photo shared by Photos")
+        XCTAssertEqual(rows.count, 1)
+        screen("inbox")
+        waitForSaved()
+        app.terminate()
+        launch(dark: true, awaitDailyEditor: false)
+        require(rows.firstMatch, "the shared photo after relaunch")
+        XCTAssertEqual(rows.count, 1)
+        rows.firstMatch.tap()
+        require(control("promote-capture"), "the shared photo can become an ordinary note")
+        screen("retained-dark")
+        app.terminate()
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        XCTAssertEqual(rows.count, 0)
+    }
+#endif
 
     func testPhotoPreview() throws {
         launch(dark: false, reset: true, awaitDailyEditor: false)
