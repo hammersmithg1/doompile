@@ -111,7 +111,11 @@ test("Fresh clients retrieve imported media and share the original checklist", a
         .poll(() => peer.evaluate(() => Number(document.body.dataset.clip || 0)), { timeout: 15000 })
         .toBeGreaterThan(1);
       await peer.getByTestId("nav-tasks").click();
-      await peer.getByRole("checkbox", { name: "Сверить даты" }).click();
+      await expect(peer.getByTestId("tasks-all")).toHaveAttribute("aria-pressed", "true");
+      const task = peer.getByRole("checkbox", { name: "Сверить даты", exact: true });
+      await expect(task).not.toBeChecked();
+      await task.click();
+      await expect(task).toBeChecked();
       await expect
         .poll(
           async () =>
@@ -127,9 +131,20 @@ test("Fresh clients retrieve imported media and share the original checklist", a
   }
   await fresh(browser, async (desktop) => {
     await desktop.getByTestId("nav-tasks").click();
-    await expect(desktop.getByTestId("tasks-list")).not.toContainText("Сверить даты");
-    await desktop.getByText("Готово", { exact: true }).first().click();
-    await expect(desktop.getByRole("checkbox", { name: "Сверить даты" })).toBeChecked();
+    const task = desktop.getByRole("checkbox", { name: "Сверить даты", exact: true });
+    await expect(desktop.getByTestId("tasks-all")).toHaveAttribute("aria-pressed", "true");
+    await expect(task).toBeChecked();
+    await expect(desktop.getByTestId("tasks-all")).toHaveAccessibleName("Все, 1");
+    await expect(desktop.getByTestId("tasks-open")).toHaveAccessibleName("Открытые, 0");
+    await expect(desktop.getByTestId("tasks-done")).toHaveAccessibleName("Готово, 1");
+    await desktop.getByTestId("tasks-open").click();
+    await expect(desktop.getByTestId("tasks-open")).toHaveAttribute("aria-pressed", "true");
+    await expect(task).toHaveCount(0);
+    await desktop.getByTestId("tasks-done").click();
+    await expect(desktop.getByTestId("tasks-done")).toHaveAttribute("aria-pressed", "true");
+    await expect(task).toBeChecked();
+    await desktop.getByTestId("tasks-all").click();
+    await expect(task).toBeChecked();
     await capture(desktop, "chromium-checked-on-desktop");
   });
 });
