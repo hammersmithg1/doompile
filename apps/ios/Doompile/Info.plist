@@ -40,6 +40,33 @@
 			</array>
 		</dict>
 	</array>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>app.doompile.capture</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Быстрая заметка</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>square.and.pencil</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>app.doompile.photo</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Добавить фото</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>photo</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>app.doompile.meeting</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Новая встреча</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>calendar.badge.plus</string>
+		</dict>
+	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Doompile записывает голосовые заметки и встречи по вашей команде.</string>
 	<key>UIBackgroundModes</key>

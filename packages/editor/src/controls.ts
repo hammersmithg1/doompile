@@ -284,7 +284,7 @@ export class EditorControls {
     if (!this.mode || this.gesture) { this.menu.hidden = true; return; }
     const query = this.mode === 'slash' ? this.slash!.query.toLocaleLowerCase().trim() : '';
     const selection = this.editor.state.selection;
-    const entity = this.mode === 'block' && selection instanceof NodeSelection && ['meeting', 'audio', 'meetingLink'].includes(selection.node.type.name);
+    const entity = this.mode === 'block' && selection instanceof NodeSelection && ['meeting', 'audio', 'meetingLink', 'noteLink', 'photo'].includes(selection.node.type.name);
     const signature = `${this.mode}:${query}`;
     if (signature !== this.signature) {
       this.signature = signature;
@@ -446,7 +446,7 @@ export class EditorControls {
     const selected = selection instanceof NodeSelection ? selection.from : selection.$from.start() - 1;
     const existing = new Map([...this.handles.querySelectorAll<HTMLButtonElement>('button')].map(button => [Number(button.dataset.pos), button]));
     this.editor.state.doc.descendants((node, pos) => {
-      if (!node.isTextblock && !['horizontalRule', 'meeting', 'audio', 'meetingLink'].includes(node.type.name)) return;
+      if (!node.isTextblock && !['horizontalRule', 'meeting', 'audio', 'meetingLink', 'noteLink', 'photo'].includes(node.type.name)) return;
       const dom = this.editor.view.nodeDOM(pos);
       if (!(dom instanceof HTMLElement)) return false;
       const rect = dom.getBoundingClientRect();
@@ -466,7 +466,7 @@ export class EditorControls {
         handle.addEventListener('click', event => { if (event.detail === 0) this.openBlock(Number(handle!.dataset.pos)); });
         this.handles.append(handle);
       }
-      const label = node.type.name === 'meeting' || node.type.name === 'meetingLink' ? String(node.attrs.title ?? 'Встреча') : node.type.name === 'audio' ? 'Голосовое сообщение' : node.textContent.slice(0, 45) || (node.type.name === 'horizontalRule' ? 'разделитель' : 'пустая строка');
+      const label = node.type.name === 'meeting' || node.type.name === 'meetingLink' || node.type.name === 'noteLink' ? String(node.attrs.title ?? 'Встреча') : node.type.name === 'photo' ? 'Фотография' : node.type.name === 'audio' ? 'Голосовое сообщение' : node.textContent.slice(0, 45) || (node.type.name === 'horizontalRule' ? 'разделитель' : 'пустая строка');
       handle.setAttribute('aria-label', `Блок: ${label}`);
       const item = dom.closest('li');
       const quote = dom.closest('blockquote');

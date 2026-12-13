@@ -70,8 +70,10 @@ async function transaction(
       reject(failure ?? tx.error ?? new Error("storage transaction failed"));
     request.onsuccess = () => {
       try {
+        // The separate asset and draft keys contain private local data, never a notebook snapshot.
+        const notebook = !key.startsWith("doompile:media:") && !key.startsWith("doompile:drafts:") && !key.startsWith("doompile:prefs:");
         let current = request.result as unknown;
-        if (current === undefined) {
+        if (current === undefined && notebook) {
           const legacy = localStorage.getItem(key);
           if (legacy !== null) {
             readCache(legacy);
@@ -84,7 +86,7 @@ async function transaction(
         const before = typeof current === "string" ? current : null;
         result = update ? update(before) : before;
         if (result !== null && (changed || result !== request.result)) {
-          readCache(result);
+          if (notebook) readCache(result);
           store.put(result, key);
           changed = true;
         }

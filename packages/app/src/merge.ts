@@ -1,4 +1,5 @@
 import { diffArrays } from "diff";
+import { eventForNote, meetingDocument, slotId } from "./agenda";
 import type { JSONContent } from "@tiptap/core";
 import { documentText, type Note } from "./model";
 import { dailyNoteDate, emptyDailyDocument, isCaptureNode } from "./daily";
@@ -15,7 +16,7 @@ export const canonical = (value: unknown): string =>
       : item,
   );
 export const equal = (a: unknown, b: unknown): boolean =>
-  canonical(a) === canonical(b);
+  a === b || canonical(a) === canonical(b);
 // Revisions and derived previews are transport metadata, not a new edit.
 export const versionKey = (note: Note): string =>
   canonical({
@@ -220,6 +221,13 @@ function mergeDocument(
     ...Object.keys(a.attrs ?? {}),
     ...Object.keys(b.attrs ?? {}),
   ])) {
+    // Independent cancellations on the same series must both survive an offline merge.
+    if (key === "exceptDates" && node.type === "doc" && a.attrs?.repeat === b.attrs?.repeat && a.attrs?.repeat) {
+      const days = (item:JSONContent) => new Set(String(item.attrs?.exceptDates || "").split(",").filter(Boolean));
+      const original = days(base), left = days(a), right = days(b);
+      const result = [...new Set([...left,...right])].filter(date => !original.has(date) || left.has(date) && right.has(date)).sort();
+      if (result.length <= 700) { attrs[key]=result.join(",") || null; continue; }
+    }
     const value = pick(base.attrs?.[key], a.attrs?.[key], b.attrs?.[key]);
     if (value !== undefined) attrs[key] = value;
   }
@@ -261,9 +269,18 @@ export function mergeNotes(base: Note | null, a: Note, b: Note): Note {
   const winner = preferA ? a : b;
   if (!base) {
     const date = dailyNoteDate(a);
-    if (!date || date !== dailyNoteDate(b)) return { ...winner, revision: Math.max(a.revision, b.revision) };
-    // First edits can arrive concurrently before either device knows revision 1.
-    base = { ...winner, title: "", preview: "", content: emptyDailyDocument(date), revision: 0, deletedAt: null };
+    // Two devices can independently open the same day or series occurrence offline.
+    if (date && date === dailyNoteDate(b)) {
+      base = { ...winner, title: "", preview: "", content: emptyDailyDocument(date), revision: 0, deletedAt: null };
+    } else {
+      const first = eventForNote(a), other = eventForNote(b);
+      if (!first || !other || first.rootId !== other.rootId || first.occurrence !== other.occurrence ||
+        first.rootId === a.id || slotId(first.rootId,first.occurrence) !== a.id)
+        return { ...winner, revision: Math.max(a.revision,b.revision) };
+      const event = preferA ? first : other;
+      const content = meetingDocument(a.id,{...event,date:event.occurrence,repeat:"none",weekdays:undefined},event.rootId);
+      base = { ...winner, content, preview:"", revision:0, deletedAt:null };
+    }
   }
   const pick = <T>(original: T, av: T, bv: T): T =>
     equal(av, bv) || equal(bv, original)

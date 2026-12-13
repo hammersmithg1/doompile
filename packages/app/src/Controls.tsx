@@ -1,0 +1,404 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Keyboard,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+  type TextInputProps,
+} from "react-native";
+import { addDays, dateFromKey, localDateKey } from "./daily";
+import { Icon, IconButton, webA11y } from "./Ui";
+import type { AppColors } from "./theme";
+import { dayLabel } from "./library";
+
+export function Sheet({
+  title,
+  children,
+  colors,
+  close,
+  footer,
+}: {
+  title: string;
+  children: ReactNode;
+  colors: AppColors;
+  close: () => void;
+  footer?: ReactNode;
+}) {
+  const { width } = useWindowDimensions();
+  const wide = width >= 650;
+  const dialog = useRef<View>(null);
+  const dismiss = useRef(close);
+  dismiss.current = close;
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const element = dialog.current as unknown as HTMLElement;
+    const previous = document.activeElement;
+    const targets = () =>
+      Array.from(element.querySelectorAll<HTMLElement>('button,input,textarea,[tabindex="0"]')).filter(
+        (el) => el.offsetWidth && !el.hasAttribute("disabled") && el.getAttribute("aria-disabled") !== "true",
+      );
+    const keys = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dismiss.current();
+      }
+      if (event.key !== "Tab") return;
+      const list = targets();
+      if (!list.length) return;
+      const focused = document.activeElement;
+      if (!element.contains(focused) || focused === (event.shiftKey ? list[0] : list.at(-1))) {
+        event.preventDefault();
+        (event.shiftKey ? list.at(-1) : list[0])?.focus();
+      }
+    };
+    const frame = requestAnimationFrame(() => {
+      if (!element.contains(document.activeElement)) targets()[0]?.focus({ preventScroll: true });
+    });
+    document.addEventListener("keydown", keys);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("keydown", keys);
+      if (previous instanceof HTMLElement && previous.isConnected && !element.contains(previous))
+        previous.focus({ preventScroll: true });
+    };
+  }, []);
+  return (
+    <View
+      style={[
+        StyleSheet.absoluteFill,
+        { zIndex: 50, alignItems: "center", justifyContent: wide ? "center" : "flex-end" },
+      ]}
+      accessibilityViewIsModal
+      onAccessibilityEscape={close}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Закрыть окно"
+        onPress={close}
+        style={[StyleSheet.absoluteFill, { backgroundColor: "#15161b55" }]}
+      />
+      <View
+        ref={dialog}
+        {...(Platform.OS === "web"
+          ? { "aria-modal": true, role: "dialog" as const, "aria-label": title }
+          : {})}
+        style={[
+          styles.sheet,
+          { backgroundColor: colors.surface, borderColor: colors.line },
+          wide && { borderRadius: 22, maxHeight: "92%" },
+        ]}
+      >
+        <View style={styles.sheetTitle}>
+          <Text style={{ flex: 1, color: colors.text, fontSize: 21, fontWeight: "700" }}>{title}</Text>
+          <IconButton colors={colors} name="x" label="Закрыть" onPress={close} />
+        </View>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          style={{ flexShrink: 1, flexGrow: 0 }}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 16, gap: 12 }}
+        >
+          {children}
+        </ScrollView>
+        {footer && (
+          <View
+            style={{
+              paddingHorizontal: 20,
+              paddingBottom: 17,
+              paddingTop: 12,
+              borderTopColor: colors.line,
+              borderTopWidth: StyleSheet.hairlineWidth,
+            }}
+          >
+            {footer}
+          </View>
+        )}
+      </View>
+    </View>
+  );
+}
+
+export function Choice({
+  label,
+  colors,
+  selected,
+  onPress,
+  testID,
+  icon,
+  count,
+  disabled,
+}: {
+  label: string;
+  colors: AppColors;
+  selected?: boolean;
+  onPress: () => void;
+  testID?: string;
+  icon?: Parameters<typeof Icon>[0]["name"];
+  count?: number;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      accessibilityState={{ selected, disabled }}
+      {...webA11y({ pressed: selected })}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.choice,
+        {
+          backgroundColor: selected ? colors.limeSoft : colors.tool,
+          opacity: disabled ? 0.55 : pressed ? 0.6 : 1,
+        },
+      ]}
+    >
+      {icon && <Icon name={icon} color={colors.text} size={16} />}
+      <Text
+        numberOfLines={1}
+        style={{ color: colors.text, fontWeight: selected ? "600" : "400", fontSize: 14 }}
+      >
+        {label}
+      </Text>
+      {count !== undefined && <Text style={{ color: colors.muted, fontSize: 12 }}>{count}</Text>}
+    </Pressable>
+  );
+}
+
+export function Action({
+  label,
+  colors,
+  disabled,
+  onPress,
+  testID,
+  icon,
+  primary,
+  danger,
+  detail,
+}: {
+  label: string;
+  colors: AppColors;
+  disabled?: boolean;
+  onPress: () => void;
+  testID?: string;
+  icon?: Parameters<typeof Icon>[0]["name"];
+  primary?: boolean;
+  danger?: boolean;
+  detail?: string;
+}) {
+  const color = danger ? colors.danger : primary ? colors.onLime : colors.text;
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      accessibilityState={{ disabled }}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.action,
+        {
+          backgroundColor: primary ? colors.lime : pressed ? colors.tool : "transparent",
+          opacity: disabled ? 0.48 : pressed ? 0.75 : 1,
+          justifyContent: primary ? "center" : "flex-start",
+        },
+      ]}
+    >
+      {icon && <Icon name={icon} color={color} size={21} />}
+      <View style={{ flexShrink: 1, gap: 3 }}>
+        <Text style={{ fontSize: 16, fontWeight: primary ? "700" : "500", color }}>{label}</Text>
+        {detail && <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 18 }}>{detail}</Text>}
+      </View>
+    </Pressable>
+  );
+}
+export function Field({ colors, style, ...props }: TextInputProps & { colors: AppColors }) {
+  return (
+    <TextInput
+      placeholderTextColor={colors.muted}
+      {...props}
+      style={[styles.field, { color: colors.text, backgroundColor: colors.tool }, style]}
+    />
+  );
+}
+
+export function DateChoice({
+  value,
+  onChange,
+  colors,
+  allowClear = false,
+  prefix = "choose",
+}: {
+  prefix?: string;
+  value: string | null;
+  onChange: (day: string | null) => void;
+  colors: AppColors;
+  allowClear?: boolean;
+}) {
+  const today = localDateKey();
+  const [month, setMonth] = useState((value || today).slice(0, 7) + "-01");
+  const [expanded, setExpanded] = useState(false);
+  const first = addDays(month, 1 - (dateFromKey(month).getDay() || 7));
+  function step(direction: number) {
+    const d = dateFromKey(month);
+    d.setMonth(d.getMonth() + direction);
+    setMonth(localDateKey(d));
+  }
+  function change(date: string | null) {
+    setExpanded(false);
+    if (date) setMonth(date.slice(0, 7) + "-01");
+    onChange(date);
+  }
+  const tomorrow = addDays(today, 1);
+  const custom = Boolean(value && ![today, tomorrow].includes(value));
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={controls.wrap}>
+        <Choice
+          label="Сегодня"
+          testID={prefix + "-today"}
+          colors={colors}
+          selected={value === today}
+          onPress={() => change(today)}
+        />
+        <Choice
+          label="Завтра"
+          testID={prefix + "-tomorrow"}
+          colors={colors}
+          selected={value === tomorrow}
+          onPress={() => change(tomorrow)}
+        />
+        <Choice
+          label={custom ? dayLabel(value!) : "Дата"}
+          testID={prefix + "-date"}
+          icon="calendar"
+          colors={colors}
+          selected={custom || expanded}
+          onPress={() => {
+            Keyboard.dismiss();
+            setExpanded((v) => !v);
+          }}
+        />
+        {allowClear && (
+          <Choice label="Без даты" colors={colors} selected={!value} onPress={() => change(null)} />
+        )}
+      </View>
+      {expanded && (
+        <View>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+            <IconButton
+              name="chevron-right"
+              style={{ transform: [{ rotate: "180deg" }] }}
+              label="Месяц назад"
+              colors={colors}
+              onPress={() => step(-1)}
+            />
+            <Text style={{ fontSize: 16, color: colors.text, fontWeight: "600" }}>
+              {dateFromKey(month).toLocaleDateString("ru", { month: "long", year: "numeric" })}
+            </Text>
+            <IconButton name="chevron-right" label="Месяц вперёд" colors={colors} onPress={() => step(1)} />
+          </View>
+          <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+            {["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((d) => (
+              <Text
+                key={d}
+                style={{ textAlign: "center", width: "14.28%", color: colors.muted, fontSize: 12 }}
+              >
+                {d}
+              </Text>
+            ))}
+            {Array.from({ length: 42 }, (_, i) => addDays(first, i)).map((d) => (
+              <Pressable
+                key={d}
+                accessibilityRole="button"
+                accessibilityLabel={dayLabel(d)}
+                testID={prefix + "-" + d}
+                accessibilityState={{ selected: d === value }}
+                onPress={() => change(d)}
+                style={{
+                  width: "14.28%",
+                  height: 39,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: 12,
+                  backgroundColor: value === d ? colors.limeSoft : "transparent",
+                }}
+              >
+                <Text
+                  style={{
+                    color: d.slice(0, 7) === month.slice(0, 7) ? colors.text : colors.muted,
+                    fontSize: 15,
+                  }}
+                >
+                  {Number(d.slice(-2))}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      )}
+    </View>
+  );
+}
+
+export const controls = StyleSheet.create({
+  wrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 7 },
+  caption: { fontSize: 13, lineHeight: 18, fontWeight: "500" },
+  page: { width: "100%", flex: 1, alignSelf: "center", maxWidth: 850, minHeight: 0 },
+  pageTitle: { fontSize: 28, fontWeight: "700", letterSpacing: -0.5 },
+  subtitle: { fontSize: 15, lineHeight: 21 },
+  row: { flexDirection: "row", gap: 10, alignItems: "center" },
+});
+const styles = StyleSheet.create({
+  sheet: {
+    width: "100%",
+    maxWidth: 510,
+    maxHeight: "98%",
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    overflow: "hidden",
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingBottom: 4,
+  },
+  sheetTitle: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 8,
+    paddingLeft: 21,
+    paddingRight: 10,
+  },
+  choice: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    minHeight: 37,
+    gap: 6,
+  },
+  action: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 13,
+    minHeight: 48,
+    paddingVertical: 7,
+    borderRadius: 14,
+    paddingHorizontal: 6,
+  },
+  field: {
+    width: "100%",
+    minHeight: 46,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 16,
+    lineHeight: 21,
+    borderRadius: 12,
+    borderWidth: 0,
+  },
+});

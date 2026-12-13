@@ -1663,6 +1663,161 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
+    private func tapControl(_ identifier: String) {
+        let target = control(identifier)
+        require(target, identifier)
+        target.tap()
+    }
+
+    /// Start with an empty isolated store, schedule a series and navigate its
+    /// individual notes. Do not rely on notes from the recording fixture.
+    func testPlanningPreview() {
+        launch(dark: false, reset: true)
+        tapControl("capture-options")
+        require(control("schedule-meeting"), "capture actions")
+        capture("preview-capture-actions-light")
+        tapControl("schedule-meeting")
+        let name = "План на неделю"
+        tapControl("meeting-title")
+        enter(name, in: control("meeting-title"))
+        assertInput("meeting-title", equals: name)
+        require(control("meeting-save"), "the primary action above the keyboard")
+        capture("preview-planning-keyboard-light")
+#if os(iOS)
+        control("meeting-title").typeText("\n")
+#endif
+        tapControl("meeting-now")
+        tapControl("meeting-repeat")
+        tapControl("repeat-weekly")
+        capture("preview-planning-weekly-light")
+        tapControl("meeting-save")
+        require(control("next-meeting"), "open the next occurrence")
+        requireDocument("the current meeting note")
+        waitForSaved()
+        capture("preview-planning-current-light")
+        tapControl("next-meeting")
+        require(control("previous-meeting"), "the previous meeting context")
+        requireDocument("the next meeting note")
+        tapControl("previous-meeting")
+        XCTAssertTrue(control("previous-brief").waitForExistence(timeout: 10))
+        capture("preview-planning-previous-light")
+        waitForSaved()
+        app.terminate()
+        launch(dark: true, awaitDailyEditor: false)
+        let event = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "event-", name)).firstMatch
+        require(event, "the saved series after restart")
+        capture("preview-planning-agenda-dark")
+        event.tap()
+        tapControl("next-meeting")
+        require(control("previous-meeting"), "the same saved occurrence")
+        tapControl("edit-event")
+        require(control("meeting-unschedule"), "remove one occurrence from the calendar")
+        capture("preview-planning-exception-dark")
+        tapControl("meeting-unschedule")
+        tapControl("confirm-unschedule")
+        assertHidden("edit-event")
+        requireDocument("the meeting's note retained after removing the event")
+        capture("preview-planning-retained-dark")
+        waitForSaved()
+        app.terminate()
+        launch(dark: true, reset: true, awaitDailyEditor: false)
+        XCTAssertFalse(event.exists)
+    }
+
+    func testTaskSearchPreview() {
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-tasks")
+        tapControl("new-task")
+        let phrase = "Проверить маршрут"
+        let field = control("task-title")
+        require(field, "task input")
+        field.tap()
+        enter(phrase, in: field)
+        assertInput("task-title", equals: phrase)
+        capture("preview-task-sheet-light")
+        tapControl("save-task")
+        let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", phrase)).firstMatch
+        require(task, "the task aggregated from its original day")
+        capture("preview-tasks-light")
+        task.tap()
+        tapControl("tasks-done")
+        require(task, "the completed task")
+        capture("preview-completed-light")
+        app.terminate()
+        launch(dark: true, awaitDailyEditor: false)
+#if os(macOS)
+        let search = "desktop-search-input"
+        app.typeKey("k", modifierFlags: .command)
+#else
+        let search = "search-input"
+        tapControl("nav-search")
+#endif
+        tapControl(search)
+        enter("маршрут", in: control(search))
+        assertInput(search, equals: "маршрут")
+        let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "result-")).firstMatch
+        require(result, "the day found by task text")
+        capture("preview-search-results-dark")
+        result.tap()
+        requireDocument("the original document from search")
+        capture("preview-search-original-dark")
+        app.terminate()
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-tasks")
+        require(control("new-task"), "empty task list after cleanup")
+        XCTAssertFalse(task.exists)
+    }
+
+    func testPhotoPreview() throws {
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+#if os(macOS)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Doompile-\(UUID().uuidString).png")
+        try app.screenshot().pngRepresentation.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        app.typeKey("p", modifierFlags: [.command, .shift])
+        // Use the system file panel, including its access grant.
+        let panel = app.dialogs.firstMatch
+        _ = panel.waitForExistence(timeout: 4)
+        capture("preview-system-picker-light")
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        Thread.sleep(forTimeInterval: 0.6)
+        NSPasteboard.general.clearContents()
+        XCTAssertTrue(NSPasteboard.general.setString(file.path, forType: .string))
+        app.typeKey("v", modifierFlags: .command)
+        Thread.sleep(forTimeInterval: 0.7)
+        app.typeKey(.return, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 0.7)
+        if !control("draft-photo").exists { app.typeKey(.return, modifierFlags: []) }
+#else
+        tapControl("capture-options")
+        tapControl("pick-photo")
+        // The workflow seeds the disposable Simulator's Photos library.
+        let cell = app.collectionViews.cells.firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 15))
+        capture("preview-system-picker-light")
+        cell.tap()
+#endif
+        require(control("send-capture"), "sending a photo without a caption")
+        capture("preview-photo-draft-light")
+        tapControl("send-capture")
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "daily-capture-")).firstMatch
+        require(row, "saved image in the inbox")
+        capture("preview-photo-message-light")
+        app.terminate()
+        launch(dark: true, awaitDailyEditor: false)
+        require(row, "photo retained after relaunch")
+        row.tap()
+        require(control("promote-capture"), "continue with this image in the editor")
+        capture("preview-photo-actions-dark")
+        tapControl("promote-capture")
+        requireDocument("converted picture note")
+        waitForSaved()
+        capture("preview-photo-document-dark")
+        app.terminate()
+        launch(dark: true, reset: true, awaitDailyEditor: false)
+        XCTAssertFalse(row.exists)
+    }
+
     func testDailyPreview() {
 #if os(iOS)
         // Daily capture, full WK document and relaunch share the existing 180s cap.
@@ -2159,7 +2314,7 @@ final class PreviewTests: XCTestCase {
         require(control("create-note"), "Notes after the page slide")
         capture("preview-navigation-notes-light")
         control("nav-tasks").tap()
-        require(app.staticTexts["Список задач появится здесь позже."].firstMatch, "Tasks after the page slide")
+        require(control("new-task"), "Task creation after the page slide")
         capture("preview-navigation-tasks-light")
         control("nav-daily").tap()
         require(control("daily-composer"), "Daily after the return slide")

@@ -1,3 +1,4 @@
+import type { InboxCommand } from "./reminders";
 import type { ReactNode } from "react";
 import type { ImageSourcePropType } from "react-native";
 import type { AgenticSearchControls } from "./agentic-search";
@@ -32,7 +33,10 @@ export interface DoompileAppProps {
   /** Set this only when the host can confirm the exact storage state. */
   statusLabel?: string;
   dark?: boolean;
-  onThemeChange?: (dark: boolean) => void;
+  onThemeChange?: (dark: boolean | null) => void;
+  onShortcut?: (action:InboxCommand)=>void;
+  shortcutsReady?:boolean;
+  renderReminders?: (props:{dark:boolean})=>ReactNode;
   agenticSearch?: AgenticSearchControls;
   onSelect: (id: string | null) => void;
   onCreate: (parentId?: string) => void;
@@ -41,11 +45,20 @@ export interface DoompileAppProps {
     metadata: { parentId?: string | null; favorite?: boolean },
   ) => void;
   renderDaily?: (props: {
+    onTasks: () => void;
     dark: boolean;
     desktop?: boolean;
     active?: boolean;
     onOpen: (id: string) => void;
   }) => ReactNode;
+  renderTasks?: (props: { dark: boolean; active: boolean; onOpen: (id: string) => void }) => ReactNode;
+  renderSearch?: (props: { dark: boolean; query: string; browse?: boolean; onOpen: (id: string) => void; onCreate?: () => void }) => ReactNode;
+  renderNoteContext?: (props: { dark: boolean; onOpen: (id: string) => void; onDay: (date: string) => void }) => ReactNode;
+  renderOverlay?: (props: { dark: boolean }) => ReactNode;
+  renderTransfers?: (props: { dark: boolean }) => ReactNode;
+  onPhoto?: (id: string) => void;
+  onScheduleNote?:()=>void;
+  onDay?: (date: string) => void;
   onDelete: (id: string) => void;
   onHistory?: () => void;
   renderHistory?: (props: { dark: boolean }) => ReactNode;

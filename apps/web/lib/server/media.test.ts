@@ -349,3 +349,25 @@ test("S3 uploads use private content-addressed account objects and restore playb
     fixture.cleanup();
   }
 });
+
+test("private photos validate signature, size, immutable bytes and authenticated owner", async () => {
+  const fixture = testEnvironment(), alice = fixture.account("photo-a"), bob = fixture.account("photo-b");
+  const id = randomUUID();
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFgAI/ScL1owAAAABJRU5ErkJggg==","base64");
+  try {
+    const upload = (bytes:Buffer, mime = "image/png", headers = {}) =>
+      PUT(request(alice.token, id, "PUT",bytes,{"Content-Type":mime,...headers}),context(id));
+    assert.equal((await upload(png,"image/jpeg")).status,415);
+    assert.equal((await upload(audio())).status,415);
+    assert.equal((await upload(png,"image/svg+xml")).status,415);
+    assert.equal((await upload(png,"image/png",{"Content-Length":String(4*1024*1024+1)})).status,413);
+    assert.equal((await upload(Buffer.concat([png,Buffer.alloc(4*1024*1024)]))).status,413);
+    assert.equal((await upload(png)).status,200);
+    assert.equal((await upload(png)).status,200);
+    assert.equal((await GET(request(bob.token,id),context(id))).status,404);
+    const read = await GET(request(alice.token,id),context(id));
+    assert.equal(read.headers.get("content-type"),"image/png");
+    assert.deepEqual(Buffer.from(await read.arrayBuffer()),png);
+    assert.equal((await upload(Buffer.concat([png,Buffer.of(1)]))).status,409);
+  } finally { fixture.cleanup(); }
+});

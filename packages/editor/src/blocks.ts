@@ -1,10 +1,11 @@
+import { metadataFields } from './content';
 import { Extension, type Editor } from '@tiptap/core';
 import { NodeSelection, TextSelection, Plugin, PluginKey } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
 export const maxIndent = 6;
-export const blockTypes = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'bulletList', 'orderedList', 'taskList', 'meeting', 'audio', 'meetingLink'];
+export const blockTypes = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'bulletList', 'orderedList', 'taskList', 'meeting', 'audio', 'meetingLink', 'noteLink', 'photo'];
 type Preview = { pos: number; offset: number } | null;
 const previewKey = new PluginKey<Preview>('blockSwipePreview');
 
@@ -84,10 +85,15 @@ export const BlockDocument = Extension.create({
         dailyDate: { default: null, rendered: false },
         parentId: { default: null, rendered: false },
         favorite: { default: false, rendered: false },
+        ...Object.fromEntries(metadataFields.map(key => [key, { default: null, rendered: false }])),
       } },
       { types: ['paragraph'], attributes: {
         captureId: { default: null, rendered: false, keepOnSplit: false },
         capturedAt: { default: null, rendered: false, keepOnSplit: false },
+      } },
+      { types: ['taskItem'], attributes: {
+        dueDate: { default: null, rendered: false, keepOnSplit: false },
+        priority: { default: false, rendered: false, keepOnSplit: false },
       } },
       { types: ['taskList'], attributes: {
         dailyTasks: { default: false, rendered: false, keepOnSplit: false },

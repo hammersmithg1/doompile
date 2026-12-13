@@ -57,13 +57,21 @@ export function checkpoint(
     published,
   };
 }
+// A checkpoint owns an immutable snapshot. Reuse its key while it's in
+// memory instead of serializing every archived document after each edit.
+const fingerprints = new WeakMap<Note, string>();
+function fingerprint(note:Note) {
+  let key = fingerprints.get(note);
+  if (!key) {key=versionKey(note);fingerprints.set(note,key);}
+  return key;
+}
 /** Only the offline cache is bounded. Unpublished edits and the server history are never pruned. */
 export function mergeHistory(
   ...collections: CachedVersion[][]
 ): CachedVersion[] {
   const unique = new Map<string, CachedVersion>();
   for (const version of collections.flat()) {
-    const key = versionKey(version.note),
+    const key = fingerprint(version.note),
       previous = unique.get(key);
     unique.set(
       key,

@@ -1,0 +1,337 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { getSchema } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import { TaskList, TaskItem } from "@tiptap/extension-list";
+import { BlockDocument } from "../../editor/src/blocks";
+import { Audio, Meeting, MeetingLink, NoteLink } from "../../editor/src/media";
+import { documentKey } from "../../editor/src/document-key";
+import { NotesRepository } from "../src/repository";
+import { dailyCaptures, dailyNoteDate, dailyTasks, noteParentId } from "../src/daily";
+import { documentText, newNote, uuid, type Storage } from "../src/model";
+import { captureLink, meetingAlerts } from "../src/reminders";
+import {
+  agendaIndex,
+  overlaps,
+  endsAt,
+  eventForNote,
+  initialMeeting,
+  meetingBrief,
+  occurs,
+  paragraph,
+  slotId,
+} from "../src/agenda";
+import { library, noteTree, patchTask, searchNotes } from "../src/library";
+
+const date = "2026-12-11";
+const next = "2026-12-18";
+const plan = {
+  date,
+  title: "Дизайн",
+  time: "09:30",
+  minutes: 45,
+  repeat: "weekly" as const,
+  agenda: "Новый раздел",
+};
+const schema = getSchema([
+  StarterKit,
+  TaskList,
+  TaskItem.configure({ nested: true }),
+  BlockDocument,
+  Audio,
+  Meeting,
+  MeetingLink,
+  NoteLink,
+]);
+async function fixture() {
+  let raw: string | null = null;
+  let writes = 0;
+  const storage: Storage = {
+    async getItem() {
+      return raw;
+    },
+    async setItem(_, value) {
+      raw = value;
+      writes++;
+    },
+  };
+  const load = async () => {
+    const repo = new NotesRepository(storage, "test");
+    await repo.load();
+    return repo;
+  };
+  const repo = await load();
+  const notes = () => repo.getSnapshot().notes;
+  const find = (id: string) => notes().find((n) => n.id === id)!;
+  return { repo, notes, find, load, writes: () => writes };
+}
+
+test("today's first capture and its promotion each take a single durable transaction", async () => {
+  const { repo, notes, find, writes, load } = await fixture();
+  const id = repo.appendDailyCapture(date, "Один\nДва");
+  await repo.flush();
+  assert.equal(writes(), 1);
+  const target = repo.promoteCapture(date, id);
+  await repo.flush();
+  assert.equal(writes(), 2);
+  assert.equal(repo.promoteCapture(date, id), target);
+  assert.equal(notes().length, 2);
+  assert.equal(documentText(find(target).content).trim(), "Один\nДва");
+  const day = notes().find((n) => dailyNoteDate(n));
+  const link = dailyCaptures(day)[0];
+  assert.equal(link.kind, "note");
+  assert.equal(link.id, id);
+  assert.equal(link.noteId, target);
+  schema.nodeFromJSON(day!.content).check();
+  assert.equal((await load()).getSnapshot().notes.length, 2);
+  const draft = repo.createFromDraft(date, "Заголовок\n\nТекст");
+  assert.equal(find(draft).title, "Заголовок");
+  assert.equal(find(draft).preview, "Текст");
+});
+
+test("convert to a task preserves text and removes only that message", async () => {
+  const { repo, notes } = await fixture();
+  const first = repo.appendDailyCapture(date, "Купить билеты");
+  const second = repo.appendDailyCapture(date, "Отдых");
+  assert.equal(repo.captureToTask(date, first), true);
+  assert.equal(repo.captureToTask(date, first), false);
+  assert.deepEqual(
+    dailyCaptures(notes()[0]).map((c) => c.id),
+    [second],
+  );
+  assert.equal(dailyTasks(notes()[0])[0].text, "Купить билеты");
+  repo.changeCapture(date, second, "Театр");
+  assert.equal(dailyCaptures(notes()[0])[0].text, "Театр");
+  repo.changeCapture(date, second, null);
+  assert.equal(dailyCaptures(notes()[0]).length, 0);
+});
+
+test("all task lists share the original node, including nested tasks inside a meeting", async () => {
+  const { repo, find, notes, load } = await fixture();
+  const id = repo.schedule(plan);
+  const doc = structuredClone(find(id).content);
+  doc.content![0].content!.push({
+    type: "taskList",
+    content: [
+      {
+        type: "taskItem",
+        attrs: { checked: false },
+        content: [
+          paragraph("План"),
+          {
+            type: "taskList",
+            content: [
+              { type: "taskItem", attrs: { checked: false }, content: [paragraph("Обсудить сроки")] },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  repo.update(id, { content: doc });
+  repo.addDailyTask(date, "Вода");
+  repo.updateDailyBody(date, {
+    type: "doc",
+    content: [
+      {
+        type: "taskList",
+        content: [{ type: "taskItem", attrs: { checked: false }, content: [paragraph("В тексте дня")] }],
+      },
+    ],
+  });
+  const { tasks } = library(notes());
+  assert.equal(tasks.length, 4);
+  const task = tasks.find((t) => t.text === "Обсудить сроки")!;
+  assert.ok(tasks.some((t) => t.text === "План"));
+  assert.equal(tasks.find((t) => t.text === "В тексте дня")!.date, date);
+  assert.equal(tasks.filter((t) => t.daily).length, 1);
+  assert.ok(repo.patchTask(task, { date, checked: true, pinned: true }));
+  assert.equal(repo.patchTask(task, { checked: false }), false);
+  await repo.flush();
+  const original = (await load()).getSnapshot().notes.find((n) => n.id === id)!;
+  const updated = library([original]).tasks[1];
+  assert.equal(updated.date, date);
+  assert.equal(updated.checked, true);
+  assert.equal(updated.pinned, true);
+  assert.equal(patchTask(original, updated, { date: "2026-02-29" }), null);
+  assert.equal(patchTask(original, { ...updated, text: "Другая" }, { checked: false }), null);
+  assert.equal(documentKey(schema.nodeFromJSON(original.content).toJSON()), documentKey(original.content));
+});
+
+test("search uses full content, normalizes ё, filters and omits deleted notes", () => {
+  const a = {
+    ...newNote(),
+    title: "Поездка",
+    content: { type: "doc", content: [paragraph("А".repeat(900)), paragraph("Пётр #Уфа")] },
+  };
+  const b = { ...newNote(), title: "Петр" };
+  const rows = library([a, b, { ...newNote(), title: "Петр", deletedAt: new Date().toISOString() }]).rows;
+  assert.equal(searchNotes(rows, "ПЁТР")[0].note.id, b.id);
+  assert.match(searchNotes(rows, "петр Уфа")[0].excerpt, /Пётр/);
+  assert.equal(searchNotes(rows, "Пётр", "days").length, 0);
+});
+
+test("calendar projects civil dates and skips short months without drift", () => {
+  assert.ok(occurs(plan, next));
+  assert.ok(!occurs(plan, "2026-12-12"));
+  assert.ok(!occurs({ ...plan, until: date }, next));
+  assert.ok(!occurs({ ...plan, except: [next] }, next));
+  assert.ok(!occurs({ ...plan, repeat: "weekdays" }, "2026-12-12"));
+  assert.ok(occurs({ ...plan, repeat: "weekdays" }, "2026-12-14"));
+  assert.ok(occurs({ ...plan, repeat: "fortnightly" }, "2026-12-25"));
+  assert.ok(!occurs({ ...plan, repeat: "fortnightly" }, next));
+  const monthly = { ...plan, date: "2024-01-31", repeat: "monthly" as const };
+  assert.ok(!occurs(monthly, "2024-02-29"));
+  assert.ok(occurs(monthly, "2024-03-31"));
+  assert.equal(endsAt({ ...plan, time: "23:45" }), "00:30 +1");
+  assert.equal(initialMeeting(date, new Date(2026, 11, 11, 23, 58)).date, "2026-12-12");
+});
+
+test("one meeting per occurrence, carry only preparation, reschedule just one and retain audio", async () => {
+  const { repo, notes, find, load } = await fixture();
+  const id = repo.schedule(plan);
+  const doc = structuredClone(find(id).content);
+  doc.content![2] = paragraph("Выбрали вариант А");
+  doc.content![4] = paragraph("Проверить вариант Б");
+  repo.update(id, { content: doc });
+  assert.equal(meetingBrief(find(id)).summary, "Выбрали вариант А");
+  const agenda = agendaIndex(notes());
+  const following = agenda.nearby(agenda.on(date)[0], 1)!;
+  assert.equal(following.date, next);
+  assert.equal(agenda.on(next).length, 1);
+  assert.equal(notes().length, 1);
+  const second = repo.openOccurrence(following);
+  assert.equal(second, slotId(id, next));
+  assert.equal(repo.openOccurrence(following), second);
+  assert.equal(noteParentId(find(second)), id);
+  assert.match(documentText(find(second).content), /Проверить вариант Б/);
+  assert.doesNotMatch(documentText(find(second).content), /Выбрали вариант А/);
+  const recording = { id: uuid(), durationMs: 1200, startedAt: new Date().toISOString() };
+  repo.attachMeetingRecording(second, second, recording);
+  repo.schedule({ ...plan, date: "2026-12-19", repeat: "none" }, second);
+  assert.equal(find(second).content.content![0].attrs?.audioId, recording.id);
+  assert.equal(agendaIndex(notes()).on(next).length, 0);
+  assert.equal(agendaIndex(notes()).on("2026-12-19").length, 1);
+  assert.equal(agendaIndex(notes()).nearby(eventForNote(find(second))!, -1)!.note.id, id);
+  repo.unschedule(second);
+  await repo.flush();
+  const saved = (await load()).getSnapshot().notes;
+  assert.equal(agendaIndex(saved).on(next).length, 0);
+  assert.equal(agendaIndex(saved).on("2026-12-25").length, 1);
+  assert.equal(saved.find((n) => n.id === second)?.content.content![0].attrs?.audioId, recording.id);
+});
+
+test("tree handles deep branches, collapsed roots, orphans and cycles linearly", () => {
+  const notes = Array.from({ length: 10000 }, (_, i) => ({
+    id: String(i),
+    parentId: String(i - 1),
+    updatedAt: "",
+    title: String(i),
+  }));
+  assert.equal(noteTree(notes, new Set()).entries.length, notes.length);
+  notes[0].parentId = "9999";
+  assert.equal(noteTree(notes, new Set(["2"])).entries.length, 3);
+});
+
+test("deleting an opened occurrence skips just that slot and undo restores it once", async () => {
+  const { repo, notes, find } = await fixture();
+  const id = repo.schedule(plan);
+  const event = agendaIndex(notes()).on(next)[0];
+  const child = repo.openOccurrence(event);
+  repo.remove(child);
+  assert.deepEqual(agendaIndex(notes()).on(next), []);
+  assert.deepEqual(eventForNote(find(id))!.except, [next]);
+  repo.restore(child);
+  assert.equal(agendaIndex(notes()).on(next).length, 1);
+  assert.equal(agendaIndex(notes()).on(next)[0].note.id, child);
+  assert.deepEqual(eventForNote(find(id))!.except, []);
+});
+test("multi-day repeats skip alternating weeks and leap years remain navigable", async () => {
+  const twice = { ...plan, weekdays: "15", repeat: "fortnightly" as const };
+  assert.equal(occurs(twice, "2026-12-14"), false);
+  assert.equal(occurs(twice, "2026-12-21"), true);
+  assert.equal(occurs(twice, "2026-12-25"), true);
+  const { repo, notes } = await fixture();
+  repo.schedule({ ...plan, date: "2024-02-29", repeat: "yearly" });
+  const index = agendaIndex(notes());
+  assert.equal(index.on("2025-02-28").length, 0);
+  assert.equal(index.nearby(index.events[0], 1)?.date, "2028-02-29");
+});
+test("two first offline edits to one meeting merge their separate sections", async () => {
+  const { mergeNotes } = await import("../src/merge");
+  const { repo, notes, find } = await fixture();
+  const root = repo.schedule(plan);
+  const child = repo.openOccurrence(agendaIndex(notes()).on(next)[0]);
+  const a = structuredClone(find(child)),
+    b = structuredClone(a);
+  a.content.content![2] = paragraph("Обсудили дорожную карту");
+  b.content.content![4] = paragraph("Пересчитать бюджет");
+  assert.equal(meetingBrief(mergeNotes(null, a, b)).summary, "Обсудили дорожную карту");
+  assert.equal(meetingBrief(mergeNotes(null, b, a)).next, "Пересчитать бюджет");
+  const original = find(root);
+  const x = structuredClone(original),
+    y = structuredClone(original);
+  x.content.attrs!.exceptDates = "2026-12-25";
+  y.content.attrs!.exceptDates = next;
+  assert.deepEqual(eventForNote(mergeNotes(original, x, y))?.except, [next, "2026-12-25"]);
+});
+
+test("meeting reminders stay local, omit all-day slots, respect exceptions, deduplicate and stay bounded", async () => {
+  const { repo, notes } = await fixture();
+  const id = repo.schedule({ ...plan, repeat: "daily", except: [next] });
+  repo.schedule({ ...plan, title: "Личное", repeat: "none" });
+  repo.schedule({ ...plan, title: "Праздник", time: "00:00", minutes: 1440, repeat: "daily" });
+  const index = agendaIndex(notes());
+  const alerts = meetingAlerts(index, 10, new Date(date + "T09:18:00"));
+  assert.equal(alerts.length, 48);
+  assert.equal(alerts[0].at, new Date(date + "T09:20:00").getTime());
+  assert.equal(alerts.filter((a) => a.date === date).length, 1);
+  assert.equal(alerts.filter((a) => a.date === next).length, 0);
+  assert.ok(!JSON.stringify(alerts).includes(id));
+  assert.ok(!JSON.stringify(alerts).includes("Личное"));
+  assert.equal(meetingAlerts(index, 15, new Date(date + "T09:18:00"))[0].date, "2026-12-12");
+});
+
+test("capture link decodes only explicit short drafts for manual review", () => {
+  assert.equal(captureLink("doompile://capture"), "");
+  assert.equal(
+    captureLink("doompile://capture?text=" + encodeURIComponent("Очередь + дела")),
+    "Очередь + дела",
+  );
+  for (const url of [
+    "https://example.test",
+    "doompile://capture?send=1",
+    "doompile://capture?text=%FF",
+    "doompile://capture?text=%00",
+    "doompile://capture?text=" + "x".repeat(9000),
+  ])
+    assert.equal(captureLink(url), null);
+});
+
+test("scheduling a long note keeps previous paragraphs and detects cross-midnight collisions", async () => {
+  const { repo, find, notes } = await fixture();
+  const id = repo.createFromDraft(date, "Задачи отдела\nБюджет на следующий год");
+  repo.schedule({ ...plan, time: "23:50" }, id);
+  assert.match(documentText(find(id).content), /Бюджет на следующий год/);
+  const index = agendaIndex(notes());
+  assert.equal(overlaps(index, { ...plan, time: "23:05" }).length, 0);
+  assert.equal(overlaps(index, { ...plan, date: "2026-12-12", time: "00:10" }).length, 1);
+  assert.equal(overlaps(index, { ...plan, time: "23:50" }, eventForNote(find(id))!).length, 0);
+  repo.unschedule(id);
+  assert.match(documentText(find(id).content), /Бюджет на следующий год/);
+});
+
+test("a task can lose its due date, keep its source and be renamed without flattening nested tasks", async () => {
+  const { repo, notes } = await fixture();
+  repo.addDailyTask(date, "Написать", { undated: true, pinned: true });
+  const task = library(notes()).tasks[0];
+  assert.equal(task.date, null);
+  assert.equal(task.sourceDay, date);
+  assert.equal(task.pinned, true);
+  assert.ok(repo.patchTask(task, { text: "Ответить Анне", date: next }));
+  assert.ok(!repo.patchTask(task, { text: "Позвонить" }));
+  const edited = library(notes()).tasks[0];
+  assert.equal(edited.text, "Ответить Анне");
+  assert.equal(edited.date, next);
+  assert.equal(edited.noteId, task.noteId);
+});

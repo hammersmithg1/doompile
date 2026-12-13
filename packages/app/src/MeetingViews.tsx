@@ -1,0 +1,775 @@
+import { useState } from "react";
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
+import {
+  allDay,
+  endsAt,
+  eventForNote,
+  initialMeeting,
+  localTime,
+  meetingBrief,
+  overlaps,
+  planValid,
+  repeats,
+  type AgendaIndex,
+  type Event,
+  type MeetingDraft,
+  type Repeat,
+} from "./agenda";
+import { addDays, dateFromKey, localDateKey } from "./daily";
+import { dayLabel } from "./library";
+import type { Note } from "./model";
+import type { NotesRepository } from "./repository";
+import type { AppColors } from "./theme";
+import { Icon, IconButton, webA11y } from "./Ui";
+
+function formattedTime(raw: string) {
+  const digits = raw.trim().replace(/[.,]/g, ":");
+  if (/^\d{3,4}$/.test(digits)) return digits.slice(0, -2).padStart(2, "0") + ":" + digits.slice(-2);
+  if (/^\d:\d{2}$/.test(digits)) return "0" + digits;
+  return digits;
+}
+
+export function MeetingSheet({
+  colors,
+  date,
+  close,
+  save,
+  event,
+  unschedule,
+  seed,
+  index,
+  editSeries,
+}: {
+  index: AgendaIndex;
+  editSeries?: () => void;
+  colors: AppColors;
+  date: string;
+  close: () => void;
+  save: (draft: MeetingDraft) => void;
+  event?: Event;
+  unschedule?: () => void;
+  seed?: string;
+}) {
+  const [values, set] = useState<MeetingDraft>(
+    () => event || { ...initialMeeting(date), title: seed?.trim().slice(0, 180) || "" },
+  );
+  const [time, setTime] = useState(values.time);
+  const [chooseRepeat, setChooseRepeat] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [wholeDay, setWholeDay] = useState(allDay(values));
+  const [customDuration, setCustomDuration] = useState(false);
+  const [more, setMore] = useState(false);
+  const child = event && event.rootId !== event.note.id;
+  const draft = {
+    ...values,
+    time: wholeDay ? "00:00" : formattedTime(time),
+    minutes: wholeDay ? 1440 : values.minutes,
+  };
+  const valid = planValid(draft);
+  const conflicts = overlaps(index, draft, event);
+  const change = (patch: Partial<MeetingDraft>) => set((prev) => ({ ...prev, ...patch }));
+  const submit = () => {
+    if (valid) {
+      Keyboard.dismiss();
+      save(draft);
+    }
+  };
+  const removingSeries = Boolean(event && event.repeat !== "none" && !child);
+  return (
+    <Sheet
+      colors={colors}
+      close={close}
+      title={event ? "Изменить встречу" : "Новая встреча"}
+      footer={
+        <Action
+          colors={colors}
+          icon={event ? "check" : "calendar"}
+          primary
+          disabled={!valid}
+          testID="meeting-save"
+          label={event ? "Сохранить" : "Создать встречу"}
+          onPress={submit}
+        />
+      }
+    >
+      <Field
+        colors={colors}
+        testID="meeting-title"
+        value={values.title}
+        onChangeText={(title) => change({ title })}
+        placeholder="Название встречи"
+        accessibilityLabel="Название встречи"
+        maxLength={180}
+        returnKeyType="done"
+        style={{ fontSize: 18, fontWeight: "600" }}
+      />
+      <DateChoice colors={colors} value={values.date} onChange={(next) => next && change({ date: next })} />
+      {wholeDay ? (
+        <View style={controls.wrap}>
+          <Choice
+            colors={colors}
+            label="Весь день"
+            selected
+            testID="meeting-daylong"
+            onPress={() => {
+              setWholeDay(false);
+              setTime("10:00");
+              change({ minutes: 30 });
+            }}
+          />
+        </View>
+      ) : (
+        <>
+          <View style={controls.row}>
+            <Field
+              colors={colors}
+              value={time}
+              onChangeText={setTime}
+              onBlur={() => setTime(formattedTime(time))}
+              onSubmitEditing={Keyboard.dismiss}
+              selectTextOnFocus
+              placeholder="ЧЧ:ММ"
+              maxLength={5}
+              keyboardType="numbers-and-punctuation"
+              accessibilityLabel="Время начала"
+              testID="meeting-time"
+              style={{ width: 95, textAlign: "center", fontSize: 19, fontVariant: ["tabular-nums"] }}
+            />
+            <Text style={{ flex: 1, color: colors.muted, fontSize: 15 }}>
+              {valid ? "до " + endsAt(draft) : "Проверь время и дату"}
+            </Text>
+            <Choice
+              label="Сейчас"
+              testID="meeting-now"
+              colors={colors}
+              onPress={() => {
+                setTime(localTime());
+                change({ date: localDateKey() });
+              }}
+            />
+          </View>
+          <View style={controls.wrap}>
+            {[15, 30, 60].map((minutes) => (
+              <Choice
+                key={minutes}
+                label={minutes + " мин"}
+                colors={colors}
+                selected={minutes === draft.minutes}
+                onPress={() => change({ minutes })}
+              />
+            ))}
+            <Choice
+              label={![15, 30, 60].includes(draft.minutes) ? draft.minutes + " мин" : "Ещё"}
+              colors={colors}
+              selected={![15, 30, 60].includes(draft.minutes)}
+              testID="meeting-duration"
+              onPress={() => setCustomDuration((prev) => !prev)}
+            />
+          </View>
+          {conflicts.length > 0 && (
+            <Text testID="meeting-overlap" style={{ fontSize: 14, lineHeight: 19, color: colors.danger }}>
+              В это время уже есть встреча «{conflicts[0].title}» в {conflicts[0].time}. Обе можно оставить.
+            </Text>
+          )}
+          {customDuration && (
+            <Field
+              colors={colors}
+              keyboardType="number-pad"
+              accessibilityLabel="Длительность в минутах"
+              testID="duration-minutes"
+              placeholder="Длительность в минутах"
+              selectTextOnFocus
+              value={String(draft.minutes || "")}
+              onChangeText={(value) => change({ minutes: Number(value.replace(/[^0-9]/g, "")) })}
+              maxLength={4}
+            />
+          )}
+          {customDuration && (
+            <Choice
+              colors={colors}
+              label="Весь день"
+              testID="meeting-daylong"
+              onPress={() => setWholeDay(true)}
+            />
+          )}
+        </>
+      )}
+      {!child && (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            testID="meeting-repeat"
+            accessibilityLabel={"Повтор · " + repeats[values.repeat]}
+            accessibilityState={{ expanded: chooseRepeat }}
+            {...webA11y({ expanded: chooseRepeat })}
+            onPress={() => {
+              Keyboard.dismiss();
+              setChooseRepeat((v) => !v);
+            }}
+            style={[controls.row, { minHeight: 42 }]}
+          >
+            <Icon name="refresh-cw" color={colors.muted} size={19} />
+            <Text style={{ flex: 1, color: colors.text, fontSize: 16 }}>Повтор</Text>
+            <Text style={{ color: colors.muted, fontSize: 15 }}>{repeats[values.repeat]}</Text>
+            <Icon name="chevron-right" rotate={chooseRepeat ? -90 : 90} color={colors.muted} size={17} />
+          </Pressable>
+          {chooseRepeat && (
+            <View style={controls.wrap}>
+              {(Object.keys(repeats) as Repeat[]).map((repeat) => (
+                <Choice
+                  key={repeat}
+                  label={repeats[repeat]}
+                  selected={repeat === values.repeat}
+                  colors={colors}
+                  testID={"repeat-" + repeat}
+                  onPress={() => {
+                    change({ repeat, until: undefined, weekdays: undefined });
+                    setChooseRepeat(false);
+                  }}
+                />
+              ))}
+            </View>
+          )}
+          {["weekly", "fortnightly"].includes(values.repeat) && (
+            <View style={{ gap: 7 }}>
+              <Text style={{ color: colors.muted, fontSize: 13 }}>Дни недели</Text>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 3 }}>
+                {[1, 2, 3, 4, 5, 6, 0].map((day) => {
+                  const start = dateFromKey(values.date).getDay();
+                  const days = new Set((values.weekdays || String(start)).split(""));
+                  const selected = days.has(String(day));
+                  const label = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"][day];
+                  return (
+                    <Pressable
+                      key={day}
+                      accessibilityLabel={label}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      {...webA11y({ pressed: selected })}
+                      onPress={() => {
+                        if (selected) days.delete(String(day));
+                        else days.add(String(day));
+                        change({ weekdays: days.size ? [...days].sort().join("") : undefined });
+                      }}
+                      style={{
+                        backgroundColor: selected ? colors.limeSoft : colors.tool,
+                        flex: 1,
+                        minHeight: 40,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: 11,
+                      }}
+                    >
+                      <Text
+                        style={{ fontWeight: selected ? "700" : "400", fontSize: 14, color: colors.text }}
+                      >
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+          {values.repeat !== "none" &&
+            (values.until ? (
+              <>
+                <Text style={{ color: colors.muted, fontSize: 13 }}>Повторять до</Text>
+                <DateChoice
+                  prefix="until"
+                  colors={colors}
+                  value={values.until}
+                  allowClear
+                  onChange={(until) => change({ until: until || undefined })}
+                />
+                {values.until < values.date && (
+                  <Text style={{ color: colors.danger }}>Конец серии раньше первой встречи.</Text>
+                )}
+              </>
+            ) : (
+              <Action
+                icon="calendar"
+                colors={colors}
+                label="Указать конец серии"
+                onPress={() => change({ until: addDays(values.date, values.repeat === "yearly" ? 730 : 90) })}
+              />
+            ))}
+        </>
+      )}
+      {child && <Text style={{ color: colors.muted }}>Изменится только эта встреча.</Text>}
+      {child && editSeries && (
+        <Action
+          label="Изменить расписание серии"
+          testID="edit-series"
+          colors={colors}
+          icon="calendar"
+          onPress={editSeries}
+        />
+      )}
+      {removingSeries && (
+        <Text style={{ color: colors.muted }}>
+          Расписание серии изменится. Уже открытые встречи сохранят свои даты и заметки.
+        </Text>
+      )}
+      {!event &&
+        (more ? (
+          <Field
+            colors={colors}
+            value={values.agenda}
+            onChangeText={(agenda) => change({ agenda })}
+            style={{ minHeight: 82, textAlignVertical: "top" }}
+            multiline
+            placeholder="Что обсудить?"
+            accessibilityLabel="Повестка"
+            testID="meeting-agenda"
+          />
+        ) : (
+          <Action
+            label="Добавить повестку"
+            icon="plus"
+            colors={colors}
+            testID="meeting-add-agenda"
+            onPress={() => setMore(true)}
+          />
+        ))}
+      {unschedule &&
+        (confirm ? (
+          <Action
+            label="Убрать из календаря"
+            detail="Заметка и запись останутся в библиотеке."
+            danger
+            icon="check"
+            colors={colors}
+            testID="confirm-unschedule"
+            onPress={unschedule}
+          />
+        ) : (
+          <Action
+            label={removingSeries ? "Убрать расписание серии" : "Убрать из календаря"}
+            danger
+            icon="minus"
+            colors={colors}
+            testID="meeting-unschedule"
+            onPress={() => setConfirm(true)}
+          />
+        ))}
+    </Sheet>
+  );
+}
+
+export function DayAgenda({
+  events,
+  colors,
+  onOpen,
+  onCreate,
+  disabled,
+  date,
+  label,
+  showEmpty = false,
+}: {
+  events: Event[];
+  colors: AppColors;
+  onOpen: (event: Event) => void;
+  onCreate: () => void;
+  disabled: boolean;
+  date: string;
+  label?: string;
+  showEmpty?: boolean;
+}) {
+  const now = localTime();
+  return (
+    <View style={{ gap: 3 }}>
+      <View style={[controls.row, { minHeight: 44 }]}>
+        <Text
+          testID={label ? "daily-date" : undefined}
+          numberOfLines={1}
+          style={{
+            color: label ? colors.muted : colors.text,
+            fontSize: label ? 14 : 18,
+            fontWeight: label ? "500" : "700",
+            flex: 1,
+          }}
+        >
+          {label || "Встречи"}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Добавить встречу"
+          testID={"add-meeting-" + date}
+          disabled={disabled}
+          onPress={onCreate}
+          style={({ pressed }) => [styles.add, { opacity: pressed ? 0.6 : 1 }]}
+        >
+          <Icon name="plus" size={19} color={colors.accent} />
+          <Text style={{ color: colors.accent, fontSize: 15, fontWeight: "600" }}>Встреча</Text>
+        </Pressable>
+      </View>
+      {showEmpty && !events.length && (
+        <Text style={{ color: colors.muted, fontSize: 15, paddingVertical: 4 }}>День свободен</Text>
+      )}
+      {events.map((item) => {
+        const current =
+          !allDay(item) &&
+          item.date === localDateKey() &&
+          item.time <= now &&
+          (endsAt(item).includes("+1") || endsAt(item) > now);
+        return (
+          <Pressable
+            key={item.rootId + item.occurrence}
+            testID={"event-" + item.rootId + "-" + item.occurrence}
+            disabled={disabled}
+            accessibilityLabel={item.time + " " + item.title}
+            accessibilityRole="button"
+            onPress={() => onOpen(item)}
+            style={({ pressed }) => [
+              styles.event,
+              { backgroundColor: current ? colors.limeSoft : colors.surface, opacity: pressed ? 0.65 : 1 },
+            ]}
+          >
+            <View style={{ gap: 3, width: 61 }}>
+              <Text
+                style={{ color: colors.text, fontVariant: ["tabular-nums"], fontSize: 16, fontWeight: "600" }}
+              >
+                {allDay(item) ? "Весь" : item.time}
+              </Text>
+              <Text style={{ color: colors.muted, fontVariant: ["tabular-nums"], fontSize: 12 }}>
+                {allDay(item) ? "день" : endsAt(item)}
+              </Text>
+            </View>
+            <View
+              style={{
+                width: 3,
+                height: 34,
+                borderRadius: 3,
+                backgroundColor: current ? colors.accent : colors.send,
+              }}
+            />
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text
+                numberOfLines={2}
+                style={{ color: colors.text, fontSize: 16, fontWeight: "600", lineHeight: 21 }}
+              >
+                {item.title}
+              </Text>
+              {(item.repeat !== "none" || item.note.id !== item.rootId || current) && (
+                <Text style={{ color: colors.muted, fontSize: 12 }}>
+                  {current ? "Сейчас" : item.note.id !== item.rootId ? "Встреча серии" : repeats[item.repeat]}
+                </Text>
+              )}
+            </View>
+            <Icon name="chevron-right" size={18} color={colors.muted} />
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+export function MeetingContext({
+  note,
+  colors,
+  agenda,
+  repository,
+  onOpen,
+  onDay,
+  edit,
+}: {
+  note: Note;
+  colors: AppColors;
+  agenda: AgendaIndex;
+  repository: NotesRepository;
+  onOpen: (id: string) => void;
+  onDay: (day: string) => void;
+  edit: (event: Event) => void;
+}) {
+  const [pastOpen, setPastOpen] = useState(false);
+  const current = eventForNote(note);
+  if (!current) return null;
+  const prev = agenda.nearby(current, -1);
+  const next = agenda.nearby(current, 1);
+  const history = agenda.before(current);
+  const previousWithNotes = history[0];
+  const past = previousWithNotes || prev;
+  const brief = past && !past.virtual ? meetingBrief(past.note) : null;
+  const open = (slot: Event) => {
+    const id = repository.openOccurrence(slot);
+    if (id) onOpen(id);
+  };
+  return (
+    <View style={[styles.context, { borderColor: colors.line }]}>
+      <View style={[controls.row, { gap: 4 }]}>
+        <Pressable
+          onPress={() => edit(current)}
+          accessibilityRole="button"
+          accessibilityLabel="Изменить встречу"
+          testID="edit-event"
+          style={{ flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", gap: 7 }}
+        >
+          <Icon name="calendar" color={colors.muted} size={17} />
+          <Text
+            numberOfLines={1}
+            style={{ flexShrink: 1, fontSize: 14, color: colors.text, fontWeight: "500" }}
+          >
+            {dayLabel(current.date).replace(/ \d{4}$/, "")} · {allDay(current) ? "Весь день" : current.time}
+          </Text>
+          <Icon name="chevron-right" rotate={90} color={colors.muted} size={15} />
+        </Pressable>
+        {past && (
+          <IconButton
+            name="history"
+            label="Прошлая встреча"
+            colors={colors}
+            active={pastOpen}
+            testID="previous-meeting"
+            onPress={() => {
+              Keyboard.dismiss();
+              setPastOpen((v) => !v);
+            }}
+          />
+        )}
+        {next && (
+          <Choice
+            colors={colors}
+            label="Следующая"
+            icon="arrow-up-right"
+            testID="next-meeting"
+            onPress={() => open(next)}
+          />
+        )}
+        {!next && (
+          <IconButton
+            name="inbox"
+            label="Открыть день встречи"
+            colors={colors}
+            onPress={() => onDay(current.date)}
+          />
+        )}
+      </View>
+      {past && pastOpen && (
+        <ScrollView testID="previous-brief" style={{ maxHeight: 180 }} keyboardShouldPersistTaps="handled">
+          <View style={{ gap: 6, paddingBottom: 11 }}>
+            <Text style={{ fontWeight: "600", color: colors.muted, fontSize: 13 }}>
+              Прошлая встреча · {dayLabel(past.date)}
+            </Text>
+            <Text selectable style={{ fontSize: 15, lineHeight: 21, color: colors.text }}>
+              {brief?.summary || "Итогов пока нет"}
+            </Text>
+            {Boolean(brief?.next) && (
+              <Text selectable style={{ fontSize: 15, lineHeight: 21, color: colors.text }}>
+                {"К обсуждению\n" + brief!.next}
+              </Text>
+            )}
+            <View style={controls.wrap}>
+              <Choice label="Открыть" icon="arrow-up-right" colors={colors} onPress={() => open(past)} />
+              {prev && prev.date !== past.date && (
+                <Choice label={dayLabel(prev.date)} colors={colors} onPress={() => open(prev)} />
+              )}
+              <Choice label="К дню" icon="inbox" colors={colors} onPress={() => onDay(current.date)} />
+            </View>
+            {history.slice(1, 8).map((item) => (
+              <Action
+                key={item.occurrence}
+                label={dayLabel(item.date)}
+                icon="history"
+                colors={colors}
+                detail={meetingBrief(item.note).summary.slice(0, 120) || item.title}
+                onPress={() => open(item)}
+              />
+            ))}
+          </View>
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+export function Upcoming({
+  index,
+  date,
+  colors,
+  onOpen,
+  onDay,
+}: {
+  index: AgendaIndex;
+  date: string;
+  colors: AppColors;
+  onOpen: (event: Event) => void;
+  onDay: (day: string) => void;
+}) {
+  const items = Array.from({ length: 7 }, (_, i) => index.on(addDays(date, i + 1))).flat();
+  if (!items.length) return null;
+  return (
+    <View style={{ gap: 5, marginTop: 20 }}>
+      <Text style={{ color: colors.muted, fontSize: 14, fontWeight: "600", marginBottom: 6 }}>
+        В ближайшие 7 дней
+      </Text>
+      {items.slice(0, 6).map((item) => (
+        <Pressable
+          key={item.rootId + item.occurrence}
+          accessibilityRole="button"
+          onPress={() => onOpen(item)}
+          style={({ pressed }) => [controls.row, { minHeight: 46, opacity: pressed ? 0.6 : 1 }]}
+        >
+          <Text style={{ fontVariant: ["tabular-nums"], fontSize: 13, color: colors.muted, width: 80 }}>
+            {dayLabel(item.date).replace(/ \d{4}$/, "") + "\n" + (allDay(item) ? "Весь день" : item.time)}
+          </Text>
+          <Text numberOfLines={2} style={{ flex: 1, color: colors.text, fontSize: 15, lineHeight: 20 }}>
+            {item.title}
+          </Text>
+        </Pressable>
+      ))}
+      {items.length > 6 && (
+        <Choice label={"Ещё " + (items.length - 6)} colors={colors} onPress={() => onDay(items[6].date)} />
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  add: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 44, paddingHorizontal: 5 },
+  event: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    minHeight: 58,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    marginBottom: 4,
+  },
+  context: {
+    width: "100%",
+    maxWidth: 820,
+    alignSelf: "center",
+    paddingHorizontal: 17,
+    paddingVertical: 4,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+});
+
+const shortDay = new Intl.DateTimeFormat("ru", { weekday: "short", day: "numeric", month: "long" });
+export function WeekAgenda({
+  index,
+  counts,
+  day,
+  colors,
+  onDay,
+  onOpen,
+  add,
+  close,
+}: {
+  index: AgendaIndex;
+  counts: Map<string, number>;
+  day: string;
+  colors: AppColors;
+  onDay: (date: string) => void;
+  onOpen: (item: Event) => void;
+  add: (date: string) => void;
+  close: () => void;
+}) {
+  const [start, setStart] = useState(day);
+  const today = localDateKey();
+  function label(date: string) {
+    const value = shortDay.format(dateFromKey(date));
+    return value[0].toUpperCase() + value.slice(1);
+  }
+  return (
+    <Sheet
+      colors={colors}
+      close={close}
+      title="Расписание"
+      footer={
+        <View style={[controls.row, { justifyContent: "space-between" }]}>
+          <IconButton
+            name="chevron-right"
+            style={{ transform: [{ rotate: "180deg" }] }}
+            colors={colors}
+            label="На неделю назад"
+            testID="week-back"
+            onPress={() => setStart(addDays(start, -7))}
+          />
+          <Choice label="С сегодняшнего дня" colors={colors} onPress={() => setStart(today)} />
+          <IconButton
+            name="chevron-right"
+            label="На неделю вперёд"
+            colors={colors}
+            testID="week-forward"
+            onPress={() => setStart(addDays(start, 7))}
+          />
+        </View>
+      }
+    >
+      {Array.from({ length: 7 }, (_, i) => addDays(start, i)).map((date) => {
+        const events = index.on(date);
+        const tasks = counts.get(date);
+        return (
+          <View
+            key={date}
+            style={{
+              gap: 4,
+              paddingBottom: 8,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderColor: colors.line,
+            }}
+          >
+            <View style={controls.row}>
+              <Pressable
+                testID={"week-day-" + date}
+                onPress={() => onDay(date)}
+                accessibilityRole="button"
+                style={{ flex: 1, minHeight: 44, justifyContent: "center", gap: 3 }}
+              >
+                <Text
+                  style={{
+                    fontWeight: "600",
+                    fontSize: 16,
+                    color: date === today ? colors.accent : colors.text,
+                  }}
+                >
+                  {(date === today ? "Сегодня · " : "") + label(date)}
+                </Text>
+                {Boolean(tasks) && (
+                  <Text style={{ color: colors.muted, fontSize: 13 }}>Открытых задач · {tasks}</Text>
+                )}
+              </Pressable>
+              <IconButton
+                label={"Назначить встречу · " + label(date)}
+                colors={colors}
+                name="plus"
+                testID={"week-add-" + date}
+                onPress={() => add(date)}
+              />
+            </View>
+            {events.map((item) => (
+              <Pressable
+                key={item.rootId + item.occurrence}
+                accessibilityRole="button"
+                testID={"week-event-" + item.rootId + "-" + item.occurrence}
+                onPress={() => onOpen(item)}
+                style={({ pressed }) => [
+                  controls.row,
+                  {
+                    minHeight: 46,
+                    backgroundColor: pressed ? colors.line : colors.tool,
+                    paddingVertical: 9,
+                    paddingHorizontal: 12,
+                    borderRadius: 12,
+                  },
+                ]}
+              >
+                <Text style={{ fontVariant: ["tabular-nums"], fontSize: 13, color: colors.muted, width: 61 }}>
+                  {allDay(item) ? "Весь день" : item.time + "\n" + endsAt(item)}
+                </Text>
+                <Text style={{ flex: 1, fontSize: 16, color: colors.text, lineHeight: 21 }} numberOfLines={2}>
+                  {item.title}
+                </Text>
+                <Icon name="chevron-right" size={16} color={colors.muted} />
+              </Pressable>
+            ))}
+          </View>
+        );
+      })}
+    </Sheet>
+  );
+}

@@ -29,7 +29,7 @@ export function RichEditor({
   getCurrentDocument,
 }: EditorProps) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(120);
+  const [height, setHeight] = useState(60);
   const document = useEditorDocument(
     note,
     dark,
@@ -98,7 +98,7 @@ export function RichEditor({
         typeof event.data.height === "number" &&
         Number.isFinite(event.data.height)
       ) {
-        setHeight(Math.max(100, Math.min(100000, event.data.height)));
+        setHeight(Math.max(60, Math.min(100000, event.data.height)));
       } else if (
         event.data?.type === "change" &&
         event.data.content?.type === "doc"
@@ -126,7 +126,7 @@ export function RichEditor({
       sandbox="allow-scripts"
       className="rich-editor"
       style={{
-        ...(embedded ? { height, minHeight: 100, flex: "none" } : {}),
+        ...(embedded ? { height, minHeight: 60, flex: "none" } : {}),
         ...(!active ? { pointerEvents: "none" } : {}),
       }}
     />

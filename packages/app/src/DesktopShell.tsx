@@ -16,6 +16,8 @@ import {
 import type { AppColors } from "./theme";
 import type { NoteSummary } from "./types";
 import type { AppPage, OpenDocumentTab } from "./navigation";
+import { noteTree } from "./library";
+import { Choice } from "./Controls";
 import { Icon, IconButton, webA11y } from "./Ui";
 
 export interface DesktopShellProps {
@@ -63,37 +65,10 @@ function NoteTree({
   collapsed: Set<string>;
   onToggle: (id: string) => void;
 }) {
-  const ordinary = notes.filter((note) => !note.dailyDate);
-  const ids = new Set(ordinary.map((note) => note.id));
-  const children = new Map<string | null, NoteSummary[]>();
-  for (const note of ordinary) {
-    const parent =
-      note.parentId && ids.has(note.parentId) ? note.parentId : null;
-    children.set(parent, [...(children.get(parent) ?? []), note]);
-  }
-  const roots = [...(children.get(null) ?? [])];
-  const visited = new Set<string>();
-  const visit = (note: NoteSummary) => {
-    if (visited.has(note.id)) return;
-    visited.add(note.id);
-    (children.get(note.id) ?? []).forEach(visit);
-  };
-  roots.forEach(visit);
-  // Keep malformed/orphaned cycles reachable without recursing forever.
-  for (const note of ordinary)
-    if (!visited.has(note.id)) {
-      roots.push(note);
-      visit(note);
-    }
-  function row(
-    note: NoteSummary,
-    depth = 0,
-    tree = false,
-    ancestors = new Set<string>(),
-  ): ReactNode {
-    if (ancestors.has(note.id)) return null;
-    const next = new Set(ancestors).add(note.id);
-    const nested = children.get(note.id) ?? [];
+  const { entries, favorites, branches } = noteTree(notes, collapsed);
+  const [limit, setLimit] = useState(60);
+  function row(note: NoteSummary, depth = 0, tree = false): ReactNode {
+    const nested = branches.get(note.id) ?? [];
     const expanded = !collapsed.has(note.id);
     const selected = selectedId === note.id;
     return (
@@ -151,13 +126,9 @@ function NoteTree({
             </Text>
           </Pressable>
         </View>
-        {tree &&
-          expanded &&
-          nested.map((child) => row(child, depth + 1, true, next))}
       </View>
     );
   }
-  const favorites = ordinary.filter((note) => note.favorite);
   return (
     <ScrollView
       testID="desktop-note-tree"
@@ -170,7 +141,8 @@ function NoteTree({
           <Text style={[styles.sectionLabel, { color: colors.muted }]}>
             Избранное
           </Text>
-          {favorites.map((note) => row(note))}
+          {favorites.slice(0, limit).map((note) => row(note))}
+          {favorites.length > limit && <Choice colors={colors} label="Показать ещё" onPress={() => setLimit(n => n + 60)}/>}
         </View>
       )}
       <View style={styles.treeSection}>
@@ -197,8 +169,11 @@ function NoteTree({
           <Text style={[styles.emptyTree, { color: colors.muted }]}>
             Загружаем заметки…
           </Text>
-        ) : roots.length ? (
-          roots.map((note) => row(note, 0, true))
+        ) : entries.length ? (
+          <>
+            {entries.slice(0,limit).map(entry => row(entry.note, entry.depth, true))}
+            {entries.length > limit && <Choice colors={colors} label="Показать ещё" onPress={() => setLimit(n => n + 60)}/>}
+          </>
         ) : (
           <Text style={[styles.emptyTree, { color: colors.muted }]}>
             Создайте первую заметку кнопкой с карандашом.
@@ -246,14 +221,17 @@ export function DesktopShell({
   const tabPositions = useRef<Record<string, number>>({});
   const shown = compact ? overlayOpen : !collapsed;
   useEffect(() => {
-    if (!compact) setOverlayOpen(false);
-  }, [compact]);
+    if (!compact || selectedNoteId) setOverlayOpen(false);
+  }, [compact, selectedNoteId]);
   useEffect(() => {
     if (!shown || compact) pointerResize.current = null;
   }, [shown, compact]);
   useEffect(() => {
-    if (searchOpen && shown) search.current?.focus();
-  }, [searchOpen, shown]);
+    if (!searchOpen) return;
+    if (shown) search.current?.focus();
+    else if (compact) setOverlayOpen(true);
+    else setCollapsed(false);
+  }, [searchOpen, shown, compact]);
   useEffect(() => {
     const x = selectedNoteId ? tabPositions.current[selectedNoteId] : 0;
     if (x !== undefined)
@@ -364,6 +342,7 @@ export function DesktopShell({
             value={searchQuery}
             onFocus={onSearchOpen}
             onChangeText={onSearchChange}
+            onKeyPress={event => { if (event.nativeEvent.key === "Escape") closeSearch(); }}
             style={[
               styles.searchInput,
               { color: colors.text },
@@ -391,11 +370,13 @@ export function DesktopShell({
           />
         )}
       </View>
+      {compact && searchOpen ? <View style={{flex:1,minHeight:0}}>{searchOverlay}</View> : <>
       <View style={styles.sections}>
         {(
           [
-            ["notes", "Заметки", "file"],
+            ["daily", "Daily Inbox", "inbox"],
             ["tasks", "Задачи", "circle-check"],
+            ["notes", "Заметки", "layers"],
           ] as const
         ).map(([page, text, icon]) => (
           <Pressable
@@ -442,6 +423,7 @@ export function DesktopShell({
           })
         }
       />
+      </>}
       <View style={[styles.sidebarFooter, { borderTopColor: colors.line }]}>
         <Pressable
           testID="nav-profile"
@@ -575,6 +557,8 @@ export function DesktopShell({
               style={styles.chromeButton}
             />
           )}
+          {(!shown || compact) && <IconButton name="inbox" label="Daily Inbox" testID={!shown ? "nav-daily" : undefined} colors={colors}
+            onPress={() => selectPage("daily")} style={styles.chromeButton} active={!selectedNoteId && activePage === "daily"}/>}
           <ScrollView
             ref={tabScroll}
             horizontal
@@ -585,39 +569,11 @@ export function DesktopShell({
             style={styles.tabScroll}
             keyboardShouldPersistTaps="handled"
           >
-            <Pressable
-              accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
-              accessibilityLabel="Daily Inbox"
-              accessibilityState={{
-                selected: !selectedNoteId && activePage === "daily",
-              }}
-              {...webA11y({
-                selected: !selectedNoteId && activePage === "daily",
-              })}
-              testID="nav-daily"
-              onPress={() => selectPage("daily")}
-              style={[
-                styles.documentTab,
-                {
-                  borderBottomColor:
-                    !selectedNoteId && activePage === "daily"
-                      ? colors.text
-                      : "transparent",
-                  backgroundColor:
-                    !selectedNoteId && activePage === "daily"
-                      ? colors.tool
-                      : "transparent",
-                },
-              ]}
-            >
-              <Icon name="inbox" size={18} color={colors.text} />
-              <Text
-                numberOfLines={1}
-                style={[styles.tabTitle, { color: colors.text }]}
-              >
-                Daily Inbox
-              </Text>
-            </Pressable>
+            {!selectedNoteId && <View style={[styles.documentTab, {borderBottomColor: colors.accent}]}>
+              <Icon name={activePage === "daily" ? "calendar" : activePage === "profile" ? "settings" : activePage === "tasks" ? "list-checks" : "file"}
+                color={colors.muted} size={18} />
+              <Text style={[styles.tabTitle,{color:colors.text}]}>{activePage === "daily" ? "День" : activePage === "tasks" ? "Все задачи" : activePage === "profile" ? "Настройки" : "Библиотека"}</Text>
+            </View>}
             {documents.map((document) => {
               const active = selectedNoteId === document.noteId;
               const title = document.title.trim() || "Без названия";
@@ -695,7 +651,7 @@ export function DesktopShell({
         >
           {children}
         </View>
-        {searchOpen && (
+        {searchOpen && !compact && (
           <View
             testID="desktop-search-panel"
             style={[styles.searchPanel, { backgroundColor: colors.background }]}
@@ -765,19 +721,18 @@ const styles = StyleSheet.create({
   },
   searchClose: { height: 30, width: 30, borderRadius: 6 },
   sections: {
-    flexDirection: "row",
-    gap: 5,
-    paddingHorizontal: 14,
-    paddingBottom: 14,
+    gap: 3,
+    paddingHorizontal: 12,
+    paddingBottom: 20,
   },
   sectionButton: {
-    flex: 1,
+    paddingHorizontal: 13,
     minHeight: 38,
     borderRadius: 9,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
+    justifyContent: "flex-start",
+    gap: 11,
   },
   sectionText: { fontSize: 14, fontWeight: "500" },
   treeContent: { paddingHorizontal: 10, paddingBottom: 20 },

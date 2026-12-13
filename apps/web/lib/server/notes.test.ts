@@ -169,3 +169,46 @@ test("streamed request limits and browser origin binding protect writes", async 
     assert.equal((await put(wrongAccount, context(note.id))).status, 401);
   } finally { fixture.cleanup(); }
 });
+
+test("changes return the latest revision per modified note, including tombstones, with safe cursor fallback", async () => {
+  const fixture = testEnvironment(), alice = fixture.account("changes-alice"), bob = fixture.account("changes-bob");
+  try {
+    const read = async (after = "", token = alice.token) =>
+      (await list(authorized(token,"/api/v2/notes?after=" + after))).json();
+    const before = await read();
+    assert.match(before.cursor,/^[0-9a-f]{32}$/);
+    const first = draft(), second = draft();
+    await put(request(alice.token,first,0),context(first.id));
+    await put(request(alice.token,second,0),context(second.id));
+    const both = await read(before.cursor);
+    assert.equal(both.notes.length,2);
+    assert.deepEqual(await read(both.cursor),{cursor:both.cursor,notes:[]});
+    const edit = {...first,title:"Изменено"};
+    await put(request(alice.token,edit,1),context(first.id));
+    await put(request(alice.token,{...edit,deletedAt:new Date().toISOString()},2),context(first.id));
+    const result = await read(both.cursor);
+    assert.equal(result.notes.length,1);
+    assert.equal(result.notes[0].revision,3);
+    assert.ok(result.notes[0].deletedAt);
+    const foreign = await read(result.cursor,bob.token);
+    assert.deepEqual(foreign.notes,[]);
+    assert.equal((await read(foreign.cursor)).notes.length,2);
+    assert.equal((await read("expired")).notes.length,2);
+    assert.deepEqual(await read(result.cursor),{cursor:result.cursor,notes:[]});
+  } finally { fixture.cleanup(); }
+});
+
+
+test("reimporting offline leaves edits and deletions on another device intact", async()=>{
+  const fixture=testEnvironment(),account=fixture.account("reimport");
+  try{
+    const original=draft();
+    const imported={...original,content:{...lines("Из архива"),attrs:{editorVersion:2,importKey:original.id}}};
+    const save=async(n:typeof imported,baseRevision:number)=>(await (await put(request(account.token,n,baseRevision),context(n.id))).json()).note;
+    const a=await save(imported,0);
+    const b=await save({...a,content:{...lines("Свежая правка"),attrs:a.content.attrs},updatedAt:time(5)},a.revision);
+    assert.deepEqual(await save({...imported,updatedAt:time(8)},0),b);
+    const c=await save({...b,deletedAt:time(9),updatedAt:time(9)},b.revision);
+    assert.deepEqual(await save({...imported,updatedAt:time(11)},0),c);
+  }finally{fixture.cleanup();}
+});

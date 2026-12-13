@@ -10,12 +10,12 @@ function run(command, args, env = {}) {
 }
 run("npm", ["run", "shared:check"]);
 run("node", ["scripts/check-design.mjs"]);
-run("npm", ["run", "editor:build"]);
 if (mode === "web" || mode === "all") {
+  run("npm", ["run", "editor:build"]);
   run("npm", ["run", "typecheck"]);
   run("npm", ["test"]);
   run("python3", ["-m", "unittest", "discover", "-s", "infra", "-p", "*test.py"]);
-  run("npm", ["run", "build"], { DOOMPILE_BUILD_DIR: ".next-verify" });
+  run("node", ["node_modules/next/dist/bin/next", "build", "apps/web", "--webpack"], { DOOMPILE_BUILD_DIR: ".next-verify" });
 }
 if (mode === "ui" || mode === "all") {
   run("npm", ["run", "test:ui", ...(process.env.CI ? ["--", "--reporter=line"] : [])]);

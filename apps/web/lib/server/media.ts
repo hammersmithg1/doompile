@@ -25,18 +25,21 @@ import { noteID } from "./notes";
 import { parseByteRange, type ByteRange } from "./range";
 
 export const maxAudioBytes = 512 * 1024 * 1024;
-export type AudioAsset = {
+export const maxImageBytes = 4 * 1024 * 1024;
+export type MediaAsset = {
   id: string;
   mimeType: string;
   size: number;
   sha256: string;
   createdAt: string;
 };
-type StoredAudio = AudioAsset & {
+type StoredMedia = MediaAsset & {
   storage: "filesystem" | "s3";
   bucket: string | null;
 };
 const mimeAliases: Record<string, string> = {
+  "image/jpeg": "image/jpeg",
+  "image/png": "image/png",
   "audio/mp4": "audio/mp4",
   "audio/x-m4a": "audio/mp4",
   "audio/m4a": "audio/mp4",
@@ -50,6 +53,8 @@ const mimeAliases: Record<string, string> = {
   "audio/mp3": "audio/mpeg",
 };
 const extensions: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
   "audio/mp4": "m4a",
   "audio/aac": "aac",
   "audio/webm": "webm",
@@ -57,14 +62,18 @@ const extensions: Record<string, string> = {
   "audio/wav": "wav",
   "audio/mpeg": "mp3",
 };
-export function audioMimeType(value: string | null): string {
+export function mediaMimeType(value: string | null): string {
   const type = value?.split(";", 1)[0].trim().toLowerCase();
-  const mimeType = type ? mimeAliases[type] : undefined;
+  const mimeType = type && Object.hasOwn(mimeAliases, type) ? mimeAliases[type] : undefined;
   if (!mimeType)
-    throw new RequestError("Этот формат аудио не поддерживается.", 415);
+    throw new RequestError("Этот формат файла не поддерживается.", 415);
   return mimeType;
 }
-function audioSignature(bytes: Buffer, mimeType: string): boolean {
+function mediaSignature(bytes: Buffer, mimeType: string): boolean {
+  if (mimeType === "image/jpeg") return bytes.length >= 12 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+  if (mimeType === "image/png")
+    return bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
+      && bytes.subarray(12, 16).toString("ascii") === "IHDR";
   if (mimeType === "audio/mp4")
     return (
       bytes.length >= 12 && bytes.subarray(4, 8).toString("ascii") === "ftyp"
@@ -92,7 +101,7 @@ function s3Client(): S3Client {
     !process.env.DOOMPILE_S3_SECRET_KEY
   )
     throw new RequestError(
-      "Хранилище аудио временно недоступно. Запись остаётся на устройстве.",
+      "Хранилище временно недоступно. Файл остаётся на устройстве.",
       503,
     );
   return new S3Client({
@@ -113,7 +122,7 @@ const publicAsset = ({
   size,
   sha256,
   createdAt,
-}: StoredAudio): AudioAsset => ({ id, mimeType, size, sha256, createdAt });
+}: StoredMedia): MediaAsset => ({ id, mimeType, size, sha256, createdAt });
 
 /** Immutable account-owned files; metadata shares the backed-up notebook database. */
 export class MediaAssets {
@@ -129,29 +138,31 @@ export class MediaAssets {
       CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS audio_assets(id TEXT PRIMARY KEY,payload TEXT NOT NULL);`);
   }
-  private get(id: string): StoredAudio | null {
-    if (!noteID.test(id)) throw new RequestError("Некорректный адрес аудио.");
+  private get(id: string): StoredMedia | null {
+    if (!noteID.test(id)) throw new RequestError("Некорректный адрес файла.");
     const row = this.db
       .prepare("SELECT payload FROM audio_assets WHERE id=?")
       .get(id) as { payload: string } | undefined;
-    return row ? (JSON.parse(row.payload) as StoredAudio) : null;
+    return row ? (JSON.parse(row.payload) as StoredMedia) : null;
   }
-  async upload(id: string, request: Request): Promise<AudioAsset> {
-    if (!noteID.test(id)) throw new RequestError("Некорректный адрес аудио.");
-    const mimeType = audioMimeType(request.headers.get("content-type"));
+  async upload(id: string, request: Request): Promise<MediaAsset> {
+    if (!noteID.test(id)) throw new RequestError("Некорректный адрес файла.");
+    const mimeType = mediaMimeType(request.headers.get("content-type"));
+    const limit = mimeType.startsWith("image/") ? maxImageBytes : maxAudioBytes;
+    const tooLarge = limit === maxImageBytes ? "Фотография больше 4 МБ." : "Запись больше 512 МБ. Она остаётся на устройстве.";
     const declared = request.headers.get("content-length");
     if (
       declared !== null &&
       (!/^\d+$/.test(declared) || !Number.isSafeInteger(Number(declared)))
     )
-      throw new RequestError("Некорректный размер аудио.");
-    if (declared !== null && Number(declared) > maxAudioBytes)
+      throw new RequestError("Некорректный размер файла.");
+    if (declared !== null && Number(declared) > limit)
       throw new RequestError(
-        "Запись больше 512 МБ. Она остаётся на устройстве.",
+        tooLarge,
         413,
       );
     const reader = request.body?.getReader();
-    if (!reader) throw new RequestError("Аудиозапись пуста.");
+    if (!reader) throw new RequestError("Файл пуст.");
     let temporary: string;
     try {
       temporary = await mkdtemp(resolve(this.directory, ".audio-upload-"));
@@ -171,10 +182,10 @@ export class MediaAssets {
         const { done, value } = await reader.read();
         if (done) break;
         size += value.length;
-        if (size > maxAudioBytes) {
+        if (size > limit) {
           await reader.cancel();
           throw new RequestError(
-            "Запись больше 512 МБ. Она остаётся на устройстве.",
+            tooLarge,
             413,
           );
         }
@@ -187,11 +198,11 @@ export class MediaAssets {
         // FileHandle.write can make a partial write; writeFile drains this chunk.
         await file.writeFile(value);
       }
-      if (!size) throw new RequestError("Аудиозапись пуста.");
+      if (!size) throw new RequestError("Файл пуст.");
       if (declared !== null && Number(declared) !== size)
-        throw new RequestError("Аудиозапись получена не полностью.");
-      if (!audioSignature(prefix, mimeType))
-        throw new RequestError("Файл не соответствует формату аудио.", 415);
+        throw new RequestError("Файл получен не полностью.");
+      if (!mediaSignature(prefix, mimeType))
+        throw new RequestError("Файл не соответствует формату файла.", 415);
       await file.sync();
       await file.close();
       file = undefined;
@@ -204,7 +215,7 @@ export class MediaAssets {
           previous.size !== size)
       )
         throw new RequestError(
-          "Эта запись уже сохранена с другим содержимым.",
+          "Этот файл уже сохранён с другим содержимым.",
           409,
         );
       const filesystem = previous
@@ -265,7 +276,7 @@ export class MediaAssets {
           client.destroy();
         }
       }
-      const metadata: StoredAudio = previous ?? {
+      const metadata: StoredMedia = previous ?? {
         id,
         mimeType,
         size,
@@ -284,7 +295,7 @@ export class MediaAssets {
         saved.size !== size
       )
         throw new RequestError(
-          "Эта запись уже сохранена с другим содержимым.",
+          "Этот файл уже сохранён с другим содержимым.",
           409,
         );
       return publicAsset(saved);
@@ -300,7 +311,7 @@ export class MediaAssets {
   }
   async response(id: string, request: Request): Promise<Response> {
     const asset = this.get(id);
-    if (!asset) throw new RequestError("Аудиозапись не найдена.", 404);
+    if (!asset) throw new RequestError("Файл не найден.", 404);
     const etag = `"${asset.sha256}"`;
     const range =
       request.method === "HEAD" ||
@@ -330,10 +341,10 @@ export class MediaAssets {
     if (asset.storage === "filesystem") {
       const path = resolve(this.directory, "media", asset.sha256);
       const file = await stat(path).catch(() => {
-        throw new RequestError("Аудиозапись временно недоступна.", 503);
+        throw new RequestError("Файл временно недоступен.", 503);
       });
       if (file.size !== asset.size)
-        throw new RequestError("Аудиозапись временно недоступна.", 503);
+        throw new RequestError("Файл временно недоступен.", 503);
       body = Readable.toWeb(
         createReadStream(path, selection),
       ) as ReadableStream;
@@ -350,7 +361,7 @@ export class MediaAssets {
           }),
         );
         if (!result.Body)
-          throw new RequestError("Аудиозапись временно недоступна.", 503);
+          throw new RequestError("Файл временно недоступен.", 503);
         const source = result.Body.transformToWebStream().getReader();
         body = new ReadableStream({
           async pull(controller) {

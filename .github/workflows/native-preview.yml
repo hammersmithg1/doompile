@@ -12,7 +12,7 @@ on:
       scenario:
         description: Short isolated UI scenario
         type: choice
-        options: [both, daily, editor, navigation, task, meeting, safari, safari-recovery]
+        options: [both, daily, editor, navigation, task, meeting, context, photo, safari, safari-recovery]
         default: daily
       request_id:
         description: Optional dispatch identifier for the server CLI
@@ -282,6 +282,9 @@ jobs:
         run: |
           xcrun simctl install "$PREVIEW_SIMULATOR" "$PREVIEW_CURRENT_APP"
           xcrun simctl privacy "$PREVIEW_SIMULATOR" grant microphone app.doompile
+      - name: Seed the disposable Simulator with a local photo
+        if: matrix.platform == 'ios' && inputs.scenario == 'photo'
+        run: xcrun simctl addmedia "$PREVIEW_SIMULATOR" apps/web/public/brand/app-192.png
       - name: Exercise selected native UI without compiling
         # Simulator/XCTest bootstrap can take several minutes before the
         # individually bounded tests start; leave time to finalize xcresult.
@@ -296,6 +299,13 @@ jobs:
           fi
           if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = editor ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testEditorPreview")
+          fi
+          if [ "$PREVIEW_SCENARIO" = context ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testPlanningPreview")
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testTaskSearchPreview")
+          fi
+          if [ "$PREVIEW_SCENARIO" = photo ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testPhotoPreview")
           fi
           if [ "$PREVIEW_SCENARIO" = navigation ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testNavigationPreview")
@@ -356,7 +366,7 @@ jobs:
           python3 - "$PREVIEW_OUTPUT/tests.json" "$PREVIEW_SCENARIO" <<'PY'
           import json, sys
           summary = json.load(open(sys.argv[1]))
-          expected = 2 if sys.argv[2] == 'both' else 1
+          expected = 2 if sys.argv[2] in ('both', 'context') else 1
           if summary.get('passedTests') != expected or summary.get('totalTestCount') != expected:
               raise SystemExit(f'Expected {expected} passed preview tests; got {summary}')
           PY

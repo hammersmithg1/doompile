@@ -1,0 +1,104 @@
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Image, NativeModules, Platform, Pressable, Text, View } from "react-native";
+import { chooseBrowserPhoto, photoIds, photoMime, type Photos } from "./photos";
+import type { EditorProps } from "./Workspace";
+import type { AppColors } from "./theme";
+import { Icon } from "./Ui";
+
+export async function choosePhoto() {
+  const value =
+    Platform.OS === "web"
+      ? await chooseBrowserPhoto()
+      : ((await NativeModules.DPPhotos.pick()) as string | null);
+  if (value) photoMime(value);
+  return value;
+}
+
+function useImages(store: Photos, ids: string[], active: boolean) {
+  const [values, set] = useState<Record<string, string | null>>({});
+  const { generation } = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+  const keys = ids.join(",");
+  useEffect(() => {
+    let alive = true;
+    if (!active || !keys) return;
+    const load = async () => {
+      for (const id of keys.split(",")) {
+        const value = await store.get(id).catch(() => null);
+        if (!alive) return;
+        set((old) => (old[id] === value ? old : { ...old, [id]: value }));
+      }
+    };
+    void load();
+    return () => {
+      alive = false;
+    };
+  }, [store, keys, active, generation]);
+  return values;
+}
+
+export function PhotoEditor({
+  store,
+  editor,
+  render,
+}: {
+  store: Photos;
+  editor: EditorProps;
+  render: (props: EditorProps) => ReactNode;
+}) {
+  const ids = useMemo(() => photoIds(editor.note.content), [editor.note.content]);
+  const values = useImages(store, ids, editor.active !== false);
+  return render(
+    ids.length
+      ? {
+          ...editor,
+          mediaState: {
+            ...editor.mediaState,
+            photos: Object.fromEntries(ids.filter((id) => id in values).map((id) => [id, values[id]])),
+          },
+        }
+      : editor,
+  );
+}
+
+export function PhotoPreview({
+  store,
+  id,
+  colors,
+  active,
+  full = false,
+}: {
+  store: Photos;
+  id: string;
+  colors: AppColors;
+  active: boolean;
+  full?: boolean;
+}) {
+  const data = useImages(store, [id], active)[id];
+  const size = full ? 350 : 128;
+  return data ? (
+    <Image
+      accessibilityLabel="Фотография"
+      testID={"photo-" + id}
+      source={{ uri: data }}
+      style={{
+        width: full ? "100%" : "88%",
+        maxWidth: full ? undefined : 248,
+        height: size,
+        borderRadius: 12,
+        backgroundColor: colors.tool,
+      }}
+      resizeMode={full ? "contain" : "cover"}
+    />
+  ) : (
+    <View
+      style={{ backgroundColor: colors.tool, borderRadius: 12, padding: 12, alignItems: "center", gap: 6 }}
+    >
+      <Icon name="image" color={colors.muted} />
+      {data === null && (
+        <Pressable accessibilityRole="button" onPress={() => void store.sync(true)}>
+          <Text style={{ color: colors.accent, fontSize: 14 }}>Загрузить ещё раз</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}

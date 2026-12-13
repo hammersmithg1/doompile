@@ -7,6 +7,7 @@ export type Pending = {
   baseRevision: number;
   mutationId?: string;
   draftId?: string;
+  bulk?: boolean;
   baseNote?: Note;
 };
 export type Cache = {
@@ -90,6 +91,7 @@ export function readCache(raw: string | null): Cache {
         p.baseRevision >= 0 &&
         (p.mutationId === undefined || idPattern.test(p.mutationId)) &&
         (p.draftId === undefined || idPattern.test(p.draftId)) &&
+        (p.bulk === undefined || typeof p.bulk === "boolean") &&
         (p.baseNote === undefined ||
           (validNote(p.baseNote) && p.baseNote.id === p.note.id)),
     ) ||

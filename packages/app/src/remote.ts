@@ -25,6 +25,11 @@ export function apiRemote(
     return response;
   };
   return {
+    async changes(after) {
+      const response = await request("/api/v2/notes" + (after ? "?after=" + encodeURIComponent(after) : ""));
+      if (!response.ok) throw await responseError(response);
+      return await response.json() as { notes: Note[]; cursor?: string };
+    },
     async list() {
       const response = await request("/api/v2/notes");
       if (!response.ok) throw await responseError(response);

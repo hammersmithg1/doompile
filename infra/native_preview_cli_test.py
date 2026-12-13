@@ -37,6 +37,8 @@ class PreviewCLITests(unittest.TestCase):
             (['--platform', 'ios'], 'ios', 'daily'),
             (['--platform', 'ios', '--scenario', 'both'], 'ios', 'both'),
             (['--scenario', 'meeting'], 'both', 'meeting'),
+            (['--scenario', 'context'], 'both', 'context'),
+            (['--scenario', 'photo'], 'both', 'photo'),
             (['--platform', 'macos', '--scenario', 'meeting'], 'macos', 'meeting'),
             (['--platform', 'ios', '--scenario', 'safari'], 'ios', 'safari'),
             (['--platform', 'ios', '--scenario', 'safari-recovery'], 'ios', 'safari-recovery'),
@@ -59,7 +61,7 @@ class PreviewCLITests(unittest.TestCase):
         cli.validate_scenario_options('ios', 'safari')
         cli.validate_scenario_options('ios', 'safari-recovery')
         for platform in ('both', 'ios', 'macos'):
-            for scenario in ('both', 'daily', 'editor', 'navigation', 'meeting'):
+            for scenario in ('both', 'daily', 'editor', 'navigation', 'meeting', 'context', 'photo'):
                 cli.validate_scenario_options(platform, scenario)
 
     @patch.object(cli, 'output')

@@ -1,0 +1,236 @@
+import type { JSONContent } from "@tiptap/core";
+import { dailyNoteDate, dateFromKey, isDailyTaskList, noteIsFavorite, validDateKey } from "./daily";
+import { documentText, type Note } from "./model";
+import type { NoteSummary } from "./types";
+import { eventForNote } from "./agenda";
+
+export type Task = {
+  key: string;
+  noteId: string;
+  path: string;
+  text: string;
+  checked: boolean;
+  date: string | null;
+  source: string;
+  daily: boolean;
+  pinned: boolean;
+  canRename: boolean;
+  sourceDay: string | null;
+};
+export type TaskPatch = { text?: string; checked?: boolean; date?: string | null; pinned?: boolean };
+export type Scope = "all" | "notes" | "days" | "meetings" | "photos" | "voice" | "favorites";
+export const scopes: Record<Scope, string> = {
+  all: "Все",
+  notes: "Заметки",
+  days: "Дни",
+  meetings: "Встречи",
+  photos: "Фото",
+  voice: "Аудио",
+  favorites: "Избранное",
+};
+const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short", year: "numeric" });
+export const dayLabel = (date: string) => shortDate.format(dateFromKey(date)).replace(/ г\.$/, "");
+export const sourceLabel = (note: Note) => {
+  const day = dailyNoteDate(note);
+  return day ? dayLabel(day) : note.title.trim() || "Без названия";
+};
+export const normalize = (text: string) => text.toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim();
+export const termsFor = (text: string) => normalize(text).split(" ").filter(Boolean);
+const ownText = (node: JSONContent) =>
+  documentText({
+    ...node,
+    content: node.content?.filter((child) => child.type !== "taskList"),
+  }).trim();
+function canRenameTask(node: JSONContent) {
+  const [first, ...rest] = node.content ?? [];
+  return (
+    first?.type === "paragraph" &&
+    first.content?.length === 1 &&
+    first.content[0].type === "text" &&
+    !first.content[0].marks?.length &&
+    rest.every((n) => n.type === "taskList")
+  );
+}
+function taskDate(node: JSONContent, fallback: string | null) {
+  // An explicit empty string unschedules a task without moving its source.
+  return node.attrs?.dueDate === ""
+    ? null
+    : validDateKey(node.attrs?.dueDate)
+      ? node.attrs.dueDate
+      : fallback;
+}
+
+function indexNote(note: Note) {
+  const day = dailyNoteDate(note);
+  const event = eventForNote(note);
+  const source = sourceLabel(note);
+  const tasks: Task[] = [];
+  const types = new Set<Scope>([day ? "days" : "notes"]);
+  if (noteIsFavorite(note)) types.add("favorites");
+  if (event) types.add("meetings");
+  const extra: string[] = [];
+  function visit(node: JSONContent, path: string, daily: boolean) {
+    if (node.type === "meeting") types.add("meetings");
+    if (node.type === "audio" || (node.type === "meeting" && node.attrs?.audioId)) types.add("voice");
+    if (node.type === "photo") types.add("photos");
+    for (const mark of node.marks ?? [])
+      if (mark.type === "link" && typeof mark.attrs?.href === "string") extra.push(mark.attrs.href);
+    if (node.type === "taskItem") {
+      const text = ownText(node);
+      if (text)
+        tasks.push({
+          key: note.id + "/" + path,
+          noteId: note.id,
+          path,
+          text,
+          daily,
+          source,
+          sourceDay: day,
+          canRename: canRenameTask(node),
+          checked: node.attrs?.checked === true,
+          pinned: node.attrs?.priority === true,
+          date: taskDate(node, day),
+        });
+    }
+    node.content?.forEach((child, i) => visit(child, path + "." + i, daily));
+  }
+  note.content.content?.forEach((node, i) => visit(node, String(i), Boolean(day && isDailyTaskList(node))));
+  const full = [documentText(note.content), ...extra].join(" ").replace(/\s+/g, " ").trim();
+  return {
+    note,
+    title: source,
+    body: full,
+    titleKey: normalize(source),
+    bodyKey: normalize(full),
+    meta: normalize([day, event?.date, event?.time].filter(Boolean).join(" ")),
+    types,
+    tasks,
+  };
+}
+export type IndexedNote = ReturnType<typeof indexNote>;
+const cached = new WeakMap<Note, IndexedNote>();
+export function library(notes: Note[]) {
+  const rows: IndexedNote[] = [];
+  const tasks: Task[] = [];
+  for (const note of notes) {
+    if (note.deletedAt) continue;
+    let item = cached.get(note);
+    if (!item) {
+      item = indexNote(note);
+      cached.set(note, item);
+    }
+    rows.push(item);
+    tasks.push(...item.tasks);
+  }
+  return { rows, tasks };
+}
+
+export function searchNotes(rows: IndexedNote[], query: string, scope: Scope = "all") {
+  const terms = termsFor(query);
+  const phrase = normalize(query);
+  return rows
+    .flatMap((row) => {
+      if (scope !== "all" && !row.types.has(scope)) return [];
+      if (
+        !terms.every(
+          (term) => row.titleKey.includes(term) || row.bodyKey.includes(term) || row.meta.includes(term),
+        )
+      )
+        return [];
+      const positions = terms.map((term) => row.bodyKey.indexOf(term)).filter((n) => n >= 0);
+      const start = positions.length ? Math.max(0, Math.min(...positions) - 48) : 0;
+      const excerpt =
+        (start ? "…" : "") + row.body.slice(start, start + 188) + (row.body.length > start + 188 ? "…" : "");
+      const score =
+        (phrase && row.titleKey === phrase
+          ? 12
+          : phrase && row.titleKey.startsWith(phrase)
+            ? 8
+            : phrase && row.titleKey.includes(phrase)
+              ? 6
+              : phrase && row.bodyKey.includes(phrase)
+                ? 3
+                : 0) + (row.types.has("favorites") ? 1 : 0);
+      return [{ ...row, score, excerpt: excerpt === row.title ? "" : excerpt }];
+    })
+    .sort((a, b) => b.score - a.score || b.note.updatedAt.localeCompare(a.note.updatedAt));
+}
+
+export function taskOrder(a: Task, b: Task) {
+  return (
+    Number(a.checked) - Number(b.checked) ||
+    Number(b.pinned) - Number(a.pinned) ||
+    (a.date ?? "z").localeCompare(b.date ?? "z")
+  );
+}
+
+/** Verify the latest leaf and its displayed state. A stale list action must
+ * never toggle the task that has since moved into the same array slot. */
+export function patchTask(note: Note, task: Task, patch: TaskPatch): JSONContent | null {
+  if (note.id !== task.noteId || note.deletedAt || !/^\d+(?:\.\d+)*$/.test(task.path)) return null;
+  if (patch.date && !validDateKey(patch.date)) return null;
+  const path = task.path.split(".").map(Number);
+  function visit(node: JSONContent, depth: number): JSONContent | null {
+    if (depth === path.length) {
+      if (
+        node.type !== "taskItem" ||
+        ownText(node) !== task.text ||
+        (node.attrs?.checked === true) !== task.checked ||
+        taskDate(node, dailyNoteDate(note)) !== task.date ||
+        (node.attrs?.priority === true) !== task.pinned
+      )
+        return null;
+      const attrs = { ...node.attrs };
+      if (patch.checked !== undefined) attrs.checked = patch.checked;
+      if (patch.date !== undefined) attrs.dueDate = patch.date ?? "";
+      if (patch.pinned !== undefined) attrs.priority = patch.pinned;
+      if (patch.text !== undefined && patch.text !== task.text) {
+        if (!canRenameTask(node) || !patch.text.trim()) return null;
+        const [first, ...rest] = node.content!;
+        const body = { ...first, content: [{ type: "text", text: patch.text.trim() }] };
+        return { ...node, attrs, content: [body, ...rest] };
+      }
+      return { ...node, attrs };
+    }
+    const idx = path[depth];
+    const child = node.content?.[idx];
+    if (!child) return null;
+    const updated = visit(child, depth + 1);
+    if (!updated) return null;
+    const content = [...node.content!];
+    content[idx] = updated;
+    return { ...node, content };
+  }
+  return visit(note.content, 0);
+}
+
+/** Shared non-recursive tree for both sidebars. Cycles from independently
+ * moved notes are still reachable, and a collapsed branch stays closed. */
+export function noteTree(notes: NoteSummary[], collapsed: Set<string>) {
+  const ordinary = notes.filter((n) => !n.dailyDate);
+  const known = new Set(ordinary.map((n) => n.id));
+  const groups = new Map<string | null, NoteSummary[]>();
+  for (const n of ordinary) {
+    const parent = n.parentId && known.has(n.parentId) ? n.parentId : null;
+    const group = groups.get(parent) ?? [];
+    group.push(n);
+    groups.set(parent, group);
+  }
+  const visited = new Set<string>();
+  const entries: { note: NoteSummary; depth: number; branch: boolean }[] = [];
+  const visit = (root: NoteSummary) => {
+    const stack = [{ note: root, depth: 0, visible: true }];
+    while (stack.length) {
+      const { note, depth, visible } = stack.pop()!;
+      if (visited.has(note.id)) continue;
+      visited.add(note.id);
+      const children = groups.get(note.id) ?? [];
+      if (visible) entries.push({ note, depth, branch: children.length > 0 });
+      for (let i = children.length - 1; i >= 0; i--)
+        stack.push({ note: children[i], depth: depth + 1, visible: visible && !collapsed.has(note.id) });
+    }
+  };
+  (groups.get(null) ?? []).forEach(visit);
+  for (const note of ordinary) if (!visited.has(note.id)) visit(note);
+  return { entries, ordinary, favorites: ordinary.filter((note) => note.favorite), branches: groups };
+}

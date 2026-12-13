@@ -1,0 +1,244 @@
+import type { JSONContent } from "@tiptap/core";
+import { byteLength, toByteArray } from "base64-js";
+import { uuidPattern } from "./daily";
+import { uuid, type Storage } from "./model";
+import type { RecordingEnvironment } from "./recording-types";
+import { fetchWithTimeout } from "./network";
+
+const maxBytes = 4 * 1024 * 1024;
+export const photoMime = (data: string) => {
+  const match = /^data:(image\/(?:jpeg|png));base64,/.exec(data);
+  if (!match || data.length > Math.ceil(maxBytes / 3) * 4 + 30 || data.length <= match[0].length)
+    throw new Error("Выбери другую фотографию.");
+  const encoded = data.slice(match[0].length);
+  const bytes = byteLength(encoded);
+  const signature = match[1] === "image/png" ? "iVBORw0KGgo" : "/9j/";
+  if (
+    bytes < 12 ||
+    bytes > maxBytes ||
+    !encoded.startsWith(signature) ||
+    /[^A-Za-z0-9+/=]/.test(encoded) ||
+    encoded.slice(0, -2).includes("=")
+  )
+    throw new Error("Повреждённая фотография.");
+  return match[1];
+};
+export function photoIds(content: JSONContent) {
+  const ids = new Set<string>();
+  const visit = (n: JSONContent) => {
+    if (n.type === "photo" && typeof n.attrs?.photoId === "string" && uuidPattern.test(n.attrs.photoId))
+      ids.add(n.attrs.photoId);
+    n.content?.forEach(visit);
+  };
+  visit(content);
+  return [...ids];
+}
+
+function readImage(file: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Не удалось прочитать файл."));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsDataURL(file);
+  });
+}
+
+// Re-encode user-selected images before storage. Do not copy GPS/EXIF or external URLs.
+export async function browserPhoto(file: File): Promise<string> {
+  if (!/^image\/(jpeg|png|webp|gif|heic|heif)$/i.test(file.type) || file.size > 40 * 1024 * 1024)
+    throw new Error("Выбери фотографию до 40 МБ.");
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Не удалось подготовить фотографию.");
+    if (file.type === "image/png") {
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const png = canvas.toDataURL("image/png");
+      if (png.length < 2100000) return png;
+    }
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const data = canvas.toDataURL("image/jpeg", 0.87);
+    if (data.length < 5000000) return data;
+    const compact = canvas.toDataURL("image/jpeg", 0.68);
+    photoMime(compact);
+    return compact;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export function chooseBrowserPhoto(): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif";
+    input.oncancel = () => resolve(null);
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) resolve(null);
+      else browserPhoto(file).then(resolve, reject);
+    };
+    input.click();
+  });
+}
+
+function queue(raw: string | null) {
+  const ids = JSON.parse(raw || "[]");
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && uuidPattern.test(id)))
+    throw new Error("Не удалось прочитать очередь фотографий.");
+  return new Set<string>(ids);
+}
+
+export class Photos {
+  private prefix: string;
+  private requests = new Map<string, Promise<string>>();
+  private saving = Promise.resolve();
+  private syncing: Promise<void> | null = null;
+  private listeners = new Set<() => void>();
+  private state = { pending: 0, error: false, generation: 0 };
+  constructor(
+    private storage: Storage,
+    private env: RecordingEnvironment,
+  ) {
+    this.prefix = "doompile:media:" + env.apiOrigin + ":" + env.userId + ":";
+  }
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  };
+  snapshot = () => this.state;
+  private set(pending: number, error: boolean, refresh = false) {
+    if (pending === this.state.pending && error === this.state.error && !refresh) return;
+    this.state = { pending, error, generation: this.state.generation + (refresh ? 1 : 0) };
+    this.listeners.forEach((fn) => fn());
+  }
+  private maintain(change: (ids: Set<string>) => void) {
+    const key = this.prefix + "pending";
+    const update = (raw: string | null) => {
+      const ids = queue(raw);
+      change(ids);
+      return JSON.stringify([...ids]);
+    };
+    const work = this.saving.then(async () => {
+      let result: string;
+      if (this.storage.updateItem) result = await this.storage.updateItem(key, update);
+      else {
+        result = update(await this.storage.getItem(key));
+        await this.storage.setItem(key, result);
+      }
+      this.set(queue(result).size, false);
+    });
+    this.saving = work.catch(() => {});
+    return work;
+  }
+  async clearReview(ids: string[]) {
+    if (!this.env.offline) return;
+    for (const id of ids) if (uuidPattern.test(id)) await this.storage.setItem(this.prefix + id, "");
+  }
+  async store(data: string) {
+    photoMime(data);
+    const id = uuid();
+    await this.storage.setItem(this.prefix + id, data);
+    if (!this.env.offline) await this.maintain((ids) => ids.add(id));
+    return id;
+  }
+  private request(id: string, method: "PUT" | "GET", data?: string) {
+    const headers: Record<string, string> = { "X-Doompile-User-ID": this.env.userId };
+    if (this.env.token) headers.Authorization = "Bearer " + this.env.token;
+    if (data) headers["Content-Type"] = photoMime(data);
+    const content = data ? toByteArray(data.slice(data.indexOf(",") + 1)) : undefined;
+    return fetchWithTimeout(
+      this.env.apiOrigin + "/api/v2/media/" + id,
+      {
+        method,
+        headers,
+        credentials: this.env.token ? "omit" : "same-origin",
+        cache: "no-store",
+        ...(content ? { body: content.buffer as ArrayBuffer } : {}),
+      },
+      45000,
+    );
+  }
+  async get(id: string): Promise<string> {
+    if (!uuidPattern.test(id)) throw new Error("Некорректный адрес фотографии.");
+    const pending = this.requests.get(id);
+    if (pending) return pending;
+    const work = (async () => {
+      const local = await this.storage.getItem(this.prefix + id);
+      if (local) {
+        photoMime(local);
+        return local;
+      }
+      if (this.env.offline) throw new Error("Нет фото на устройстве.");
+      const result = await this.request(id, "GET");
+      if (
+        !result.ok ||
+        !["image/jpeg", "image/png"].includes(result.headers.get("content-type") || "") ||
+        Number(result.headers.get("content-length")) > maxBytes
+      )
+        throw new Error("Фотография пока недоступна.");
+      const data = await readImage(await result.blob());
+      photoMime(data);
+      await this.storage.setItem(this.prefix + id, data).catch(() => {});
+      return data;
+    })().finally(() => this.requests.delete(id));
+    this.requests.set(id, work);
+    return work;
+  }
+
+  sync(refresh = false): Promise<void> {
+    if (refresh) this.set(this.state.pending, this.state.error, true);
+    if (this.env.offline) return Promise.resolve();
+    if (this.syncing) return this.syncing;
+    const work = async () => {
+      let failed = false;
+      const seen = new Set<string>();
+      for (;;) {
+        await this.saving;
+        const ids = queue(await this.storage.getItem(this.prefix + "pending"));
+        this.set(ids.size, failed);
+        const id = [...ids].find((id) => !seen.has(id));
+        if (!id) return;
+        seen.add(id);
+        const data = await this.storage.getItem(this.prefix + id);
+        if (!data) {
+          failed = true;
+          continue;
+        }
+        const response = await this.request(id, "PUT", data);
+        if (!response.ok) {
+          failed = true;
+          if (response.status >= 500 || response.status === 401) throw new Error();
+          continue;
+        }
+        const saved = (await response.json()) as { asset?: { id: string; mimeType: string; size: number } };
+        if (
+          saved?.asset?.id !== id ||
+          saved.asset.mimeType !== photoMime(data) ||
+          saved.asset.size !== byteLength(data.slice(data.indexOf(",") + 1))
+        ) {
+          failed = true;
+          continue;
+        }
+        await this.maintain((items) => items.delete(id));
+      }
+    };
+    this.syncing = work()
+      .catch(() => this.set(this.state.pending, true))
+      .finally(() => {
+        this.syncing = null;
+      });
+    return this.syncing;
+  }
+}

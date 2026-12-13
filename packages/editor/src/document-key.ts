@@ -1,3 +1,4 @@
+import { metadataFields } from "./content";
 import type { JSONContent } from '@tiptap/core';
 
 /** Normalize schema defaults without dropping meaningful document attributes. */
@@ -5,9 +6,9 @@ export function documentKey(content: JSONContent): string {
   const canonical = (node: JSONContent): JSONContent => {
     const result = { ...node };
     const attrs = Object.fromEntries(Object.entries(node.attrs ?? {}).filter(([key, value]) => {
-      if (['dailyDate', 'parentId', 'captureId', 'capturedAt'].includes(key) && value === null) return false;
-      if (['favorite', 'dailyTasks'].includes(key) && value === false || key === 'indent' && value === 0) return false;
-      if (['meeting', 'audio', 'meetingLink'].includes(node.type ?? '')) {
+      if (['dailyDate', 'parentId', 'captureId', 'capturedAt', 'dueDate', ...metadataFields].includes(key) && value === null) return false;
+      if (['favorite', 'dailyTasks', 'priority'].includes(key) && value === false || key === 'indent' && value === 0) return false;
+      if (['meeting', 'audio', 'meetingLink', 'noteLink'].includes(node.type ?? '')) {
         if (['id', 'audioId', 'startedAt'].includes(key) && value === null || key === 'durationMs' && value === 0) return false;
         if (node.type !== 'audio' && key === 'title' && value === 'Встреча' || node.type === 'meeting' && key === 'status' && value === 'ready') return false;
       }

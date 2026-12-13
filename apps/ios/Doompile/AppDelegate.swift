@@ -1,4 +1,5 @@
 import UIKit
+import UserNotifications
 import React
 import React_RCTAppDelegate
 import ReactAppDependencyProvider
@@ -11,6 +12,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private var reactFactory: RCTReactNativeFactory?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = InboxRoutes.shared
         DoompileWatchTransport.shared.start()
         let delegate = ReactDelegate()
         delegate.dependencyProvider = RCTAppDependencyProvider()
@@ -32,7 +34,22 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if arguments.contains("--doompile-dark") { window.overrideUserInterfaceStyle = .dark }
         if arguments.contains("--doompile-light") { window.overrideUserInterfaceStyle = .light }
         factory.startReactNative(withModuleName: "Doompile", in: window, initialProperties: props, launchOptions: launchOptions)
+        if let shortcut = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem, handle(shortcut) {
+            // The cold-start action is already queued. Do not deliver it twice.
+            return false
+        }
         return true
+    }
+
+    private func handle(_ item: UIApplicationShortcutItem) -> Bool {
+        guard let action = ["capture", "photo", "meeting"].first(where: { item.type == "app.doompile." + $0 }) else { return false }
+        InboxRoutes.shared.open(action)
+        return true
+    }
+
+    func application(_ application: UIApplication, performActionFor shortcutItem: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(handle(shortcutItem))
     }
 
     func application(_ application: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {

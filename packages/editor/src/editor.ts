@@ -5,7 +5,7 @@ import Placeholder from '@tiptap/extension-placeholder';
 import { BlockDocument } from './blocks';
 import { createBlockDocument } from './content';
 import { EditorControls } from './controls';
-import { Meeting, Audio, MeetingLink, MediaClipboard } from './media';
+import { Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard } from './media';
 import './bridge';
 import type { DocumentMediaPatch } from './media-patches';
 
@@ -57,7 +57,7 @@ function reportHeight() {
   if (!options.embedded) return;
   const menuOpen = !document.getElementById('block-menu')!.hidden;
   const toolsOpen = !document.getElementById('selection-tools')!.hidden;
-  const height = Math.max(Math.ceil(document.querySelector('.editor-stage')!.getBoundingClientRect().height), menuOpen ? 440 : toolsOpen ? 180 : 100);
+  const height = Math.max(Math.ceil(document.querySelector('.editor-stage')!.getBoundingClientRect().height), menuOpen ? 440 : toolsOpen ? 180 : 60);
   if (height !== lastHeight) { lastHeight = height; send({ type: 'height', height }); }
   scheduleCaret(false);
 }
@@ -67,7 +67,7 @@ const editor = new Editor({
   content: window.__DOOMPILE_DOCUMENT__ ?? createBlockDocument(),
   extensions: [
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true } }),
-    TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }), BlockDocument, Meeting, Audio, MeetingLink, MediaClipboard,
+    TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }), BlockDocument, Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard,
     Placeholder.configure({
       includeChildren: true,
       // A retained native editor can load while inactive (e.g. theme change).

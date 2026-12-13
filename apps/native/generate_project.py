@@ -43,7 +43,12 @@ def generate(platform):
         entitlements.update({'com.apple.security.device.audio-input': True, 'com.apple.security.network.client': True, 'com.apple.security.temporary-exception.mach-lookup.global-name': ['$(PRODUCT_BUNDLE_IDENTIFIER)-spks', '$(PRODUCT_BUNDLE_IDENTIFIER)-spki']})
         if os.environ.get('DOOMPILE_MACOS_HOST_SANDBOX', '1') != '0':
             entitlements['com.apple.security.app-sandbox'] = True
+            entitlements['com.apple.security.files.user-selected.read-only'] = True
     else:
+        info['UIApplicationShortcutItems'] = [
+            {'UIApplicationShortcutItemType': 'app.doompile.' + action, 'UIApplicationShortcutItemTitle': title, 'UIApplicationShortcutItemIconSymbolName': symbol}
+            for action, title, symbol in [('capture', 'Быстрая заметка', 'square.and.pencil'), ('photo', 'Добавить фото', 'photo'), ('meeting', 'Новая встреча', 'calendar.badge.plus')]
+        ]
         info.update({'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'UIBackgroundModes': ['audio'], 'LSRequiresIPhoneOS': True, 'ITSAppUsesNonExemptEncryption': False,
                      'UILaunchScreen': {'UIColorName': 'LaunchBackground'},
                      'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'],
@@ -82,6 +87,8 @@ def generate(platform):
 
     app_source = file('Doompile/' + ('DoompileApp.swift' if mac else 'AppDelegate.swift'), 'sourcecode.swift')
     sources = [app_source, file('../native/DPEditor.mm', 'sourcecode.cpp.objcpp'), file('../native/NotesStorage.mm', 'sourcecode.cpp.objcpp'), file('../native/AudioRecordingStore.swift', 'sourcecode.swift'), file('../native/DPAudioRecorder.swift', 'sourcecode.swift'), file('../native/DPAudioRecorder.mm', 'sourcecode.cpp.objcpp')]
+    sources.extend([file('../native/DPInbox.swift', 'sourcecode.swift'), file('../native/DPInbox.mm', 'sourcecode.cpp.objcpp')])
+    sources.extend([file('../native/DPPhotos.swift', 'sourcecode.swift'), file('../native/DPPhotos.mm', 'sourcecode.cpp.objcpp')])
     if not mac:
         sources.append(file('Doompile/DoompileWatchTransport.swift', 'sourcecode.swift'))
         sources.append(file('../native/DPAgenticSearch.mm', 'sourcecode.cpp.objcpp'))

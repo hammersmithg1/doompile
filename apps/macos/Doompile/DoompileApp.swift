@@ -1,4 +1,5 @@
 import AppKit
+import UserNotifications
 import React
 import React_RCTAppDelegate
 import ReactAppDependencyProvider
@@ -25,6 +26,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var updater: SPUStandardUpdaterController?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = InboxRoutes.shared
         NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleURLEvent(_:withReplyEvent:)), forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
     }
 
@@ -85,6 +87,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func checkForUpdates() { updater?.checkForUpdates(nil) }
 
+    @objc private func performShortcut(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? String else { return }
+        window?.makeKeyAndOrderFront(nil)
+        InboxRoutes.shared.open(action)
+    }
+
     private func createMenu() {
         let bar = NSMenu()
         let appMenu = NSMenu()
@@ -96,6 +104,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         updateItem.target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Завершить Doompile", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let notes = NSMenu(title: "Заметки")
+        let notesItem = NSMenuItem(title: "Заметки", action: nil, keyEquivalent: "")
+        notesItem.submenu = notes
+        bar.addItem(notesItem)
+        for (title, action, key) in [
+            ("Быстрая заметка", "capture", "n"), ("Добавить фото…", "photo", "p"),
+            ("Новая встреча", "meeting", "m"), ("Найти…", "search", "k"),
+        ] {
+            let item = notes.addItem(withTitle: title, action: #selector(performShortcut(_:)), keyEquivalent: key)
+            item.keyEquivalentModifierMask = ["meeting", "photo"].contains(action) ? [.command, .shift] : [.command]
+            item.representedObject = action
+            item.target = self
+        }
         let edit = NSMenu(title: "Правка")
         let editItem = NSMenuItem(title: "Правка", action: nil, keyEquivalent: "")
         editItem.submenu = edit

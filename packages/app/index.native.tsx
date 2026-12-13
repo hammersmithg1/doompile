@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, KeyboardAvoidingView, Linking, NativeModules, Platform, SafeAreaView, StatusBar, TurboModuleRegistry, View, useColorScheme, requireNativeComponent, type ViewProps, type NativeSyntheticEvent, type TurboModule } from 'react-native';
+import { KeyboardAvoidingView, Linking, NativeModules, Platform, SafeAreaView, StatusBar, TurboModuleRegistry, View, useColorScheme, requireNativeComponent, type ViewProps, type NativeSyntheticEvent, type TurboModule } from 'react-native';
 import type { JSONContent } from '@tiptap/core';
 import { Workspace, type EditorProps, type EditorCaret } from './src/Workspace';
 import { NotesRepository } from './src/repository';
+import { photoIds, Photos } from "./src/photos";
+import { readCache } from "./src/cache";
+import { clearDeviceAlerts } from "./src/useDeviceActions";
+import { draftPrefix } from './src/drafts';
 import type { Storage } from './src/model';
 import { apiRemote } from './src/remote';
 import { AuthScreen } from './src/AuthScreen';
@@ -33,10 +37,10 @@ const EditorView = requireNativeComponent<ViewProps & {
   onMediaAction?: (event: NativeSyntheticEvent<{ message: string }>) => void;
 }>('DPEditor');
 function RichEditor({ note, dark, autoFocus, active = true, onChange, readOnly = false, embedded = false, placeholder, onScrollAttempt, onCaretChange, visibleViewport, mediaState, onMediaAction, getCurrentDocument }: EditorProps) {
-  const [height, setHeight] = useState(120);
+  const [height, setHeight] = useState(60);
   const trackCaret = Platform.OS === 'ios' && embedded;
   const document = useEditorDocument(note, dark, autoFocus && active, onChange, readOnly, { embedded, placeholder, mediaEnabled: Boolean(onMediaAction), ...(trackCaret ? { trackCaret: true } : {}) }, getCurrentDocument);
-  return <EditorView style={embedded ? { height, minHeight: 100 } : { flex: 1, minHeight: 0 }} html={document.html} dark={dark} embedded={embedded} active={active} pointerEvents={active ? 'auto' : 'none'} accessibilityElementsHidden={!active} visibleViewport={trackCaret ? JSON.stringify(visibleViewport ?? null) : undefined} mediaState={JSON.stringify(mediaState ?? {})} documentPatch={JSON.stringify(document.documentPatch ?? {})} onMediaAction={event => {
+  return <EditorView style={embedded ? { height, minHeight: 60 } : { flex: 1, minHeight: 0 }} html={document.html} dark={dark} embedded={embedded} active={active} pointerEvents={active ? 'auto' : 'none'} accessibilityElementsHidden={!active} visibleViewport={trackCaret ? JSON.stringify(visibleViewport ?? null) : undefined} mediaState={JSON.stringify(mediaState ?? {})} documentPatch={JSON.stringify(document.documentPatch ?? {})} onMediaAction={event => {
     if (!active) return;
     try {
       const action = JSON.parse(event.nativeEvent.message) as EditorMediaAction;
@@ -45,19 +49,15 @@ function RichEditor({ note, dark, autoFocus, active = true, onChange, readOnly =
     } catch { /* Ignore malformed media bridge events. */ }
   }} onCaretChange={trackCaret ? event => onCaretChange?.(event.nativeEvent) : undefined} onScrollAttempt={event => onScrollAttempt?.(event.nativeEvent.deltaY)} onHeightChange={event => {
     const next = event.nativeEvent.height;
-    if (Number.isFinite(next)) setHeight(Math.max(100, Math.min(100000, next)));
+    if (Number.isFinite(next)) setHeight(Math.max(60, Math.min(100000, next)));
   }} onDocumentChange={event => {
     try { const content = JSON.parse(event.nativeEvent.content) as JSONContent; if (content.type === 'doc') document.change(content, event.nativeEvent); } catch { /* Ignore malformed bridge events. */ }
   }} />;
 }
 function Notes({ apiOrigin, session, reviewMode, reviewStorageKey, onUnauthorized, noteId }: { apiOrigin: string; session: Session | null; reviewMode?: boolean; reviewStorageKey: string; onUnauthorized: () => void; noteId?: string }) {
   const repository = useMemo(() => new NotesRepository(storage, reviewMode ? reviewStorageKey : `doompile:v2:${apiOrigin}:${session!.user.id}`, session ? apiRemote(apiOrigin, session.user.id, session.token, onUnauthorized) : undefined), [apiOrigin, session, reviewMode, reviewStorageKey]);
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', state => { if (state === 'active') void repository.sync(); });
-    return () => sub.remove();
-  }, [repository]);
   const reviewAudioOwner = reviewRecordingOwner(reviewStorageKey);
-  return <Workspace repository={repository} initialNoteId={noteId} synced={Boolean(session)} recordingEnvironment={{ apiOrigin, userId: session?.user.id ?? reviewAudioOwner, token: session?.token, offline: !session }} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
+  return <Workspace key={repository.key} repository={repository} initialNoteId={noteId} synced={Boolean(session)} recordingEnvironment={{ apiOrigin, userId: session?.user.id ?? reviewAudioOwner, token: session?.token, offline: !session }} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
 }
 export default function Application({ apiOrigin, reviewMode = false, reviewReset = false, reviewStorageKey = 'doompile:v2:review' }: NativeProps) {
   const dark = useColorScheme() === 'dark';
@@ -81,6 +81,13 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
         if (reviewMode) {
           if (reviewReset) {
             await NativeModules.DPAudioRecorder?.resetReviewRecordings?.(reviewRecordingOwner(reviewStorageKey));
+            if(reviewStorageKey.startsWith("doompile:v2:https://preview.invalid:")){
+              const cache=readCache(await storage.getItem(reviewStorageKey));
+              const photos=new Photos(storage,{apiOrigin,userId:reviewRecordingOwner(reviewStorageKey),offline:true});
+              await photos.clearReview(cache.notes.flatMap(note=>photoIds(note.content)));
+            }
+            await storage.setItem(draftPrefix(reviewStorageKey) + 'text', '');
+            await storage.setItem(draftPrefix(reviewStorageKey) + 'photos', '');
             await storage.setItem(reviewStorageKey, JSON.stringify({ version: 2, notes: [], pending: [] }));
           } else if (typeof NativeModules.DPAudioRecorder?.resetReviewRecordings === 'function') {
             // The native export exists only in Debug. Preview JS is minified
@@ -148,6 +155,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
   const content = !ready ? null : (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} reviewStorageKey={reviewStorageKey} noteId={noteId} onUnauthorized={() => {
     if (activeSession.current?.token !== session?.token) return;
     setSession(null);
+    clearDeviceAlerts();
     void storage.setItem(`session:${apiOrigin}`, '').catch(() => {});
     setError('Сеанс завершён. Войди ещё раз, чтобы продолжить синхронизацию.');
   }} /> : <AuthScreen

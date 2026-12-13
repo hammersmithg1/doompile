@@ -593,7 +593,7 @@ export class RecordingController {
     )
       this.openNote(id);
     else
-      this.set({ error: "Заметка встречи пока недоступна или была удалена." });
+      this.set({ error: "Заметка пока недоступна или была удалена." });
   }
   async play(id: string) {
     if (this.disposed) return;
@@ -624,7 +624,7 @@ export class RecordingController {
     if (typeof note !== "string")
       contains(note.content, (node) => {
         if (
-          node.type === "meetingLink" &&
+          (node.type === "meetingLink" || node.type === "noteLink") &&
           typeof node.attrs?.noteId === "string"
         ) {
           const target = this.repository
@@ -667,7 +667,7 @@ export class RecordingController {
         this.openNote(action.noteId);
       else
         this.set({
-          error: "Заметка встречи пока недоступна или была удалена.",
+          error: "Заметка пока недоступна или была удалена.",
         });
     } else if (action.type === "audio-playback") {
       if (

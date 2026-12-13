@@ -18,7 +18,7 @@ export type DocumentNode = {
 };
 export type { Note } from "../../../../packages/app/src/model";
 export const noteID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const nodeTypes = new Set(["doc", "paragraph", "text", "heading", "bulletList", "orderedList", "listItem", "blockquote", "codeBlock", "hardBreak", "horizontalRule", "taskList", "taskItem", "meeting", "audio", "meetingLink"]);
+const nodeTypes = new Set(["doc", "paragraph", "text", "heading", "bulletList", "orderedList", "listItem", "blockquote", "codeBlock", "hardBreak", "horizontalRule", "taskList", "taskItem", "meeting", "audio", "meetingLink", "noteLink", "photo"]);
 const markTypes = new Set(["bold", "italic", "underline", "strike", "code", "link"]);
 const timestamp = (value: unknown): value is string => typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value));
 function attributes(value: unknown): value is DocumentNode["attrs"] {
@@ -26,7 +26,7 @@ function attributes(value: unknown): value is DocumentNode["attrs"] {
   return Object.entries(value).every(([key, entry]) => key.length < 100 && !["__proto__", "constructor", "prototype"].includes(key) && (entry === null || typeof entry === "boolean" || (typeof entry === "number" && Number.isFinite(entry)) || (typeof entry === "string" && entry.length <= 8192)));
 }
 function recordingAttributes(type: string, attrs: DocumentNode["attrs"], content: unknown) {
-  if (!["meeting", "audio", "meetingLink"].includes(type)) return;
+  if (!["meeting", "audio", "meetingLink", "noteLink"].includes(type)) return;
   const id = (value: unknown) => typeof value === "string" && noteID.test(value);
   const title = (value: unknown) => typeof value === "string" && value.length <= 500;
   if (!attrs || !Number.isSafeInteger(attrs.durationMs) || (attrs.durationMs as number) < 0 || (attrs.durationMs as number) > 7 * 24 * 60 * 60 * 1000 || !timestamp(attrs.startedAt)) throw new RequestError("Некорректные данные записи.");
@@ -50,6 +50,15 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
     if (++count > 20000 || depth > 40 || !value || typeof value !== "object" || Array.isArray(value)) throw new RequestError("Некорректный документ заметки.");
     const node = value as Record<string, unknown>;
     if (typeof node.type !== "string" || !nodeTypes.has(node.type) || (node.text !== undefined && typeof node.text !== "string") || (node.attrs !== undefined && !attributes(node.attrs)) || (node.content !== undefined && !Array.isArray(node.content)) || (node.marks !== undefined && !Array.isArray(node.marks))) throw new RequestError("Некорректный документ заметки.");
+    if (node.type === "photo") {
+      const photo = node.attrs as DocumentNode["attrs"];
+      if (!photo || typeof photo.photoId !== "string" || !noteID.test(photo.photoId) ||
+          (photo.caption != null && typeof photo.caption !== "string") ||
+          (photo.captureId != null && (typeof photo.captureId !== "string" || !noteID.test(photo.captureId))) ||
+          (photo.capturedAt != null && !timestamp(photo.capturedAt)) ||
+          Object.keys(photo).some(key => !["photoId", "caption", "captureId", "capturedAt", "indent"].includes(key)) ||
+          (Array.isArray(node.content) && node.content.length)) throw new RequestError("Некорректная фотография.");
+    }
     recordingAttributes(node.type, node.attrs as DocumentNode["attrs"], node.content);
     const result: DocumentNode = { type: node.type };
     if (typeof node.text === "string") { result.text = node.text; text.push(node.text); }
@@ -85,7 +94,39 @@ export class Notes {
       CREATE TABLE IF NOT EXISTS note_mutations (note_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
         base_revision INTEGER NOT NULL, PRIMARY KEY(note_id, fingerprint, base_revision));
       INSERT OR IGNORE INTO note_revisions(note_id, revision, payload)
-        SELECT id, json_extract(payload, '$.revision'), payload FROM notes;`);
+        SELECT id, json_extract(payload, '$.revision'), payload FROM notes;
+      CREATE TABLE IF NOT EXISTS note_changes (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE,
+        note_id TEXT);
+      INSERT INTO note_changes(token, note_id)
+        SELECT lower(hex(randomblob(16))), NULL WHERE NOT EXISTS (SELECT 1 FROM note_changes);
+      CREATE TRIGGER IF NOT EXISTS track_note_insert AFTER INSERT ON notes BEGIN
+        INSERT INTO note_changes(token, note_id) VALUES(lower(hex(randomblob(16))), NEW.id);
+      END;
+      CREATE TRIGGER IF NOT EXISTS track_note_update AFTER UPDATE OF payload ON notes BEGIN
+        INSERT INTO note_changes(token, note_id) VALUES(lower(hex(randomblob(16))), NEW.id);
+      END;
+      CREATE TRIGGER IF NOT EXISTS trim_note_changes AFTER INSERT ON note_changes
+        WHEN NEW.seq % 1024 = 0 BEGIN
+        DELETE FROM note_changes WHERE seq <= NEW.seq - 10000;
+      END;`);
+  }
+  /** Opaque markers belong to one account and one database history. A restored
+   * backup or expired marker falls back to the full snapshot. Read both the
+   * marker and the corresponding bodies in a single SQLite snapshot. */
+  changes(after?: string | null): { notes: Note[]; cursor: string } {
+    this.db.exec("BEGIN");
+    try {
+      const row = after && /^[a-f0-9]{32}$/.test(after)
+        ? this.db.prepare("SELECT seq FROM note_changes WHERE token=?").get(after) : undefined;
+      const cursor = this.db.prepare("SELECT token FROM note_changes ORDER BY seq DESC LIMIT 1").get()!.token as string;
+      const notes = !row ? this.list() : after === cursor ? [] :
+        this.db.prepare(`SELECT payload FROM notes WHERE id IN
+          (SELECT note_id FROM note_changes WHERE seq>?) ORDER BY updated_at DESC,id`)
+          .all(row.seq).map(item => JSON.parse(item.payload as string) as Note);
+      this.db.exec("COMMIT");
+      return { notes, cursor };
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
   list(): Note[] { return (this.db.prepare("SELECT payload FROM notes ORDER BY updated_at DESC,id").all() as { payload: string }[]).map(row => JSON.parse(row.payload)); }
   get(id: string): Note | null { const row = this.db.prepare("SELECT payload FROM notes WHERE id=?").get(id) as { payload: string } | undefined; return row ? JSON.parse(row.payload) : null; }
@@ -130,6 +171,14 @@ export class Notes {
         this.db.exec("COMMIT"); return { ok: true, note: current };
       }
       const processed = () => this.db.prepare("INSERT OR IGNORE INTO note_mutations(note_id, fingerprint, base_revision) VALUES (?, ?, ?)").run(draft.id, fingerprint, baseRevision);
+      // A file's first save is insert-only. An offline reimport must never
+      // overwrite a more recent edit or resurrect a deleted page. Local edits
+      // made before that first save carry a base and use normal merging.
+      if (current && !suppliedBase && baseRevision === 0 && draft.content.attrs?.importKey === draft.id) {
+        processed();
+        this.db.exec("COMMIT");
+        return {ok:true,note:current};
+      }
       this.record(draft);
       // Retry after a lost response must not create a conflict or extra revision.
       if (current && versionKey(current) === versionKey(draft)) { processed(); this.db.exec("COMMIT"); return { ok: true, note: current }; }

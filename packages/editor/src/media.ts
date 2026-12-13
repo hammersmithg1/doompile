@@ -10,6 +10,7 @@ export type EditorMediaAction =
   | { type: 'note-open'; noteId: string };
 
 export type EditorMediaState = {
+  photos?: Record<string, string | null>;
   recording?: { meetingId?: string; id: string; status: 'recording' | 'interrupted'; durationMs: number } | null;
   playback?: { id: string; status: 'playing' | 'paused' | 'stopped'; durationMs: number; positionMs: number } | null;
   error?: string | null;
@@ -176,7 +177,7 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     when.textContent = dateLabel(current.attrs.startedAt);
     timer.textContent = recordingTime(currentDuration);
     timer.hidden = !recording;
-    record.hidden = !meeting || readOnly || Boolean(audioId) && !recording;
+    record.hidden = !meeting || readOnly;
     record.disabled = !enabled || !meetingId || Boolean(state.recording && !recording);
     const stop = recording?.status === 'recording';
     const recordIcon = stop ? 'square' : 'mic';
@@ -185,7 +186,7 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
       record.firstElementChild?.replaceWith(...Array.from(temp.childNodes));
       record.dataset.icon = recordIcon;
     }
-    recordText.textContent = stop ? 'Завершить' : 'Записать';
+    recordText.textContent = stop ? 'Завершить' : audioId ? 'Дополнить' : 'Записать';
     record.setAttribute('aria-label', stop ? 'Завершить запись встречи' : 'Записать встречу');
     record.title = !enabled || !meetingId ? 'Запись недоступна в этом просмотре' : record.disabled ? 'Сначала заверши текущую запись' : record.getAttribute('aria-label')!;
     recordingStatus.textContent = stop ? 'Идёт запись · можно продолжать заметки' : current.attrs.status === 'interrupted' ? 'Запись прервана · сохранена доступная часть' : '';
@@ -245,8 +246,8 @@ export const Audio = Node.create({
   addNodeView: () => mediaView(false),
 });
 
-export const MeetingLink = Node.create({
-  name: 'meetingLink', group: 'block', atom: true,
+const linkedNote = (name: 'meetingLink' | 'noteLink') => Node.create({
+  name, group: 'block', atom: true,
   addAttributes: () => ({
     noteId: { default: null, parseHTML: (element: HTMLElement) => identifier(element.dataset.noteId), renderHTML: attrs => attrs.noteId ? { 'data-note-id': attrs.noteId } : {} },
     title: { default: 'Встреча', parseHTML: (element: HTMLElement) => (element.dataset.title ?? 'Встреча').slice(0, 180), renderHTML: attrs => ({ 'data-title': String(attrs.title ?? 'Встреча').slice(0, 180) }) },
@@ -255,12 +256,12 @@ export const MeetingLink = Node.create({
     captureId: { default: null, rendered: false, keepOnSplit: false },
     capturedAt: { default: null, rendered: false, keepOnSplit: false },
   }),
-  parseHTML: () => [{ tag: 'section[data-type="meetingLink"]', getAttrs: element => identifier(element.dataset.noteId) && date(element.dataset.startedAt) ? {} : false }],
-  renderHTML: ({ HTMLAttributes, node }) => ['section', mergeAttributes(HTMLAttributes, { 'data-type': 'meetingLink' }), String(node.attrs.title || 'Встреча')],
+  parseHTML: () => [{ tag: 'section[data-type="' + name + '"]', getAttrs: element => identifier(element.dataset.noteId) && date(element.dataset.startedAt) ? {} : false }],
+  renderHTML: ({ HTMLAttributes, node }) => ['section', mergeAttributes(HTMLAttributes, { 'data-type': name }), String(node.attrs.title || 'Встреча')],
   addNodeView: () => ({ node }) => {
     let current = node;
-    const dom = document.createElement('section'); dom.className = 'meeting-link'; dom.contentEditable = 'false'; dom.dataset.type = 'meetingLink';
-    const open = button('Открыть заметку встречи', 'calendar', 'meeting-link-open');
+    const dom = document.createElement('section'); dom.className = 'meeting-link'; dom.contentEditable = 'false'; dom.dataset.type = name;
+    const open = button(name === 'noteLink' ? 'Открыть заметку' : 'Открыть заметку встречи', name === 'noteLink' ? 'file' : 'calendar', 'meeting-link-open');
     const copy = document.createElement('span'); copy.className = 'meeting-link-copy';
     const title = document.createElement('strong'); const detail = document.createElement('small');
     copy.append(title, detail); open.append(copy); dom.append(open);
@@ -269,12 +270,74 @@ export const MeetingLink = Node.create({
       const linked = noteId ? window.__DOOMPILE_MEDIA_STATE__?.noteLinks?.[noteId] : undefined;
       dom.dataset.unavailable = String(linked?.available === false);
       title.textContent = linked?.title || String(current.attrs.title ?? 'Встреча');
-      detail.textContent = linked?.available === false ? 'Заметка недоступна' : [dateLabel(current.attrs.startedAt), recordingTime(current.attrs.durationMs)].filter(Boolean).join(' · ');
+      detail.textContent = linked?.available === false ? 'Заметка недоступна' : [dateLabel(current.attrs.startedAt), name === 'noteLink' ? '' : recordingTime(current.attrs.durationMs)].filter(Boolean).join(' · ');
       open.disabled = !noteId || linked?.available === false || !window.__DOOMPILE_OPTIONS__?.mediaEnabled;
     };
     open.addEventListener('click', () => { const noteId = identifier(current.attrs.noteId); if (noteId && !open.disabled) send({ type: 'note-open', noteId }); });
     window.addEventListener('doompile-media-state', render);
     render();
     return { dom, update(next) { if (next.type !== current.type) return false; current = next; render(); return true; }, stopEvent: () => true, ignoreMutation: () => true, destroy() { window.removeEventListener('doompile-media-state', render); } };
+  },
+});
+
+export const MeetingLink = linkedNote('meetingLink');
+export const NoteLink = linkedNote('noteLink');
+
+/** Only an account-scoped ID and caption enter ProseMirror. The host resolves
+ * the bytes, so neither file URLs nor credentials are exposed to pasted HTML. */
+export const Photo = Node.create({
+  name: "photo", group: "block", atom: true,
+  addAttributes: () => ({
+    photoId: { default: null, rendered: false },
+    caption: { default: "", rendered: false },
+    captureId: { default: null, rendered: false, keepOnSplit: false },
+    capturedAt: { default: null, rendered: false, keepOnSplit: false },
+  }),
+  renderHTML: ({ node }) => ["figure", { "data-type": "photo" }, String(node.attrs.caption || "Фотография")],
+  addNodeView: () => ({ node, getPos, editor }) => {
+    let current = node;
+    const figure = document.createElement("figure");
+    figure.className = "photo-block";
+    figure.contentEditable = "false";
+    const image = document.createElement("img");
+    const status = document.createElement("span");
+    const caption = document.createElement("textarea");
+    caption.setAttribute("aria-label", "Подпись к фото");
+    caption.maxLength = 8192;
+    caption.rows = 1;
+    caption.readOnly = Boolean(window.__DOOMPILE_READONLY__);
+    caption.placeholder = caption.readOnly ? "" : "Добавить подпись";
+    const fit = () => {
+      caption.style.height = "auto";
+      caption.style.height = Math.min(230, Math.max(34, caption.scrollHeight)) + "px";
+    };
+    caption.addEventListener("input", () => {
+      if (!editor.isEditable || caption.readOnly) return;
+      const pos = getPos();
+      if (typeof pos === "number") editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...current.attrs, caption: caption.value }));
+      fit();
+    });
+    const render = () => {
+      const id = identifier(current.attrs.photoId);
+      const data = id && window.__DOOMPILE_MEDIA_STATE__?.photos?.[id];
+      const available = Boolean(data && /^data:image\/(png|jpeg);base64,/.test(data));
+      if (available && image.getAttribute("src") !== data) image.src = data!;
+      if (!available) image.removeAttribute("src");
+      image.alt = current.attrs.caption || "Фотография";
+      image.hidden = !available;
+      status.hidden = available;
+      status.textContent = data === null ? "Фотография пока недоступна" : "Загружаем фото…";
+      if (caption.value !== current.attrs.caption) caption.value = current.attrs.caption || "";
+      caption.hidden = caption.readOnly && !caption.value;
+      requestAnimationFrame(fit);
+    };
+    figure.append(image, status, caption);
+    window.addEventListener("doompile-media-state", render);
+    render();
+    return { dom: figure,
+      update(next) { if (next.type !== current.type) return false; current = next; render(); return true; },
+      stopEvent(event) { return event.target === caption; }, ignoreMutation: () => true,
+      destroy() { window.removeEventListener("doompile-media-state", render); },
+    };
   },
 });

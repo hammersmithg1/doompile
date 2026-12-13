@@ -1,5 +1,11 @@
 import type { JSONContent } from '@tiptap/core';
 
+// The editor must round-trip schedule and provenance when a body is edited.
+export const metadataFields = [
+  "eventDate", "eventTime", "eventMinutes", "repeat", "repeatDays", "repeatUntil", "exceptDates",
+  "seriesId", "occurrence", "importKey", "sourceDate",
+] as const;
+
 export const isBlockDocument = (content: JSONContent): boolean => content.attrs?.editorVersion === 2;
 
 export const createBlockDocument = (): JSONContent => ({
@@ -21,21 +27,23 @@ export function noteDocument(note: { title: string; content: JSONContent }): JSO
   };
 }
 
-function text(node: JSONContent): string {
+export function documentText(node: JSONContent): string {
   if (node.type === 'hardBreak') return '\n';
   if (typeof node.text === 'string') return node.text;
   if (node.type === 'audio') return 'Голосовое сообщение';
+  if (node.type === 'photo') return String(node.attrs?.caption || 'Фотография');
+  if (node.type === 'noteLink') return String(node.attrs?.title || 'Заметка');
   if (node.type === 'meetingLink') return String(node.attrs?.title || 'Встреча');
-  const value = (node.content ?? []).map(text).join(['doc', 'listItem', 'taskItem', 'bulletList', 'orderedList', 'taskList', 'blockquote', 'meeting'].includes(node.type ?? '') ? '\n' : '');
-  return node.type === 'meeting' ? `${String(node.attrs?.title || 'Встреча')}\n${value}` : value;
+  const value = (node.content ?? []).map(documentText).join(['doc', 'listItem', 'taskItem', 'bulletList', 'orderedList', 'taskList', 'blockquote', 'meeting'].includes(node.type ?? '') ? '\n' : '');
+  return node.type === 'meeting' ? [String(node.attrs?.title || 'Встреча'), value].filter(Boolean).join('\n') : value;
 }
 
 export function documentTitle(content: JSONContent): string {
-  return text(content).split('\n').map(line => line.trim()).find(Boolean)?.slice(0, 500) ?? '';
+  return documentText(content).split('\n').map(line => line.trim()).find(Boolean)?.slice(0, 500) ?? '';
 }
 
 export function documentPreview(content: JSONContent): string {
-  const lines = text(content).split('\n');
+  const lines = documentText(content).split('\n');
   const first = lines.findIndex(line => line.trim());
   return lines.slice(first + 1).join(' ').replace(/\s+/g, ' ').trim().slice(0, 280);
 }

@@ -4,6 +4,7 @@ import { Workspace } from '../../../packages/app/src/Workspace';
 import { NotesRepository } from '../../../packages/app/src/repository';
 import { apiRemote } from '../../../packages/app/src/remote';
 import { AuthScreen } from '../../../packages/app/src/AuthScreen';
+import { Transfers } from "./transfers";
 import { RichEditor } from './editor';
 import { browserStorage } from '../lib/client/browser-storage';
 
@@ -31,7 +32,7 @@ function Notes({ userId, initialNoteId, onUnauthorized }: { userId: string; init
     window.addEventListener('online', sync); window.addEventListener('focus', sync);
     return () => { window.removeEventListener('online', sync); window.removeEventListener('focus', sync); };
   }, [repository]);
-  return <Workspace repository={repository} synced recordingEnvironment={{ userId, apiOrigin: '' }} initialNoteId={initialNoteId} brandImageSource={{ uri: '/brand/app-192.png' }} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
+  return <Workspace key={repository.key} repository={repository} synced renderTransfers={props => <Transfers {...props} repository={repository} userId={userId} />} recordingEnvironment={{ userId, apiOrigin: '' }} initialNoteId={initialNoteId} brandImageSource={{ uri: '/brand/app-192.png' }} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
 }
 export function Application({ initialNoteId }: { initialNoteId?: string }) {
   const [session, setSession] = useState<Session | null>(null);

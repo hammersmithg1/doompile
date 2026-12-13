@@ -8,13 +8,14 @@ export type DailyCapture = {
   text: string;
   capturedAt: string;
   node: JSONContent;
-  kind: "text" | "audio" | "meeting";
+  kind: "text" | "audio" | "meeting" | "photo" | "note";
+  photoId?: string;
   audioId?: string;
   noteId?: string;
   durationMs?: number;
 };
 export type DailyTask = { id: string; text: string; checked: boolean };
-const uuidPattern =
+export const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function localDateKey(date: Date = new Date()): string {
@@ -77,11 +78,12 @@ export function dailyCaptures(
     id: String(node.attrs!.captureId),
     text: documentText(node),
     capturedAt:
-      typeof node.attrs?.capturedAt === "string" ? node.attrs.capturedAt : "",
+      typeof node.attrs?.capturedAt === "string" && Number.isFinite(Date.parse(node.attrs.capturedAt)) ? node.attrs.capturedAt : "",
     node,
-    kind: node.type === "audio" ? "audio" : node.type === "meetingLink" ? "meeting" : "text",
+    kind: node.type === "audio" ? "audio" : node.type === "meetingLink" ? "meeting" : node.type === "photo" ? "photo" : node.type === "noteLink" ? "note" : "text",
+    ...(node.type === "photo" && typeof node.attrs?.photoId === "string" ? { photoId: node.attrs.photoId } : {}),
     ...(node.type === "audio" && typeof node.attrs?.audioId === "string" ? { audioId: node.attrs.audioId } : {}),
-    ...(node.type === "meetingLink" && typeof node.attrs?.noteId === "string" ? { noteId: node.attrs.noteId } : {}),
+    ...((node.type === "meetingLink" || node.type === "noteLink") && typeof node.attrs?.noteId === "string" ? { noteId: node.attrs.noteId } : {}),
     ...(["audio", "meetingLink"].includes(node.type ?? "") && typeof node.attrs?.durationMs === "number" ? { durationMs: node.attrs.durationMs } : {}),
   }));
 }

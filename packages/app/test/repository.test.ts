@@ -71,12 +71,11 @@ test('failed disk write reports an error and sends no unsaved edit to the server
   const remote: Remote = { async list() { return []; }, async put(note) { puts++; return { note: { ...note, revision: 1 } }; } };
   const repository = new NotesRepository(disk, 'notes', remote);
   await repository.load();
-  await turn();
-  await disk.finish(0);
-  await turn();
+  await repository.sync();
+  assert.equal(disk.writes.length,0);
   repository.create();
   await turn();
-  disk.writes[1].gate.reject(new Error('disk full'));
+  disk.writes[0].gate.reject(new Error('disk full'));
   await turn();
   assert.equal(repository.getSnapshot().status, 'error');
   assert.equal(puts, 0);
@@ -99,26 +98,25 @@ test('every edit during an in-flight upload reaches disk before the next upload'
   };
   const repository = new NotesRepository(disk, 'notes', remote);
   await repository.load();
+  await repository.sync();
+  assert.equal(disk.writes.length,0);
+  const id = repository.create();
   await turn();
   await disk.finish(0);
   await turn();
-  const id = repository.create();
-  await turn();
-  await disk.finish(1);
-  await disk.finish(2);
   assert.equal(sent.length, 1);
   repository.update(id, { title: 'Правка во время отправки' });
   await turn();
   firstAck.resolve({ note: { ...sent[0].note, revision: 1 } });
   await turn();
   assert.equal(sent.length, 1);
-  await disk.finish(3);
+  await disk.finish(1);
   assert.equal(sent.length, 1);
-  await disk.finish(4);
+  await disk.finish(2);
   assert.equal(sent.length, 2);
   assert.equal(sent[1].base, 1);
   assert.equal(sent[1].note.title, 'Правка во время отправки');
-  await disk.finish(5);
+  await disk.finish(3);
   await turn();
   assert.equal(repository.getSnapshot().status, 'saved');
   assert.equal(JSON.parse(disk.value!).pending.length, 0);
@@ -220,4 +218,43 @@ test('a fetched server version remains available offline after deduplication and
   await reopened.load();
   assert.equal((await reopened.version(current.id, serverID)).note.title, original.title);
   assert.equal((await reopened.history(current.id)).versions[0].id, serverID);
+});
+
+
+test('large imports persist in bounded batches and retry only unfinished operations', async()=>{
+  let raw:string|null=null, writes=0, running=0, peak=0;
+  let fail=true;
+  const calls=new Map<string,number>();
+  const records=Array.from({length:122},(_,i)=>{
+    const note=newNote();
+    note.content={type:'doc',attrs:{editorVersion:2,importKey:note.id},content:[
+      {type:'paragraph',content:[{type:'text',text:'Заметка '+i}]}]};
+    return note;
+  });
+  const repository=new NotesRepository({
+    async getItem(){return raw;},
+    async setItem(_,value){writes++;raw=value;},
+  }, 'notes', {
+    async list(){return [];},
+    async put(note){
+      calls.set(note.id,(calls.get(note.id)||0)+1);
+      peak=Math.max(peak,++running);
+      await Promise.resolve();
+      running--;
+      if(fail && note.id===records[6].id) throw new Error('test network failure');
+      return {note:{...note,revision:1}};
+    }
+  });
+  await repository.load();await repository.sync();
+  assert.equal(repository.importNotes(records),122);
+  await repository.flush();await repository.sync();
+  assert.equal(repository.getSnapshot().status,'offline');
+  assert.equal(JSON.parse(raw!).pending.length,115);
+  fail=false;
+  await repository.sync();
+  assert.equal(JSON.parse(raw!).pending.length,0);
+  assert.ok(writes<=6);
+  assert.equal(peak,4);
+  for(const entry of records) assert.equal(calls.get(entry.id),entry===records[6]?2:1);
+  assert.equal(repository.getSnapshot().status,'saved');
 });

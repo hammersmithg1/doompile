@@ -1,0 +1,225 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { strToU8, zipSync } from "fflate";
+import { getSchema } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import { TaskList, TaskItem } from "@tiptap/extension-list";
+import { BlockDocument } from "../../../../packages/editor/src/blocks";
+import { Photo, Audio, Meeting, MeetingLink, NoteLink } from "../../../../packages/editor/src/media";
+import { documentText, newNote, type Storage } from "../../../../packages/app/src/model";
+import { library } from "../../../../packages/app/src/library";
+import { dailyCaptures } from "../../../../packages/app/src/daily";
+import { calendarEntries, exportCalendar } from "./calendar";
+import { collectFiles, relativePath } from "./import-archive";
+import { csvBlocks } from "./import-markdown";
+import { inspectImport } from "./import-package";
+import { agendaIndex, meetingDocument } from "../../../../packages/app/src/agenda";
+import { NotesRepository } from "../../../../packages/app/src/repository";
+import { parseNote } from "../server/notes";
+
+const schema = getSchema([
+  StarterKit,
+  TaskList,
+  TaskItem.configure({ nested: true }),
+  BlockDocument,
+  Audio,
+  Meeting,
+  MeetingLink,
+  NoteLink,
+  Photo,
+]);
+const archive = (files: Record<string, string>) =>
+  new File(
+    [
+      zipSync(
+        Object.fromEntries(Object.entries(files).map(([name, value]) => [name, strToU8(value)])),
+      ).slice().buffer,
+    ],
+    "notes.zip",
+  );
+const input = [
+  "BEGIN:VCALENDAR",
+  "VERSION:2.0",
+  "BEGIN:VEVENT",
+  "UID:plan",
+  "SUMMARY:Неделя",
+  "DTSTART:20261109T100000",
+  "DTEND:20261109T104500",
+  "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=6",
+  "EXDATE:20261111T100000",
+  "DESCRIPTION:Вопросы\\nКонтекст",
+  "END:VEVENT",
+  "BEGIN:VEVENT",
+  "UID:plan",
+  "RECURRENCE-ID:20261116T100000",
+  "SUMMARY:Перенос",
+  "DTSTART:20261117T103000",
+  "DURATION:PT30M",
+  "END:VEVENT",
+  "BEGIN:VEVENT",
+  "UID:holiday",
+  "SUMMARY:Выходной",
+  "DTSTART;VALUE=DATE:20261121",
+  "DTEND;VALUE=DATE:20261122",
+  "END:VEVENT",
+  "END:VCALENDAR",
+].join("\r\n");
+
+test("Notion zip preserves hierarchy, local attachments and page links without evaluating exported HTML", async () => {
+  const parent = "Поход 12345678123456781234567812345678";
+  const child = parent + "/Маршрут 76543210765432107654321076543210.md";
+  const sample = archive({
+    [parent + ".md"]:
+      "# Поход\n\n- [ ] Собрать **рюкзак**\n  - [x] Билеты\n\n[Гора](" +
+      encodeURI(child) +
+      ")\n\n![Тропа](" +
+      encodeURI(parent) +
+      "/1.png)\n\n[опасная](javascript:alert)\n\n![другое](https://example.org/a)\n\n<aside>Текст</aside>",
+    [child]: "# Тропа\n\n> Крутой подъём\n\n[Ссылка](https://example.org/path)",
+    [parent + "/1.png"]: "png",
+    "Снаряжение.csv": 'Имя,Количество\n"Ботинки, синие",1\n"Синий\nрюкзак",1',
+    "other.mov": "unread",
+  });
+  const result = await inspectImport([sample], []);
+  assert.equal(result.notes.length, 3);
+  assert.equal(result.images.size, 1);
+  assert.ok(result.problems >= 3);
+  const a = result.notes.find((n) => n.title === "Поход")!,
+    b = result.notes.find((n) => n.title === "Тропа")!;
+  assert.equal(b.content.attrs?.parentId, a.id);
+  assert.equal(a.content.content?.find((n) => n.type === "noteLink")?.attrs?.noteId, b.id);
+  assert.match(documentText(a.content), /Текст/);
+  assert.ok(!JSON.stringify(a).includes("javascript:"));
+  assert.deepEqual(
+    library(result.notes).tasks.map((t) => t.checked),
+    [false, true],
+  );
+  const duplicate = await inspectImport([sample], result.notes);
+  assert.equal(duplicate.notes.length, 0);
+  assert.equal(duplicate.images.size, 0);
+  assert.equal(duplicate.duplicates, 3);
+  for (const n of result.notes) {
+    schema.nodeFromJSON(n.content).check();
+    parseNote(n, n.id);
+  }
+  assert.equal(csvBlocks('Имя\n"красный, синий"', "Вещи").length, 3);
+});
+
+test("paths are confined to the virtual export and oversized archives are bounded during decompression", async () => {
+  assert.equal(relativePath("Каталог/Текст.md", "../img%20test.png"), "img test.png");
+  assert.equal(relativePath("Текст.md", "%2e%2e/other"), null);
+  assert.equal(relativePath("Текст.md", "https://example.com/image.jpg"), null);
+  await assert.rejects(collectFiles([archive({ "../page.md": "hello" })], () => {}));
+  await assert.rejects(collectFiles([archive({ "page.md": "a".repeat(2200000) })], () => {}));
+});
+
+test("iCalendar events include timed, all-day, bounded multi-day repetition, exclusions and overrides", async () => {
+  const result = await inspectImport([new File([input], "Расписание.ics")], []);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.meetings, 3);
+  const index = agendaIndex(result.notes);
+  assert.equal(index.on("2026-11-09")[0]?.time, "10:00");
+  assert.equal(index.on("2026-11-09")[0]?.minutes, 45);
+  assert.equal(index.on("2026-11-11").length, 0);
+  assert.equal(index.on("2026-11-16").length, 0);
+  assert.equal(index.on("2026-11-17")[0]?.time, "10:30");
+  assert.equal(index.on("2026-11-18").length, 1);
+  assert.equal(index.on("2026-11-21")[0]?.minutes, 1440);
+  assert.equal(index.on("2026-11-25").length, 1);
+  assert.equal(index.on("2026-11-30").length, 0);
+  for (const n of result.notes) {
+    schema.nodeFromJSON(n.content).check();
+    parseNote(n, n.id);
+  }
+  const exported = exportCalendar(result.notes);
+  const events = calendarEntries(exported, (reason) => assert.fail(reason));
+  const restored = agendaIndex(
+    events.map(({ plan }) => {
+      const n = newNote();
+      return { ...n, title: plan.title, content: meetingDocument(n.id, plan) };
+    }),
+  );
+  for (const date of [
+    "2026-11-09",
+    "2026-11-11",
+    "2026-11-16",
+    "2026-11-17",
+    "2026-11-21",
+    "2026-11-25",
+    "2026-11-30",
+  ])
+    assert.deepEqual(
+      restored.on(date).map((n) => n.time),
+      index.on(date).map((n) => n.time),
+    );
+});
+test("calendar supports IANA time zones without VTIMEZONE, reports unsupported rules and skips cancelled slots", async () => {
+  const calendar = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "BEGIN:VEVENT",
+    "UID:visit",
+    "SUMMARY:Первый день",
+    "DTSTART;TZID=Asia/Tokyo:20261008T150000",
+    "DURATION:PT1H",
+    "RRULE:FREQ=DAILY",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:visit",
+    "STATUS:CANCELLED",
+    "RECURRENCE-ID;TZID=Asia/Tokyo:20261009T150000",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:err",
+    "DTSTART:20261109T100000",
+    "RRULE:FREQ=MONTHLY;BYDAY=4TH",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+  const warnings: string[] = [];
+  const result = calendarEntries(calendar, (text) => warnings.push(text));
+  assert.equal(result.length, 1);
+  assert.equal(warnings.length, 1);
+  assert.equal(
+    result[0].plan.time,
+    String(new Date("2026-10-08T06:00:00Z").getHours()).padStart(2, "0") + ":00",
+  );
+  assert.equal(result[0].plan.except?.length, 1);
+});
+test("only Saved Messages are added to their original days, preserving the existing day and ignoring retries", async () => {
+  const message = {
+    type: "message",
+    id: 12,
+    date: "2026-11-08T11:00:00",
+    text: ["Парк ", { type: "text_link", text: "Карта", href: "https://example.org/plan" }],
+  };
+  const data = {
+    chats: {
+      list: [
+        { type: "saved_messages", id: 2, messages: [message] },
+        { type: "private_group", messages: [{ ...message, text: "Группа" }] },
+      ],
+    },
+  };
+  const source = new File([JSON.stringify(data)], "result.json");
+  const { messages } = await inspectImport([source], []);
+  assert.equal(messages.length, 1);
+  let raw: string | null = null;
+  const storage: Storage = {
+    async getItem() {
+      return raw;
+    },
+    async setItem(_, s) {
+      raw = s;
+    },
+  };
+  const repo = new NotesRepository(storage, "library");
+  await repo.load();
+  repo.appendDailyCapture("2026-11-08", "Местная запись");
+  assert.equal(repo.importNotes([], messages), 1);
+  assert.equal(repo.importNotes([], messages), 0);
+  await repo.flush();
+  assert.equal(dailyCaptures(repo.getSnapshot().notes[0]).length, 2);
+  assert.match(raw!, /example.org\/plan/);
+  assert.doesNotMatch(raw!, /Группа/);
+});

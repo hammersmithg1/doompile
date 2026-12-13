@@ -35,22 +35,13 @@ export const emptyDocument = (): JSONContent => ({
   content: [{ type: "paragraph" }],
 });
 export function uuid(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
     const r = Math.floor(Math.random() * 16);
     return (c === "x" ? r : (r & 3) | 8).toString(16);
   });
 }
-export function documentText(content: JSONContent): string {
-  if (content.type === "hardBreak") return "\n";
-  if (typeof content.text === "string") return content.text;
-  const body = (content.content || [])
-    .map(documentText)
-    .join(["doc", "bulletList", "orderedList", "listItem", "blockquote", "taskList", "taskItem", "meeting"].includes(content.type ?? "") ? "\n" : "");
-  if (content.type === "audio") return "Голосовое сообщение";
-  if (content.type === "meetingLink") return String(content.attrs?.title || "Встреча");
-  if (content.type === "meeting") return [String(content.attrs?.title || "Встреча"), body].filter(Boolean).join("\n");
-  return body;
-}
+export { documentText } from "../../editor/src/content";
 export function newNote(): Note {
   const now = new Date().toISOString();
   return {

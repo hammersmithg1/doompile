@@ -96,7 +96,8 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
     const weekEnd = addDays(day, 6 - ((date.getDay() + 6) % 7));
     await page.getByTestId(`date-${weekEnd}`).focus();
     let reachedDocument = false;
-    for (let index = 0; index < 3; index++) {
+    // The day's agenda and task controls come before the document link.
+    for (let index = 0; index < 8; index++) {
       await page.keyboard.press('Tab');
       const focus = await page.evaluate(() => ({
         id: document.activeElement?.getAttribute('data-testid'),
@@ -117,7 +118,7 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(composer).toBeVisible();
   await expect(page.getByTestId('send-capture')).toBeHidden();
   await expect(page.getByTestId('record-microphone')).toBeVisible();
-  await expect(page.getByTestId('attach-placeholder')).toBeDisabled();
+  await expect(page.getByTestId('capture-options')).toBeEnabled();
   const embeddedFrame = page.getByTestId(`daily-day-${day}`).locator('iframe');
   const bodyEditor = page.getByTestId(`daily-day-${day}`).frameLocator('iframe').getByRole('textbox', { name: 'Текст заметки' });
   await expect(bodyEditor).toContainText('Сегодня хочется меньше переключаться');
