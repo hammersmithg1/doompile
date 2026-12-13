@@ -109,7 +109,9 @@ jobs:
         run: |
           if [ "$PREVIEW_PLATFORM" = ios ]; then
             simulator_id=$(python3 .agents/ci/select_ios_simulator.py)
-            xcrun simctl boot "$simulator_id" || true
+            if [ "$PREVIEW_SCENARIO" = photo ] || [ "$PREVIEW_SCENARIO" = share ]; then
+              xcrun simctl boot "$simulator_id" || true
+            fi
             echo "PREVIEW_SIMULATOR=$simulator_id" >> "$GITHUB_ENV"
             echo "PREVIEW_DESTINATION=platform=iOS Simulator,id=$simulator_id,arch=${{ steps.fingerprint.outputs.arch }}" >> "$GITHUB_ENV"
           else
@@ -159,6 +161,11 @@ jobs:
         with:
           node-version: 22.18.0
           cache: npm
+      # Cold Simulator startup competes with the cache downloads on hosted Macs.
+      # Photo and Share already started the same device to prepare their fixture.
+      - name: Boot iOS Simulator after downloads
+        if: matrix.platform == 'ios' && inputs.scenario != 'photo' && inputs.scenario != 'share'
+        run: xcrun simctl boot "$PREVIEW_SIMULATOR" || true
       - run: npm ci
       - run: npm run shared:check
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

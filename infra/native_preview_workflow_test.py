@@ -92,6 +92,33 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         for position in (start, check):
             self.assertEqual(source[:position].rstrip().splitlines()[-1].strip(), selector)
 
+    def test_only_photo_scenarios_start_the_simulator_before_downloads(self):
+        source = self.source
+        select = source.index('- name: Start preview destination')
+        photo = source.index('- name: Start loading the local photo')
+        boot = source.index('- name: Boot iOS Simulator after downloads')
+        self.assertLess(source.index('Unpack the selected native shell'), boot)
+        self.assertLess(source.index('actions/setup-node@'), boot)
+        self.assertLess(boot, source.index('- run: npm ci'))
+        self.assertIn("if: matrix.platform == 'ios' && inputs.scenario != 'photo' && inputs.scenario != 'share'",
+                      source[boot:source.index('- run: npm ci')])
+        self.assertEqual(source.count('xcrun simctl boot '), 2)
+        self.assertIn('xcrun simctl boot "$PREVIEW_SIMULATOR"', source[boot:source.index('- run: npm ci')])
+        self.assertIn('xcrun simctl bootstatus "$PREVIEW_SIMULATOR" -b', source[boot:])
+        script = textwrap.dedent(source[select:photo].split('run: |', 1)[1])
+        script = script.replace('${{ steps.fingerprint.outputs.arch }}', 'arm64')
+        script = script.replace('$(python3 .agents/ci/select_ios_simulator.py)', 'device-id')
+        script = script.replace('xcrun simctl boot', 'echo boot')
+        for platform, scenario in CASES:
+            with self.subTest(platform=platform, scenario=scenario):
+                result = subprocess.run(
+                    ['bash', '-eu', '-c', script],
+                    env={**os.environ, 'GITHUB_ENV': os.devnull, 'PREVIEW_PLATFORM': platform,
+                         'PREVIEW_SCENARIO': scenario}, capture_output=True, text=True, check=True,
+                )
+                early = platform == 'ios' and scenario in ('photo', 'share')
+                self.assertEqual(result.stdout.strip(), 'boot device-id' if early else '')
+
     def test_simulator_photo_is_loaded_once_and_boot_or_add_failure_stops_the_run(self):
         script = WORKFLOW.parents[2] / '.agents/ci/preview_photo.sh'
         for fail in ('', 'bootstatus', 'addmedia'):
