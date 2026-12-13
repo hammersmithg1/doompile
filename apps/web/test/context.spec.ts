@@ -217,13 +217,16 @@ test("Bookmarks open after filing without changing the note or disclosing the ad
   await page.setViewportSize({ ...normal, height: normal.height - 230 });
   await expect(go).toBeInViewport();
   await page.setViewportSize(normal);
-  await page.keyboard.press("Escape");
+  if (touch) await editorFrame(page).getByRole("button", { name: "Закрыть ссылку" }).tap();
+  else await page.keyboard.press("Escape");
   await expect(go).toBeHidden();
-  await link.click();
+  if (touch) await link.tap();
+  else await link.click();
   await expect(go).toBeVisible();
   expect(destinations).toEqual([]);
   const opened = page.context().waitForEvent("page", { timeout: 8000 });
-  await go.click();
+  if (touch) await go.tap();
+  else await go.click();
   const other = await opened;
   await other.waitForLoadState("domcontentloaded");
   expect(other.url()).toEqual(target);
@@ -440,6 +443,11 @@ test("Review a private import, sync once, skip duplicates and export original me
       "Проект.md": strToU8("# Проект\n\n[Сроки](Проект/Сроки.md)\n\n![План](Проект/Фото.png)"),
       "Проект/Фото.png": new Uint8Array(await readFile(resolve("apps/web/public/brand/app-192.png"))),
       "Проект/Сроки.md": strToU8("# Сроки\n\n- [ ] Согласовать срок"),
+    }),
+  );
+  const telegram = Buffer.from(
+    zipSync({
+      "chats/5/files/Other.txt": strToU8("Вложение из другого чата"),
       "result.json": strToU8(
         JSON.stringify({
           type: "saved_messages",
@@ -467,17 +475,22 @@ test("Review a private import, sync once, skip duplicates and export original me
     id("import-files").setInputFiles([
       { name: "Notion.zip", mimeType: "application/zip", buffer: archive },
       { name: "Work.ics", mimeType: "text/calendar", buffer: schedule },
+      { name: "Telegram.zip", mimeType: "application/zip", buffer: telegram },
     ]);
   await load();
   const preview = id("import-preview");
   await expect(preview).toContainText("Заметки · 2", { timeout: 20000 });
   for (const name of ["Встречи", "Сообщения", "Фото"]) await expect(preview).toContainText(name + " · 1");
   expect(await notes(page)).toEqual([]);
+  await id("import-warnings").click();
+  await expect(preview).toContainText("только «Избранное» и его фото");
+  await expect(preview).not.toContainText("Other.txt");
   await id("import-confirm").scrollIntoViewIfNeeded();
   await capture(page, info, "import-preview");
   await id("import-confirm").click();
   await expect(id("transfer-status")).toContainText("Добавлено на устройство · 4", { timeout: 15000 });
   await expect.poll(async () => (await notes(page)).length, { timeout: 20000 }).toBe(4);
+  expect(JSON.stringify(await notes(page))).not.toContain("Вложение из другого чата");
   await load();
   await expect(preview).toContainText("Уже есть · 4");
   await expect(id("import-confirm")).toHaveCount(0);

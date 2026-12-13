@@ -90,7 +90,7 @@ export async function inspectImport(input: File[], known: Note[]): Promise<Impor
     problems++;
     if (warnings.length < 100) warnings.push(message.slice(0, 200));
   };
-  const files = await collectFiles(input, warn);
+  const { files, owner, telegram } = await collectFiles(input, warn);
   const knownIds = new Set(known.flatMap((note) => [note.id, note.content.attrs?.importKey]));
   const captures = new Set(known.flatMap((note) => dailyCaptures(note).map((c) => c.id)));
   const notes: Note[] = [],
@@ -110,6 +110,7 @@ export async function inspectImport(input: File[], known: Note[]): Promise<Impor
     if (
       !path ||
       !files.has(path) ||
+      owner.get(path) !== owner.get(from) ||
       !Object.hasOwn(mimes, path.split(".").at(-1)!.toLowerCase()) ||
       caption.length > 8192
     )
@@ -194,21 +195,11 @@ export async function inspectImport(input: File[], known: Note[]): Promise<Impor
         warn("Пропуск · " + path.slice(-90) + " · календарь не читается");
       }
     }
-    if (/(?:^|\/)result\.json$/i.test(path)) {
+    const saved = telegram.get(path);
+    if (saved) {
       try {
-        const exportData = JSON.parse(decode(path));
-        const chats: Array<{ type?: string; messages?: unknown[]; id?: number }> = Array.isArray(
-          exportData?.chats?.list,
-        )
-          ? exportData.chats.list
-          : [exportData];
-        const saved = chats.filter((chat) => chat?.type === "saved_messages" && Array.isArray(chat.messages));
-        if (!saved.length) {
-          warn("В result.json нет раздела «Избранное»");
-          continue;
-        }
         for (const chat of saved)
-          for (const raw of chat.messages!) {
+          for (const raw of chat.messages) {
             if (!raw || typeof raw !== "object") continue;
             const item = raw as Record<string, unknown>;
             if (item.type !== "message") continue;

@@ -64,8 +64,13 @@ function directory(bytes: Uint8Array) {
   let pos = u32(eocd + 16);
   if (pos + u32(eocd + 12) !== eocd) throw damaged();
   const result: {
-    path: string; method: number; size: number; crc: number;
-    local: number; last: number; bytes: Uint8Array;
+    path: string;
+    method: number;
+    size: number;
+    crc: number;
+    local: number;
+    last: number;
+    bytes: Uint8Array;
   }[] = [];
   for (let i = 0; i < total; i++) {
     if (pos + 46 > eocd || u32(pos) !== 0x02014b50) throw damaged();
@@ -111,10 +116,44 @@ function directory(bytes: Uint8Array) {
   return result;
 }
 
+type SavedChat = { type: "saved_messages"; messages: unknown[]; id?: number };
+
+function savedChats(bytes: Uint8Array): SavedChat[] {
+  const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  const chats: unknown[] = Array.isArray(data?.chats?.list) ? data.chats.list : [data];
+  return chats.filter(
+    (chat): chat is SavedChat =>
+      typeof chat === "object" &&
+      chat !== null &&
+      "type" in chat &&
+      chat.type === "saved_messages" &&
+      "messages" in chat &&
+      Array.isArray(chat.messages),
+  );
+}
+const telegramIndex = /(?:^|\/)result\.json$/i;
+const hidden = /(?:^|\/)(?:__MACOSX\/|\.)/;
+
 /** Limit actual streamed output, including entries without a declared local
  * size. The virtual file tree never touches the host filesystem. */
 export async function collectFiles(files: File[], warn: (message: string) => void) {
   const sources = new Map<string, Uint8Array>();
+  const telegram = new Map<string, SavedChat[]>();
+  // A Notion link must not pick up a Telegram image (or vice versa) when
+  // separate archives are selected together.
+  const owner = new Map<string, string>();
+  function add(path: string, data: Uint8Array, manifest?: string) {
+    sources.set(path, data);
+    if (manifest) owner.set(path, manifest);
+    if (path !== manifest) return;
+    try {
+      const chats = savedChats(data);
+      telegram.set(path, chats);
+      if (!chats.length) warn("В result.json нет раздела «Избранное»");
+    } catch {
+      warn("Не удалось прочитать result.json");
+    }
+  }
   let total = 0,
     count = 0,
     sincePause = 0;
@@ -125,9 +164,11 @@ export async function collectFiles(files: File[], warn: (message: string) => voi
     if ((total += size) > maxExpanded)
       throw new Error("После распаковки больше 180 МБ. Раздели экспорт на части.");
   };
-  const supported = (path: string, nested: boolean) => {
+  const countEntry = () => {
     if (++count > maxEntries) throw new Error("Слишком много файлов. Раздели экспорт на части.");
-    if (path.endsWith("/") || /(?:^|\/)(?:__MACOSX\/|\.)/.test(path)) return false;
+  };
+  const supported = (path: string, nested: boolean) => {
+    if (path.endsWith("/") || hidden.test(path)) return false;
     if (!accepted.test(path) && !(nested && /\.zip$/i.test(path))) {
       warn("Пропуск · " + path.slice(-90));
       return false;
@@ -136,7 +177,32 @@ export async function collectFiles(files: File[], warn: (message: string) => voi
     return true;
   };
   const extract = async (archive: Uint8Array, depth = 0) => {
-    for (const { path, size, method, crc, bytes } of directory(archive)) {
+    const entries = directory(archive);
+    // Telegram can contain arbitrary attachments from other conversations,
+    // including calendars, plain text, zip files and even another result.json.
+    // Read the outer index first and only inflate its Saved Messages photos.
+    const indexes = entries
+      .filter(({ path }) => telegramIndex.test(path) && !hidden.test(path))
+      .sort((a, b) => a.path.split("/").length - b.path.split("/").length);
+    const first = indexes[0];
+    const manifest = first?.path;
+    const allowed = new Set<string>();
+    if (first) {
+      if (indexes[1] && indexes[1].path.split("/").length === first.path.split("/").length)
+        throw new Error("В ZIP несколько экспортов Telegram. Выбери их по одному.");
+      entries.splice(entries.indexOf(first), 1);
+      entries.unshift(first);
+      if (
+        entries.some(
+          (item) =>
+            item !== first && /(?:\.(?:md|txt|ics|csv|markdown|zip)$|(?:^|\/)result\.json$)/i.test(item.path),
+        )
+      )
+        warn("Из ZIP с result.json берём только «Избранное» и его фото. Другие документы выбери отдельно.");
+    }
+    for (const { path, size, method, crc, bytes } of entries) {
+      countEntry();
+      if (manifest && path !== manifest && !allowed.has(path)) continue;
       if (!supported(path, depth === 0)) continue;
       allocate(path, size);
       if (method !== 0 && method !== 8)
@@ -170,18 +236,38 @@ export async function collectFiles(files: File[], warn: (message: string) => voi
       // Some Notion downloads wrap parts in a second ZIP. The same byte and
       // entry limits apply to all parts, without allowing unbounded nesting.
       if (/\.zip$/i.test(path)) await extract(output, depth + 1);
-      else sources.set(path, output);
+      else add(path, output, manifest);
+      if (manifest && path === manifest) {
+        const folder = path.slice(0, path.lastIndexOf("/") + 1);
+        for (const chat of telegram.get(path) ?? []) {
+          for (const item of chat.messages) {
+            if (
+              !item ||
+              typeof item !== "object" ||
+              !("type" in item) ||
+              item.type !== "message" ||
+              !("photo" in item) ||
+              typeof item.photo !== "string"
+            )
+              continue;
+            const target = relativePath(path, item.photo);
+            if (target?.startsWith(folder) && /\.(?:png|jpe?g|gif|webp|heic|heif)$/i.test(target))
+              allowed.add(target);
+          }
+        }
+      }
     }
   };
   for (const file of files) {
     if (/\.zip$/i.test(file.name)) await extract(new Uint8Array(await file.arrayBuffer()));
     else {
       const path = checkPath(file.webkitRelativePath || file.name);
+      countEntry();
       if (!supported(path, false)) continue;
       allocate(path, file.size);
-      sources.set(path, new Uint8Array(await file.arrayBuffer()));
+      add(path, new Uint8Array(await file.arrayBuffer()), telegramIndex.test(path) ? path : undefined);
     }
   }
   if (!sources.size) throw new Error(unsupported);
-  return sources;
+  return { files: sources, owner, telegram };
 }

@@ -117,7 +117,7 @@ test("validate ZIP directory and checksums, including wrapped exports and stored
   const buffer = zipSync({ "Архив.md": strToU8("Hello World") }, { level: 0 });
   const read = (content: Uint8Array) =>
     collectFiles([new File([content.slice().buffer], "part.zip")], () => {});
-  assert.equal((await read(zipSync({ "Part-1.zip": buffer }))).size, 1);
+  assert.equal((await read(zipSync({ "Part-1.zip": buffer }))).files.size, 1);
   await assert.rejects(read(buffer.subarray(0, buffer.length - 9)), /повреждён/);
   const bytes = buffer.slice();
   bytes[bytes.indexOf(72, 30)] ^= 1;
@@ -130,10 +130,64 @@ test("validate ZIP directory and checksums, including wrapped exports and stored
   await assert.rejects(read(bad), /повреждён/);
 });
 
+test("a Telegram export cannot import files or secondary manifests from other conversations", async () => {
+  const post = { type: "message", id: 8, date: "2026-10-10T09:00:00", text: "Снимок" };
+  const manifest = JSON.stringify({
+    chats: {
+      list: [
+        {
+          type: "saved_messages",
+          id: 1,
+          messages: [
+            { ...post, photo: "chats/1/photos/1.png" },
+            { ...post, id: 9, text: "Подпись", photo: "from-notion.png" },
+          ],
+        },
+        { type: "private_group", id: 2, messages: [{ ...post, photo: "chats/2/photos/2.png" }] },
+      ],
+    },
+  });
+  const result = await inspectImport(
+    [
+      archive({
+        "Export/chats/2/files/message.txt": "Личное письмо",
+        "Export/chats/2/files/work.md": "# Участники",
+        "Export/chats/2/files/План.csv": "Приватная таблица",
+        "Export/chats/2/files/встреча.ics": input,
+        "Export/chats/2/files/result.json": JSON.stringify({
+          type: "saved_messages",
+          id: 3,
+          messages: [post],
+        }),
+        "Export/chats/1/photos/1.png": "good",
+        "Export/chats/2/photos/2.png": "ignored",
+        "Export/result.json": manifest,
+      }),
+      archive({
+        "Page.md": "# Заметка\n\n![Картинка](Export/chats/1/photos/1.png)",
+        "Export/from-notion.png": "not a Telegram picture",
+      }),
+      new File(["Отдельный текст"], "Дневник.txt"),
+    ],
+    [],
+  );
+  assert.equal(result.notes.length, 2);
+  assert.equal(result.meetings, 0);
+  assert.equal(result.messages.length, 2);
+  assert.equal(result.messages[0].node.type, "photo");
+  assert.notEqual(result.messages[1].node.type, "photo");
+  assert.equal(result.images.size, 1);
+  assert.equal([...result.images.values()][0].length, 1);
+  assert.doesNotMatch(JSON.stringify(result), /письмо|Участники|Приватная таблица|files\/|чужая/);
+});
+
 test("photo preview keeps captions, warns on damaged files, and drops empty messages", async () => {
   const file = archive({
     "Page.md": "# Page\n\n![Карта](miss.png)",
     "miss.png": "corrupt",
+  });
+  const messenger = archive({
+    "picture.png": "corrupt",
     "result.json": JSON.stringify({
       type: "saved_messages",
       id: 2,
@@ -142,11 +196,11 @@ test("photo preview keeps captions, warns on damaged files, and drops empty mess
         text,
         id,
         date: "2026-09-10T12:00:00",
-        photo: "miss.png",
+        photo: "picture.png",
       })),
     }),
   });
-  const result = await inspectImport([file], []);
+  const result = await inspectImport([file, messenger], []);
   await preparePictures(
     result,
     () => {},
@@ -159,7 +213,7 @@ test("photo preview keeps captions, warns on damaged files, and drops empty mess
   assert.equal(result.messages.length, 1);
   assert.equal(documentText(result.messages[0].node), "Подпись");
   assert.match(documentText(result.notes[0].content), /Карта/);
-  assert.equal(result.problems, 1);
+  assert.equal(result.problems, 2);
   schema.nodeFromJSON(result.notes[0].content).check();
   parseNote(result.notes[0], result.notes[0].id);
 });
