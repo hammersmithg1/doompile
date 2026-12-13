@@ -30,10 +30,6 @@ on:
         description: Upload the validated main build to TestFlight
         type: boolean
         default: false
-      reuse_validation:
-        description: Reuse completed validation and skip Simulator tests
-        type: boolean
-        default: false
       test_filter:
         description: Optional unsigned DoompileUITests/NotesTests/testName
         type: string
@@ -52,7 +48,7 @@ permissions:
   id-token: write
 concurrency:
   group: ios-${{ github.ref }}-${{ inputs.upload_testflight && 'release' || 'validation' }}
-  cancel-in-progress: ${{ !inputs.upload_testflight }}
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: macos-15
@@ -67,8 +63,14 @@ jobs:
     steps:
       - name: Require a trusted release run
         if: inputs.upload_testflight || inputs.reuse_validation
+        env:
+          IOS_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           test "$GITHUB_REF" = refs/heads/main
+          if [[ -n "$IOS_TEST_FILTER" ]]; then
+            echo "Focused tests are available only for unsigned validation."
+            exit 1
+          fi
           case "$GITHUB_EVENT_NAME" in push|workflow_dispatch) ;; *) exit 1 ;; esac
       - uses: actions/checkout@v4
         with:

@@ -41,7 +41,7 @@ permissions:
   id-token: write
 concurrency:
   group: macos-${{ github.ref }}-${{ (inputs.publish_release || inputs.signed_release) && 'release' || 'validation' }}
-  cancel-in-progress: ${{ !inputs.publish_release && !inputs.signed_release }}
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: macos-15
@@ -136,7 +136,12 @@ jobs:
             apps/macos/build/ui-driver-settings.json
           if-no-files-found: warn
           retention-days: 14
+      # The signed release creates and verifies a fresh Developer ID archive
+      # with its own symbols. The parent already tested and uploaded the
+      # unsigned app. A personal (ad hoc) update still consumes this build.
       - name: Build a universal Mac app for installed Intel and Apple Silicon clients
+        id: universal
+        if: ${{ !inputs.reuse_validation || !inputs.signed_release }}
         run: |
           xcodebuild -workspace apps/macos/Doompile.xcworkspace -scheme Doompile \
             -configuration Release -destination 'generic/platform=macOS' \
@@ -149,14 +154,14 @@ jobs:
           actual_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app/Contents/Info.plist")
           test "$actual_build" = "$expected_build"
       - name: Report actual native compiler cache use
-        if: always() && steps.ccache.outcome == 'success'
+        if: always() && steps.universal.outcome != 'skipped' && steps.ccache.outcome == 'success'
         run: |
           ccache --show-config
           ccache --show-stats
           env -u CCACHE_DIR ccache --show-config
           env -u CCACHE_DIR ccache --show-stats
       - name: Preserve native compilation cache
-        if: always() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
+        if: always() && steps.universal.outcome != 'skipped' && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -164,15 +169,19 @@ jobs:
             ~/Library/Caches/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Test atomic Mac update publication
+        if: steps.universal.outcome == 'success'
         run: python3 -m unittest discover -s infra -p 'publish_macos_update_test.py'
       - name: Verify signed update delivery with an ephemeral key
+        if: steps.universal.outcome == 'success'
         run: >-
           python3 apps/macos/scripts/test-update-delivery.py
           "$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app"
           "$RUNNER_TEMP/MacDerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
       - name: Package unsigned developer build
+        if: steps.universal.outcome == 'success'
         run: ditto -c -k --keepParent "$RUNNER_TEMP/MacDerivedData/Build/Products/Release/Doompile.app" "$RUNNER_TEMP/Doompile-macOS-unsigned.zip"
       - uses: actions/upload-artifact@v4
+        if: steps.universal.outcome == 'success'
         with:
           name: Doompile-macOS-unsigned${{ (inputs.publish_release || inputs.signed_release) && '-release' || '' }}
           path: ${{ runner.temp }}/Doompile-macOS-unsigned.zip

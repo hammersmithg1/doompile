@@ -24,7 +24,7 @@ permissions:
   contents: read
 concurrency:
   group: web-${{ github.ref }}-${{ inputs.watch_only && 'watch' || 'full' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   check:
     if: ${{ !inputs.watch_only && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
