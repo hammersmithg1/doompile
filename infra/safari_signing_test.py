@@ -1,5 +1,6 @@
 """Exercise the release script's real export-profile validation without Apple keys."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -84,3 +85,7 @@ class SafariSigningTests(unittest.TestCase):
         spec.loader.exec_module(module)
         self.assertIn('IOS_PROFILE_SAFARI_BASE64', module.NAMES)
         self.assertIn('IOS_PROFILE_SHARE_BASE64', module.NAMES)
+        example = json.loads((ROOT / '.agents/ci/tailscale.example.json').read_text())
+        self.assertEqual(example['setec_access']['principal'], example['tag'])
+        self.assertCountEqual(example['setec_access']['secrets'],
+                              ['devices/doompile-ci/' + name for name in module.NAMES])
