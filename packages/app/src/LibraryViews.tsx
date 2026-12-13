@@ -10,6 +10,7 @@ import {
   scopes,
   searchNotes,
   taskOrder,
+  taskFolders,
   termsFor,
   type IndexedNote,
   type Scope,
@@ -233,7 +234,11 @@ export function TaskPanel({
   onOpen,
   today,
   active,
+  openDue,
+  clearOpenDue,
 }: {
+  openDue: boolean;
+  clearOpenDue: () => void;
   tasks: Task[];
   repository: NotesRepository;
   colors: AppColors;
@@ -251,30 +256,65 @@ export function TaskPanel({
   const [due, setDue] = useState<string | null>(today);
   const [pin, setPin] = useState(false);
   const [notice, setNotice] = useState("");
-  const terms = termsFor(useDeferredValue(query));
-  const groups = new Map<string, Task[]>();
-  let total = 0;
-  let completed = 0;
-  for (const task of [...tasks].sort(taskOrder)) {
-    if (task.checked) completed++;
-    if (
-      task.checked !== (filter === "done") ||
-      (filter === "now" && !(task.date && task.date <= today)) ||
-      (filter === "upcoming" && !(task.date && task.date > today)) ||
-      (filter === "unscheduled" && task.date)
-    )
-      continue;
-    if (terms.length) {
-      const match = normalize(task.text + " " + task.source);
-      if (!terms.every((term) => match.includes(term))) continue;
+  const [byNote, setByNote] = useState(false);
+  const [collapsed, setCollapsed] = useState(new Set<string>());
+  const deferred = useDeferredValue(query);
+  const notes = repository.getSnapshot().notes;
+  const folders = useMemo(() => taskFolders(notes), [notes]);
+  const ordered = useMemo(() => [...tasks].sort(taskOrder), [tasks]);
+  const list = useMemo(() => {
+    const terms = termsFor(deferred);
+    const groups = new Map<string, { label: string; tasks: Task[] }>();
+    let completed = 0,
+      total = 0;
+    for (const task of ordered) {
+      if (task.checked) completed++;
+      if (
+        task.checked !== (filter === "done") ||
+        (filter === "now" && !(task.date && task.date <= today)) ||
+        (filter === "upcoming" && !(task.date && task.date > today)) ||
+        (filter === "unscheduled" && task.date)
+      )
+        continue;
+      const folder = folders.get(task.noteId);
+      if (terms.length) {
+        const match = normalize(task.text + " " + task.source + " " + (folder?.label || ""));
+        if (!terms.every((term) => match.includes(term))) continue;
+      }
+      const label = byNote && folder ? folder.label : taskGroup(task, today);
+      const key = byNote && folder ? folder.id : label;
+      const group = groups.get(key) ?? { label, tasks: [] };
+      group.tasks.push(task);
+      groups.set(key, group);
+      total++;
     }
-    const group = taskGroup(task, today);
-    if (++total > limit) continue;
-    const items = groups.get(group) ?? [];
-    items.push(task);
-    groups.set(group, items);
+    return { groups, completed, total };
+  }, [ordered, folders, filter, byNote, deferred, today]);
+  const { completed, total } = list;
+  const visible = [];
+  let remaining = limit;
+  let more = false;
+  for (const [key, group] of list.groups) {
+    if (!remaining) {
+      more = true;
+      break;
+    }
+    const folded = collapsed.has(key) && !deferred.trim();
+    const items = folded ? [] : group.tasks.slice(0, remaining);
+    if (!folded && items.length < group.tasks.length) more = true;
+    visible.push({ key, label: group.label, count: group.tasks.length, items, folded });
+    remaining -= Math.max(1, items.length);
   }
-  useEffect(() => setLimit(60), [filter, query]);
+  useEffect(() => setLimit(60), [filter, query, byNote]);
+  useEffect(() => {
+    if (openDue && active) {
+      setQuery("");
+      setByNote(false);
+      setFilter("now");
+      setCollapsed(new Set());
+      clearOpenDue();
+    }
+  }, [openDue, active, clearOpenDue]);
   const close = () => {
     Keyboard.dismiss();
     setEditing(null);
@@ -308,6 +348,19 @@ export function TaskPanel({
               {tasks.length - completed} в работе · {completed} готово
             </Text>
           </View>
+          {tasks.length > 1 && (
+            <Choice
+              colors={colors}
+              label="По заметкам"
+              icon="folder"
+              selected={byNote}
+              testID="tasks-by-note"
+              onPress={() => {
+                setByNote((v) => !v);
+                setCollapsed(new Set());
+              }}
+            />
+          )}
           <IconButton
             name="plus"
             label="Новая задача"
@@ -348,11 +401,41 @@ export function TaskPanel({
             {notice}
           </Text>
         )}
-        {[...groups].map(([label, items]) => (
-          <View key={label}>
-            <Text style={[styles.group, { color: label === "Просрочены" ? colors.danger : colors.muted }]}>
-              {label} · {items.length}
-            </Text>
+        {visible.map(({ key, label, count, items, folded }) => (
+          <View key={key}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={(folded ? "Развернуть " : "Свернуть ") + label}
+              accessibilityState={{ expanded: !folded }}
+              {...webA11y({ expanded: !folded })}
+              disabled={Boolean(deferred.trim())}
+              testID={"task-group-" + key}
+              style={[controls.row, { minHeight: 42, marginTop: 8 }]}
+              onPress={() =>
+                setCollapsed((old) => {
+                  const next = new Set(old);
+                  if (folded) next.delete(key);
+                  else next.add(key);
+                  return next;
+                })
+              }
+            >
+              {!deferred.trim() && (
+                <Icon name="chevron-right" rotate={folded ? 0 : 90} size={15} color={colors.muted} />
+              )}
+              <Text
+                numberOfLines={1}
+                style={{
+                  flexShrink: 1,
+                  fontSize: 14,
+                  fontWeight: "600",
+                  color: !byNote && label === "Просрочены" ? colors.danger : colors.muted,
+                }}
+              >
+                {label}
+              </Text>
+              <Text style={{ fontSize: 14, color: colors.muted }}>{count}</Text>
+            </Pressable>
             {items.map((task) => (
               <View
                 key={task.key}
@@ -409,7 +492,7 @@ export function TaskPanel({
             </Text>
           </View>
         )}
-        {total > limit && <More colors={colors} onPress={() => setLimit((n) => n + 60)} />}
+        {more && <More colors={colors} onPress={() => setLimit((n) => n + 60)} />}
       </ScrollView>
       {active && (adding || editing) && (
         <Sheet
@@ -501,7 +584,6 @@ const styles = StyleSheet.create({
     paddingVertical: 15,
   },
   resultTitle: { fontSize: 17, lineHeight: 22, fontWeight: "600", flex: 1 },
-  group: { fontSize: 14, fontWeight: "600", marginTop: 20, marginBottom: 4 },
   task: { flexDirection: "row", alignItems: "center", gap: 5, borderBottomWidth: StyleSheet.hairlineWidth },
   check: { width: 40, minHeight: 44, justifyContent: "center", alignItems: "center", marginLeft: -8 },
   box: {

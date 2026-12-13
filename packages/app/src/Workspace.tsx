@@ -106,6 +106,7 @@ export function Workspace({
     return ()=>{active=false;};
   },[repository,themeKey,synced]);
   const [command,setCommand] = useState<InboxCommand | null>(null);
+  const [openDue, setOpenDue] = useState(false);
   const [dailySession, setDailySession] = useState(initialDailySession);
   const drafts = useMemo(() => new DailyDrafts(repository.storage, draftPrefix(repository.key,currentTab())), [repository]);
   const [draftState, setDraftState] = useState<"loading" | "ready" | "error">("loading");
@@ -221,7 +222,7 @@ export function Workspace({
       renderReminders={({dark})=>reminders(appColors(dark))}
       renderTransfers={renderTransfers ? ({dark}) => renderTransfers({photos,dark}) : undefined}
       renderSearch={({ dark, ...rest }) => <SearchResults colors={appColors(dark)} rows={index.rows} {...rest} />}
-      renderTasks={({ dark, ...rest }) => <TaskPanel colors={appColors(dark)} tasks={index.tasks} repository={repository} today={today} {...rest} />}
+      renderTasks={({ dark, ...rest }) => <TaskPanel openDue={openDue} clearOpenDue={() => setOpenDue(false)} colors={appColors(dark)} tasks={index.tasks} repository={repository} today={today} {...rest} />}
       renderNoteContext={selected ? ({ dark, onOpen, onDay }) => <MeetingContext key={"meeting-" + selected.id} colors={appColors(dark)}
         note={selected} agenda={agenda} repository={repository} onOpen={onOpen} onDay={onDay} edit={setEditing} /> : undefined}
       onScheduleNote={selected && !eventForNote(selected) ? ()=>setScheduleSelected(true):undefined}
@@ -246,7 +247,7 @@ export function Workspace({
       }}
       renderDaily={({ dark, desktop, active, onOpen, onTasks }) => draftState === "loading" ? null : (
         <DailyInbox
-          onTasks={onTasks}
+          onTasks={() => { setOpenDue(true); onTasks(); }}
           command={command}
           handled={setCommand}
           session={dailySession}

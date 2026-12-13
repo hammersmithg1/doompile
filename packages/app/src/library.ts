@@ -1,5 +1,12 @@
 import type { JSONContent } from "@tiptap/core";
-import { dailyNoteDate, dateFromKey, isDailyTaskList, noteIsFavorite, validDateKey } from "./daily";
+import {
+  dailyNoteDate,
+  dateFromKey,
+  isDailyTaskList,
+  noteIsFavorite,
+  noteParentId,
+  validDateKey,
+} from "./daily";
 import { documentText, type Note } from "./model";
 import type { NoteSummary } from "./types";
 import { eventForNote } from "./agenda";
@@ -154,6 +161,34 @@ export function searchNotes(rows: IndexedNote[], query: string, scope: Scope = "
       return [{ ...row, score, excerpt: excerpt === row.title ? "" : excerpt }];
     })
     .sort((a, b) => b.score - a.score || b.note.updatedAt.localeCompare(a.note.updatedAt));
+}
+
+export type TaskFolder = { id: string; label: string };
+/** Collect related tasks under the same top-level note as the library.
+ * Path compression keeps a long chain of nested pages linear. Detached
+ * pages and even circular parent edits remain reachable. */
+export function taskFolders(notes: Note[]) {
+  const parentById = new Map(notes.filter((n) => !n.deletedAt).map((n) => [n.id, n]));
+  const result = new Map<string, TaskFolder>();
+  for (const note of parentById.values()) {
+    if (result.has(note.id)) continue;
+    if (dailyNoteDate(note)) {
+      result.set(note.id, { id: "daily", label: "Заметки дня" });
+      continue;
+    }
+    const seen = new Set<string>();
+    let top = note;
+    while (!result.has(top.id)) {
+      const parent = parentById.get(noteParentId(top) ?? "");
+      if (!parent || dailyNoteDate(parent) || seen.has(parent.id)) break;
+      seen.add(top.id);
+      top = parent;
+    }
+    const group = result.get(top.id) ?? { id: top.id, label: sourceLabel(top) };
+    result.set(top.id, group);
+    for (const id of seen) result.set(id, group);
+  }
+  return result;
 }
 
 export function taskOrder(a: Task, b: Task) {

@@ -152,6 +152,7 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
     return note?.content.content.filter((node: { attrs?: { captureId?: string } }) => node.attrs?.captureId).length;
   }, { timeout: 30000 }).toBe(2);
   await page.reload();
+  await expect(composer).toBeEditable({ timeout: 45000 });
   await expect(page.getByText('Идея для заметки', { exact: false }).first()).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Собрать идеи для главного экрана' })).toBeChecked();
   await composer.fill('Черновик сегодняшней мысли');
@@ -339,10 +340,26 @@ test('mobile navigation settles slides, retains drafts and restores pages after 
   await expect(dailyFrame.contentFrame().locator('html')).toHaveAttribute('data-test-instance', 'retained-daily-document');
   await expect(dailyFrame.contentFrame().locator('.tiptap')).toHaveAttribute('contenteditable', 'true');
 
-  // Pointer input during an in-flight transition must end on the last route.
-  await page.getByTestId('nav-notes').click();
-  await page.getByTestId('nav-tasks').click({ force: true });
-  await page.getByTestId('nav-daily').click({ force: true });
+  // Aim at the stable outer edges of the two pills. During a resize their
+  // centers move, so a forced click can actually hit an adjacent control.
+  const notesPill = (await page.getByTestId('nav-notes').boundingBox())!;
+  const tasksPill = (await page.getByTestId('nav-tasks').boundingBox())!;
+  await page.evaluate(() => {
+    const targets: string[] = [];
+    const record = (event: PointerEvent) => {
+      targets.push((event.target as Element).closest('[role=tab]')?.getAttribute('data-testid') ?? '');
+      if (targets.length >= 3) document.removeEventListener('pointerdown', record, true);
+    };
+    document.addEventListener('pointerdown', record, true);
+    (window as Window & { tabPresses?: string[] }).tabPresses = targets;
+  });
+  const y = notesPill.y + notesPill.height / 2;
+  await page.mouse.click(notesPill.x + 20, y);
+  await page.mouse.click(tasksPill.x + tasksPill.width - 20, y);
+  await page.mouse.click(notesPill.x + 20, y);
+  expect(await page.evaluate(() => (window as Window & { tabPresses?: string[] }).tabPresses)).toEqual(['nav-notes', 'nav-tasks', 'nav-notes']);
+  await expectSettledMobilePage(page, 'notes');
+  await page.getByTestId('nav-daily').click();
   await expectSettledMobilePage(page, 'daily');
   await expect(composer).toHaveValue(draft);
   await revealProfile(page, info);

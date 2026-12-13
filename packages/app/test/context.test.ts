@@ -21,7 +21,7 @@ import {
   paragraph,
   slotId,
 } from "../src/agenda";
-import { library, noteTree, patchTask, searchNotes } from "../src/library";
+import { library, noteTree, patchTask, searchNotes, taskFolders } from "../src/library";
 
 const date = "2026-12-11";
 const next = "2026-12-18";
@@ -65,6 +65,19 @@ async function fixture() {
   const find = (id: string) => notes().find((n) => n.id === id)!;
   return { repo, notes, find, load, writes: () => writes };
 }
+
+test("tasks roll up to their root note across deep trees, orphans and cycles", () => {
+  const tree = Array.from({ length: 10000 }, () => newNote());
+  tree[0].title = "Длинный проект";
+  for (let i = 1; i < tree.length; i++) tree[i].content.attrs = { parentId: tree[i - 1].id };
+  const groups = taskFolders(tree.slice().reverse());
+  assert.equal(groups.get(tree.at(-1)!.id)?.label, "Длинный проект");
+  assert.equal(groups.size, 10000);
+  tree[0].content.attrs = { parentId: tree.at(-1)!.id };
+  assert.equal(taskFolders(tree).size, 10000);
+  tree[0].content.attrs = { parentId: uuid() };
+  assert.equal(taskFolders(tree).get(tree[1].id)?.id, tree[0].id);
+});
 
 test("file a message in an existing note atomically without overwriting newer edits", async () => {
   const { repo, notes, find, writes } = await fixture();

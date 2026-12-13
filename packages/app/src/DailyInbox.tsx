@@ -1302,15 +1302,15 @@ export function DailyInbox({
     });
     return ()=>cancelAnimationFrame(frame);
   },[active,loading,command,date,photo]);
-  function clearDraft() {
-    if (Platform.OS !== "web" && latest.current.date === date && latest.current.draft === draft) composerRef.current?.clear();
-    setSession(old => ({ ...old, drafts: { ...old.drafts, [date]: old.drafts[date] === draft ? "" : old.drafts[date] },
+  function clearDraft(submitted: string) {
+    if (Platform.OS !== "web" && latest.current.date === date && latest.current.draft === submitted) composerRef.current?.clear();
+    setSession(old => ({ ...old, drafts: { ...old.drafts, [date]: old.drafts[date] === submitted ? "" : old.drafts[date] },
       photoDrafts: { ...old.photoDrafts, [date]: old.photoDrafts[date] === photo ? "" : old.photoDrafts[date] } }));
     setInputHeight(44);
     haptic();
   }
-  async function send(as: "message" | "note" | "task" = "message") {
-    const value = draft.trim();
+  async function send(as: "message" | "note" | "task" = "message", submitted = draft) {
+    const value = submitted.trim();
     if (loading || !isActive.current || inFlight.current || (as !== "note" && !value && !photo)) return;
     setOptions(false);
     setError("");
@@ -1323,7 +1323,7 @@ export function DailyInbox({
     try {
       const id = await sendDraft(repository, photos, { date, text: value, photo, kind: as },
         captureId => { revealId.current = captureId; });
-      clearDraft();
+      clearDraft(submitted);
       if (as === "note" && isActive.current) { Keyboard.dismiss(); onOpen(id); }
       else if (isActive.current) setReceipt(as === "task" ? "Задача добавлена" : "В инбоксе");
     } catch {
@@ -1604,8 +1604,15 @@ export function DailyInbox({
                 metaKey?: boolean;
                 ctrlKey?: boolean;
               };
-              if (native.key === "Enter" && (native.metaKey || native.ctrlKey) && !(native as {shiftKey?:boolean}).shiftKey)
-                void send();
+              if (native.key === "Enter" && (native.metaKey || native.ctrlKey) &&
+                  !(native as {shiftKey?:boolean}).shiftKey && !(native as {isComposing?:boolean}).isComposing) {
+                event.preventDefault();
+                // WebKit can deliver the key before React has committed the
+                // preceding input event. Read this field's current value.
+                const value = Platform.OS === "web" ?
+                  (event.currentTarget as unknown as HTMLTextAreaElement).value : undefined;
+                void send("message", value);
+              }
             }}
             style={[
               s.composerInput,

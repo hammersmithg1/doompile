@@ -82,7 +82,10 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await back(page, info);
   await expect(captures.filter({ hasText: "#прогулка" })).toHaveCount(1);
   await composer.fill("https://example.org/route");
+  await expect(composer).toHaveValue("https://example.org/route");
   await composer.press("Control+Enter");
+  await expect(captures.filter({ hasText: "example.org" })).toHaveCount(1);
+  await expect(composer).toHaveValue("");
   await captures.filter({ hasText: "example.org" }).click();
   await expect(id("capture-link")).toHaveAccessibleName("Открыть example.org");
   await id("edit-capture").click();
@@ -126,6 +129,12 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await expect
     .poll(async () => JSON.stringify(await notes(page)), { timeout: 15000 })
     .toContain('"checked":true');
+  await expect.poll(async () => JSON.stringify(await notes(page))).toContain("example.org/walk");
+  await page.reload();
+  await expect(composer).toBeEditable({ timeout: 45000 });
+  await expect(captures).toHaveCount(2);
+  await captures.first().click();
+  await expect(noteEditor(page)).toContainText("example.org/walk");
 });
 
 test("Scheduled meetings share the previous brief while keeping separate editable notes", async ({
@@ -282,4 +291,18 @@ test("Review a private import, sync once, skip duplicates and export original me
   await id("nav-daily").click();
   await expect(page.getByText("Запись на ходу", { exact: true })).toBeVisible();
   await expect(page.locator('[data-testid^="event-"]').first()).toContainText("Синхронизация");
+  await id("nav-tasks").click();
+  await id("new-task").click();
+  await id("task-title").fill("Обычная задача");
+  await id("save-task").click();
+  await id("tasks-by-note").click();
+  await expect(id("task-group-" + parent.id)).toHaveText(/Проект/);
+  await expect(id("task-group-daily")).toBeVisible();
+  await capture(page, info, "tasks-by-note");
+  await id("task-group-" + parent.id).click();
+  const task = page.getByRole("checkbox", { name: "Согласовать срок" });
+  await expect(task).toBeHidden();
+  await id("task-query").fill("Проект");
+  await expect(task).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Обычная задача" })).toHaveCount(0);
 });
