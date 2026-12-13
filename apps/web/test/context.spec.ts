@@ -445,6 +445,26 @@ test("Scheduled meetings share the previous brief while keeping separate editabl
   await id("confirm-unschedule").click();
   await expect(id("edit-event")).toHaveCount(0);
   await expect(editor).toContainText("Подготовить смету");
+  await id("note-more").click();
+  await id("schedule-note").click();
+  await id("meeting-title").fill("Проверка сметы");
+  await id("meeting-add-agenda").click();
+  const added = "Запросить цены у поставщиков";
+  await id("meeting-agenda").fill(added);
+  await id("meeting-save").click();
+  await expect(id("edit-event")).toBeVisible();
+  await expect(editor.locator(".meeting-notes")).toContainText("Подготовить смету");
+  await expect(editor.locator(".meeting-notes")).toContainText(added);
+  await expect
+    .poll(
+      async () =>
+        (await notes(page)).filter(
+          (note) => note.title === "Проверка сметы" && JSON.stringify(note.content).includes(added),
+        ).length,
+      { timeout: 15000 },
+    )
+    .toBe(1);
+  await capture(page, info, "meeting-retained-rescheduled");
 });
 
 test("Task, search and filed messages open their own blocks inside a long document", async ({

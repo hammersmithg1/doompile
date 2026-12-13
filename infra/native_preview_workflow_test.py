@@ -117,6 +117,19 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                     expected.append('simctl addmedia test-device apps/web/public/brand/app-192.png')
                 self.assertEqual((root / 'calls').read_text().splitlines(), expected)
 
+    def test_only_extended_ios_scenarios_have_larger_per_test_caps(self):
+        self.assertIn('-maximum-test-execution-time-allowance "$maximum"', self.source)
+        self.assertRegex(self.source, r'Exercise selected native UI without compiling\n(?: *#.*\n)* *timeout-minutes: 12\n')
+        limits = {('ios', 'meeting'): 300, ('ios', 'context'): 240}
+        for platform, scenario in CASES:
+            with self.subTest(platform=platform, scenario=scenario):
+                cap = subprocess.check_output(
+                    ['bash', '-e', '-c', self.selection + '\necho "$maximum"'],
+                    env={**os.environ, 'PREVIEW_PLATFORM': platform, 'PREVIEW_SCENARIO': scenario},
+                    text=True,
+                )
+                self.assertEqual(int(cap.strip()), limits.get((platform, scenario), 180))
+
     def test_supported_scenarios_pass_the_early_guard(self):
         for platform, scenario in CASES:
             with self.subTest(platform=platform, scenario=scenario):

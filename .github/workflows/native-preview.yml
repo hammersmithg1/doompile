@@ -305,6 +305,12 @@ jobs:
         # individually bounded tests start; leave time to finalize xcresult.
         timeout-minutes: 12
         run: |
+          # Match the measured XCTest budgets without extending the step.
+          case "$PREVIEW_PLATFORM/$PREVIEW_SCENARIO" in
+            ios/meeting) maximum=300 ;;
+            ios/context) maximum=240 ;;
+            *) maximum=180 ;;
+          esac
           filters=()
           if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = daily ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testDailyPreview")
@@ -394,7 +400,7 @@ jobs:
           xcodebuild test-without-building -xctestrun '${{ steps.hydrate.outputs.xctestrun }}' \
             -destination "$PREVIEW_DESTINATION" -resultBundlePath "$PREVIEW_OUTPUT/Preview.xcresult" \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
-            -maximum-test-execution-time-allowance 180 \
+            -maximum-test-execution-time-allowance "$maximum" \
             -parallel-testing-enabled NO "${filters[@]}" > "$PREVIEW_OUTPUT/test.log" 2>&1
           xcrun xcresulttool get test-results summary --path "$PREVIEW_OUTPUT/Preview.xcresult" \
             > "$PREVIEW_OUTPUT/tests.json"

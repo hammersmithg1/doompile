@@ -549,20 +549,26 @@ export class NotesRepository {
     if (dailyNoteDate(note) || (current && current.rootId !== id && plan.repeat !== "none")) return "";
     const template = meetingDocument(id, plan);
     const first = note.content.content?.[0]?.type === "meeting" ? note.content.content[0] : undefined;
+    const block = template.content![0];
     const content = first
-      ? note.content.content!.map((n) =>
-          n !== first
-            ? n
-            : {
-                ...n,
-                attrs: {
-                  ...n.attrs,
-                  title: template.content![0].attrs!.title,
-                  ...(!n.attrs?.audioId ? { startedAt: template.content![0].attrs!.startedAt } : {}),
-                },
-              },
-        )
-      : [template.content![0], ...(noteDocument(note).content || []), ...template.content!.slice(1)];
+      ? [...note.content.content!]
+      : [block, ...(noteDocument(note).content || []), ...template.content!.slice(1)];
+    if (first) {
+      // Assigning a date to retained minutes offers a new agenda. Keep every
+      // existing block (including earlier clips) and append only on assignment.
+      const body = first.content ?? [];
+      const blank = body.length === 1 && body[0].type === "paragraph" && !body[0].content?.length;
+      const addAgenda = !current && plan.agenda?.trim();
+      content[0] = {
+        ...first,
+        attrs: {
+          ...first.attrs,
+          title: block.attrs!.title,
+          ...(!first.attrs?.audioId ? { startedAt: block.attrs!.startedAt } : {}),
+        },
+        content: addAgenda ? [...(blank ? [] : body), ...block.content!] : first.content,
+      };
+    }
     return this.saveDraftNotes(this.changedDocument(note, {
       ...note.content,
       attrs: { ...note.content.attrs, editorVersion: 2, ...planAttrs(plan) },
@@ -618,7 +624,7 @@ export class NotesRepository {
   // Removing a date from the agenda preserves any existing minutes and audio.
   unschedule(id: string) {
     const note = this.notes.get(id);
-    if (!note || !eventForNote(note)) return;
+    if (!note || !eventForNote(note)) return false;
     const root = this.skippedOccurrence(note, true);
     const updates: Note[] = root ? [root] : [];
     updates.push(
@@ -638,7 +644,7 @@ export class NotesRepository {
         },
       }),
     );
-    this.mutateMany(updates);
+    return this.saveDraftNotes(...updates);
   }
 
   importNotes(candidates: Note[], messages: { day: string; node: JSONContent }[] = []) {

@@ -1654,8 +1654,9 @@ final class PreviewTests: XCTestCase {
     /// individual notes. Do not rely on notes from the recording fixture.
     func testPlanningPreview() {
 #if os(iOS)
-        // Both relaunches and cleanup took 172.6 s in run 49050509593.
-        executionTimeAllowance = 180
+        // The original journey took up to 172.6s (49050509593). Also drive
+        // agenda input and verify the retained document after assigning it again.
+        executionTimeAllowance = 240
 #endif
         launch(dark: false, reset: true, awaitDailyEditor: false)
         tapControl("capture-options")
@@ -1704,6 +1705,28 @@ final class PreviewTests: XCTestCase {
         requireDocument("the meeting's note retained after removing the event")
         capture("preview-planning-retained-dark")
         waitForSaved()
+
+        tapControl("note-more")
+        tapControl("schedule-note")
+        let agenda = "Проверить срок"
+        let sheet = app.scrollViews.containing(.any, identifier: "meeting-repeat").firstMatch
+        for id in ["meeting-add-agenda", "meeting-agenda"] {
+            let item = control(id)
+            if item.waitForExistence(timeout: 5), !item.isHittable { reveal(item, in: sheet) }
+            tapControl(id)
+        }
+        enter(agenda, in: control("meeting-agenda"))
+        assertInput("meeting-agenda", equals: agenda)
+        tapControl("meeting-save")
+        require(control("edit-event"), "a new date on the retained meeting note")
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let field = self.command("Заметки встречи")
+            return field.exists && self.normalized(field.value as? String ?? "") == agenda
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 10), .completed,
+                       "Assigning a date to a retained note must keep the new agenda in its meeting block")
+        waitForSaved()
+        capture("preview-planning-reassigned-dark")
         app.terminate()
         launch(dark: true, reset: true, awaitDailyEditor: false)
         XCTAssertFalse(event.exists)

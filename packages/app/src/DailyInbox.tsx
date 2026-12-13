@@ -2139,13 +2139,11 @@ export function DailyInbox(props: DailyInboxProps) {
           close={() => setMeetingDay(null)}
           save={(values) => {
             const id = repository.schedule(values);
-            if (!id) {
-              setError("Встреча не сохранилась.");
-              return;
-            }
+            if (!id) return false;
             setMeetingDay(null);
             if (values.date !== date) select(values.date);
             onOpen(id);
+            return true;
           }}
         />
       )}

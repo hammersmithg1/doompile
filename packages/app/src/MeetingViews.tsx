@@ -50,11 +50,12 @@ export function MeetingSheet({
   colors: AppColors;
   date: string;
   close: () => void;
-  save: (draft: MeetingDraft) => void;
+  save: (draft: MeetingDraft) => boolean;
   event?: Event;
-  unschedule?: () => void;
+  unschedule?: () => boolean;
   seed?: string;
 }) {
+  const [failed, setFailed] = useState(false);
   const [values, set] = useState<MeetingDraft>(
     () => event || { ...initialMeeting(date), title: seed?.trim().slice(0, 180) || "" },
   );
@@ -72,12 +73,18 @@ export function MeetingSheet({
   };
   const valid = planValid(draft);
   const conflicts = overlaps(index, draft, event);
-  const change = (patch: Partial<MeetingDraft>) => set((prev) => ({ ...prev, ...patch }));
-  const submit = () => {
-    if (valid) {
-      Keyboard.dismiss();
-      save(draft);
+  const change = (patch: Partial<MeetingDraft>) => {
+    setFailed(false);
+    set((prev) => ({ ...prev, ...patch }));
+  };
+  const submit = (action: () => boolean) => {
+    Keyboard.dismiss();
+    try {
+      if (action()) return;
+    } catch {
+      // An exhausted series exception list must also leave the form intact.
     }
+    setFailed(true);
   };
   const removingSeries = Boolean(event && event.repeat !== "none" && !child);
   return (
@@ -86,15 +93,26 @@ export function MeetingSheet({
       close={close}
       title={event ? "Изменить встречу" : "Новая встреча"}
       footer={
-        <Action
-          colors={colors}
-          icon={event ? "check" : "calendar"}
-          primary
-          disabled={!valid}
-          testID="meeting-save"
-          label={event ? "Сохранить" : "Создать встречу"}
-          onPress={submit}
-        />
+        <>
+          {failed && (
+            <Text
+              accessibilityRole="alert"
+              testID="meeting-save-error"
+              style={{ color: colors.danger, marginBottom: 8 }}
+            >
+              Не удалось сохранить встречу. Проверь размер заметки и параметры повтора.
+            </Text>
+          )}
+          <Action
+            colors={colors}
+            icon={event ? "check" : "calendar"}
+            primary
+            disabled={!valid}
+            testID="meeting-save"
+            label={event ? "Сохранить" : "Создать встречу"}
+            onPress={() => valid && submit(() => save(draft))}
+          />
+        </>
       }
     >
       <Field
@@ -347,7 +365,7 @@ export function MeetingSheet({
             icon="check"
             colors={colors}
             testID="confirm-unschedule"
-            onPress={unschedule}
+            onPress={() => submit(unschedule)}
           />
         ) : (
           <Action

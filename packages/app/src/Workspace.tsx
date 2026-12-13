@@ -401,7 +401,9 @@ export function Workspace({
                 seed={selected.title}
                 close={() => setScheduleSelected(false)}
                 save={(draft) => {
-                  if (repository.schedule(draft, selected.id)) setScheduleSelected(false);
+                  if (!repository.schedule(draft, selected.id)) return false;
+                  setScheduleSelected(false);
+                  return true;
                 }}
               />
             )
@@ -420,12 +422,14 @@ export function Workspace({
                   close={() => setEditing(null)}
                   event={editing}
                   unschedule={() => {
-                    repository.unschedule(editing.note.id);
+                    if (!repository.unschedule(editing.note.id)) return false;
                     setEditing(null);
+                    return true;
                   }}
                   save={(draft) => {
-                    repository.schedule(draft, editing.note.id);
+                    if (!repository.schedule(draft, editing.note.id)) return false;
                     setEditing(null);
+                    return true;
                   }}
                 />
               )

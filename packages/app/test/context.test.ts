@@ -418,6 +418,54 @@ test("calendar projects civil dates and skips short months without drift", () =>
   assert.equal(initialMeeting(date, new Date(2026, 11, 11, 23, 58)).date, "2026-12-12");
 });
 
+test("scheduling a retained meeting adds the new agenda once without dropping earlier notes or audio", async () => {
+  const { repo, find, load } = await fixture();
+  const id = repo.schedule(plan);
+  const old = structuredClone(find(id).content);
+  old.content![2] = paragraph("Оставляем протокол");
+  repo.update(id, { content: old });
+  const first = { id: uuid(), durationMs: 1200, startedAt: new Date().toISOString() };
+  const last = { ...first, id: uuid(), durationMs: 1800 };
+  assert.ok(repo.attachMeetingRecording(id, id, first));
+  assert.ok(repo.attachMeetingRecording(id, id, last));
+  repo.unschedule(id);
+  const update = { ...plan, date: next, agenda: "Новый вопрос\nПроверить срок" };
+  assert.equal(repo.schedule(update, id), id);
+  assert.equal(repo.schedule({ ...update, time: "16:00" }, id), id);
+  await repo.flush();
+  const saved = (await load()).getSnapshot().notes.find((n) => n.id === id)!;
+  const content = saved.content.content!;
+  const meeting = content[0];
+  const body = meeting.content!.filter((n) => n.type === "paragraph").map((n) => documentText(n));
+  assert.deepEqual(body, ["Новый раздел", "Новый вопрос", "Проверить срок"]);
+  assert.equal(meeting.attrs?.audioId, last.id);
+  assert.equal(meeting.attrs?.startedAt, last.startedAt);
+  assert.equal(meeting.content!.filter((n) => n.attrs?.audioId === first.id).length, 1);
+  assert.equal(content.filter((n) => n.type === "meeting").length, 1);
+  assert.equal(meetingBrief(saved).summary, "Оставляем протокол");
+  assert.equal(eventForNote(saved)?.time, "16:00");
+  schema.nodeFromJSON(saved.content).check();
+});
+
+test("rejecting an oversized assignment keeps the retained document unchanged and accepts a shorter retry", async () => {
+  const { repo, find, load } = await fixture();
+  const id = repo.schedule({ ...plan, agenda: undefined });
+  assert.equal(repo.unschedule(id), true);
+  await repo.flush();
+  const before = structuredClone(find(id));
+  assert.equal(repo.schedule({ ...plan, agenda: "а\n".repeat(20001) + "Конец" }, id), "");
+  await repo.flush();
+  assert.deepEqual(find(id), before);
+  assert.deepEqual(
+    (await load()).getSnapshot().notes.find((n) => n.id === id),
+    before,
+  );
+  assert.equal(repo.schedule({ ...plan, agenda: "Оставить вопрос" }, id), id);
+  const body = find(id).content.content![0].content!;
+  assert.equal(body.length, 1);
+  assert.equal(documentText(body[0]), "Оставить вопрос");
+});
+
 test("one meeting per occurrence, carry only preparation, reschedule just one and retain audio", async () => {
   const { repo, notes, find, load } = await fixture();
   const id = repo.schedule(plan);
