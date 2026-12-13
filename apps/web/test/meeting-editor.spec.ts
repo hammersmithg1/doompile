@@ -20,7 +20,7 @@ test.beforeAll(async () => {
         const startedAt = '2026-11-29T12:30:00.000Z';
         const initial = {type:'doc',attrs:{editorVersion:2},content:query.has('empty')?[{type:'paragraph'}]:[
           {type:'heading',attrs:{level:1},content:[{type:'text',text:'Встречи'}]},
-          {type:'meeting',attrs:{id:'${meetingId}',title:'План команды',startedAt,audioId:null,durationMs:0,status:'ready'},content:[{type:'paragraph',content:[{type:'text',text:'Обсудить релиз.'}]}]},
+          {type:'meeting',attrs:{id:'${meetingId}',title:'План команды',startedAt,audioId:null,durationMs:0,status:query.has('interrupted')?'interrupted':'ready'},content:[{type:'paragraph',content:[{type:'text',text:'Обсудить релиз.'}]}]},
           {type:'audio',attrs:{id:'${voiceId}',audioId:'${voiceAudioId}',startedAt,durationMs:64000}},
           {type:'meetingLink',attrs:{noteId:'${linkedNoteId}',title:'Встреча с редакцией',startedAt,durationMs:3665000}},
           {type:'paragraph'}
@@ -91,6 +91,22 @@ test('meeting slash command creates an editable block with its own identity', as
   expect(new Set(ids).size).toBe(2);
   expect(ids.every(id => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id))).toBe(true);
   await page.screenshot({ path: info.outputPath('meeting-notes-light.png') });
+});
+
+test('interrupted meeting explains what was kept without crowding the title', async ({ page }, info) => {
+  const frame = await open(page, '?dark&interrupted');
+  const message = 'Запись прервана · сохранена доступная часть';
+  const visible = frame.getByRole('status').filter({ hasText: message });
+  await expect(visible).toHaveCount(1);
+  const card = frame.getByRole('group', { name: 'Встреча', exact: true });
+  const notice = card.getByRole('status');
+  await expect(notice).toHaveText(message);
+  await expect(notice).toBeVisible();
+  await expect(card.locator('.meeting-header')).not.toContainText(/прерв/i);
+  await expect(frame.locator('.meeting-notes')).toHaveText('Обсудить релиз.');
+  const available = await notice.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight > 15);
+  expect(available).toBe(true);
+  await page.screenshot({path: info.outputPath('meeting-interrupted-dark.png')});
 });
 
 test('recording and playback state preserves notes and never writes transient status', async ({ page }, info) => {

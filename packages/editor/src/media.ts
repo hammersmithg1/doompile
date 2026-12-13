@@ -141,6 +141,11 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
   const recordingStatus = document.createElement('span'); recordingStatus.className = 'meeting-recording-status';
   recordingStatus.setAttribute('role', 'status');
   controls.append(recordingStatus, timer, record);
+  const interruption = document.createElement('div');
+  interruption.className = 'recording-interrupted';
+  interruption.contentEditable = 'false';
+  interruption.setAttribute('role', 'status');
+  interruption.textContent = 'Запись прервана · сохранена доступная часть';
   const player = document.createElement('div');
   player.className = 'meeting-player'; player.contentEditable = 'false';
   const play = button('Воспроизвести запись', 'play', 'audio-play');
@@ -195,8 +200,7 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
   const error = document.createElement('p'); error.className = 'media-error'; error.setAttribute('role', 'alert'); error.hidden = true;
   dom.append(header);
   if (meeting) header.append(controls);
-  else dom.append(recordingStatus);
-  dom.append(player, error);
+  dom.append(interruption, player, error);
   let contentDOM: HTMLElement | undefined;
   if (meeting) {
     contentDOM = document.createElement('div'); contentDOM.className = 'meeting-notes';
@@ -219,7 +223,8 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     dom.dataset.audio = String(!!audioId);
     dom.dataset.interrupted = String(current.attrs.status === 'interrupted');
     if (title instanceof HTMLInputElement && title.value !== String(current.attrs.title ?? 'Встреча')) title.value = String(current.attrs.title ?? 'Встреча');
-    when.textContent = current.attrs.status === 'interrupted' ? 'Прервано · ' + dateLabel(current.attrs.startedAt) : dateLabel(current.attrs.startedAt);
+    when.textContent = dateLabel(current.attrs.startedAt);
+    interruption.hidden = current.attrs.status !== 'interrupted' || !!recording;
     timer.textContent = recordingTime(currentDuration);
     timer.hidden = !recording;
     record.hidden = !meeting || readOnly;
@@ -235,10 +240,9 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     recordText.hidden = stop || !!audioId;
     record.setAttribute('aria-label', stop ? 'Завершить запись встречи' : 'Записать встречу');
     record.title = !enabled || !meetingId ? 'Запись недоступна в этом просмотре' : record.disabled ? 'Сначала заверши текущую запись' : record.getAttribute('aria-label')!;
-    recordingStatus.textContent = stop ? recording?.paused ? 'Пауза' : 'Запись'
-      : current.attrs.status === 'interrupted' ? 'Запись прервана' : '';
-    recordingStatus.hidden = !recordingStatus.textContent;
-    controls.hidden = !recordingStatus.textContent && !recording && readOnly;
+    recordingStatus.textContent = stop ? recording?.paused ? 'Пауза' : 'Запись' : '';
+    recordingStatus.hidden = !stop;
+    controls.hidden = !recording && readOnly;
     player.hidden = !audioId;
     play.disabled = !enabled || !audioId || Boolean(state.recording);
     const playIcon = isPlaying ? 'pause' : 'play';

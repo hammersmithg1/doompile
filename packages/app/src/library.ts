@@ -1,4 +1,4 @@
-import { currentTask, inlineStatus, pageChanges, pageTask, statusAfter, taskOriginKey, type TaskStatus } from "./task-pages";
+import { currentTask, inlineStatus, pageChanges, pageTask, statusAfter, taskOriginKey, taskStates, type TaskStatus } from "./task-pages";
 import { inTrash } from "./trash";
 import type { JSONContent } from "@tiptap/core";
 import {
@@ -20,6 +20,7 @@ export type Task = {
   pageId?: string;
   status: TaskStatus;
   sourceUrl?: string;
+  excerpt?: string;
   noteId: string;
   path: string;
   text: string;
@@ -234,6 +235,25 @@ export function library(notes: Note[]) {
   if (linked.size)
     return { rows, tasks: tasks.filter((task) => task.path || !linked.has(task.noteId)) };
   return { rows, tasks };
+}
+
+/** Task search uses the same content in the library and on the Tasks tab.
+ * A checklist hit points at just that item, not every task in its parent. */
+export function taskSearchHit(task: Task, terms: string[], folder?: string, page?: Note): Task | undefined {
+  if (!terms.length) return task;
+  const fields = normalize([task.text, task.source, folder, task.sourceUrl, task.date, taskStates[task.status]].join(" "));
+  const missing = terms.filter((term) => !fields.includes(term));
+  if (!missing.length) return task;
+  if (!page || page.id !== task.pageId) return;
+  const row = cached.get(page) ?? indexNote(page);
+  if (!missing.every((term) => row.bodyKey.includes(term))) return;
+  const preview = normalize(row.preview);
+  const usePreview = missing.every((term) => preview.includes(term));
+  const body = usePreview ? row.preview : row.body;
+  const key = usePreview ? preview : row.bodyKey;
+  const start = Math.max(0, key.indexOf(missing[0]) - 32);
+  const excerpt = (start ? "…" : "") + body.slice(start, start + 130) + (body.length > start + 130 ? "…" : "");
+  return { ...task, excerpt };
 }
 
 export function searchNotes(rows: IndexedNote[], query: string, scope: Scope = "all") {

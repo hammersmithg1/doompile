@@ -29,6 +29,7 @@ import { DailySessionStore } from "../src/drafts";
 import {
   library,
   libraryOutline,
+  taskSearchHit,
   noteTree,
   patchTask,
   searchNotes,
@@ -307,6 +308,23 @@ test("a legacy inline task gets one persistent page, two-way state and an exact 
   assert.equal(rows[1].date, date);
   assert.equal(rows[1].text, "Позвонить в офис");
   assert.equal(rows[1].checked, false);
+});
+
+test("search includes the task details, source and folder without matching all siblings", async () => {
+    const { repo, notes, find } = await fixture();
+    const id = repo.create();
+    repo.update(id, { content: { type:"doc", attrs:{editorVersion:2}, content:[paragraph("Поездка"),{
+      type:"taskList", content:["Забронировать", "Купить билеты"].map(text => ({ type: "taskItem", content:[paragraph(text)] })),
+    }]} });
+    const [first, second] = library(notes()).tasks;
+    assert.equal(taskSearchHit(first, ["билеты"]), undefined);
+    assert.ok(taskSearchHit(second, ["билеты","поездка","отпуск"],"Отпуск"));
+    const page = repo.openTask(second);
+    const doc = find(page).content;
+    repo.update(page, {content:{...doc,content:[doc.content![0],paragraph("До Выборга")]}});
+    const result = library(notes()).tasks.find(t=>t.pageId===page)!;
+    assert.equal(taskSearchHit(result, ["поездка","выборга"],"Отпуск",find(page))?.excerpt, "До Выборга");
+    assert.equal(taskSearchHit(first, ["выборга"],"Отпуск",find(page)),undefined);
 });
 
 test("normal notes can gain task properties without replacing rich content or their child checklists", async () => {

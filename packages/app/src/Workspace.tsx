@@ -376,6 +376,9 @@ export function Workspace({
         <SearchResults
           colors={appColors(dark)}
           rows={index.rows}
+          tasks={index.tasks}
+          today={today}
+          repository={repository}
           trash={<TrashButton colors={appColors(dark)} repository={repository} />}
           {...rest}
           onOpen={openSource(rest.onOpen)}

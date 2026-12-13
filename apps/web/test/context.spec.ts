@@ -159,6 +159,49 @@ test("Task pages show all statuses, deadline and a persistent body without creat
   await expect(noteEditor(page)).toContainText("Поезд до Выборга");
 });
 
+test("Search finds unopened checkboxes and task details, with one result per task", async ({
+  workspace: page,
+}, info) => {
+  const id = (name: string) => page.getByTestId(name);
+  const title = "Забрать ключи";
+  const draft = id("daily-task-input");
+  await id("add-task-" + day).click();
+  await draft.fill(title);
+  await id("save-daily-task").click();
+  await expect(page.getByRole("checkbox", { name: title, exact: true })).toBeVisible();
+  const search = async (term: string) => {
+    const mobile = info.project.name === "iphone";
+    if (mobile) await id("nav-search").click();
+    const input = id(mobile ? "search-input" : "desktop-search-input");
+    await input.click();
+    await input.fill(term);
+    const panel = id("search-results");
+    await panel.getByTestId("scope-tasks").click();
+    await expect(panel.getByRole("button", { name: "Открыть задачу " + title })).toHaveCount(1);
+    return panel;
+  };
+  const panel = await search("ключи");
+  await expect
+    .poll(async () => (await notes(page)).filter((n) => !!n.content.attrs?.taskStatus).length)
+    .toBe(0);
+  await capture(page, info, "task-search-unopened");
+  await panel.getByRole("button", { name: "Открыть задачу " + title }).click();
+  const body = noteEditor(page);
+  await body.locator("p").last().click();
+  await page.keyboard.insertText("У консьержа");
+  await expect(body).toContainText("У консьержа");
+  await expect
+    .poll(async () => (await notes(page)).filter((n) => n.preview.includes("консьержа")).length)
+    .toBe(1);
+  await id(info.project.name === "desktop" ? "nav-daily" : "back-to-notes").click();
+  const details = await search("консьержа");
+  await expect(details.getByText("У консьержа", { exact: true })).toBeVisible();
+  await expect(details.getByRole("checkbox", { name: title })).toHaveCount(1);
+  await details.getByRole("checkbox", { name: title }).click();
+  await expect(details.getByRole("checkbox", { name: title })).toBeChecked();
+  await capture(page, info, "task-search-details");
+});
+
 test("Inbox text, photo, draft recovery, promotion and tasks stay connected", async ({
   workspace: page,
 }, info) => {
