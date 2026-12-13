@@ -21,6 +21,27 @@ const lines = (...values: string[]) => ({ type: "doc", content: values.map(text 
 const time = (second: number) => `2026-11-27T12:00:${String(second).padStart(2, "0")}.000Z`;
 const authorized = (token: string, path: string) => new Request(`${origin}${path}`, { headers: { Authorization: `Bearer ${token}` } });
 
+test("validate agenda and task metadata while accepting notes without a schedule", () => {
+  const page = draft();
+  const attrs = { eventDate: "2026-12-01", eventMinutes: 45, eventTime: "10:00", repeat: "weekly" };
+  const doc = (metadata: Record<string, unknown>) => parseNote({
+    ...page, content: { ...page.content, attrs: metadata },
+  }, page.id);
+  doc({});
+  doc(attrs);
+  doc({ ...attrs, exceptDates: "2026-12-08,2026-12-15" });
+  for (const diff of [
+    {eventDate: "2026-02-29"}, {eventTime: "24:27"}, {eventMinutes: -3}, {repeat: "hourly"},
+    {exceptDates: "tomorrow"}, {repeatUntil: "2026-11-02"}, {importKey:randomUUID()}, {seriesId:page.id},
+  ]) assert.throws(() => doc({ ...attrs, ...diff }));
+  const task = (dueDate: string, priority: unknown) => parseNote({ ...page, content: { type:"doc",
+    content:[{type:"taskList",content:[{type:"taskItem",attrs:{dueDate,priority},content:page.content.content}]}] } }, page.id);
+  task("",false);
+  task("2026-12-15",true);
+  assert.throws(() => task("2026-04-31",true));
+  assert.throws(() => task("","1"));
+});
+
 test("offline branches merge from their common revision, archive the loser and replay a lost response idempotently", async () => {
   const fixture = testEnvironment(), account = fixture.account("merge");
   try {

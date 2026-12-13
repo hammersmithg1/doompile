@@ -65,6 +65,29 @@ export function planAttrs(plan: Plan) {
     exceptDates: plan.except?.join(",") || null,
   };
 }
+export const scheduleFields = [
+  "eventDate", "eventTime", "eventMinutes", "repeat", "repeatDays", "repeatUntil", "exceptDates",
+  "seriesId", "occurrence",
+] as const;
+
+/** A schedule is optional. When present it must describe a complete local
+ * date and time, and an instance must identify its original series slot. */
+export function validSchedule(attrs: JSONContent["attrs"]) {
+  if (!attrs || !scheduleFields.some(key => attrs[key] != null)) return true;
+  if (attrs.dailyDate || (attrs.exceptDates != null && typeof attrs.exceptDates !== "string")) return false;
+  if (attrs.seriesId != null || attrs.occurrence != null) {
+    if (typeof attrs.seriesId !== "string" || !uuidPattern.test(attrs.seriesId) ||
+        !validDateKey(attrs.occurrence) || attrs.repeat !== "none") return false;
+  }
+  if (attrs.repeatDays != null && typeof attrs.repeatDays !== "string") return false;
+  if (attrs.repeatUntil != null && !validDateKey(attrs.repeatUntil)) return false;
+  return planValid({
+    date: attrs.eventDate, time: attrs.eventTime, minutes: attrs.eventMinutes,
+    repeat: attrs.repeat ?? "none", weekdays: attrs.repeatDays ?? undefined,
+    until: attrs.repeatUntil ?? undefined, except: attrs.exceptDates?.split(",") ?? [],
+  });
+}
+
 export function eventForNote(note: Note): Event | null {
   const attrs = note.content.attrs;
   if (!attrs || !attrs.eventDate || note.deletedAt) return null;

@@ -1,5 +1,5 @@
 import { diffArrays } from "diff";
-import { eventForNote, meetingDocument, slotId } from "./agenda";
+import { eventForNote, meetingDocument, scheduleFields, slotId, validSchedule } from "./agenda";
 import type { JSONContent } from "@tiptap/core";
 import { documentText, type Note } from "./model";
 import { dailyNoteDate, emptyDailyDocument, isCaptureNode } from "./daily";
@@ -230,6 +230,16 @@ function mergeDocument(
     }
     const value = pick(base.attrs?.[key], a.attrs?.[key], b.attrs?.[key]);
     if (value !== undefined) attrs[key] = value;
+  }
+  // Removing a meeting while another device reschedules it can leave an
+  // orphan time or a recurrence ending before its new start. Preserve the
+  // winning complete schedule without discarding independent text edits.
+  if (node.type === "doc" && !validSchedule(attrs)) {
+    const chosen = preferA ? a : b;
+    for (const key of scheduleFields) {
+      if (chosen.attrs?.[key] === undefined) delete attrs[key];
+      else attrs[key] = chosen.attrs[key];
+    }
   }
   if (Object.keys(attrs).length) node.attrs = attrs;
   else delete node.attrs;

@@ -72,6 +72,9 @@ export type ImportPlan = {
   messages: ImportedMessage[];
   files: Map<string, Uint8Array>;
   images: Map<string, JSONContent[]>;
+  prepared: Map<string, string>;
+  stored: Map<string, string>;
+  pending?: number;
   meetings: number;
   duplicates: number;
   warnings: string[];
@@ -260,7 +263,68 @@ export async function inspectImport(input: File[], known: Note[]): Promise<Impor
   notes.forEach((note) => collect(note.content));
   messages.forEach((m) => collect(m.node));
   for (const [path, refs] of images) if (!refs.some((node) => used.has(node))) images.delete(path);
-  return { notes, messages, files, images, meetings, duplicates, problems, warnings };
+  for (const path of files.keys()) if (!images.has(path)) files.delete(path);
+  return {
+    notes,
+    messages,
+    files,
+    images,
+    meetings,
+    duplicates,
+    problems,
+    warnings,
+    prepared: new Map(),
+    stored: new Map(),
+  };
+}
+
+/** Decode only local, referenced files before asking for confirmation. A bad
+ * picture cannot strand unrelated pages or trigger a partial upload. */
+export async function preparePictures(
+  plan: ImportPlan,
+  progress: (n: number, total: number) => void,
+  decode = browserPhoto,
+) {
+  const size = plan.images.size;
+  if (!size) return;
+  let index = 0,
+    bytes = 0;
+  const skip = new Set<JSONContent>();
+  for (const [path, refs] of plan.images) {
+    progress(++index, size);
+    const type = mimes[path.split(".").at(-1)!.toLowerCase()];
+    const file = new File([plan.files.get(path)!.slice().buffer], path.split("/").at(-1)!, { type });
+    let encoded = "";
+    try {
+      encoded = await decode(file);
+    } catch {
+      plan.problems++;
+      if (plan.warnings.length < 100) plan.warnings.push("Не читается фото · " + path.slice(-100));
+      for (const node of refs) {
+        const { caption, captureId, capturedAt } = node.attrs!;
+        if (captureId && !caption) {
+          skip.add(node);
+          continue;
+        }
+        const text = caption || "Фото пропущено · " + path.split("/").at(-1)!.slice(-100);
+        delete node.attrs;
+        Object.assign(node, captureId ? quickCaptureNode(captureId, text, capturedAt) : paragraph(text));
+      }
+      plan.images.delete(path);
+    }
+    plan.files.delete(path);
+    if (!encoded) continue;
+    if ((bytes += encoded.length) > 180 * 1024 * 1024)
+      throw new Error("Слишком много фотографий. Раздели перенос на части.");
+    plan.prepared.set(path, encoded);
+  }
+  plan.messages = plan.messages.filter((m) => !skip.has(m.node));
+  if (size !== plan.images.size) {
+    for (const note of plan.notes) {
+      note.title = documentTitle(note.content);
+      note.preview = documentPreview(note.content);
+    }
+  }
 }
 
 export async function commitImport(
@@ -271,14 +335,21 @@ export async function commitImport(
 ) {
   let done = 0;
   for (const [path, refs] of plan.images) {
-    const type = mimes[path.split(".").at(-1)!.toLowerCase()];
-    const file = new File([plan.files.get(path)!.slice().buffer], path.split("/").at(-1)!, { type });
-    const id = await photos.store(await browserPhoto(file));
+    let id = plan.stored.get(path);
+    if (!id) {
+      const prepared = plan.prepared.get(path);
+      if (!prepared) throw new Error("Сначала проверь вложения.");
+      id = await photos.store(prepared);
+      plan.stored.set(path, id);
+      plan.prepared.delete(path);
+    }
     for (const node of refs) node.attrs!.photoId = id;
     progress(++done);
   }
-  const count = repository.importNotes(plan.notes, plan.messages);
-  await repository.flush();
+  const retry = plan.pending !== undefined;
+  const count = (plan.pending ??= repository.importNotes(plan.notes, plan.messages));
+  if (retry) await repository.retryLocalWrite();
+  else await repository.flush();
   if (plan.images.size) void photos.sync();
   return count;
 }

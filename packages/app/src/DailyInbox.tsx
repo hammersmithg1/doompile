@@ -41,6 +41,7 @@ import {
 import { DayAgenda, MeetingSheet, Upcoming, WeekAgenda } from "./MeetingViews";
 import { Action, Choice, controls, Sheet } from "./Controls";
 import { CaptureActions } from "./CaptureActions";
+import { sendDraft } from "./drafts";
 import { localTime, type AgendaIndex, type Event } from "./agenda";
 import { type Task, taskOrder } from "./library";
 import { browserPhoto, type Photos } from "./photos";
@@ -964,8 +965,8 @@ export function DailyInbox({
   );
   const atBottom = useRef(false);
   const busy = useRef(false);
-  const latest = useRef({ days, date });
-  latest.current = { days, date };
+  const latest = useRef({ days, date, draft });
+  latest.current = { days, date, draft };
   const nativePull = useRef<{ active: boolean; viewport: number; content: number; inset: number; topInset: number }>({ active: false, viewport: 0, content: 0, inset: 0, topInset: 0 });
   const activeCaret = useRef<{ date: string; anchor: View; caret: EditorCaret } | null>(null);
   const [editorViewport, setEditorViewport] = useState<{ date: string; viewport: EditorViewport } | null>(null);
@@ -1302,7 +1303,7 @@ export function DailyInbox({
     return ()=>cancelAnimationFrame(frame);
   },[active,loading,command,date,photo]);
   function clearDraft() {
-    if (Platform.OS !== "web" && latest.current.date === date) composerRef.current?.clear();
+    if (Platform.OS !== "web" && latest.current.date === date && latest.current.draft === draft) composerRef.current?.clear();
     setSession(old => ({ ...old, drafts: { ...old.drafts, [date]: old.drafts[date] === draft ? "" : old.drafts[date] },
       photoDrafts: { ...old.photoDrafts, [date]: old.photoDrafts[date] === photo ? "" : old.photoDrafts[date] } }));
     setInputHeight(44);
@@ -1319,22 +1320,15 @@ export function DailyInbox({
     }
     inFlight.current = true;
     if (photo) setSending(true);
-    let id = "";
     try {
-      const photoId = photo ? await photos.store(photo) : undefined;
-      id = as === "note" ? repository.createFromDraft(date,value,photoId)
-        : as === "task" ? (!photo && repository.addDailyTask(date,value) ? "task" : "")
-        : repository.appendDailyCapture(date,value,photoId);
-      if (!id) throw new Error();
-      if (as === "message") revealId.current = id;
-      await repository.flush();
+      const id = await sendDraft(repository, photos, { date, text: value, photo, kind: as },
+        captureId => { revealId.current = captureId; });
       clearDraft();
       if (as === "note" && isActive.current) { Keyboard.dismiss(); onOpen(id); }
       else if (isActive.current) setReceipt(as === "task" ? "Задача добавлена" : "В инбоксе");
     } catch {
       setError("Не получилось сохранить. Проверь свободное место и попробуй снова.");
     } finally { inFlight.current = false; setSending(false); }
-    if (id && photo) void photos.sync();
   }
   function recordMeeting() {
     if (!recordings || recordingState.phase !== "idle") return;

@@ -12,7 +12,7 @@ import { dailyCaptures } from "../../../../packages/app/src/daily";
 import { calendarEntries, exportCalendar } from "./calendar";
 import { collectFiles, relativePath } from "./import-archive";
 import { csvBlocks } from "./import-markdown";
-import { inspectImport } from "./import-package";
+import { inspectImport, preparePictures } from "./import-package";
 import { agendaIndex, meetingDocument } from "../../../../packages/app/src/agenda";
 import { NotesRepository } from "../../../../packages/app/src/repository";
 import { parseNote } from "../server/notes";
@@ -111,6 +111,57 @@ test("paths are confined to the virtual export and oversized archives are bounde
   assert.equal(relativePath("Текст.md", "https://example.com/image.jpg"), null);
   await assert.rejects(collectFiles([archive({ "../page.md": "hello" })], () => {}));
   await assert.rejects(collectFiles([archive({ "page.md": "a".repeat(2200000) })], () => {}));
+});
+
+test("validate ZIP directory and checksums, including wrapped exports and stored data", async () => {
+  const buffer = zipSync({ "Архив.md": strToU8("Hello World") }, { level: 0 });
+  const read = (content: Uint8Array) =>
+    collectFiles([new File([content.slice().buffer], "part.zip")], () => {});
+  assert.equal((await read(zipSync({ "Part-1.zip": buffer }))).size, 1);
+  await assert.rejects(read(buffer.subarray(0, buffer.length - 9)), /повреждён/);
+  const bytes = buffer.slice();
+  bytes[bytes.indexOf(72, 30)] ^= 1;
+  await assert.rejects(read(bytes), /повреждён/);
+  const bad = buffer.slice();
+  const end = bad.length - 22;
+  const view = new DataView(bad.buffer);
+  const central = view.getUint32(end + 16, true);
+  bad[central + 16] ^= 1;
+  await assert.rejects(read(bad), /повреждён/);
+});
+
+test("photo preview keeps captions, warns on damaged files, and drops empty messages", async () => {
+  const file = archive({
+    "Page.md": "# Page\n\n![Карта](miss.png)",
+    "miss.png": "corrupt",
+    "result.json": JSON.stringify({
+      type: "saved_messages",
+      id: 2,
+      messages: ["Подпись", ""].map((text, id) => ({
+        type: "message",
+        text,
+        id,
+        date: "2026-09-10T12:00:00",
+        photo: "miss.png",
+      })),
+    }),
+  });
+  const result = await inspectImport([file], []);
+  await preparePictures(
+    result,
+    () => {},
+    async () => {
+      throw new Error("bad picture");
+    },
+  );
+  assert.equal(result.images.size, 0);
+  assert.equal(result.files.size, 0);
+  assert.equal(result.messages.length, 1);
+  assert.equal(documentText(result.messages[0].node), "Подпись");
+  assert.match(documentText(result.notes[0].content), /Карта/);
+  assert.equal(result.problems, 1);
+  schema.nodeFromJSON(result.notes[0].content).check();
+  parseNote(result.notes[0], result.notes[0].id);
 });
 
 test("iCalendar events include timed, all-day, bounded multi-day repetition, exclusions and overrides", async () => {

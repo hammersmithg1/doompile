@@ -66,6 +66,31 @@ async function fixture() {
   return { repo, notes, find, load, writes: () => writes };
 }
 
+test("file a message in an existing note atomically without overwriting newer edits", async () => {
+  const { repo, notes, find, writes } = await fixture();
+  const id = repo.schedule(plan);
+  const mid = repo.appendDailyCapture(date, "Оставить час");
+  await repo.flush();
+  const day = notes().find((n) => dailyNoteDate(n))!;
+  const original = dailyCaptures(day)[0].node;
+  assert.equal(repo.promoteCapture(date, mid, original, day.id), "");
+  assert.equal(repo.promoteCapture(date, mid, original, uuid()), "");
+  assert.ok(repo.changeCapture(date, mid, "Оставить два часа", original));
+  assert.equal(repo.promoteCapture(date, mid, original, id), "");
+  const latest = dailyCaptures(find(day.id))[0].node;
+  await repo.flush();
+  const start = writes();
+  assert.equal(repo.promoteCapture(date, mid, latest, id), id);
+  await repo.flush();
+  assert.equal(writes(), start + 1);
+  const target = find(id);
+  assert.equal(target.title, plan.title);
+  assert.equal(eventForNote(target)?.repeat, plan.repeat);
+  assert.match(documentText(target.content), /Оставить два часа/);
+  assert.equal(dailyCaptures(find(day.id))[0].noteId, id);
+  assert.equal(notes().length, 2);
+});
+
 test("today's first capture and its promotion each take a single durable transaction", async () => {
   const { repo, notes, find, writes, load } = await fixture();
   const id = repo.appendDailyCapture(date, "Один\nДва");

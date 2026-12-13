@@ -1,6 +1,52 @@
 import type { Storage } from "./model";
 import { validDateKey } from "./daily";
-import { photoMime } from "./photos";
+import { photoMime, type Photos } from "./photos";
+import type { NotesRepository } from "./repository";
+
+type Submission = {
+  date: string;
+  text: string;
+  photo: string;
+  kind: "message" | "task" | "note";
+};
+const unconfirmed = new WeakMap<NotesRepository, Map<string, Submission & { id: string }>>();
+
+/** The local mutation happens before the disk write. A second tap after a
+ * storage failure acknowledges the same mutation even after changing tabs. */
+export async function sendDraft(
+  repository: NotesRepository,
+  photos: Photos,
+  input: Submission,
+  reveal: (id: string) => void,
+) {
+  const { date, text, photo, kind } = input;
+  const byDay = unconfirmed.get(repository) ?? new Map();
+  unconfirmed.set(repository, byDay);
+  const previous = byDay.get(date);
+  const repeat = previous && previous.text === text && previous.photo === photo && previous.kind === kind;
+  let id: string;
+  if (repeat) {
+    id = previous.id;
+    await repository.retryLocalWrite();
+  } else {
+    const photoId = photo ? await photos.store(photo) : undefined;
+    id =
+      kind === "note"
+        ? repository.createFromDraft(date, text, photoId)
+        : kind === "task"
+          ? !photo && repository.addDailyTask(date, text)
+            ? "task"
+            : ""
+          : repository.appendDailyCapture(date, text, photoId);
+    if (!id) throw new Error("Не удалось добавить запись.");
+    byDay.set(date, { ...input, id });
+    if (kind === "message") reveal(id);
+    await repository.flush();
+  }
+  if (byDay.get(date)?.id === id) byDay.delete(date);
+  if (photo) void photos.sync();
+  return id;
+}
 
 type ByDate = Record<string, string>;
 type Texts = { drafts: ByDate; taskDrafts: ByDate };

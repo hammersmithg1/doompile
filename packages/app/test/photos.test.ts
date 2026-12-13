@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DailyDrafts, draftPrefix } from "../src/drafts";
+import { DailyDrafts, draftPrefix, sendDraft } from "../src/drafts";
 import { Photos, photoIds, photoMime } from "../src/photos";
 import { type Storage, uuid } from "../src/model";
 import { NotesRepository } from "../src/repository";
@@ -47,6 +47,37 @@ test("local text, photo and task drafts survive a restart and stay isolated by a
   await Promise.all([drafts.save(values), drafts.save({ drafts: {}, taskDrafts: {}, photoDrafts: {} })]);
   assert.deepEqual((await repo().load()).drafts, {});
 });
+test("retrying a full disk failure submits the same text, picture, note or task only once", async () => {
+  for (const kind of ["message", "task", "note"] as const) {
+    const { storage, values } = fixture();
+    const update = storage.updateItem!;
+    let full = true;
+    storage.updateItem = async (key, fn) => {
+      if (key === "library" && full) throw new Error("No space");
+      return update(key, fn);
+    };
+    const repo = new NotesRepository(storage, "library");
+    await repo.load();
+    const photos = new Photos(storage, { apiOrigin: "", userId: uuid(), offline: true });
+    const data = { date: day, text: "Уточнить время", photo: kind === "task" ? "" : photo, kind };
+    const send = () => sendDraft(repo, photos, data, () => {});
+    await assert.rejects(send);
+    const before = repo.getSnapshot().notes;
+    await assert.rejects(send);
+    full = false;
+    await send();
+    const restored = new NotesRepository(storage, "library");
+    await restored.load();
+    assert.deepEqual(restored.getSnapshot().notes, before);
+    assert.equal(
+      [...values.keys()].filter((k) => k.startsWith("doompile:media:")).length,
+      data.photo ? 1 : 0,
+    );
+    // A second intentional send of identical content is still allowed after acknowledgement.
+    await send();
+    assert.notDeepEqual(repo.getSnapshot().notes, before);
+  }
+});
 test("photos remain separate from the notebook and offline cross-account reads fail", async () => {
   const { storage, values } = fixture();
   const photos = new Photos(storage, { apiOrigin: "", userId: uuid(), offline: true });
@@ -87,7 +118,6 @@ test("an interrupted upload stays queued across relaunch and is only acknowledge
   assert.equal(second.snapshot().error, false);
 });
 
-
 test("Share acknowledges only a durable note, reuses media and preserves the original day after restart", async () => {
   const { storage, values } = fixture();
   const id = uuid();
@@ -95,11 +125,16 @@ test("Share acknowledges only a durable note, reuses media and preserves the ori
   const owner = "share-owner";
   const env = { apiOrigin: "", userId: uuid(), offline: true };
   const photos = new Photos(storage, env);
-  let acknowledged = false, unavailable = true;
+  let acknowledged = false,
+    unavailable = true;
   const item = { id, day, capturedAt: day + "T23:59:52.000Z", text: "Снимок", photo };
   const bridge = {
-    async bind() { return true; },
-    async next(key: string) { return !acknowledged && key === owner ? item : null; },
+    async bind() {
+      return true;
+    },
+    async next(key: string) {
+      return !acknowledged && key === owner ? item : null;
+    },
     async acknowledge(key: string, guid: string) {
       assert.equal(key, owner);
       assert.equal(guid, id);
@@ -133,15 +168,36 @@ test("Share retains queued content when local storage fails or the account chang
   const repo = new NotesRepository(storage, "share");
   const photos = new Photos(storage, { apiOrigin: "", userId: uuid(), offline: true });
   await repo.load();
-  let active = true, ack = 0;
+  let active = true,
+    ack = 0;
   const bridge = {
-    async bind() { return true; },
-    async next() { return { id: uuid(), day, capturedAt: new Date().toISOString(), text: "Ссылка" }; },
-    async acknowledge() { ack++; throw new Error("must not reach acknowledgement"); },
+    async bind() {
+      return true;
+    },
+    async next() {
+      return { id: uuid(), day, capturedAt: new Date().toISOString(), text: "Ссылка" };
+    },
+    async acknowledge() {
+      ack++;
+      throw new Error("must not reach acknowledgement");
+    },
   };
-  await receiveSharedItems({ ...bridge, next: async () => { active = false; return bridge.next(); } }, repo, photos, () => active);
+  await receiveSharedItems(
+    {
+      ...bridge,
+      next: async () => {
+        active = false;
+        return bridge.next();
+      },
+    },
+    repo,
+    photos,
+    () => active,
+  );
   assert.equal(repo.getSnapshot().notes.length, 0);
-  storage.setItem = storage.updateItem = async () => { throw new Error("full"); };
+  storage.setItem = storage.updateItem = async () => {
+    throw new Error("full");
+  };
   await assert.rejects(receiveSharedItems(bridge, repo, photos, () => true));
   assert.equal(ack, 0);
 });

@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Keyboard, Linking, Text } from "react-native";
 import { Action, Field, Sheet } from "./Controls";
 import { PhotoPreview } from "./PhotoViews";
-import type { DailyCapture } from "./daily";
+import { dailyNoteDate, noteIsFavorite, type DailyCapture } from "./daily";
+import { normalize, sourceLabel } from "./library";
 import type { Photos } from "./photos";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
@@ -33,9 +34,27 @@ export function CaptureActions({
   photos: Photos;
   onOpen: (id: string) => void;
 }) {
-  const [mode, setMode] = useState<"read" | "edit" | "delete">("read");
+  const [mode, setMode] = useState<"read" | "edit" | "delete" | "file">("read");
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(16);
   const [text, setText] = useState(item.text);
   const [error, setError] = useState("");
+  const targets = repository.getSnapshot().notes.filter((note) => !dailyNoteDate(note));
+  const results =
+    mode === "file"
+      ? targets
+          .filter((note) => normalize(sourceLabel(note)).includes(normalize(query)))
+          .sort((a, b) => Number(noteIsFavorite(b)) - Number(noteIsFavorite(a)))
+      : [];
+  const move = (targetId?: string) => {
+    const id = repository.promoteCapture(day, item.id, item.node, targetId);
+    if (!id) {
+      setError("Не удалось перенести сообщение. Проверь заметку и открой сообщение заново.");
+      return;
+    }
+    done(true);
+    onOpen(id);
+  };
   const link = item.kind === "text" ? linkIn(item.text) : null;
   const plain =
     item.node.type === "paragraph" &&
@@ -46,6 +65,54 @@ export function CaptureActions({
       close();
     } else setError("Сообщение изменилось. Открой его заново.");
   };
+  if (mode === "file")
+    return (
+      <Sheet colors={colors} title="Добавить в заметку" close={close}>
+        <Field
+          colors={colors}
+          autoFocus
+          placeholder="Найти по названию"
+          accessibilityLabel="Найти по названию"
+          autoCorrect={false}
+          testID="capture-note-search"
+          value={query}
+          onChangeText={(value) => {
+            setQuery(value);
+            setLimit(16);
+          }}
+        />
+        <Text style={{ color: colors.muted }}>
+          Сообщение добавится в конец заметки. В инбоксе останется ссылка.
+        </Text>
+        {!!error && (
+          <Text accessibilityRole="alert" style={{ color: colors.danger }}>
+            {error}
+          </Text>
+        )}
+        {!results.length && <Text style={{ color: colors.muted }}>Нет совпадений</Text>}
+        {results.slice(0, limit).map((note) => (
+          <Action
+            key={note.id}
+            colors={colors}
+            label={sourceLabel(note)}
+            icon={noteIsFavorite(note) ? "pin" : "file-text"}
+            testID={"capture-target-" + note.id}
+            onPress={() => move(note.id)}
+          />
+        ))}
+        {results.length > limit && (
+          <Action colors={colors} label="Показать ещё" onPress={() => setLimit((n) => n + 32)} />
+        )}
+        <Action
+          colors={colors}
+          label="Назад"
+          onPress={() => {
+            setMode("read");
+            setError("");
+          }}
+        />
+      </Sheet>
+    );
   return (
     <Sheet
       colors={colors}
@@ -98,11 +165,16 @@ export function CaptureActions({
               colors={colors}
               icon="file-text"
               testID="promote-capture"
-              onPress={() => {
-                const id = repository.promoteCapture(day, item.id);
-                done(Boolean(id));
-                if (id) onOpen(id);
-              }}
+              onPress={() => move()}
+            />
+          )}
+          {!item.noteId && targets.length > 0 && (
+            <Action
+              label="Добавить в заметку"
+              colors={colors}
+              icon="plus"
+              testID="file-capture"
+              onPress={() => setMode("file")}
             />
           )}
           {item.node.type === "paragraph" && (

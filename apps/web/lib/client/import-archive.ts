@@ -1,15 +1,17 @@
-import { Unzip, UnzipInflate } from "fflate";
+import { Inflate, strFromU8 } from "fflate";
 
 const MB = 1024 * 1024;
 const maxInput = 120 * MB;
 const maxExpanded = 180 * MB;
 const maxEntries = 8000;
 const maxEntry = (path: string) =>
-  /\.(?:png|jpe?g|gif|webp|heic|heif)$/i.test(path)
-    ? 40 * MB
-    : /\.(?:json|ics)$/i.test(path)
-      ? 18 * MB
-      : 2 * MB;
+  /\.zip$/i.test(path)
+    ? maxInput
+    : /\.(?:png|jpe?g|gif|webp|heic|heif)$/i.test(path)
+      ? 40 * MB
+      : /\.(?:json|ics)$/i.test(path)
+        ? 18 * MB
+        : 2 * MB;
 const accepted = /\.(?:md|markdown|csv|txt|ics|png|jpe?g|gif|webp|heic|heif)$|(?:^|\/)result\.json$/i;
 const unsupported = "Выбери ZIP, Markdown, текст, CSV, result.json или календарь ICS.";
 
@@ -37,12 +39,85 @@ function checkPath(path: string) {
   return value;
 }
 
-/** Limit actual streamed output, including entries without a declared size.
- * The virtual file tree never touches the host filesystem. */
+// https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT sections 4.3.12 and 4.3.16.
+// The directory has the final CRC and length even when a streaming writer
+// didn't know them at the time of writing its local header.
+const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
+  for (let bit = 0; bit < 8; bit++) n = (n >>> 1) ^ (n & 1 ? 0xedb88320 : 0);
+  return n;
+});
+const damaged = () => new Error("ZIP повреждён или прочитан не полностью. Экспортируй данные заново.");
+
+function directory(bytes: Uint8Array) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u32 = (at: number) => view.getUint32(at, true);
+  const u16 = (at: number) => view.getUint16(at, true);
+  const end = bytes.length - 22;
+  let eocd = end;
+  while (eocd >= Math.max(0, end - 65535) && (u32(eocd) !== 0x06054b50 || u16(eocd + 20) !== end - eocd))
+    eocd--;
+  if (eocd < Math.max(0, end - 65535)) throw damaged();
+  const total = u16(eocd + 10);
+  if (u32(eocd + 4) || total !== u16(eocd + 8) || total === 65535)
+    throw new Error("Выбери обычный ZIP без шифрования и разделения на тома.");
+  if (total > maxEntries) throw new Error("Слишком много файлов. Раздели экспорт на части.");
+  let pos = u32(eocd + 16);
+  if (pos + u32(eocd + 12) !== eocd) throw damaged();
+  const result: {
+    path: string; method: number; size: number; crc: number;
+    local: number; last: number; bytes: Uint8Array;
+  }[] = [];
+  for (let i = 0; i < total; i++) {
+    if (pos + 46 > eocd || u32(pos) !== 0x02014b50) throw damaged();
+    const flags = u16(pos + 8),
+      method = u16(pos + 10);
+    if (flags & 1) throw new Error("Сначала сними пароль с ZIP.");
+    const size = u32(pos + 24),
+      packed = u32(pos + 20),
+      crc = u32(pos + 16);
+    const start = pos + 46,
+      end = start + u16(pos + 28);
+    if (end > eocd || end - start > 5400) throw damaged();
+    const path = checkPath(strFromU8(bytes.subarray(start, end), !(flags & 2048)));
+    const local = u32(pos + 42);
+    if (
+      local + 30 > eocd ||
+      u32(local) !== 0x04034b50 ||
+      u16(local + 8) !== method ||
+      u16(local + 6) !== flags ||
+      u16(local + 26) !== end - start
+    )
+      throw damaged();
+    const body = local + 30 + u16(local + 26) + u16(local + 28);
+    if (
+      body + packed > u32(eocd + 16) ||
+      bytes.subarray(start, end).some((value, j) => value !== bytes[local + 30 + j])
+    )
+      throw damaged();
+    result.push({
+      path,
+      size,
+      method,
+      crc,
+      local,
+      bytes: bytes.subarray(body, body + packed),
+      last: body + packed,
+    });
+    pos = end + u16(pos + 30) + u16(pos + 32);
+  }
+  if (pos !== eocd) throw damaged();
+  result.sort((a, b) => a.local - b.local);
+  if (result.some((entry, i) => i > 0 && result[i - 1].last > entry.local)) throw damaged();
+  return result;
+}
+
+/** Limit actual streamed output, including entries without a declared local
+ * size. The virtual file tree never touches the host filesystem. */
 export async function collectFiles(files: File[], warn: (message: string) => void) {
   const sources = new Map<string, Uint8Array>();
   let total = 0,
-    count = 0;
+    count = 0,
+    sincePause = 0;
   if (files.reduce((sum, file) => sum + file.size, 0) > maxInput)
     throw new Error("Выбери файлы общим размером до 120 МБ.");
   const allocate = (name: string, size: number) => {
@@ -50,62 +125,62 @@ export async function collectFiles(files: File[], warn: (message: string) => voi
     if ((total += size) > maxExpanded)
       throw new Error("После распаковки больше 180 МБ. Раздели экспорт на части.");
   };
-  const supported = (path: string) => {
+  const supported = (path: string, nested: boolean) => {
     if (++count > maxEntries) throw new Error("Слишком много файлов. Раздели экспорт на части.");
     if (path.endsWith("/") || /(?:^|\/)(?:__MACOSX\/|\.)/.test(path)) return false;
-    if (!accepted.test(path)) {
+    if (!accepted.test(path) && !(nested && /\.zip$/i.test(path))) {
       warn("Пропуск · " + path.slice(-90));
       return false;
     }
     if (sources.has(path)) throw new Error("Повторяющийся путь · " + path.slice(-90));
     return true;
   };
+  const extract = async (archive: Uint8Array, depth = 0) => {
+    for (const { path, size, method, crc, bytes } of directory(archive)) {
+      if (!supported(path, depth === 0)) continue;
+      allocate(path, size);
+      if (method !== 0 && method !== 8)
+        throw new Error("Метод сжатия не поддерживается · " + path.slice(-90));
+      const output = new Uint8Array(size);
+      let offset = 0,
+        checksum = -1;
+      const append = (data: Uint8Array) => {
+        if (offset + data.length > size) throw damaged();
+        for (let i = 0; i < data.length; i++)
+          checksum = (checksum >>> 8) ^ crcTable[(checksum ^ data[i]) & 255];
+        output.set(data, offset);
+        offset += data.length;
+        sincePause += data.length;
+      };
+      const stream = method === 8 ? new Inflate(append) : null;
+      try {
+        for (let i = 0; i < bytes.length; i += 8192) {
+          const chunk = bytes.subarray(i, i + 8192);
+          if (stream) stream.push(chunk, i + chunk.length >= bytes.length);
+          else append(chunk);
+          if (sincePause > 3 * MB) {
+            sincePause = 0;
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        }
+      } catch {
+        throw damaged();
+      }
+      if (size !== offset || ~checksum >>> 0 !== crc) throw damaged();
+      // Some Notion downloads wrap parts in a second ZIP. The same byte and
+      // entry limits apply to all parts, without allowing unbounded nesting.
+      if (/\.zip$/i.test(path)) await extract(output, depth + 1);
+      else sources.set(path, output);
+    }
+  };
   for (const file of files) {
-    if (!/\.zip$/i.test(file.name)) {
+    if (/\.zip$/i.test(file.name)) await extract(new Uint8Array(await file.arrayBuffer()));
+    else {
       const path = checkPath(file.webkitRelativePath || file.name);
-      if (!supported(path)) continue;
+      if (!supported(path, false)) continue;
       allocate(path, file.size);
       sources.set(path, new Uint8Array(await file.arrayBuffer()));
-      continue;
     }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    if (bytes[0] !== 80 || bytes[1] !== 75 || bytes.length < 22) throw new Error("ZIP не читается.");
-    let open = 0;
-    const archive = new Unzip((entry) => {
-      const path = checkPath(entry.name);
-      if (!supported(path)) return;
-      if ((entry.originalSize ?? 0) > maxEntry(path))
-        throw new Error("Слишком большой файл · " + path.slice(-90));
-      const parts: Uint8Array[] = [];
-      let size = 0;
-      open++;
-      entry.ondata = (error, data, final) => {
-        if (error) throw new Error("Не удалось распаковать " + path.slice(-90));
-        size += data.length;
-        if (size > maxEntry(path)) throw new Error("Слишком большой файл · " + path.slice(-90));
-        allocate(path, data.length);
-        parts.push(data);
-        if (final) {
-          if (entry.originalSize && entry.originalSize !== size)
-            throw new Error("Повреждён файл · " + path.slice(-90));
-          const output = new Uint8Array(size);
-          let offset = 0;
-          for (const part of parts) {
-            output.set(part, offset);
-            offset += part.length;
-          }
-          sources.set(path, output);
-          open--;
-        }
-      };
-      entry.start();
-    });
-    archive.register(UnzipInflate);
-    for (let i = 0; i < bytes.length; i += 16384) {
-      archive.push(bytes.subarray(i, i + 16384), i + 16384 >= bytes.length);
-      if (i && i % (4 * MB) === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-    if (open !== 0) throw new Error("Архив не прочитан полностью.");
   }
   if (!sources.size) throw new Error(unsupported);
   return sources;

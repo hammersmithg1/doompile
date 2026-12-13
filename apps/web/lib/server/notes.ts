@@ -5,6 +5,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mergeNotes, versionKey } from "../../../../packages/app/src/merge";
 import type { Note } from "../../../../packages/app/src/model";
 import { summarize, type NoteVersion, type VersionPage } from "../../../../packages/app/src/history";
+import { validDateKey } from "../../../../packages/app/src/daily";
+import { validSchedule } from "../../../../packages/app/src/agenda";
 import { dataDirectory } from "./identity";
 import { RequestError } from "./http";
 import { documentTitle, documentPreview, isBlockDocument } from "../../../../packages/editor/src/content";
@@ -50,6 +52,20 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
     if (++count > 20000 || depth > 40 || !value || typeof value !== "object" || Array.isArray(value)) throw new RequestError("Некорректный документ заметки.");
     const node = value as Record<string, unknown>;
     if (typeof node.type !== "string" || !nodeTypes.has(node.type) || (node.text !== undefined && typeof node.text !== "string") || (node.attrs !== undefined && !attributes(node.attrs)) || (node.content !== undefined && !Array.isArray(node.content)) || (node.marks !== undefined && !Array.isArray(node.marks))) throw new RequestError("Некорректный документ заметки.");
+    const metadata = node.attrs as DocumentNode["attrs"];
+    if (node.type === "doc" && metadata) {
+      if (!validSchedule(metadata) || metadata.seriesId === id ||
+          (metadata.sourceDate != null && !validDateKey(metadata.sourceDate)) ||
+          (metadata.importKey != null && metadata.importKey !== id)) {
+        throw new RequestError("Некорректные данные расписания или источника заметки.");
+      }
+    }
+    if (node.type === "taskItem" && metadata) {
+      if ((metadata.dueDate != null && metadata.dueDate !== "" && !validDateKey(metadata.dueDate)) ||
+          (metadata.priority != null && typeof metadata.priority !== "boolean")) {
+        throw new RequestError("Проверь срок и приоритет задачи.");
+      }
+    }
     if (node.type === "photo") {
       const photo = node.attrs as DocumentNode["attrs"];
       if (!photo || typeof photo.photoId !== "string" || !noteID.test(photo.photoId) ||

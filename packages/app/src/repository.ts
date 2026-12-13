@@ -398,18 +398,23 @@ export class NotesRepository {
     } };
   }
 
-  promoteCapture(date: string, captureId: string): string {
+  promoteCapture(date: string, captureId: string, expected?: JSONContent, targetId?: string): string {
     const daily = this.recordingDaily(date);
     const original = daily.content.content?.find(n => n.attrs?.captureId === captureId);
-    if (!this.writable || !original || !isCaptureNode(original)) return "";
+    if (!this.writable || !original || !isCaptureNode(original) || (expected && !equal(original, expected))) return "";
     if (original.type === "noteLink" || original.type === "meetingLink") return original.attrs?.noteId as string;
     const block = { ...original, attrs: { ...original.attrs } };
     delete block.attrs.captureId;
     delete block.attrs.capturedAt;
-    const draft = this.changedDocument(newNote(), {
-      type: "doc", attrs: { editorVersion: 2, sourceDate: date },
-      content: [block, paragraph()],
+    const target = targetId ? this.notes.get(targetId) : undefined;
+    if (targetId && (!target || target.deletedAt || dailyNoteDate(target))) return "";
+    const doc = target ? noteDocument(target) : {
+      type: "doc", attrs: { editorVersion: 2, sourceDate: date }, content: [],
+    };
+    const draft = this.changedDocument(target ?? newNote(), {
+      ...doc, content: [...(doc.content ?? []), block, paragraph()],
     });
+    if (!validNote(draft) || !archiveFits(draft)) return "";
     const link = this.noteLink(draft, captureId, original.attrs?.capturedAt || draft.createdAt);
     this.mutateMany([draft, this.changedDocument(daily, {
       ...daily.content, content: daily.content.content!.map(n => n === original ? link : n),
@@ -611,6 +616,19 @@ export class NotesRepository {
   async flush(): Promise<void> {
     if (!this.writable) throw new Error(readError);
     await this.settledDisk();
+  }
+  /** A failed write leaves the pending mutation in memory. Persist that exact
+   * state on a new tap, without duplicating the message or waiting for the API. */
+  async retryLocalWrite(): Promise<void> {
+    if (!this.writable) throw new Error(readError);
+    try {
+      await this.settledDisk();
+    } catch {
+      await this.persist();
+      await this.settledDisk();
+      this.emit(this.remote && this.pending.size ? "offline" : "saved", null);
+      if (this.remote) void this.sync();
+    }
   }
   private recordingDaily(date: string): Note {
     const id = dailyNoteId(date);

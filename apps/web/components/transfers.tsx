@@ -47,8 +47,9 @@ export function Transfers({
     setError("");
     setProgress("Читаю файлы…");
     try {
-      const { inspectImport } = await import("../lib/client/import-package");
+      const { inspectImport, preparePictures } = await import("../lib/client/import-package");
       const data = await inspectImport(files, repository.getSnapshot().notes);
+      await preparePictures(data, (n, total) => setProgress("Проверяю фото · " + n + " из " + total));
       setPreview(data);
     } catch (reason) {
       setError(

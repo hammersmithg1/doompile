@@ -91,6 +91,15 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await expect(captures.filter({ hasText: "/walk" })).toHaveCount(1);
   await setAppTheme(page, "dark");
   await capture(page, info, "inbox-dark");
+  await captures.filter({ hasText: "/walk" }).click();
+  await id("file-capture").click();
+  await id("capture-note-search").fill("утренний");
+  await capture(page, info, "file-message");
+  await page.locator('[data-testid^="capture-target-"]').click();
+  await expect(figure).toBeVisible();
+  await expect(noteEditor(page)).toContainText("/walk");
+  await back(page, info);
+  await expect(captures.filter({ hasText: "Утренний маршрут" })).toHaveCount(2);
   await id("nav-tasks").click();
   const taskList = id("tasks-list");
   await expect(taskList).toContainText(message);
