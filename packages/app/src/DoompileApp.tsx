@@ -796,29 +796,33 @@ export function DoompileApp(props: DoompileAppProps) {
         {noteMenu}
         {props.renderOverlay?.({ dark })}
         {capturePrompt(colors)}
-        {props.error && (
-          <View
-            accessibilityRole="alert"
-            style={[s.banner, { backgroundColor: colors.urgent, borderColor: colors.danger }]}
-          >
-            <Text style={{ color: colors.text, flex: 1, fontSize: 13 }}>{props.error}</Text>
-            <Pressable accessibilityRole="button" onPress={props.onRetry} style={s.bannerAction}>
-              <Text style={{ color: colors.danger }}>Повторить</Text>
-            </Pressable>
-          </View>
-        )}
-        {props.canUndo && (
-          <View style={[s.banner, { backgroundColor: colors.text, borderColor: colors.text }]}>
-            <Text style={{ color: colors.background, flex: 1 }}>Заметка удалена</Text>
-            <Pressable
-              testID="undo-delete"
-              accessibilityRole="button"
-              accessibilityLabel="Отменить удаление"
-              onPress={props.onUndo}
-              style={s.bannerAction}
-            >
-              <Text style={{ color: colors.background, fontWeight: "600" }}>Отменить</Text>
-            </Pressable>
+        {(props.error || props.canUndo) && (
+          <View style={s.banners} pointerEvents="box-none">
+            {props.error && (
+              <View
+                accessibilityRole="alert"
+                style={[s.banner, { backgroundColor: colors.urgent, borderColor: colors.danger }]}
+              >
+                <Text style={{ color: colors.text, flex: 1, fontSize: 13 }}>{props.error}</Text>
+                <Pressable accessibilityRole="button" onPress={props.onRetry} style={s.bannerAction}>
+                  <Text style={{ color: colors.danger }}>Повторить</Text>
+                </Pressable>
+              </View>
+            )}
+            {props.canUndo && (
+              <View style={[s.banner, { backgroundColor: colors.text, borderColor: colors.text }]}>
+                <Text style={{ color: colors.background, flex: 1 }}>Заметка удалена</Text>
+                <Pressable
+                  testID="undo-delete"
+                  accessibilityRole="button"
+                  accessibilityLabel="Отменить удаление"
+                  onPress={props.onUndo}
+                  style={s.bannerAction}
+                >
+                  <Text style={{ color: colors.background, fontWeight: "600" }}>Отменить</Text>
+                </Pressable>
+              </View>
+            )}
           </View>
         )}
       </SheetHost>
@@ -973,13 +977,17 @@ const s = StyleSheet.create({
   },
   settingName: { flexDirection: "row", gap: 14, alignItems: "center" },
   systemTheme: { minHeight: 44, justifyContent: "center", paddingLeft: 36 },
-  banner: {
+  banners: {
     position: "absolute",
     bottom: 85,
     left: 18,
     right: 18,
+    gap: 8,
+    alignItems: "center",
+  },
+  banner: {
     maxWidth: 680,
-    alignSelf: "center",
+    width: "100%",
     flexDirection: "row",
     alignItems: "center",
     borderWidth: 1,

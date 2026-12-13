@@ -241,7 +241,16 @@ export type AgendaIndex = ReturnType<typeof agendaIndex>;
 /** Match independently opened occurrences across devices, including offline. */
 export function slotId(rootId: string, date: string) {
   if (!uuidPattern.test(rootId) || !validDateKey(date)) throw new Error("Некорректная серия.");
-  return rootId.slice(0, 14) + "8" + rootId.slice(15, 28) + date.replace(/-/g, "");
+  // A former instance can itself become a series. Its UUIDv8 suffix is
+  // the old occurrence date. Fold it back into the namespace before
+  // assigning a new date, or both series would share future documents.
+  let prefix = rootId.slice(0, 8);
+  if (rootId[14] === "8") {
+    let hash = 0x811c9dc5;
+    for (const digit of rootId) hash = Math.imul(hash ^ digit.charCodeAt(0), 0x01000193);
+    prefix = (hash >>> 0).toString(16).padStart(8, "0");
+  }
+  return prefix + rootId.slice(8, 14) + "8" + rootId.slice(15, 28) + date.replace(/-/g, "");
 }
 
 export function happeningNow(item: Plan, today: string, time: string) {

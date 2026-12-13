@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DailyDrafts, draftPrefix, sendDraft } from "../src/drafts";
+import {
+  confirmRecoveredDrafts,
+  DailyDrafts,
+  DailySessionStore,
+  PendingWrite,
+  draftPrefix,
+  sendDraft,
+} from "../src/drafts";
 import { Photos, photoIds, photoMime } from "../src/photos";
 import { type Storage, uuid } from "../src/model";
 import { NotesRepository } from "../src/repository";
@@ -76,6 +83,63 @@ test("retrying a full disk failure submits the same text, picture, note or task 
     // A second intentional send of identical content is still allowed after acknowledgement.
     await send();
     assert.notDeepEqual(repo.getSnapshot().notes, before);
+  }
+});
+test("global retry confirms only unchanged input, keeping the other draft on that day", async () => {
+  for (const edit of [false, true]) {
+    const { storage } = fixture();
+    const update = storage.updateItem!;
+    const repo = new NotesRepository(storage, "library");
+    await repo.load();
+    const photos = new Photos(storage, { apiOrigin: "", userId: uuid(), offline: true });
+    const store = new DailySessionStore();
+    const text = "Позвонить";
+    store.update((session) => ({
+      ...session,
+      date: day,
+      taskInputs: { [day]: true },
+      drafts: { [day]: text },
+      taskDrafts: { [day]: text },
+      photoDrafts: { [day]: photo },
+    }));
+    storage.updateItem = async (key, fn) => {
+      if (key === "library") throw new Error("Quota");
+      return update(key, fn);
+    };
+    for (const inline of [false, true]) {
+      await assert.rejects(
+        sendDraft(
+          repo,
+          photos,
+          {
+            date: day,
+            text,
+            photo: inline ? "" : photo,
+            kind: inline ? "task" : "message",
+            inline,
+          },
+          () => {},
+        ),
+        PendingWrite,
+      );
+    }
+    await confirmRecoveredDrafts(repo, store);
+    assert.equal(store.getSnapshot().drafts[day], text);
+    assert.equal(store.getSnapshot().taskInputs[day], true);
+    if (edit) store.update((s) => ({ ...s, drafts: { [day]: "Другая запись" } }));
+    const before = repo.getSnapshot().notes;
+    storage.updateItem = update;
+    await repo.retry();
+    await confirmRecoveredDrafts(repo, store);
+    const saved = store.getSnapshot();
+    assert.equal(saved.taskInputs[day], false);
+    assert.equal(saved.taskDrafts[day], "");
+    assert.equal(saved.drafts[day], edit ? "Другая запись" : "");
+    assert.equal(saved.photoDrafts[day], edit ? photo : "");
+    assert.equal(saved.draftVersion, edit ? undefined : 1);
+    const restored = new NotesRepository(storage, "library");
+    await restored.load();
+    assert.deepEqual(restored.getSnapshot().notes, before);
   }
 });
 test("photos remain separate from the notebook and offline cross-account reads fail", async () => {

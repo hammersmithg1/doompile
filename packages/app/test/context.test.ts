@@ -422,6 +422,26 @@ test("one meeting per occurrence, carry only preparation, reschedule just one an
   assert.equal(saved.find((n) => n.id === second)?.content.content![0].attrs?.audioId, recording.id);
 });
 
+test("an unscheduled occurrence can start its own series without sharing future notes with its former parent", async () => {
+  const { repo, notes, find, load } = await fixture();
+  const first = repo.schedule(plan);
+  const former = repo.openOccurrence(agendaIndex(notes()).on(next)[0]);
+  repo.unschedule(former);
+  repo.schedule({ ...plan, date: next, title: "Новый проект" }, former);
+  const later = "2026-12-25";
+  const parallel = agendaIndex(notes()).on(later);
+  assert.equal(parallel.length, 2);
+  const a = repo.openOccurrence(parallel.find((item) => item.rootId === first)!);
+  const b = repo.openOccurrence(parallel.find((item) => item.rootId === former)!);
+  assert.notEqual(a, b);
+  assert.equal(eventForNote(find(a))?.rootId, first);
+  assert.equal(eventForNote(find(b))?.rootId, former);
+  await repo.flush();
+  const index = agendaIndex((await load()).getSnapshot().notes);
+  assert.deepEqual(new Set(index.on(later).map((e) => e.note.id)), new Set([a, b]));
+  assert.ok(index.on(later).every((e) => !e.virtual));
+});
+
 test("tree handles deep branches, collapsed roots, orphans and cycles linearly", () => {
   const notes = Array.from({ length: 10000 }, (_, i) => ({
     id: String(i),

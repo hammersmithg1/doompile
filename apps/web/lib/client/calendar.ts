@@ -3,6 +3,7 @@ import {
   allDay,
   eventForNote,
   localTime,
+  occurs,
   planValid,
   type MeetingDraft,
   type Plan,
@@ -235,11 +236,32 @@ export function exportCalendar(notes: Note[]) {
   calendar.addPropertyWithValue("version", "2.0");
   calendar.addPropertyWithValue("prodid", "-//Doompile//Personal Calendar//RU");
   const events = notes.flatMap((note) => eventForNote(note) ?? []);
+  // Keep moved and edited dates attached to their series. A surviving
+  // appointment outside a changed rule must still export on its own.
+  const masters = new Map(
+    events.filter((item) => item.repeat !== "none").map((item) => [item.note.id, item]),
+  );
+  const overrides = new Map<string, Set<string>>();
+  const originals = new Map<string, (typeof events)[number]>();
+  for (const item of events) {
+    const master = masters.get(item.rootId);
+    if (!master || item === master || !occurs({ ...master, except: [] }, item.occurrence)) continue;
+    originals.set(item.note.id, master);
+    const days = overrides.get(master.note.id) ?? new Set<string>();
+    days.add(item.occurrence);
+    overrides.set(master.note.id, days);
+  }
   for (const item of events) {
     const component = new ICAL.Component("vevent");
     calendar.addSubcomponent(component);
     const { start, end, rule } = timing(item);
-    component.addPropertyWithValue("uid", item.note.id + "@doompile");
+    const master = originals.get(item.note.id);
+    component.addPropertyWithValue("uid", (master ?? item).note.id + "@doompile");
+    if (master) {
+      // RECURRENCE-ID describes the original slot, not the new start time.
+      const slot = item.occurrence + (allDay(master) ? "" : "T" + master.time + ":00");
+      component.addPropertyWithValue("recurrence-id", ICAL.Time.fromString(slot, null));
+    }
     component.addPropertyWithValue("summary", item.title);
     component.addPropertyWithValue("dtstamp", ICAL.Time.fromJSDate(new Date(), true));
     component.addPropertyWithValue(
@@ -252,10 +274,8 @@ export function exportCalendar(notes: Note[]) {
     );
     if (rule) {
       component.addPropertyWithValue("rrule", rule);
-      const moved = events
-        .filter((event) => event.rootId === item.note.id && event.note.id !== item.note.id)
-        .map((event) => event.occurrence);
-      for (const day of new Set([...(item.except ?? []), ...moved])) {
+      for (const day of new Set(item.except)) {
+        if (overrides.get(item.note.id)?.has(day)) continue;
         component.addPropertyWithValue(
           "exdate",
           ICAL.Time.fromString(day + (allDay(item) ? "" : start.slice(10)), null),

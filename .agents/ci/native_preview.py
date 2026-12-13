@@ -154,7 +154,8 @@ def fingerprint(root, target, *, driver='apps/native/PreviewTests.swift',
         'configuration': configuration, 'architecture': arch,
         'driver': str(PurePosixPath(driver)),
         'buildSettings': {'ONLY_ACTIVE_ARCH': 'YES', 'ARCHS': arch,
-                          'CODE_SIGN_IDENTITY': '-', 'CODE_SIGN_ENTITLEMENTS': '',
+                          'CODE_SIGN_IDENTITY': '-',
+                          **({'CODE_SIGN_ENTITLEMENTS': ''} if target == 'macos' else {}),
                           'RCT_NEW_ARCH_ENABLED': '1', 'DOOMPILE_PREVIEW_UI_TESTS': '1'},
         # Public instance settings affect native Info/entitlements. Only their
         # digest is persisted; host-specific addresses stay outside the source.

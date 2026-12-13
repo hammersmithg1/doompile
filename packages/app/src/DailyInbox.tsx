@@ -45,12 +45,12 @@ import { DayAgenda, MeetingSheet, Upcoming, WeekAgenda } from "./MeetingViews";
 import { Action, Choice, controls, Sheet } from "./Controls";
 import type { OpenSource } from "./library";
 import { CaptureActions } from "./CaptureActions";
-import { sendDraft, type DailySessionStore } from "./drafts";
+import { PendingWrite, sendDraft, type DailySessionStore } from "./drafts";
 import { localTime, type AgendaIndex, type Event } from "./agenda";
 import { type Task, taskOrder } from "./library";
 import { browserPhoto, type Photos } from "./photos";
 import type { InboxCommand } from "./reminders";
-import { choosePhoto, PhotoPreview } from "./PhotoViews";
+import { choosePhoto, pastedMacPhoto, PhotoPreview } from "./PhotoViews";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
 import { haptic, Icon, IconButton, Rule, useListAction, webA11y } from "./Ui";
@@ -671,6 +671,7 @@ function Day({
   onTask,
   taskInput,
   onTaskInput,
+  onSaveTask,
   onScrollAttempt,
   onCaret,
   visibleViewport,
@@ -711,6 +712,7 @@ function Day({
   onTask: (value: string) => void;
   taskInput: boolean;
   onTaskInput: (value: boolean) => void;
+  onSaveTask: (text: string) => Promise<void>;
   onScrollAttempt: (deltaY: number) => void;
   onCaret: (date: string, anchor: View, caret: EditorCaret) => void;
   visibleViewport?: EditorViewport;
@@ -770,11 +772,15 @@ function Day({
     revision: note?.revision ?? 0,
     deletedAt: null,
   };
-  function addTask() {
-    if (interactionDisabled || !task.trim()) return;
-    repository.addDailyTask(date, task.trim());
-    onTask("");
-    onTaskInput(false);
+  const savingTask = useRef(false);
+  async function addTask(text = task) {
+    if (interactionDisabled || !text.trim() || savingTask.current) return;
+    savingTask.current = true;
+    try {
+      await onSaveTask(text);
+    } finally {
+      savingTask.current = false;
+    }
   }
   const openNoteAction = (
     <IconButton
@@ -918,7 +924,7 @@ function Day({
                 placeholderTextColor={colors.muted}
                 value={task}
                 onChangeText={onTask}
-                onSubmitEditing={addTask}
+                onSubmitEditing={(e) => void addTask(e.nativeEvent.text)}
                 style={[s.taskField, { color: colors.text, borderColor: colors.line }]}
               />
               <IconButton
@@ -927,7 +933,7 @@ function Day({
                 testID="save-daily-task"
                 disabled={interactionDisabled}
                 colors={colors}
-                onPress={addTask}
+                onPress={() => void addTask()}
               />
             </View>
           )}
@@ -1451,15 +1457,27 @@ export function DailyInbox(props: DailyInboxProps) {
   function setPhoto(value: string) {
     setSession((old) => ({ ...old, photoDrafts: { ...old.photoDrafts, [date]: value } }));
   }
-  async function pick(file?: File) {
-    if (inFlight.current) return;
+  const choosingPhoto = useRef(false);
+  async function pick(file?: File | string) {
+    if (inFlight.current || choosingPhoto.current) return;
+    if (photo) {
+      setError("Сначала отправь или убери выбранное фото.");
+      return;
+    }
+    choosingPhoto.current = true;
     setOptions(false);
     setError("");
     try {
-      const value = await (file ? browserPhoto(file) : choosePhoto());
+      const value = await (typeof file === "string"
+        ? pastedMacPhoto(file)
+        : file
+          ? browserPhoto(file)
+          : choosePhoto());
       if (value) setPhoto(value);
     } catch {
       setError("Не удалось открыть фото. Попробуй другое изображение.");
+    } finally {
+      choosingPhoto.current = false;
     }
   }
   useEffect(() => {
@@ -1521,7 +1539,14 @@ export function DailyInbox(props: DailyInboxProps) {
   }
   async function send(as: "message" | "note" | "task" = "message", submitted = draft) {
     const value = submitted.trim();
-    if (loading || !isActive.current || inFlight.current || (as !== "note" && !value && !photo)) return;
+    if (
+      loading ||
+      !isActive.current ||
+      inFlight.current ||
+      choosingPhoto.current ||
+      (as !== "note" && !value && !photo)
+    )
+      return;
     setOptions(false);
     setError("");
     if (as === "message" && photo && value.length > 8192) {
@@ -1539,8 +1564,9 @@ export function DailyInbox(props: DailyInboxProps) {
         Keyboard.dismiss();
         onOpen(id);
       } else if (isActive.current) setReceipt(as === "task" ? "Задача добавлена" : "В инбоксе");
-    } catch {
-      setError("Не получилось сохранить. Проверь свободное место и попробуй снова.");
+    } catch (error) {
+      if (!(error instanceof PendingWrite))
+        setError("Не получилось сохранить. Проверь свободное место и попробуй снова.");
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -1752,6 +1778,29 @@ export function DailyInbox(props: DailyInboxProps) {
                     taskDrafts: { ...old.taskDrafts, [day]: value },
                   }))
                 }
+                onSaveTask={async (text) => {
+                  setError("");
+                  try {
+                    await sendDraft(
+                      repository,
+                      photos,
+                      { date: day, text: text.trim(), photo: "", kind: "task", inline: true },
+                      () => {},
+                    );
+                    setSession((old) =>
+                      old.taskDrafts[day] !== text
+                        ? old
+                        : {
+                            ...old,
+                            taskDrafts: { ...old.taskDrafts, [day]: "" },
+                            taskInputs: { ...old.taskInputs, [day]: false },
+                          },
+                    );
+                  } catch (error) {
+                    if (!(error instanceof PendingWrite))
+                      setError("Не получилось сохранить. Проверь свободное место и попробуй снова.");
+                  }
+                }}
                 onTaskInput={(value) =>
                   setSession((old) => ({
                     ...old,
@@ -1895,7 +1944,7 @@ export function DailyInbox(props: DailyInboxProps) {
               placeholder={photo ? "Подпись к фото…" : desktop ? "Записать мысль…" : "Добавить в Doompile…"}
               placeholderTextColor={colors.muted}
               multiline
-              numberOfLines={1}
+              numberOfLines={Platform.OS === "web" ? 1 : undefined}
               onContentSizeChange={(event) => {
                 if (Platform.OS !== "web")
                   setInputHeight(Math.max(44, Math.min(140, event.nativeEvent.contentSize.height)));
@@ -1903,7 +1952,39 @@ export function DailyInbox(props: DailyInboxProps) {
               value={draft}
               editable={!loading && active && !sending}
               onChangeText={setDraft}
+              {...(Platform.OS === "macos"
+                ? {
+                    pastedTypes: ["image"],
+                    onPaste: (event: { nativeEvent: { dataTransfer?: { files?: { uri?: string }[] } } }) => {
+                      const files = event.nativeEvent.dataTransfer?.files ?? [];
+                      if (files.length === 1 && files[0].uri) void pick(files[0].uri);
+                    },
+                    keyDownEvents: [{ key: "Enter", metaKey: true }],
+                    onKeyDown: (event: {
+                      nativeEvent: {
+                        key: string;
+                        metaKey?: boolean;
+                        shiftKey?: boolean;
+                        altKey?: boolean;
+                        ctrlKey?: boolean;
+                        repeat?: boolean;
+                      };
+                    }) => {
+                      const key = event.nativeEvent;
+                      if (
+                        key.key === "Enter" &&
+                        key.metaKey &&
+                        !key.shiftKey &&
+                        !key.altKey &&
+                        !key.ctrlKey &&
+                        !key.repeat
+                      )
+                        void send();
+                    },
+                  }
+                : {})}
               onKeyPress={(event) => {
+                if (Platform.OS === "macos") return;
                 const native = event.nativeEvent as unknown as {
                   key: string;
                   metaKey?: boolean;

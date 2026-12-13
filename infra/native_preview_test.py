@@ -186,6 +186,10 @@ class NativePreviewTests(unittest.TestCase):
         self.assertEqual(ios, self.fingerprint()['key'])
         self.assertEqual(mac, self.fingerprint('macos')['key'])
 
+    def test_only_mac_overrides_the_project_entitlements(self):
+        self.assertNotIn('CODE_SIGN_ENTITLEMENTS', self.fingerprint()['identity']['buildSettings'])
+        self.assertEqual(self.fingerprint('macos')['identity']['buildSettings']['CODE_SIGN_ENTITLEMENTS'], '')
+
     def test_fingerprint_is_relocatable_and_includes_toolchain_and_instance(self):
         before = self.fingerprint()
         other = Path(self.temporary.name) / 'another-checkout'

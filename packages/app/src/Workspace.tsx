@@ -11,7 +11,7 @@ import { PhotoEditor, choosePhoto } from "./PhotoViews";
 import { DoompileApp } from "./DoompileApp";
 import { NotesRepository } from "./repository";
 import { uuid, type Note } from "./model";
-import { DailyDrafts, DailySessionStore, draftPrefix } from "./drafts";
+import { confirmRecoveredDrafts, DailyDrafts, DailySessionStore, draftPrefix } from "./drafts";
 import { DailyInbox } from "./DailyInbox";
 import { appColors } from "./theme";
 import { dailyNoteDate, dailyBodyDocument, localDateKey, noteParentId, noteIsFavorite } from "./daily";
@@ -117,6 +117,10 @@ export function Workspace({
   const [openDue, setOpenDue] = useState(false);
   const dailySession = useMemo(() => new DailySessionStore(), [repository]);
   const setDailySession = dailySession.update;
+  useEffect(() => {
+    if (state.ready && (state.status === "saved" || state.status === "offline"))
+      void confirmRecoveredDrafts(repository, dailySession);
+  }, [repository, dailySession, state]);
   const drafts = useMemo(
     () => new DailyDrafts(repository.storage, draftPrefix(repository.key, currentTab())),
     [repository],
@@ -486,6 +490,11 @@ export function Workspace({
       onRetry={() => {
         setPhotoError("");
         shared.retry();
+        if (draftError)
+          void drafts.save(dailySession.getSnapshot()).then(
+            () => setDraftError(false),
+            () => setDraftError(true),
+          );
         void photos.sync(true);
         if (recordings) void recordings.retry();
         else void repository.retry().catch(() => {});

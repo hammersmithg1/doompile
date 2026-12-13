@@ -49,8 +49,49 @@ type Submission = {
   text: string;
   photo: string;
   kind: "message" | "task" | "note";
+  inline?: boolean;
 };
-const unconfirmed = new WeakMap<NotesRepository, Map<string, Submission & { id: string }>>();
+type Pending = Submission & { id: string; failed?: boolean };
+const unconfirmed = new WeakMap<NotesRepository, Map<string, Pending>>();
+
+// The app already displays a storage alert with a retry action for these.
+export class PendingWrite extends Error {}
+
+/** A retry in the global alert or another successful edit also commits the
+ * pending write. Clear only its own unchanged input, even on a different day. */
+export async function confirmRecoveredDrafts(repository: NotesRepository, store: DailySessionStore) {
+  const pending = unconfirmed.get(repository);
+  if (!pending?.size) return;
+  const failed = [...pending].filter(([, value]) => value.failed);
+  if (!failed.length) return;
+  try {
+    await repository.flush();
+  } catch {
+    return;
+  }
+  for (const [key, value] of failed) {
+    if (pending.get(key) !== value) continue;
+    pending.delete(key);
+    const { date, inline, text, photo } = value;
+    store.update((session) => {
+      const current = (inline ? session.taskDrafts : session.drafts)[date] ?? "";
+      if (current.trim() !== text) return session;
+      if (inline)
+        return {
+          ...session,
+          taskDrafts: { ...session.taskDrafts, [date]: "" },
+          taskInputs: { ...session.taskInputs, [date]: false },
+        };
+      if ((session.photoDrafts[date] ?? "") !== photo) return session;
+      return {
+        ...session,
+        drafts: { ...session.drafts, [date]: "" },
+        photoDrafts: { ...session.photoDrafts, [date]: "" },
+        draftVersion: (session.draftVersion ?? 0) + (date === session.date ? 1 : 0),
+      };
+    });
+  }
+}
 
 /** The local mutation happens before the disk write. A second tap after a
  * storage failure acknowledges the same mutation even after changing tabs. */
@@ -61,17 +102,17 @@ export async function sendDraft(
   reveal: (id: string) => void,
 ) {
   const { date, text, photo, kind } = input;
-  const byDay = unconfirmed.get(repository) ?? new Map();
+  const byDay = unconfirmed.get(repository) ?? new Map<string, Pending>();
   unconfirmed.set(repository, byDay);
-  const previous = byDay.get(date);
+  const key = date + ":" + (input.inline ? "inline" : kind);
+  const previous = byDay.get(key);
   const repeat = previous && previous.text === text && previous.photo === photo && previous.kind === kind;
-  let id: string;
+  let pending: Pending;
   if (repeat) {
-    id = previous.id;
-    await repository.retryLocalWrite();
+    pending = previous;
   } else {
     const photoId = photo ? await photos.store(photo) : undefined;
-    id =
+    const id =
       kind === "note"
         ? repository.createFromDraft(date, text, photoId)
         : kind === "task"
@@ -80,13 +121,20 @@ export async function sendDraft(
             : ""
           : repository.appendDailyCapture(date, text, photoId);
     if (!id) throw new Error("Не удалось добавить запись.");
-    byDay.set(date, { ...input, id });
+    pending = { ...input, id };
+    byDay.set(key, pending);
     if (kind === "message") reveal(id);
-    await repository.flush();
   }
-  if (byDay.get(date)?.id === id) byDay.delete(date);
+  try {
+    if (repeat) await repository.retryLocalWrite();
+    else await repository.flush();
+  } catch {
+    pending.failed = true;
+    throw new PendingWrite();
+  }
+  if (byDay.get(key) === pending) byDay.delete(key);
   if (photo) void photos.sync();
-  return id;
+  return pending.id;
 }
 
 type ByDate = Record<string, string>;

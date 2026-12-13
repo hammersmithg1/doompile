@@ -15,7 +15,7 @@ import AppKit
 final class PreviewTests: XCTestCase {
     private var app: XCUIApplication!
     private var startedAt = Date()
-    private var resetOwnedRecordingsAfterTest = false
+    private var resetWorkspaceAfterTest = false
     private var skipsContainingAppLifecycle = false
 #if os(iOS)
     private var keyboardIntroductionProbed = false
@@ -25,7 +25,7 @@ final class PreviewTests: XCTestCase {
         super.setUp()
         continueAfterFailure = false
         startedAt = Date()
-        resetOwnedRecordingsAfterTest = false
+        resetWorkspaceAfterTest = false
         skipsContainingAppLifecycle = false
 #if os(iOS)
         keyboardIntroductionProbed = false
@@ -50,13 +50,19 @@ final class PreviewTests: XCTestCase {
             add(tree)
         }
         if !skipsContainingAppLifecycle { app.terminate() }
-        if resetOwnedRecordingsAfterTest {
+        if !skipsContainingAppLifecycle && (resetWorkspaceAfterTest || (testRun?.failureCount ?? 0) > 0) {
             // Failure captures above retain the original state. The guarded
             // Debug reset removes only this UUID review account's audio/cache.
             app.launchArguments = ["--doompile-review", "--doompile-dark", "--doompile-reset"]
             app.launch()
-            XCTAssertTrue(control("nav-daily").waitForExistence(timeout: 15),
-                          "The review reset must finish before disposing the native recording dataset")
+            XCTAssertTrue(control("nav-daily").waitForExistence(timeout: 40),
+                          "The review reset must finish before disposing the test dataset")
+            let composer = control("daily-composer")
+            require(composer, "the empty composer after the same-owner reset")
+            let draft = composer.value as? String
+            XCTAssertTrue(draft == nil || draft == "" || draft == composer.placeholderValue,
+                          "The preview reset must clear the quick draft")
+            XCTAssertFalse(control("daily-task-input").exists)
             waitForRecordingIdle()
             XCTAssertFalse(control("recording-result").exists,
                            "The reset must leave no retained recording result or recovery error")
@@ -1205,7 +1211,7 @@ final class PreviewTests: XCTestCase {
         // A Debug-export-gated saved-state fixture is added on non-reset review
         // launch only. It is rendered by the real repository and editor, with
         // no simulated OS interruption, audio file or injected editor script.
-        resetOwnedRecordingsAfterTest = true
+        resetWorkspaceAfterTest = true
 #if os(macOS)
         require(control("nav-notes"), "Notes before opening the isolated saved-state fixture")
         control("nav-notes").tap()
@@ -1324,7 +1330,7 @@ final class PreviewTests: XCTestCase {
         }
         defer { removeUIInterruptionMonitor(permission) }
         launch(dark: false, reset: true, awaitDailyEditor: false)
-        resetOwnedRecordingsAfterTest = true
+        resetWorkspaceAfterTest = true
         let day = dayKey()
         let microphone = control("record-microphone")
         require(microphone, "the native microphone gesture target")
@@ -1626,6 +1632,7 @@ final class PreviewTests: XCTestCase {
 
 #if os(iOS)
     func testNativeTaskInputPreview() {
+        resetWorkspaceAfterTest = true
         // Keep the independent Unicode draft and restart checks within the existing cap.
         executionTimeAllowance = 180
         let day = dayKey()
@@ -1762,7 +1769,13 @@ final class PreviewTests: XCTestCase {
             format: "label == %@ OR value == %@", address, address)).firstMatch
         require(link, "the literal address in the meeting agenda")
         link.tap()
-        let action = command("Открыть meet.example.org")
+        // WebKit exposes a link title (no AX label) on macOS, see 49059892847.
+        let site = "Открыть meet.example.org"
+#if os(macOS)
+        let action = app.webViews.links.matching(NSPredicate(format: "title == %@", site)).firstMatch
+#else
+        let action = command(site)
+#endif
         require(action, "the real site preview before following a link")
         capture("preview-bookmark-site-light")
         command("Закрыть ссылку").tap()
@@ -2140,6 +2153,49 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
+#if os(macOS)
+    func testClipboardPreview() {
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-notes")
+        app.typeKey("n", modifierFlags: .command)
+        let field = control("daily-composer")
+        require(field, "Daily after the quick capture shortcut")
+        let first = "Путь к озеру"
+        let second = "Снимок карты"
+        enter(first, in: field)
+        assertInput("daily-composer", equals: first)
+        app.typeKey(.return, modifierFlags: [])
+        enter(second, in: field)
+        let caption = first + "\n" + second
+        assertInput("daily-composer", equals: caption)
+        let board = NSPasteboard.general
+        board.clearContents()
+        defer { board.clearContents() }
+        XCTAssertTrue(board.setData(app.screenshot().pngRepresentation, forType: .png))
+        app.typeKey("v", modifierFlags: .command)
+        require(control("discard-photo"), "the pasted screenshot can be removed")
+        require(control("send-capture"), "sending a screenshot with a caption")
+        assertInput("daily-composer", equals: caption)
+        capture("preview-paste-caption-light")
+        app.typeKey(.return, modifierFlags: .command)
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'"))
+        require(rows.firstMatch, "a message saved using Command-Return")
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(normalized(rows.firstMatch.label), normalized(caption))
+        assertHidden("discard-photo")
+        waitForSaved()
+        capture("preview-paste-sent-light")
+        app.terminate()
+        launch(dark: true, awaitDailyEditor: false)
+        require(rows.firstMatch, "the only photo after restart")
+        XCTAssertEqual(rows.count, 1)
+        rows.firstMatch.tap()
+        require(control("promote-capture"), "the pasted picture can become an ordinary note")
+        capture("preview-paste-retained-dark")
+    }
+#endif
+
     func testPhotoPreview() throws {
 #if os(iOS)
         // In 49053051479 the system picker was still loading at t = 78 s.
@@ -2199,6 +2255,7 @@ final class PreviewTests: XCTestCase {
     }
 
     func testDailyPreview() {
+        resetWorkspaceAfterTest = true
 #if os(iOS)
         // Daily capture, full WK document and relaunch share the existing 180s cap.
         executionTimeAllowance = 180
@@ -2312,7 +2369,7 @@ final class PreviewTests: XCTestCase {
         let title = "Следующий шаг"
         let text = title + "\nОдна заметка. Одна хорошая идея."
         launch(dark: false, reset: true, awaitDailyEditor: false)
-        resetOwnedRecordingsAfterTest = true
+        resetWorkspaceAfterTest = true
         control("nav-notes").tap()
         require(app.buttons["create-note"], "Create note")
         capture("preview-notes-empty-light")
@@ -2482,6 +2539,7 @@ final class PreviewTests: XCTestCase {
 #endif
 
     func testNavigationPreview() {
+        resetWorkspaceAfterTest = true
         executionTimeAllowance = 180
         launch(dark: false, reset: true)
 #if os(macOS)

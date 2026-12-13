@@ -137,6 +137,50 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await expect(noteEditor(page)).toContainText("example.org/walk");
 });
 
+test("A failed local write keeps the inline task draft and a retry commits it exactly once", async ({
+  workspace: page,
+}, info) => {
+  const title = "Забрать ключи";
+  const draft = page.getByTestId("daily-task-input");
+  await page.getByTestId("add-task-" + day).click();
+  await draft.fill(title);
+  await page.evaluate(() => {
+    const original = IDBObjectStore.prototype.put;
+    Object.assign(window, {
+      recoverDisk: () => {
+        IDBObjectStore.prototype.put = original;
+      },
+    });
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (typeof key === "string" && key.startsWith("doompile:v2:"))
+        throw new DOMException("Test quota", "QuotaExceededError");
+      return original.call(this, value, key);
+    };
+  });
+  const button = page.getByTestId("save-daily-task");
+  await button.click();
+  // Next also keeps an empty live region for announcing route changes.
+  const failure = page.getByRole("alert").filter({ hasText: /сохран/i });
+  await expect(failure).toHaveCount(1);
+  await expect(failure).toContainText("Не удалось сохранить на устройстве.");
+  await expect(page.getByText("Не получилось сохранить.", { exact: false })).toHaveCount(0);
+  await expect(failure).toBeVisible();
+  await expect(draft).toHaveValue(title);
+  await capture(page, info, "inline-task-local-error");
+  await page.evaluate(() => (window as unknown as { recoverDisk(): void }).recoverDisk());
+  await failure.getByRole("button", { name: "Повторить", exact: true }).click();
+  await expect(draft).toHaveCount(0);
+  await expect(failure).toHaveCount(0);
+  const saved = page.getByRole("checkbox", { name: title, exact: true });
+  await expect(saved).toHaveCount(1);
+  await expect.poll(async () => JSON.stringify(await notes(page)), { timeout: 30000 }).toContain(title);
+  await page.reload();
+  await expect(page.getByTestId("daily-composer")).toBeEditable({ timeout: 45000 });
+  await expect(draft).toHaveCount(0);
+  await expect(saved).toHaveCount(1);
+  await capture(page, info, "inline-task-recovered");
+});
+
 test("Bookmarks open after filing without changing the note or disclosing the address on load", async ({
   workspace: page,
 }, info) => {
@@ -159,9 +203,15 @@ test("Bookmarks open after filing without changing the note or disclosing the ad
   const editor = noteEditor(page);
   await expect(editor).toContainText(text);
   const link = editor.getByRole("link", { name: target });
-  await link.click();
+  const touch = info.project.use.hasTouch;
+  if (touch) await link.tap();
+  else await link.click();
   const go = editorFrame(page).getByRole("link", { name: "Открыть docs.example.org" });
   await expect(go).toBeInViewport();
+  if (touch) {
+    await expect(editor).not.toBeFocused();
+    await expect(editor).toContainText(text);
+  }
   await capture(page, info, "site-action");
   const normal = page.viewportSize()!;
   await page.setViewportSize({ ...normal, height: normal.height - 230 });

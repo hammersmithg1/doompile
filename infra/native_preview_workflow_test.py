@@ -35,7 +35,7 @@ CASES = {
     ('macos', 'agenda'): ['testAgendaPreview'],
     ('macos', 'library'): ['testLibraryPreview', 'testOutlinePreview'],
     ('macos', 'links'): ['testLinksPreview'],
-    ('macos', 'photo'): ['testPhotoPreview'],
+    ('macos', 'photo'): ['testPhotoPreview', 'testClipboardPreview'],
 }
 
 
@@ -73,6 +73,15 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                  'PREVIEW_SEED_RUN': seed_run},
             capture_output=True, text=True,
         )
+
+    def test_ios_preserves_project_signing_and_installs_the_share_group_before_photos(self):
+        source = self.source
+        self.assertEqual(source.count('CODE_SIGN_ENTITLEMENTS='), 1)
+        self.assertIn('if [ "$PREVIEW_PLATFORM" = macos ]; then signing+=(CODE_SIGN_ENTITLEMENTS=); fi', source)
+        self.assertIn('"${signing[@]}" build-for-testing', source)
+        group_check = source.index('get_app_container "$PREVIEW_SIMULATOR" app.doompile group.app.doompile')
+        self.assertLess(source.index('Verify the installed iOS share container'), group_check)
+        self.assertLess(group_check, source.index('Seed the disposable Simulator with a local photo'))
 
     def test_supported_scenarios_pass_the_early_guard(self):
         for platform, scenario in CASES:

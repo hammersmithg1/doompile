@@ -250,7 +250,10 @@ test('desktop wheel bridge requires continuous effort before adding the previous
   await page.goto('/doompile');
   await expect(page.getByTestId('daily-composer')).toBeVisible({ timeout: 45000 });
   const frame = page.getByTestId(`daily-day-${day}`).locator('iframe');
-  await expect(frame.contentFrame().getByRole('textbox', { name: 'Текст заметки' })).toContainText('12. Сохранить мысль');
+  // The host mounts the read-only, empty editor before local and remote hydration.
+  const body = frame.contentFrame().getByRole('textbox', { name: 'Текст заметки' });
+  await expect(body).toBeEditable({ timeout: 45000 });
+  await expect(body).toContainText('12. Сохранить мысль', { timeout: 15000 });
   const feed = page.getByTestId('daily-scroll');
   const boundary = page.getByTestId('previous-day');
   await boundary.scrollIntoViewIfNeeded();

@@ -6,14 +6,14 @@ import StarterKit from "@tiptap/starter-kit";
 import { TaskList, TaskItem } from "@tiptap/extension-list";
 import { BlockDocument } from "../../../../packages/editor/src/blocks";
 import { Photo, Audio, Meeting, MeetingLink, NoteLink } from "../../../../packages/editor/src/media";
-import { documentText, newNote, type Storage } from "../../../../packages/app/src/model";
+import { documentText, type Storage } from "../../../../packages/app/src/model";
 import { library } from "../../../../packages/app/src/library";
 import { dailyCaptures } from "../../../../packages/app/src/daily";
 import { calendarEntries, exportCalendar } from "./calendar";
 import { collectFiles, relativePath } from "./import-archive";
 import { csvBlocks } from "./import-markdown";
 import { inspectImport, preparePictures } from "./import-package";
-import { agendaIndex, meetingDocument } from "../../../../packages/app/src/agenda";
+import { agendaIndex } from "../../../../packages/app/src/agenda";
 import { NotesRepository } from "../../../../packages/app/src/repository";
 import { parseNote } from "../server/notes";
 
@@ -184,12 +184,16 @@ test("iCalendar events include timed, all-day, bounded multi-day repetition, exc
   }
   const exported = exportCalendar(result.notes);
   const events = calendarEntries(exported, (reason) => assert.fail(reason));
-  const restored = agendaIndex(
-    events.map(({ plan }) => {
-      const n = newNote();
-      return { ...n, title: plan.title, content: meetingDocument(n.id, plan) };
-    }),
-  );
+  const root = events.find((e) => e.plan.repeat === "weekly")!;
+  const moved = events.find((e) => e.plan.title === "Перенос")!;
+  assert.equal(moved.parent, root.key);
+  assert.equal(moved.occurrence, "2026-11-16");
+  assert.doesNotMatch(exported, /Вопросы|Контекст/);
+  const reimport = await inspectImport([new File([exported], "Снова.ics")], []);
+  assert.deepEqual(reimport.warnings, []);
+  const restored = agendaIndex(reimport.notes);
+  assert.equal(restored.nearby(restored.on("2026-11-17")[0], 1)?.date, "2026-11-18");
+  assert.equal(restored.on("2026-11-17")[0].rootId, restored.on("2026-11-09")[0].rootId);
   for (const date of [
     "2026-11-09",
     "2026-11-11",
@@ -204,6 +208,45 @@ test("iCalendar events include timed, all-day, bounded multi-day repetition, exc
       index.on(date).map((n) => n.time),
     );
 });
+test("a moved all-day slot survives export, even when listed before the original, and can become independent", async () => {
+  const holiday = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "BEGIN:VEVENT",
+    "UID:dates",
+    "RECURRENCE-ID;VALUE=DATE:20261128",
+    "DTSTART;VALUE=DATE:20261129",
+    "SUMMARY:Поездка",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:dates",
+    "DTSTART;VALUE=DATE:20261121",
+    "EXDATE;VALUE=DATE:20261128",
+    "RRULE:FREQ=WEEKLY",
+    "SUMMARY:Выходные",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+  const source = await inspectImport([new File([holiday], "Дни.ics")], []);
+  assert.deepEqual(source.warnings, []);
+  const moved = source.notes.find((n) => n.title === "Поездка")!;
+  const parent = source.notes.find((n) => n.title === "Выходные")!;
+  const saved = exportCalendar([moved, parent]);
+  assert.match(saved, /RECURRENCE-ID;VALUE=DATE:20261128/);
+  assert.doesNotMatch(saved, /EXDATE/);
+  const reopened = await inspectImport([new File([saved], "Снова.ics")], []);
+  assert.deepEqual(reopened.warnings, []);
+  const index = agendaIndex(reopened.notes);
+  assert.deepEqual(index.on("2026-11-28"), []);
+  assert.equal(index.on("2026-11-29").length, 1);
+  assert.equal(index.on("2026-11-29")[0].minutes, 1440);
+  assert.equal(index.on("2026-11-29")[0].rootId, index.on("2026-12-05")[0].rootId);
+  parent.content.attrs!.repeatUntil = "2026-11-22";
+  const detached = calendarEntries(exportCalendar([parent, moved]), (warning) => assert.fail(warning));
+  assert.equal(detached.length, 2);
+  assert.equal(detached.find((entry) => entry.plan.date === "2026-11-29")?.parent, undefined);
+});
+
 test("calendar supports IANA time zones without VTIMEZONE, reports unsupported rules and skips cancelled slots", async () => {
   const calendar = [
     "BEGIN:VCALENDAR",

@@ -199,10 +199,14 @@ jobs:
           python3 apps/native/prepare.py "$PREVIEW_PLATFORM"
           python3 apps/native/verify_ui_driver.py "$PREVIEW_PLATFORM"
           echo 'started=true' >> "$GITHUB_OUTPUT"
+          # Match each platform's validation build. Simulator installs discover
+          # the Share extension's App Group from the per-target entitlements.
+          signing=(CODE_SIGN_IDENTITY=-)
+          if [ "$PREVIEW_PLATFORM" = macos ]; then signing+=(CODE_SIGN_ENTITLEMENTS=); fi
           xcodebuild -workspace "apps/$PREVIEW_PLATFORM/Doompile.xcworkspace" -scheme Doompile \
             -configuration Debug ONLY_ACTIVE_ARCH=YES "ARCHS=${{ steps.fingerprint.outputs.arch }}" \
             -destination "$PREVIEW_DESTINATION" -derivedDataPath "$PREVIEW_DERIVED" \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= build-for-testing \
+            "${signing[@]}" build-for-testing \
             > "$PREVIEW_OUTPUT/build.log" 2>&1
           python3 .agents/ci/native_preview.py seal "$PREVIEW_PLATFORM" \
             --products "$PREVIEW_DERIVED/Build/Products" --cache-dir "$PREVIEW_CACHE"
@@ -282,6 +286,14 @@ jobs:
         run: |
           xcrun simctl install "$PREVIEW_SIMULATOR" "$PREVIEW_CURRENT_APP"
           xcrun simctl privacy "$PREVIEW_SIMULATOR" grant microphone app.doompile
+      - name: Verify the installed iOS share container
+        if: matrix.platform == 'ios' && inputs.scenario == 'share'
+        env:
+          PREVIEW_CURRENT_APP: ${{ steps.hydrate.outputs.app }}
+        run: |
+          xcrun simctl install "$PREVIEW_SIMULATOR" "$PREVIEW_CURRENT_APP"
+          group=$(xcrun simctl get_app_container "$PREVIEW_SIMULATOR" app.doompile group.app.doompile)
+          test -d "$group" || { echo "Missing Doompile App Group on Simulator"; exit 1; }
       - name: Seed the disposable Simulator with a local photo
         if: matrix.platform == 'ios' && (inputs.scenario == 'photo' || inputs.scenario == 'share')
         run: xcrun simctl addmedia "$PREVIEW_SIMULATOR" apps/web/public/brand/app-192.png
@@ -319,6 +331,9 @@ jobs:
           fi
           if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = share ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testSharePreview")
+          fi
+          if [ "$PREVIEW_PLATFORM" = macos ] && [ "$PREVIEW_SCENARIO" = photo ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testClipboardPreview")
           fi
           if [ "$PREVIEW_SCENARIO" = navigation ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testNavigationPreview")

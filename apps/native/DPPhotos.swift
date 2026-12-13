@@ -51,6 +51,19 @@ final class DPPhotos: NSObject {
         #endif
     }
 
+#if os(macOS)
+    @objc func pastedImage(_ dataURL: String, resolver resolve: @escaping RCTPromiseResolveBlock,
+                           rejecter reject: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let data = PhotoData.pasted(dataURL) else {
+                reject("invalid_paste", "Не удалось подготовить изображение.", nil)
+                return
+            }
+            resolve("data:image/jpeg;base64," + data.base64EncodedString())
+        }
+    }
+#endif
+
     private func prepare(_ url: URL) {
         let photo = PhotoData.encode(url).map { "data:image/jpeg;base64," + $0.base64EncodedString() }
         DispatchQueue.main.async { [weak self] in

@@ -14,6 +14,12 @@ export async function choosePhoto() {
   return value;
 }
 
+export async function pastedMacPhoto(uri: string) {
+  const value = (await NativeModules.DPPhotos.pastedImage(uri)) as string;
+  photoMime(value);
+  return value;
+}
+
 function useImages(store: Photos, ids: string[], active: boolean) {
   const [values, set] = useState<Record<string, string | null>>({});
   const { generation } = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);

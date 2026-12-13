@@ -110,12 +110,61 @@ export function installLinks(active: () => boolean, openWeb: (href: string) => v
     requestAnimationFrame(dismiss);
   });
   const selector = "a[href],.plain-link";
+  // WKWebView can focus editable text and raise the keyboard without
+  // delivering a click. Finish a short tap before that focus change. A hold,
+  // drag, text selection or second tap on the same address stays editable.
+  let touch: { link: Element; x: number; y: number; time: number } | undefined;
+  editor.addEventListener(
+    "touchstart",
+    (event) => {
+      touch = undefined;
+      if (!event.isTrusted || !active() || event.touches.length !== 1 || !(event.target instanceof Element))
+        return;
+      const link = event.target.closest(selector);
+      if (!link || link === current) return;
+      const point = event.touches[0];
+      touch = { link, x: point.clientX, y: point.clientY, time: event.timeStamp };
+    },
+    { passive: true },
+  );
+  editor.addEventListener(
+    "touchcancel",
+    () => {
+      touch = undefined;
+    },
+    { passive: true },
+  );
+  editor.addEventListener(
+    "touchend",
+    (event) => {
+      const start = touch;
+      touch = undefined;
+      if (
+        !start ||
+        !event.isTrusted ||
+        !event.cancelable ||
+        event.changedTouches.length !== 1 ||
+        event.timeStamp - start.time > 400 ||
+        window.getSelection()?.isCollapsed === false
+      )
+        return;
+      const end = event.changedTouches[0];
+      if (Math.hypot(end.clientX - start.x, end.clientY - start.y) > 10) return;
+      const hit = document.elementFromPoint(end.clientX, end.clientY);
+      if (!start.link.contains(hit)) return;
+      reveal(start.link, false);
+      if (current === start.link) event.preventDefault();
+    },
+    { passive: false },
+  );
   document.addEventListener("click", (event) => {
     if (!(event.target instanceof Element) || open.contains(event.target)) return;
-    dismiss();
     const link = event.target.closest(selector);
+    const repeat = link && link === current;
+    dismiss();
     if (!link) return;
     event.preventDefault();
+    if (repeat) return;
     if (event.isTrusted && window.getSelection()?.isCollapsed !== false) reveal(link, event.detail === 0);
   });
   document.addEventListener(
