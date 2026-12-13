@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useState } from "react";
+import { LinkChoices } from "./LinkChoices";
+import { documentLinks } from "../../editor/src/external-links";
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import {
   allDay,
@@ -507,14 +509,28 @@ export function MeetingContext({
   onDay: (day: string) => void;
   edit: (event: Event) => void;
 }) {
+  const { width } = useWindowDimensions();
   const [pastOpen, setPastOpen] = useState(false);
   const current = eventForNote(note);
+  const [linksOpen, setLinksOpen] = useState(false);
+  const original =
+    current && current.rootId !== note.id ? agenda.series.get(current.rootId)?.note : undefined;
+  const links = useMemo(
+    () => (current ? documentLinks(note.content, original?.content) : []),
+    [note.content, original?.content, !!current],
+  );
   if (!current) return null;
   const prev = agenda.nearby(current, -1);
   const next = agenda.nearby(current, 1);
   const history = agenda.before(current);
   const previousWithNotes = history[0];
   const past = previousWithNotes || prev;
+  const compact = width < 470 && !!(links.length || (past && next));
+  const condensed = width < 366 && compact;
+  const date = condensed
+    ? current.date.slice(5).split("-").reverse().join(".")
+    : dayLabel(current.date).replace(/ \d{4}$/, "");
+  const time = allDay(current) ? "Весь день" : current.time;
   const brief = past && !past.virtual ? meetingBrief(past.note) : null;
   const open = (slot: Event) => {
     const id = repository.openOccurrence(slot);
@@ -530,15 +546,48 @@ export function MeetingContext({
           testID="edit-event"
           style={{ flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", gap: 7 }}
         >
-          <Icon name="calendar" color={colors.muted} size={17} />
-          <Text
-            numberOfLines={1}
-            style={{ flexShrink: 1, fontSize: 14, color: colors.text, fontWeight: "500" }}
+          {!condensed && <Icon name="calendar" color={colors.muted} size={17} />}
+          <View
+            style={{
+              flexShrink: 1,
+              flexDirection: compact ? "column" : "row",
+              alignItems: "flex-start",
+              gap: compact ? 0 : 4,
+            }}
           >
-            {dayLabel(current.date).replace(/ \d{4}$/, "")} · {allDay(current) ? "Весь день" : current.time}
-          </Text>
-          <Icon name="chevron-right" rotate={90} color={colors.muted} size={15} />
+            <Text
+              testID="meeting-context-date"
+              numberOfLines={1}
+              style={{
+                fontSize: compact ? 13 : 14,
+                color: compact ? colors.muted : colors.text,
+                fontWeight: "500",
+              }}
+            >
+              {date}
+            </Text>
+            <Text
+              testID="meeting-context-time"
+              numberOfLines={1}
+              style={{ fontSize: 14, color: colors.text, fontWeight: "500", fontVariant: ["tabular-nums"] }}
+            >
+              {compact ? time : "· " + time}
+            </Text>
+          </View>
+          {!condensed && <Icon name="chevron-right" rotate={90} color={colors.muted} size={15} />}
         </Pressable>
+        {!!links.length && (
+          <IconButton
+            name="link2"
+            label="Ссылки встречи"
+            colors={colors}
+            testID="meeting-links"
+            onPress={() => {
+              Keyboard.dismiss();
+              setLinksOpen(true);
+            }}
+          />
+        )}
         {past && (
           <IconButton
             name="history"
@@ -556,7 +605,7 @@ export function MeetingContext({
           <Choice
             colors={colors}
             label="Следующая"
-            icon="arrow-up-right"
+            icon={condensed ? undefined : "arrow-up-right"}
             testID="next-meeting"
             onPress={() => open(next)}
           />
@@ -570,6 +619,17 @@ export function MeetingContext({
           />
         )}
       </View>
+      {linksOpen && (
+        <Sheet colors={colors} title="Ссылки встречи" close={() => setLinksOpen(false)}>
+          <LinkChoices colors={colors} links={links} testID="meeting-url" details />
+          {original && (
+            <Text style={{ color: colors.muted }}>
+              Здесь собраны ссылки из текущей и первой встречи серии.
+            </Text>
+          )}
+          {!links.length && <Text style={{ color: colors.muted }}>Ссылок больше нет.</Text>}
+        </Sheet>
+      )}
       {past && pastOpen && (
         <ScrollView testID="previous-brief" style={{ maxHeight: 180 }} keyboardShouldPersistTaps="handled">
           <View style={{ gap: 6, paddingBottom: 11 }}>

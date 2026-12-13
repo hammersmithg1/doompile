@@ -4,6 +4,7 @@ import { TaskItem, TaskList } from '@tiptap/extension-list';
 import Placeholder from '@tiptap/extension-placeholder';
 import { BlockDocument } from './blocks';
 import { createBlockDocument } from './content';
+import { installLinks, PlainLinks } from './link-preview';
 import { installSourceNavigation } from './source-navigation';
 import { EditorControls } from './controls';
 import { Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard } from './media';
@@ -68,7 +69,7 @@ const editor = new Editor({
   content: window.__DOOMPILE_DOCUMENT__ ?? createBlockDocument(),
   extensions: [
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true } }),
-    TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }), BlockDocument, Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard,
+    TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }), BlockDocument, Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard, PlainLinks,
     Placeholder.configure({
       includeChildren: true,
       // A retained native editor can load while inactive (e.g. theme change).
@@ -150,10 +151,7 @@ window.addEventListener('doompile-active', () => setActive(window.__DOOMPILE_ACT
 window.addEventListener('doompile-document-patch', event => applyDocumentPatch((event as CustomEvent<DocumentMediaPatch>).detail ?? window.__DOOMPILE_DOCUMENT_PATCH__));
 setActive(active);
 if (!readOnly && !options.embedded) installSourceNavigation(editor, () => active);
-document.addEventListener('click', event => {
-  const link = (event.target as Element).closest('a');
-  if (link && !window.ReactNativeWebView) event.preventDefault();
-});
+installLinks(() => active, href => send({ type: 'url-open', documentToken, href }));
 // A fresh note focuses the document. Reopening notes and history does not summon the keyboard.
 if (!readOnly && window.__DOOMPILE_AUTOFOCUS__) requestAnimationFrame(() => {
   if (active && document.activeElement === document.body) editor.view.focus();

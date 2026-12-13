@@ -137,6 +137,55 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await expect(noteEditor(page)).toContainText("example.org/walk");
 });
 
+test("Bookmarks open after filing without changing the note or disclosing the address on load", async ({
+  workspace: page,
+}, info) => {
+  const id = (name: string) => page.getByTestId(name);
+  const target = "https://docs.example.org/start";
+  const second = "https://data.example.org/2";
+  const text = "Посмотреть " + target + " и " + second + ".";
+  const destinations: string[] = [];
+  await page.context().route("https://*.example.org/**", async (route) => {
+    destinations.push(route.request().url());
+    await route.fulfill({ contentType: "text/html", body: "<title>Локальная проверка</title>" });
+  });
+  await id("daily-composer").fill(text);
+  await id("send-capture").click();
+  await page.getByRole("button", { name: text, exact: true }).click();
+  await expect(id("capture-link")).toContainText("docs.example.org");
+  await expect(id("capture-link-2")).toContainText("data.example.org");
+  await capture(page, info, "capture-sites");
+  await id("promote-capture").click();
+  const editor = noteEditor(page);
+  await expect(editor).toContainText(text);
+  const link = editor.getByRole("link", { name: target });
+  await link.click();
+  const go = editorFrame(page).getByRole("link", { name: "Открыть docs.example.org" });
+  await expect(go).toBeInViewport();
+  await capture(page, info, "site-action");
+  const normal = page.viewportSize()!;
+  await page.setViewportSize({ ...normal, height: normal.height - 230 });
+  await expect(go).toBeInViewport();
+  await page.setViewportSize(normal);
+  await page.keyboard.press("Escape");
+  await expect(go).toBeHidden();
+  await link.click();
+  await expect(go).toBeVisible();
+  expect(destinations).toEqual([]);
+  const opened = page.context().waitForEvent("page", { timeout: 8000 });
+  await go.click();
+  const other = await opened;
+  await other.waitForLoadState("domcontentloaded");
+  expect(other.url()).toEqual(target);
+  expect(await other.evaluate(() => window.opener === null)).toBe(true);
+  await other.close();
+  expect(destinations).toEqual([target]);
+  await expect(editor).toContainText(text);
+  await expect
+    .poll(async () => (await notes(page)).filter((n) => !n.content.attrs?.dailyDate).length)
+    .toBe(1);
+});
+
 test("Scheduled meetings share the previous brief while keeping separate editable notes", async ({
   workspace: page,
 }, info) => {
@@ -149,7 +198,8 @@ test("Scheduled meetings share the previous brief while keeping separate editabl
   await id("meeting-repeat").click();
   await id("repeat-weekly").click();
   await id("meeting-add-agenda").click();
-  await id("meeting-agenda").fill("Что изменилось в проекте?");
+  const address = "https://call.example.org/planning";
+  await id("meeting-agenda").fill("Что изменилось в проекте?\n" + address);
   await capture(page, info, "meeting-schedule");
   await id("meeting-save").click();
   const editor = noteEditor(page);
@@ -169,6 +219,38 @@ test("Scheduled meetings share the previous brief while keeping separate editabl
   await id("next-meeting").click();
   await expect(editor.locator(".meeting-notes")).toContainText("Подготовить смету");
   await expect(editor).not.toContainText("Утвердили план");
+  await expect(editor).not.toContainText(address);
+  const checkClock = async () => {
+    await expect(id("meeting-context-time")).toContainText("10:30");
+    for (const key of ["meeting-context-date", "meeting-context-time"]) {
+      const field = id(key);
+      await expect(field).toBeInViewport();
+      await expect
+        .poll(() =>
+          field.evaluate((el) => {
+            const edit = el.closest('[data-testid="edit-event"]')!;
+            return (
+              el.scrollWidth <= el.clientWidth + 1 &&
+              el.getBoundingClientRect().right <= edit.getBoundingClientRect().right + 1
+            );
+          }),
+        )
+        .toBe(true);
+    }
+  };
+  await checkClock();
+  if (info.project.name === "iphone") {
+    const normal = page.viewportSize()!;
+    await page.setViewportSize({ width: 320, height: 590 });
+    await checkClock();
+    await capture(page, info, "meeting-tight");
+    await page.setViewportSize(normal);
+    await checkClock();
+  }
+  await id("meeting-links").click();
+  await expect(id("meeting-url")).toContainText(address);
+  await capture(page, info, "meeting-room");
+  await page.keyboard.press("Escape");
   await id("previous-meeting").click();
   await expect(id("previous-brief")).toContainText("Утвердили план");
   await setAppTheme(page, "dark");

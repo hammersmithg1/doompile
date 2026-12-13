@@ -40,6 +40,7 @@ class PreviewCLITests(unittest.TestCase):
             (['--scenario', 'context'], 'both', 'context'),
             (['--scenario', 'agenda'], 'both', 'agenda'),
             (['--scenario', 'library'], 'both', 'library'),
+            (['--scenario', 'links'], 'both', 'links'),
             (['--scenario', 'photo'], 'both', 'photo'),
             (['--platform', 'macos', '--scenario', 'meeting'], 'macos', 'meeting'),
             (['--platform', 'ios', '--scenario', 'share'], 'ios', 'share'),
@@ -56,7 +57,7 @@ class PreviewCLITests(unittest.TestCase):
                 self.assertEqual(cli.main(), 0)
                 dispatch.assert_called_once_with(
                     'review', platform, scenario,
-                    seed_run=None, export_shell=False, runner_seed_key=None, runner_seed_storage_key=None,
+                    seed_run=None, export_shell=False, runner_seed_key=None, runner_seed_storage_key=None, fresh=False,
                 )
 
     def test_task_scenario_requires_ios(self):
@@ -64,7 +65,7 @@ class PreviewCLITests(unittest.TestCase):
         cli.validate_scenario_options('ios', 'safari')
         cli.validate_scenario_options('ios', 'safari-recovery')
         for platform in ('both', 'ios', 'macos'):
-            for scenario in ('both', 'daily', 'editor', 'navigation', 'meeting', 'context', 'agenda', 'library', 'photo'):
+            for scenario in ('both', 'daily', 'editor', 'navigation', 'meeting', 'context', 'agenda', 'library', 'links', 'photo'):
                 cli.validate_scenario_options(platform, scenario)
 
     @patch.object(cli, 'output')
@@ -110,7 +111,7 @@ class PreviewCLITests(unittest.TestCase):
             self.assertEqual(cli.main(), 0)
         dispatch.assert_called_once_with('review', 'ios', 'daily', seed_run=None,
                                          export_shell=False, runner_seed_key='a' * 64,
-                                         runner_seed_storage_key='b' * 64)
+                                         runner_seed_storage_key='b' * 64, fresh=False)
 
     @patch.object(cli, 'gh_json')
     def test_collection_rejects_unrelated_workflows(self, gh):
@@ -122,6 +123,38 @@ class PreviewCLITests(unittest.TestCase):
     def test_collection_accepts_preview_workflow(self, gh):
         gh.side_effect = [{'nameWithOwner': 'owner/repo'}, {'path': '.github/workflows/native-preview.yml'}]
         cli.require_preview_run(123)
+
+    @patch.object(cli, 'gh_json')
+    def test_reuse_exact_source_and_surface_requires_complete_available_evidence(self, gh):
+        args = ('owner/repo', 'work/name', 'a' * 40, 'both', 'library')
+        selected = dict(id=45, run_attempt=1, head_sha=args[2], head_branch=args[1],
+                        head_repository=dict(full_name=args[0]), event='workflow_dispatch',
+                        display_title='Native preview · both · library · abc123',
+                        status='completed', conclusion='success')
+        artifacts = [self.artifact('native-preview-evidence-' + platform) for platform in ('ios', 'macos')]
+        def response(*runs, files=artifacts):
+            gh.side_effect = [dict(workflow_runs=list(runs)), dict(total_count=len(files), artifacts=files)]
+            return cli.reusable_preview(*args)
+        self.assertEqual(response(selected), 45)
+        for state in ['in_progress', 'queued']:
+            self.assertEqual(response(dict(selected, id=48, status=state), selected), 48)
+        for changes in [dict(head_sha='b' * 40), dict(head_branch='main'), dict(head_repository={'full_name':'fork/repo'}),
+                        dict(event='push'), dict(display_title='Native preview · ios · library · abc123'),
+                        dict(display_title='Native preview · both · daily · abc123')]:
+            self.assertIsNone(response(dict(selected, **changes)))
+        for changes in [dict(conclusion='failure'), dict(run_attempt=2), dict(conclusion='cancelled')]:
+            self.assertIsNone(response(dict(selected, **changes), selected))
+        self.assertIsNone(response(selected, files=artifacts[:1]))
+        self.assertIsNone(response(selected, files=[artifacts[0], dict(artifacts[1], expired=True)]))
+
+    @patch.object(cli, 'reusable_preview', return_value=45)
+    @patch.object(cli.subprocess, 'run')
+    @patch.object(cli, 'output', side_effect=['', 'a' * 40])
+    @patch.object(cli, 'gh_json', side_effect=[{'nameWithOwner':'owner/repo'}, {'sha':'a' * 40}])
+    def test_duplicate_preview_never_dispatches_again(self, _gh, _output, execute, _existing):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.dispatch('work/name', 'ios', 'task'), 45)
+        execute.assert_not_called()
 
     def test_timing_ignores_skipped_steps(self):
         self.assertIsNone(cli.elapsed('0001-01-01T00:00:00Z', '0001-01-01T00:00:00Z'))

@@ -1,3 +1,4 @@
+import { documentLinks, linkRanges, webLink } from "../../editor/src/external-links";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { getSchema } from "@tiptap/core";
@@ -33,6 +34,50 @@ import {
   sourcePath,
   taskFolders,
 } from "../src/library";
+
+test("Plain bookmarks, masked links, captions and live meeting URLs have explicit destinations", () => {
+  const links = linkRanges("Один (https://a.example/люди(2010)), https://b.example:443/a?x=6#окно.");
+  assert.deepEqual(
+    links.map((l) => l.href),
+    ["https://a.example/люди(2010)", "https://b.example:443/a?x=6#окно"],
+  );
+  const doc = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "text",
+            text: "https://other.invalid",
+            marks: [{ type: "link", attrs: { href: links[0].href } }],
+          },
+          { type: "text", text: "https://code.invalid", marks: [{ type: "code" }] },
+        ],
+      },
+      { type: "photo", attrs: { caption: "Фото https://ph.example/x" } },
+      { type: "codeBlock", content: [{ type: "text", text: "https://code.invalid" }] },
+    ],
+  };
+  assert.deepEqual(
+    documentLinks(doc, paragraph(links[0].href + " " + links[1].href)).map((l) => l.hostname),
+    ["a.example", "ph.example", "b.example:443"],
+  );
+  for (const bad of [
+    undefined,
+    "/path",
+    "javascript:go()",
+    "https://user@example.com",
+    "https://host%2fother/",
+    "https://good.com\\fake.com",
+    "https://good.com:99999",
+    "https://bad\u202e.com",
+    "https://bad.\ncom",
+    "https://.example.org",
+    "https://example.org/" + "a".repeat(4096),
+  ])
+    assert.equal(webLink(bad), null);
+});
 
 const date = "2026-12-11";
 const next = "2026-12-18";

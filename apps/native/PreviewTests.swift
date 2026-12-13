@@ -982,7 +982,13 @@ final class PreviewTests: XCTestCase {
         app.launchArguments = ["--doompile-review", dark ? "--doompile-dark" : "--doompile-light"]
         if reset { app.launchArguments.append("--doompile-reset") }
         app.launch()
+        // The first usable AX tree in 49058050338 arrived ~35 s after
+        // launch() returned on a cold Simulator. Keep the overall budget.
+#if os(iOS)
+        require(control("nav-daily"), "Daily navigation", timeout: 40)
+#else
         require(control("nav-daily"), "Daily navigation")
+#endif
         if awaitDailyEditor { requireDocument("the bundled daily editor") }
     }
 
@@ -1728,6 +1734,49 @@ final class PreviewTests: XCTestCase {
         XCTAssertFalse(event.exists)
     }
 
+    /// Check the same conference address in the editor and a later occurrence.
+    /// No external site is opened during review.
+    func testLinksPreview() {
+#if os(iOS)
+        // The larger weekly series test in 49050509593 used 172.6 seconds.
+        executionTimeAllowance = 180
+#endif
+        let address = "https://meet.example.org/1"
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("add-meeting-" + dayKey())
+        tapControl("meeting-now")
+        tapControl("meeting-repeat")
+        tapControl("repeat-weekly")
+        let sheet = app.scrollViews.containing(.any, identifier: "meeting-repeat").firstMatch
+        for id in ["meeting-add-agenda", "meeting-agenda"] {
+            let item = control(id)
+            if item.waitForExistence(timeout: 5), !item.isHittable { reveal(item, in: sheet) }
+            tapControl(id)
+        }
+        enter(address, in: control("meeting-agenda"))
+        assertInput("meeting-agenda", equals: address)
+        tapControl("meeting-save")
+        require(control("next-meeting"), "a repeating meeting")
+        requireDocument("the meeting document")
+        let link = app.webViews.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR value == %@", address, address)).firstMatch
+        require(link, "the literal address in the meeting agenda")
+        link.tap()
+        let action = command("Открыть meet.example.org")
+        require(action, "the real site preview before following a link")
+        capture("preview-bookmark-site-light")
+        command("Закрыть ссылку").tap()
+        tapControl("next-meeting")
+        require(control("previous-meeting"), "the next independent meeting")
+        tapControl("meeting-links")
+        require(control("meeting-url"), "the reusable site from the series")
+        XCTAssertTrue(control("meeting-url").label.contains("meet.example.org"))
+        capture("preview-bookmark-series-light")
+        app.terminate()
+        launch(dark: true, reset: true, awaitDailyEditor: false)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'event-'")).count, 0)
+    }
+
     /// Four ordinary meetings safely exceed both the phone and desktop summary.
     func testAgendaPreview() {
 #if os(iOS)
@@ -1944,6 +1993,23 @@ final class PreviewTests: XCTestCase {
     }
 
 #if os(iOS)
+    // iOS 26 routes touches through the grid, so isHittable on its images
+    // stays false. See 49057385082 (Photos) and 49058029001 (PHPicker).
+    // Only tap a complete cell using its live frame in the foreground app.
+    private func photoCenter(_ picture: XCUIElement, in application: XCUIApplication,
+                             timeout: TimeInterval) -> XCUICoordinate? {
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard application.state == .runningForeground, picture.exists else { return false }
+            let bounds = picture.frame
+            return bounds.width > 40 && bounds.height > 40 && application.frame.contains(bounds)
+        }, object: nil)
+        guard XCTWaiter.wait(for: [visible], timeout: timeout) == .completed else { return nil }
+        let bounds = picture.frame
+        let host = application.frame
+        return application.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: bounds.midX - host.minX, dy: bounds.midY - host.minY))
+    }
+
     func testSharePreview() {
         // The first Photos launch took 68 s before share selection in 49053046210.
         executionTimeAllowance = 180
@@ -2012,9 +2078,13 @@ final class PreviewTests: XCTestCase {
         } else {
             picture = photos.collectionViews.cells.firstMatch
         }
-        guard visible(picture, "a local image in Photos") else { return }
+        guard let point = photoCenter(picture, in: photos, timeout: 12) else {
+            diagnosePhotos()
+            XCTFail("No complete photo inside the system library")
+            return
+        }
         screen("library")
-        picture.tap()
+        point.tap()
         screen("selected")
         let share = photos.buttons.matching(NSPredicate(format:
             "identifier == 'Share' OR label BEGINSWITH 'Share' OR label BEGINSWITH 'Поделиться'")).firstMatch
@@ -2101,9 +2171,11 @@ final class PreviewTests: XCTestCase {
         // In the picker the newest asset comes first. The remote photos
         // grid exposes images, not collection view cells, on iOS 26.
         let cell = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
-        require(cell, "a loaded image inside the system photo picker", timeout: 55)
+        guard let point = photoCenter(cell, in: app, timeout: 55) else {
+            return XCTFail("No complete photo in the system picker")
+        }
         capture("preview-system-picker-light")
-        cell.tap()
+        point.tap()
 #endif
         require(control("send-capture"), "sending a photo without a caption")
         capture("preview-photo-draft-light")

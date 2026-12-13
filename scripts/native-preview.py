@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,8 +42,33 @@ def validate_scenario_options(platform, scenario):
         raise ValueError(f'--scenario {scenario} requires --platform ios.')
 
 
+def reusable_preview(repository, ref, commit, platform, scenario):
+    """Reuse the latest identical dispatch. Never hide a later failure."""
+    query = urlencode(dict(event='workflow_dispatch', branch=ref, head_sha=commit, per_page=50))
+    runs = gh_json('api', f'repos/{repository}/actions/workflows/native-preview.yml/runs?{query}')
+    title = f'Native preview · {platform} · {scenario} · '
+    for run in runs['workflow_runs']:
+        if (run['head_sha'] != commit or run['head_branch'] != ref or
+                (run.get('head_repository') or {}).get('full_name') != repository or run['event'] != 'workflow_dispatch' or
+                not run.get('display_title', '').startswith(title)):
+            continue
+        if run['status'] in {'in_progress', 'queued', 'requested', 'waiting', 'pending'}:
+            return run['id']
+        # A fresh external site, rerun attempts and expired evidence need explicit review.
+        if (scenario.startswith('safari') or run['status'] != 'completed'
+                or run['conclusion'] != 'success' or run['run_attempt'] != 1):
+            return None
+        artifacts = preview_artifacts(repository, run['id'])
+        for surface in (('ios', 'macos') if platform == 'both' else (platform,)):
+            if not any(item['name'] == f'native-preview-evidence-{surface}'
+                       and item.get('expired') is False for item in artifacts):
+                return None
+        return run['id']
+    return None
+
+
 def dispatch(ref, platform, scenario, *, seed_run=None, export_shell=False, runner_seed_key=None,
-             runner_seed_storage_key=None):
+             runner_seed_storage_key=None, fresh=False):
     validate_scenario_options(platform, scenario)
     validate_seed_options(platform, seed_run, runner_seed_key, runner_seed_storage_key)
     if output(['git', 'status', '--porcelain', '--untracked-files=no']):
@@ -52,6 +78,11 @@ def dispatch(ref, platform, scenario, *, seed_run=None, export_shell=False, runn
     local = output(['git', 'rev-parse', 'HEAD'])
     if remote != local:
         raise ValueError('The selected remote ref differs from local HEAD. Push this candidate or check out the intended commit.')
+    if not (fresh or seed_run or export_shell or runner_seed_key):
+        existing = reusable_preview(repository, ref, local, platform, scenario)
+        if existing:
+            print(f'Using preview {existing} for {local[:12]} · {platform} · {scenario}', flush=True)
+            return existing
     request = uuid.uuid4().hex[:12]
     arguments = ['gh', 'workflow', 'run', 'native-preview.yml', '--ref', ref,
                     '-f', f'platform={platform}', '-f', f'scenario={scenario}',
@@ -171,10 +202,12 @@ def collect(run_id, directory, *, full_diagnostics=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--platform', choices=('both', 'ios', 'macos'), default='both')
-    parser.add_argument('--scenario', choices=('both', 'daily', 'editor', 'navigation', 'task', 'meeting', 'context', 'agenda', 'library', 'photo', 'share', 'safari', 'safari-recovery'), default='daily',
+    parser.add_argument('--scenario', choices=('both', 'daily', 'editor', 'navigation', 'task', 'meeting', 'context', 'agenda', 'library', 'links', 'photo', 'share', 'safari', 'safari-recovery'), default='daily',
                         help='Short UI scenario; task, share, safari and safari-recovery require --platform ios')
     parser.add_argument('--ref', help='Pushed branch; defaults to the current branch')
     parser.add_argument('--run', type=int, help='Collect an existing run instead of dispatching')
+    parser.add_argument('--fresh', action='store_true',
+                        help='Request a separate preview even if this exact run is active or already passed')
     parser.add_argument('--no-wait', action='store_true', help='Print the run URL and return after dispatch')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--full-diagnostics', action='store_true',
@@ -188,6 +221,8 @@ def main():
     try:
         if args.seed_run is not None and args.seed_run <= 0:
             raise ValueError('--seed-run must be a positive run ID.')
+        if args.run is not None and (args.run <= 0 or args.fresh):
+            raise ValueError('--run requires a positive ID and cannot be combined with --fresh.')
         if args.run and (args.seed_run or args.export_shell or args.runner_seed_key or args.runner_seed_storage_key):
             raise ValueError('Seed and export options apply to a new dispatch, not --run.')
         if not args.run:
@@ -199,7 +234,7 @@ def main():
         run_id = args.run or dispatch(ref, args.platform, args.scenario,
                                      seed_run=args.seed_run, export_shell=args.export_shell,
                                      runner_seed_key=args.runner_seed_key,
-                                     runner_seed_storage_key=args.runner_seed_storage_key)
+                                     runner_seed_storage_key=args.runner_seed_storage_key, fresh=args.fresh)
         require_preview_run(run_id)
         run = gh_json('run', 'view', str(run_id), '--json', 'url,status')
         print(run['url'], flush=True)

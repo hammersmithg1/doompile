@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { Keyboard, Linking, Text } from "react-native";
+import { LinkChoices } from "./LinkChoices";
+import { documentLinks } from "../../editor/src/external-links";
+import { Keyboard, Text } from "react-native";
 import { Action, Field, Sheet } from "./Controls";
 import { PhotoPreview } from "./PhotoViews";
 import { dailyNoteDate, noteIsFavorite, type DailyCapture } from "./daily";
@@ -7,15 +9,6 @@ import { normalize, sourceLabel, type OpenSource } from "./library";
 import type { Photos } from "./photos";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
-
-function linkIn(text: string) {
-  const match = text.match(/https?:\/\/[^\s<>"\u0000-\u001f]+/i)?.[0].replace(/[,.!?;]+$/, "");
-  if (!match) return null;
-  // React Native's URL polyfill does not expose hostname on every host.
-  const host = /^https?:\/\/([^/?#:@\\]+)(?::\d{1,5})?(?:[/?#]|$)/i.exec(match)?.[1];
-  if (!host || /[%\u202a-\u202e\u2066-\u2069]/.test(host)) return null;
-  return { hostname: host, href: match };
-}
 
 export function CaptureActions({
   item,
@@ -55,7 +48,7 @@ export function CaptureActions({
     done(true);
     onOpen(id, targetId ? { captureId: item.id } : undefined);
   };
-  const link = item.kind === "text" ? linkIn(item.text) : null;
+  const links = documentLinks(item.node);
   const plain =
     item.node.type === "paragraph" &&
     item.node.content?.every((n) => n.type === "hardBreak" || (n.type === "text" && !n.marks?.length));
@@ -147,17 +140,7 @@ export function CaptureActions({
       )}
       {mode === "read" && (
         <>
-          {link && (
-            <Action
-              label={"Открыть " + link.hostname}
-              colors={colors}
-              icon="arrow-up-right"
-              testID="capture-link"
-              onPress={() =>
-                void Linking.openURL(link.href).catch(() => setError("Не удалось открыть ссылку."))
-              }
-            />
-          )}
+          {!!links.length && <LinkChoices links={links} colors={colors} testID="capture-link" />}
           {!item.noteId && (
             <Action
               label="Продолжить в заметке"

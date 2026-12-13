@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useEditorDocument } from "../../../packages/app/src/useEditorDocument";
 import type { EditorProps } from "../../../packages/app/src/Workspace";
+import { webLink } from "../../../packages/editor/src/external-links";
 import type { EditorMediaAction } from "../../../packages/editor/src/media";
 
 function mediaAction(value: unknown): EditorMediaAction | null {
@@ -81,6 +82,13 @@ export function RichEditor({
       if (event.data?.type === "ready") {
         if (event.data.documentToken !== currentDocumentToken.current) return;
         updateActivity(); updateMedia(); updateDocumentPatch();
+      }
+      else if (event.data?.type === "url-open") {
+        if (!currentActive.current || event.data.documentToken !== currentDocumentToken.current ||
+            !navigator.userActivation?.isActive) return;
+        const href = event.data.href;
+        if (webLink(href) || (typeof href === "string" && /^mailto:[^\s<>\\?@]+@[^\s<>\\?@]+$/i.test(href)))
+          window.open(href, "_blank", "noopener,noreferrer");
       }
       else if (mediaAction(event.data)) {
         const action = mediaAction(event.data)!;
