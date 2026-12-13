@@ -41,7 +41,12 @@ export function RichEditor({
     autoFocus && active,
     onChange,
     readOnly,
-    { embedded, placeholder, mediaEnabled: Boolean(onMediaAction) },
+    {
+      embedded,
+      placeholder,
+      mediaEnabled: Boolean(onMediaAction),
+      initialReveal: active ? mediaState?.reveal : undefined,
+    },
     getCurrentDocument,
   );
   const liveDocument = useRef(document);

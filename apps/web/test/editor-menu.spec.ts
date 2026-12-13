@@ -15,6 +15,42 @@ async function settleFocus(page: Page) {
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 }
 
+test('a filed message is in view before the first editor frame and later links still scroll', async ({ page }) => {
+  const initialReveal = { key: 'filed', path: [44] };
+  const doc = { type: 'doc', content: Array.from({ length: 45 }, (_, i) =>
+    ({ type: 'paragraph', content: [{ type: 'text', text: i === 44 ? 'Взять билеты' : 'День ' + i }] })) };
+  const html = editorDocument(doc, false, false, false, { initialReveal });
+  // A reused Mac tab can get its new document before the native activity
+  // and media messages. Capture the position synchronously at bridge startup.
+  const probe = `<script>
+    window.__DOOMPILE_ACTIVE__ = false;
+    window.ReactNativeWebView = { postMessage(value) {
+      if (JSON.parse(value).type !== 'ready') return;
+      const view = document.querySelector('.editor-scroll').getBoundingClientRect();
+      const last = document.querySelector('.tiptap').lastElementChild.getBoundingClientRect();
+      document.body.dataset.filedVisible = String(last.top >= view.top && last.bottom <= view.bottom);
+    }};
+  </script>`;
+  await page.setContent(html.replace('<head>', '<head>' + probe));
+  await expect(page.locator('body')).toHaveAttribute('data-filed-visible', 'true');
+  await expect(page.getByText('Взять билеты')).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => {
+    Object.assign(window, { __DOOMPILE_ACTIVE__: true });
+    window.dispatchEvent(new Event('doompile-active'));
+    document.querySelector('.editor-scroll')!.scrollTop = 0;
+  });
+  const reveal = (key: string) => page.evaluate((key) => {
+    Object.assign(window, { __DOOMPILE_MEDIA_STATE__: { reveal: { key, path: [44] } } });
+    window.dispatchEvent(new Event('doompile-media-state'));
+  }, key);
+  await reveal(initialReveal.key);
+  await settleFocus(page);
+  await expect(page.getByText('День 0', { exact: true })).toBeInViewport();
+  await reveal('open-again');
+  await expect(page.getByText('Взять билеты')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.tiptap')).not.toBeFocused();
+});
+
 test('an editor loaded inactive restores its placeholder without a document edit', async ({ page }, info) => {
   for (const dark of [false, true]) {
     const theme = dark ? 'dark' : 'light';

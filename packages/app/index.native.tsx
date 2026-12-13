@@ -67,6 +67,7 @@ function RichEditor({
       embedded,
       placeholder,
       mediaEnabled: Boolean(onMediaAction),
+      initialReveal: active ? mediaState?.reveal : undefined,
       ...(trackCaret ? { trackCaret: true } : {}),
     },
     getCurrentDocument,

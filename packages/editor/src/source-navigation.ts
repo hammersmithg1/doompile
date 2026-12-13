@@ -9,10 +9,11 @@ export function installSourceNavigation(editor: Editor, active: () => boolean) {
   let last: string | undefined;
   let frame = 0;
   let highlight: Animation | undefined;
-  function show() {
+  const opening = window.__DOOMPILE_OPTIONS__?.initialReveal;
+  function show(initial?: typeof opening) {
     frame = 0;
-    const target = window.__DOOMPILE_MEDIA_STATE__?.reveal;
-    if (!active() || !target || target.key === last || !scroller.clientHeight) return;
+    const target = initial ?? window.__DOOMPILE_MEDIA_STATE__?.reveal;
+    if (!target || (!initial && !active()) || target.key === last || !scroller.clientHeight) return;
     if (!Array.isArray(target.path) || !target.path.length || target.path.length > 40) return;
     let node = editor.state.doc;
     let pos = -1;
@@ -44,7 +45,7 @@ export function installSourceNavigation(editor: Editor, active: () => boolean) {
   }
   const schedule = () => {
     const target = window.__DOOMPILE_MEDIA_STATE__?.reveal;
-    if (!frame && target && target.key !== last) frame = requestAnimationFrame(show);
+    if (!frame && target && target.key !== last) frame = requestAnimationFrame(() => show());
   };
   window.addEventListener('doompile-media-state', schedule);
   window.addEventListener('doompile-active', schedule);
@@ -52,5 +53,8 @@ export function installSourceNavigation(editor: Editor, active: () => boolean) {
     if (event.source === window.parent && event.data?.type === 'editor-activity') schedule();
   });
   new ResizeObserver(schedule).observe(scroller);
-  schedule();
+  // WKWebView can paint a replacement document before the tab activation
+  // reaches it. Position only the host's initial target now, without focus.
+  if (opening) show(opening);
+  else schedule();
 }

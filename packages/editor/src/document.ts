@@ -1,8 +1,15 @@
 import { editorScript, editorCSS } from '../dist/bundle.generated';
 import type { JSONContent } from '@tiptap/core';
 import { editorIcon as icon } from './icons';
+import type { EditorMediaState } from './media';
 
-export type EditorOptions = { embedded?: boolean; placeholder?: string; trackCaret?: boolean; mediaEnabled?: boolean };
+export type EditorOptions = {
+  embedded?: boolean;
+  placeholder?: string;
+  trackCaret?: boolean;
+  mediaEnabled?: boolean;
+  initialReveal?: EditorMediaState['reveal'];
+};
 
 const escapeScript = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 const tool = (command: string, label: string, glyph: string) => `<button type="button" data-command="${command}" aria-label="${label}" title="${label}">${glyph}</button>`;
