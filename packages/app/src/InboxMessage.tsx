@@ -1,5 +1,13 @@
-import { memo, useRef } from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { memo, useRef, useState } from "react";
+import {
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type GestureResponderEvent,
+  type PressableProps,
+} from "react-native";
 import { PhotoPreview } from "./PhotoViews";
 import { SwipeActions } from "./SwipeActions";
 import { Icon } from "./Ui";
@@ -8,7 +16,10 @@ import type { Photos } from "./photos";
 import type { AppColors } from "./theme";
 import { audioTime } from "./recording-types";
 
-const captureTime = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
+const captureTime = new Intl.DateTimeFormat("ru", {
+  hour: "2-digit",
+  minute: "2-digit",
+});
 export type MessageAction = "open" | "menu" | "delete" | "task" | "note" | "pin";
 
 // Only primitives and stable handles cross this boundary. A playback tick or
@@ -45,32 +56,36 @@ export const InboxMessage = memo(function InboxMessage({
 }) {
   const voice = item.kind === "audio";
   const duration = item.durationMs ?? 0;
-  const progress = Math.min(1, Math.max(0, (position ?? 0) / Math.max(1, duration)));
-  const track = useRef(0);
   const scrubbable =
     !!item.audioId && !interactionDisabled && !recording && position !== undefined && duration > 0;
   const jump = (ms: number) => {
     if (scrubbable) seek(item.audioId!, Math.min(duration, Math.max(0, ms)));
   };
   const text = item.photoId ? caption : item.text;
+  const photoOnly = !!item.photoId && !text;
   const url = item.kind === "text" && /^https?:\/\/[^\s]+$/i.test(item.text);
   const pin = favorite ? "Открепить" : "Закрепить";
   const time = item.capturedAt ? captureTime.format(new Date(item.capturedAt)) : "";
   return (
-    <View ref={(view) => reveal(item.id, view)} collapsable={false} style={styles.wrapper}>
+    <View ref={(view) => reveal(item.id, view)} collapsable={false} style={[styles.wrapper, photoOnly && styles.photoOnly]}>
       <SwipeActions
         colors={colors}
         disabled={interactionDisabled}
-        hoverActions={!voice}
+        hoverActions={!voice && !photoOnly}
         menuID={"capture-actions-" + item.id}
         menuLabel="Действия с сообщением"
         open={() => act(item.id, missing || (voice && recording) ? "menu" : "open")}
         menu={() => act(item.id, "menu")}
         right={
-          missing
+          missing || scrubbable
             ? undefined
             : item.noteId
-              ? { icon: "pin", label: pin, hint: pin, run: () => act(item.id, "pin") }
+              ? {
+                  icon: "pin",
+                  label: pin,
+                  hint: pin,
+                  run: () => act(item.id, "pin"),
+                }
               : item.kind === "text"
                 ? {
                     icon: "circle-check",
@@ -85,13 +100,17 @@ export const InboxMessage = memo(function InboxMessage({
                     run: () => act(item.id, "note"),
                   }
         }
-        left={{
-          icon: "trash2",
-          label: "Удалить",
-          hint: "Удалить",
-          danger: true,
-          run: () => act(item.id, "delete"),
-        }}
+        left={
+          scrubbable
+            ? undefined
+            : {
+                icon: "trash2",
+                label: "Удалить",
+                hint: "Удалить",
+                danger: true,
+                run: () => act(item.id, "delete"),
+              }
+        }
       >
         {(control, canTap) =>
           voice ? (
@@ -99,7 +118,10 @@ export const InboxMessage = memo(function InboxMessage({
               style={[
                 styles.row,
                 styles.voiceRow,
-                { backgroundColor: colors.surface, opacity: recording ? 0.65 : 1 },
+                {
+                  backgroundColor: colors.surface,
+                  opacity: recording ? 0.65 : 1,
+                },
               ]}
             >
               <Pressable
@@ -114,96 +136,17 @@ export const InboxMessage = memo(function InboxMessage({
                   <Icon name={playing ? "pause" : "play"} color={colors.text} size={18} />
                 </View>
               </Pressable>
-              <Pressable
-                testID={"voice-progress-" + item.id}
-                accessible={scrubbable}
-                accessibilityLabel="Позиция в голосовом сообщении"
+              <VoiceTrack
+                id={item.id}
+                colors={colors}
+                duration={duration}
+                position={scrubbable ? position : undefined}
+                waveform={item.waveform}
                 disabled={interactionDisabled}
-                accessibilityRole={scrubbable ? "adjustable" : undefined}
-                accessibilityValue={
-                  scrubbable
-                    ? {
-                        min: 0,
-                        max: Math.round(duration),
-                        now: Math.min(duration, Math.round(position!)),
-                        text: audioTime(position!) + " из " + audioTime(duration),
-                      }
-                    : undefined
-                }
-                accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
-                onAccessibilityAction={({ nativeEvent }) =>
-                  jump((position ?? 0) + (nativeEvent.actionName === "increment" ? 5000 : -5000))
-                }
-                {...(Platform.OS === "web" && scrubbable
-                  ? {
-                      role: "slider" as const,
-                      "aria-valuemin": 0,
-                      "aria-valuemax": Math.round(duration),
-                      "aria-valuenow": Math.min(Math.round(duration), Math.round(position!)),
-                      "aria-valuetext": audioTime(position!) + " из " + audioTime(duration),
-                      tabIndex: 0 as const,
-                      onKeyDown: (event: React.KeyboardEvent) => {
-                        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-                        event.preventDefault();
-                        jump(
-                          event.key === "Home"
-                            ? 0
-                            : event.key === "End"
-                              ? duration
-                              : position! + (event.key === "ArrowLeft" ? -5000 : 5000),
-                        );
-                      },
-                    }
-                  : {})}
-                onLongPress={control.onLongPress}
-                delayLongPress={control.delayLongPress}
-                onLayout={(e) => {
-                  track.current = e.nativeEvent.layout.width;
-                }}
-                onPress={(event) => {
-                  if (!canTap()) return;
-                  if (!scrubbable) return control.onPress?.(event);
-                  if (Platform.OS === "web") {
-                    const rect = (event.currentTarget as unknown as HTMLElement).getBoundingClientRect();
-                    const x = (event.nativeEvent as unknown as MouseEvent).clientX - rect.left;
-                    if (rect.width > 0 && Number.isFinite(x)) jump((x / rect.width) * duration);
-                  } else if (track.current > 0)
-                    jump((event.nativeEvent.locationX / track.current) * duration);
-                }}
-                style={styles.track}
-              >
-                <View pointerEvents="none" style={styles.waveContainer}>
-                  {item.waveform ? (
-                    <View style={styles.wave}>
-                      {Array.from(item.waveform, (value, i) => (
-                        <View
-                          key={i}
-                          style={{
-                            flex: 1,
-                            maxWidth: 4,
-                            height: 3 + parseInt(value, 16) * 1.5,
-                            borderRadius: 2,
-                            opacity: i / 36 < progress ? 1 : 0.55,
-                            backgroundColor: i / 36 < progress ? colors.accent : colors.muted,
-                          }}
-                        />
-                      ))}
-                    </View>
-                  ) : (
-                    <View style={[styles.rail, { backgroundColor: colors.line }]}>
-                      <View
-                        style={[
-                          styles.filled,
-                          { backgroundColor: colors.accent, width: `${progress * 100}%` },
-                        ]}
-                      />
-                    </View>
-                  )}
-                </View>
-              </Pressable>
-              <Text numberOfLines={1} style={[styles.timer, { color: colors.text }]}>
-                {scrubbable && position! < duration ? audioTime(position!) : audioTime(duration)}
-              </Text>
+                open={control}
+                canTap={canTap}
+                jump={jump}
+              />
               {!!time && <Text style={[styles.time, { color: colors.muted }]}>{time}</Text>}
             </View>
           ) : (
@@ -219,6 +162,9 @@ export const InboxMessage = memo(function InboxMessage({
                   backgroundColor: pressed ? colors.tool : colors.surface,
                   opacity: missing ? 0.65 : 1,
                 },
+                item.photoId && styles.withPhoto,
+                photoOnly && styles.barePhoto,
+                photoOnly && pressed && { opacity: 0.8 },
               ]}
             >
               {!!item.noteId && (
@@ -228,10 +174,11 @@ export const InboxMessage = memo(function InboxMessage({
                   size={19}
                 />
               )}
-              <View style={styles.content}>
-                {item.photoId && (
-                  <PhotoPreview store={photos} id={item.photoId} active={active} colors={colors} />
-                )}
+              {!!item.photoId && (
+                <PhotoPreview store={photos} id={item.photoId} active={active} colors={colors}
+                  thumbnail={!photoOnly} />
+              )}
+              {!photoOnly && <View style={styles.content}>
                 {!!text && (
                   <Text
                     numberOfLines={item.noteId || url ? 2 : 4}
@@ -251,9 +198,9 @@ export const InboxMessage = memo(function InboxMessage({
                     {missing ? "Заметка недоступна" : audioTime(duration)}
                   </Text>
                 )}
-              </View>
+              </View>}
               {favorite && <Icon name="pin" color={colors.accent} size={14} />}
-              {!!time && <Text style={[styles.time, { color: colors.muted }]}>{time}</Text>}
+              {!!time && <Text pointerEvents="none" style={[styles.time, { color: colors.muted }, photoOnly && styles.photoTime]}>{time}</Text>}
             </Pressable>
           )
         }
@@ -262,8 +209,209 @@ export const InboxMessage = memo(function InboxMessage({
   );
 });
 
+// The waveform owns horizontal motion while the player is active. Holding
+// without moving still opens the usual message actions, and vertical motion
+// stays with the feed. A drag previews locally and seeks once on release.
+function VoiceTrack({
+  id,
+  duration,
+  position,
+  waveform,
+  colors,
+  disabled,
+  open,
+  canTap,
+  jump,
+}: {
+  id: string;
+  duration: number;
+  position?: number;
+  waveform?: string;
+  colors: AppColors;
+  disabled: boolean;
+  open: Pick<PressableProps, "onLongPress" | "onPress" | "delayLongPress">;
+  canTap: () => boolean;
+  jump: (ms: number) => void;
+}) {
+  const track = useRef(0);
+  const scrubbable = position !== undefined && !disabled;
+  const [preview, setPreview] = useState<number>();
+  const elapsed = scrubbable ? (preview ?? position) : 0;
+  const progress = Math.max(0, Math.min(1, elapsed / Math.max(1, duration)));
+  const drag = useRef<{
+    x: number;
+    y: number;
+    left: number;
+    dragging: boolean;
+  } | null>(null);
+  const at = (e: GestureResponderEvent) => {
+    const start = drag.current;
+    if (!start || !track.current || !scrubbable) return;
+    return Math.max(0, Math.min(1, (e.nativeEvent.pageX - start.left) / track.current)) * duration;
+  };
+  const cancel = () => {
+    drag.current = null;
+    setPreview(undefined);
+  };
+  return (
+    <>
+      <View
+        style={styles.track}
+        onLayout={(e) => {
+          track.current = e.nativeEvent.layout.width;
+        }}
+        onStartShouldSetResponderCapture={(event) => {
+          if (!scrubbable || !canTap()) return false;
+          const { pageX: x, pageY: y, locationX } = event.nativeEvent;
+          const left =
+            Platform.OS === "web"
+              ? (event.currentTarget as unknown as HTMLElement).getBoundingClientRect().left + window.scrollX
+              : x - locationX;
+          drag.current = { x, y, left, dragging: false };
+          return false;
+        }}
+        onMoveShouldSetResponderCapture={({ nativeEvent: e }) => {
+          const start = drag.current;
+          if (!start || !scrubbable || !canTap()) return false;
+          const dx = Math.abs(e.pageX - start.x),
+            dy = Math.abs(e.pageY - start.y);
+          if (dy > 8 && dy >= dx) drag.current = null;
+          return dx > 6 && dx > dy * 1.35;
+        }}
+        onResponderGrant={(event) => {
+          if (drag.current) drag.current.dragging = true;
+          setPreview(at(event));
+        }}
+        onResponderMove={(event) => setPreview(at(event))}
+        onResponderRelease={(event) => {
+          const ms = at(event);
+          cancel();
+          if (ms !== undefined && canTap()) jump(ms);
+        }}
+        onResponderTerminate={cancel}
+      >
+        <Pressable
+          testID={"voice-progress-" + id}
+          accessible={scrubbable}
+          accessibilityLabel="Позиция в голосовом сообщении"
+          disabled={disabled}
+          accessibilityRole={scrubbable ? "adjustable" : undefined}
+          accessibilityValue={
+            scrubbable
+              ? {
+                  min: 0,
+                  max: Math.round(duration),
+                  now: Math.min(duration, Math.round(position!)),
+                  text: audioTime(position!) + " из " + audioTime(duration),
+                }
+              : undefined
+          }
+          accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+          onAccessibilityAction={({ nativeEvent }) =>
+            jump((position ?? 0) + (nativeEvent.actionName === "increment" ? 5000 : -5000))
+          }
+          {...(Platform.OS === "web" && scrubbable
+            ? {
+                role: "slider" as const,
+                "aria-valuemin": 0,
+                "aria-valuemax": Math.round(duration),
+                "aria-valuenow": Math.min(Math.round(duration), Math.round(position!)),
+                "aria-valuetext": audioTime(position!) + " из " + audioTime(duration),
+                tabIndex: 0 as const,
+                onKeyDown: (event: React.KeyboardEvent) => {
+                  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                  event.preventDefault();
+                  jump(
+                    event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? duration
+                        : position! + (event.key === "ArrowLeft" ? -5000 : 5000),
+                  );
+                },
+              }
+            : {})}
+          onLongPress={open.onLongPress}
+          delayLongPress={open.delayLongPress}
+          onPress={(event) => {
+            if (!canTap() || drag.current?.dragging) return;
+            if (!scrubbable) return open.onPress?.(event);
+            if (Platform.OS === "web") {
+              const rect = (event.currentTarget as unknown as HTMLElement).getBoundingClientRect();
+              const x = (event.nativeEvent as unknown as MouseEvent).clientX - rect.left;
+              if (rect.width > 0 && Number.isFinite(x)) jump((x / rect.width) * duration);
+            } else if (track.current > 0) jump((event.nativeEvent.locationX / track.current) * duration);
+          }}
+          style={styles.touchTrack}
+        >
+          <View pointerEvents="none" style={[styles.waveContainer, { marginHorizontal: 5 }]}>
+            {waveform ? (
+              <View style={styles.wave}>
+                {Array.from(waveform, (value, i) => (
+                  <View
+                    key={i}
+                    style={{
+                      flex: 1,
+                      height: 3 + parseInt(value, 16) * 1.5,
+                      borderRadius: 2,
+                      opacity: i / 36 < progress ? 1 : 0.55,
+                      backgroundColor: i / 36 < progress ? colors.accent : colors.muted,
+                    }}
+                  />
+                ))}
+              </View>
+            ) : (
+              <View style={[styles.rail, { backgroundColor: colors.line }]}>
+                <View
+                  style={[
+                    styles.filled,
+                    {
+                      backgroundColor: colors.accent,
+                      width: `${progress * 100}%`,
+                    },
+                  ]}
+                />
+              </View>
+            )}
+            {scrubbable && (
+              <View
+                style={[
+                  styles.thumb,
+                  {
+                    left: `${progress * 100}%`,
+                    backgroundColor: colors.accent,
+                  },
+                ]}
+              />
+            )}
+          </View>
+        </Pressable>
+      </View>
+      <Text testID={"voice-elapsed-" + id} numberOfLines={1} style={[styles.timer, { color: colors.text }]}>
+        {scrubbable && elapsed < duration ? audioTime(elapsed) : audioTime(duration)}
+      </Text>
+    </>
+  );
+}
+
 const styles = StyleSheet.create({
+  touchTrack: { flex: 1, justifyContent: "center" },
+  thumb: {
+    position: "absolute",
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    marginLeft: -4.5,
+  },
   wrapper: { marginVertical: 3 },
+  photoOnly: { alignSelf: "flex-start", maxWidth: "100%" },
+  withPhoto: { paddingLeft: 6, paddingVertical: 6 },
+  barePhoto: { paddingVertical: 0, paddingHorizontal: 0, paddingLeft: 0, overflow: "hidden" },
+  photoTime: {
+    position: "absolute", bottom: 6, right: 6,
+    paddingHorizontal: 7, borderRadius: 10, overflow: "hidden",
+    color: "#fff", backgroundColor: "rgba(0,0,0,0.6)",
+  },
   row: {
     minHeight: 46,
     flexDirection: "row",
@@ -275,14 +423,42 @@ const styles = StyleSheet.create({
   },
   content: { flex: 1, minWidth: 0, gap: 5 },
   text: { fontSize: 16, lineHeight: 22, letterSpacing: -0.12 },
-  time: { alignSelf: "flex-end", lineHeight: 20, fontSize: 12, fontVariant: ["tabular-nums"] },
+  time: {
+    alignSelf: "flex-end",
+    lineHeight: 20,
+    fontSize: 12,
+    fontVariant: ["tabular-nums"],
+  },
   voiceRow: { paddingVertical: 5, paddingLeft: 7, gap: 8 },
-  playTarget: { width: 44, height: 44, justifyContent: "center", alignItems: "center" },
-  track: { height: 44, flex: 1, maxWidth: 202, minWidth: 0, justifyContent: "center", overflow: "hidden" },
+  playTarget: {
+    width: 44,
+    height: 44,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  track: {
+    height: 44,
+    flex: 1,
+    maxWidth: 202,
+    minWidth: 0,
+    justifyContent: "center",
+    overflow: "hidden",
+  },
   waveContainer: { flexDirection: "row", alignItems: "center" },
-  play: { width: 34, height: 34, justifyContent: "center", alignItems: "center", borderRadius: 17 },
+  play: {
+    width: 34,
+    height: 34,
+    justifyContent: "center",
+    alignItems: "center",
+    borderRadius: 17,
+  },
   wave: { flexDirection: "row", flex: 1, alignItems: "center", gap: 1 },
   rail: { height: 4, flex: 1, minWidth: 12, maxWidth: 230, borderRadius: 2 },
   filled: { height: 4, borderRadius: 2 },
-  timer: { fontSize: 13, lineHeight: 20, marginRight: "auto", fontVariant: ["tabular-nums"] },
+  timer: {
+    fontSize: 13,
+    lineHeight: 20,
+    marginRight: "auto",
+    fontVariant: ["tabular-nums"],
+  },
 });

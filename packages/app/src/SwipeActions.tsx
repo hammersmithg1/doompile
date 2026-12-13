@@ -151,7 +151,7 @@ export function SwipeActions({
               finish(false);
               return;
             }
-            if (disabled || e.button !== 0) return;
+            if (disabled || (!left && !right) || e.button !== 0) return;
             pointer.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
           },
           onPointerMove: (e: React.PointerEvent<HTMLElement>) => {

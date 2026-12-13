@@ -202,6 +202,31 @@ test("Search finds unopened checkboxes and task details, with one result per tas
   await capture(page, info, "task-search-details");
 });
 
+test("Quick photos use their own footprint and a caption shares the row with the thumbnail", async ({ workspace: page }, info) => {
+  const id = (value: string) => page.getByTestId(value);
+  const rows = page.locator('[data-testid^="daily-capture-"]');
+  for (const caption of ["", "Кафе у воды"]) {
+    const choosing = page.waitForEvent("filechooser");
+    await id("quick-photo").click();
+    await (await choosing).setFiles(resolve("apps/web/public/brand/app-192.png"));
+    await expect(id("draft-photo")).toBeVisible();
+    if (caption) await id("daily-composer").fill(caption);
+    await id("send-capture").click();
+    await expect(id("draft-photo")).toBeHidden();
+    await expect(rows).toHaveCount(caption ? 2 : 1);
+  }
+  const image = rows.filter({ hasNotText: "Кафе у воды" });
+  const captioned = rows.filter({ hasText: "Кафе у воды" });
+  const thumbnail = image.locator('[data-testid^="photo-"]');
+  await expect(thumbnail).toBeVisible();
+  await expect.poll(async () => (await image.boundingBox())!.width).toBeGreaterThan(100);
+  await expect.poll(async () => (await image.boundingBox())!.width).toBeLessThan(140);
+  await expect.poll(async () => (await captioned.boundingBox())!.height).toBeLessThan(96);
+  await capture(page, info, "photos-together");
+  await thumbnail.click();
+  await expect(id("promote-capture")).toBeVisible();
+});
+
 test("Inbox text, photo, draft recovery, promotion and tasks stay connected", async ({
   workspace: page,
 }, info) => {

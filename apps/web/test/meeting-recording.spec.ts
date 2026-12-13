@@ -151,6 +151,18 @@ for (const width of [390, 1440])
         Number(await track.getAttribute("aria-valuemax"))).toBeCloseTo(.65, 1);
       await expect(voiceRow).toBeVisible();
       await capture(page, info, "voice-seek-paused");
+      // A horizontal drag across an active track is a seek, even beyond
+      // the inbox's deletion threshold. It must leave the player paused.
+      const rail = (await track.boundingBox())!;
+      const railY = rail.y + rail.height / 2;
+      await page.mouse.move(rail.x + rail.width * .9, railY);
+      await page.mouse.down();
+      await page.mouse.move(rail.x + rail.width * .15, railY, { steps: 8 });
+      await page.mouse.up();
+      await expect(voiceRow).toBeVisible();
+      await expect.poll(async () => Number(await track.getAttribute("aria-valuenow")) /
+        Number(await track.getAttribute("aria-valuemax"))).toBeCloseTo(.15, 1);
+      await expect(page.getByText("Перемещено в корзину", {exact:true})).toHaveCount(0);
 
       await expect
         .poll(async () =>

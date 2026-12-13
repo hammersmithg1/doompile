@@ -1352,6 +1352,36 @@ final class PreviewTests: XCTestCase {
             "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "daily-capture-", "Приостановить голосовое сообщение")).firstMatch
         XCTAssertTrue(playing.waitForExistence(timeout: 5), "The captured native file must be playable")
         playing.tap()
+#if os(iOS)
+        // Seek on the real paused waveform. A leftward gesture here must not
+        // remove the message, even when it crosses the list swipe threshold.
+        let voiceTrack = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "voice-progress-")).firstMatch
+        require(voiceTrack, "the paused voice timeline")
+        let voiceClock = app.staticTexts.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "voice-elapsed-")).firstMatch
+        require(voiceClock, "the current position beside the waveform")
+        func voiceTime() -> Int {
+            let time = voiceClock.label
+            let fields = time.split(separator: ":").compactMap { Int($0) }
+            return fields.count == 2 ? fields[0] * 60 + fields[1] : -1
+        }
+        let far = voiceTrack.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+        let near = voiceTrack.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5))
+        far.tap()
+        let jumped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            voice.exists && voiceTime() >= 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [jumped], timeout: 5), .completed, "Tap to seek while paused")
+        let farTime = voiceTime()
+        far.press(forDuration: 0.1, thenDragTo: near)
+        let scrubbed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            voice.exists && voiceTrack.exists && (0..<max(0, farTime)).contains(voiceTime())
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [scrubbed], timeout: 5), .completed,
+                       "Seeking to the left preserves the paused voice message")
+        capture("preview-voice-seek-paused-light")
+#endif
 
         require(microphone, "the microphone before locking a voice message")
         let start = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -1524,18 +1554,23 @@ final class PreviewTests: XCTestCase {
         assertMeetingNotes()
         let retainedAudio = command("Воспроизвести запись встречи")
         require(retainedAudio, "the retained native meeting recording")
-        func playbackSeconds() -> Int {
+        func playbackSeconds(total: Bool = false) -> Int {
             let slider = self.command("Позиция в записи")
             let progress = slider.exists ? slider : self.command("Воспроизведение записи")
             let value = progress.value
-            var text = (value as? String ?? "").components(separatedBy: " из ").first ?? ""
+            func part(_ text: String, _ separator: String) -> String {
+                let pieces = text.components(separatedBy: separator)
+                if total { return pieces.count == 2 ? pieces[1] : "" }
+                return pieces.first ?? ""
+            }
+            var text = part(value as? String ?? "", " из ")
             if !text.contains(":") {
                 let elapsed = self.app.webViews.staticTexts.matching(NSPredicate(
                     format: "label MATCHES %@ OR value MATCHES %@",
                     "[0-9]+:[0-9]+ / [0-9]+:[0-9]+", "[0-9]+:[0-9]+ / [0-9]+:[0-9]+")).firstMatch
                 if elapsed.exists {
                     let visible = elapsed.label.isEmpty ? (elapsed.value as? String ?? "") : elapsed.label
-                    text = visible.components(separatedBy: " / ").first ?? ""
+                    text = part(visible, " / ")
                 }
             }
             let pieces = text.split(separator: ":").compactMap { Int($0) }
@@ -1576,7 +1611,12 @@ final class PreviewTests: XCTestCase {
         retainedAudio.tap()
         require(command("Приостановить запись встречи"), "resuming the paused native recording")
         waitForPlayback("Resume must advance from the new position") { playbackSeconds() >= 1 }
-        waitForPlayback("Natural end must clear the native player and reset its position", timeout: 15) {
+        // A live meeting with backgrounding lasted 18s on a busy Simulator.
+        // Restarting at zero needs the actual clip duration plus the time for
+        // AX to expose the stopped state, within the same overall test budget.
+        let length = playbackSeconds(total: true)
+        let endTimeout = TimeInterval(min(45, max(15, (length > 0 ? length : 18) + 5)))
+        waitForPlayback("Natural end must clear the native player and reset its position", timeout: endTimeout) {
             retainedAudio.exists && playbackSeconds() == 0
         }
         capture("preview-meeting-playback-ended-dark")

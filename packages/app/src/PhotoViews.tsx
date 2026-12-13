@@ -72,36 +72,38 @@ export function PhotoPreview({
   colors,
   active,
   full = false,
+  thumbnail = false,
 }: {
   store: Photos;
   id: string;
   colors: AppColors;
   active: boolean;
   full?: boolean;
+  thumbnail?: boolean;
 }) {
   const data = useImages(store, [id], active)[id];
   const [aspect, setAspect] = useState(1);
-  const size = full ? 350 : 128;
+  const size = full ? 350 : thumbnail ? 66 : 128;
   return data ? (
     <Image
       accessibilityLabel="Фотография"
       testID={"photo-" + id}
       source={{ uri: data }}
       style={{
-        width: full ? "100%" : Math.min(244, Math.max(70, Math.round(size * aspect))),
+        width: full ? "100%" : thumbnail ? 66 : Math.min(244, Math.max(108, Math.round(size * aspect))),
         maxWidth: "100%",
         height: size,
         borderRadius: 12,
         backgroundColor: colors.tool,
       }}
-      onLoad={full ? undefined : ({ nativeEvent: { source } }) => {
+      onLoad={full || thumbnail ? undefined : ({ nativeEvent: { source } }) => {
         if (source?.height && source.width) setAspect(source.width / source.height);
       }}
       resizeMode="contain"
     />
   ) : (
     <View
-      style={{ backgroundColor: colors.tool, borderRadius: 12, padding: 12, alignItems: "center", gap: 6 }}
+      style={{ backgroundColor: colors.tool, borderRadius: 12, padding: 8, minHeight: thumbnail ? 66 : 104, minWidth: thumbnail ? 60 : 110, alignItems: "center", gap: 6, paddingBottom: full || thumbnail ? 8 : 32 }}
     >
       <Icon name="image" color={colors.muted} />
       {data === null && (
