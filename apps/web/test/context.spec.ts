@@ -114,6 +114,46 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await expect(noteEditor(page)).toContainText("Идея для поездки");
 });
 
+test("A long draft is visible through editor startup without a second editable copy", async ({ workspace: page }, info) => {
+  const title = "План поездки";
+  const body = [...Array.from({ length: 24 }, (_, i) => "День " + (i + 1)), "Смета"];
+  await page.getByTestId("daily-composer").fill([title, ...body].join("\n"));
+  // Sample the commit that mounts the frame, even when WebKit starts in one tick.
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const frame = document.querySelector('iframe[title="Редактор заметки"]');
+      if (!frame) return;
+      observer.disconnect();
+      const text = document.querySelector('[data-testid="opening-text"]');
+      const layer = text?.closest('[aria-hidden="true"]');
+      if (layer && getComputedStyle(layer).pointerEvents === "none" && !text?.querySelector("[contenteditable]"))
+        document.body.dataset.opening = text?.textContent ?? "";
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  await page.getByTestId("expand-draft").click();
+  const editor = noteEditor(page);
+  await expect(editor.locator("h1")).toHaveText(title);
+  await expect(page.locator("body")).toHaveAttribute("data-opening", /День 24Смета/);
+  await expect(page.getByTestId("opening-text")).toHaveCount(0);
+  expect((await editor.locator("p").allTextContents()).filter(Boolean)).toEqual(body);
+  const last = editor.locator("p").nth(body.length - 1);
+  await expect(last).toBeInViewport({ ratio: 1 });
+  if (info.project.name === "iphone" && !(await editor.evaluate((el) => document.activeElement === el))) {
+    // Mobile WebKit can require a trusted gesture inside the frame. Tapping
+    // below the document must resume the same sentence, even with no focus.
+    const bottom = (await editor.locator("p").last().boundingBox())!;
+    const scroller = (await editorFrame(page).locator(".editor-scroll").boundingBox())!;
+    const y = bottom.y + bottom.height + 16;
+    expect(y).toBeLessThan(scroller.y + scroller.height);
+    await page.touchscreen.tap(bottom.x + 60, y);
+  }
+  await expect(editor).toBeFocused();
+  await page.keyboard.insertText(" на неделю");
+  await expect(last).toHaveText("Смета на неделю");
+  await expect(editor.locator("h1")).toHaveText(title);
+});
+
 test("The first inbox row stays in reach when a draft fills the phone keyboard viewport", async ({
   workspace: page,
 }, info) => {

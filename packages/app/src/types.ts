@@ -50,6 +50,7 @@ export interface DoompileAppProps {
   ) => void;
   renderDaily?: (props: {
     onTasks: () => void;
+    onOpenDraft: (id: string) => void;
     dark: boolean;
     desktop?: boolean;
     active?: boolean;

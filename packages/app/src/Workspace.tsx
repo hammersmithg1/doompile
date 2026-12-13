@@ -474,8 +474,9 @@ export function Workspace({
           setPhotoError("Не удалось добавить фото. Проверь файл и свободное место.");
         }
       }}
-      renderDaily={({ dark, desktop, active, onOpen, onTasks }) => (
+      renderDaily={({ dark, desktop, active, onOpen, onOpenDraft, onTasks }) => (
         <DailyInbox
+          onOpenDraft={onOpenDraft}
           onTasks={() => {
             setOpenDue(true);
             onTasks();

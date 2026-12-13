@@ -193,14 +193,30 @@ window.addEventListener('message', event => {
 window.addEventListener('doompile-active', () => setActive(window.__DOOMPILE_ACTIVE__ !== false));
 window.addEventListener('doompile-document-patch', event => applyDocumentPatch((event as CustomEvent<DocumentMediaPatch>).detail ?? window.__DOOMPILE_DOCUMENT_PATCH__));
 setActive(active);
+const resumeDraft = Boolean(window.__DOOMPILE_AUTOFOCUS__ && editor.state.doc.attrs.inboxOriginId);
 if (!readOnly && !options.embedded) {
-  installEndTap(editor);
+  installEndTap(editor, resumeDraft);
   installSourceNavigation(editor, () => active);
 }
 installLinks(() => active, href => send({ type: 'url-open', documentToken, href }));
-// A fresh note focuses the document. Reopening notes and history does not summon the keyboard.
+// Only a new document requests focus. Daily keeps an empty editing line
+// after the captured text, so resume at the last character before it.
+// A photo needs the empty line, while a blank document begins at its title.
 if (!readOnly && window.__DOOMPILE_AUTOFOCUS__) requestAnimationFrame(() => {
-  if (active && document.activeElement === document.body) editor.view.focus();
+  if (!active || document.activeElement !== document.body) return;
+  const { state, view } = editor;
+  const { doc } = state;
+  if (resumeDraft) {
+    const last = doc.lastChild;
+    const previous = doc.maybeChild(doc.childCount - 2);
+    const selection = last?.type.name === 'paragraph' && !last.content.size && previous?.isTextblock
+      ? TextSelection.create(doc, doc.content.size - last.nodeSize - 1)
+      : TextSelection.atEnd(doc);
+    view.dispatch(state.tr.setSelection(selection).setMeta('addToHistory', false));
+    const scroller = view.dom.closest<HTMLElement>('.editor-scroll');
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }
+  view.focus();
 });
 applyDocumentPatch(window.__DOOMPILE_DOCUMENT_PATCH__);
 send({ type: 'ready', documentToken });

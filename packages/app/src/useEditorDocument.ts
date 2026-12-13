@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import type { JSONContent } from '@tiptap/core';
 import { editorDocument, type EditorOptions } from '../../editor/src/document';
 import { noteDocument } from '../../editor/src/content';
@@ -13,6 +13,9 @@ export type EditorDocumentContext = { content: JSONContent; resetKey: number };
 // Tiptap emits default attributes that older documents omit; acknowledgements
 // with those equivalent forms must not recreate the editor under the caret.
 export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean, onChange: (content: JSONContent) => void, readOnly = false, options: EditorOptions = {}, getCurrentDocument?: () => EditorDocumentContext | undefined) {
+  // Both hosts key the editor by note id. A patch or a restore within an
+  // open note must never flash the start of the document over the caret.
+  const [opened, setOpened] = useState(Boolean(readOnly || options.embedded));
   const state = useRef<{
     id: string; readOnly: boolean; options: string; content: string; html: string; renderRevision: number;
     resetKey: number; documentToken: string; lastSequence: number; mediaRevision: number; raw: JSONContent;
@@ -31,7 +34,7 @@ export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean,
   const replace = () => {
     const renderRevision = state.current.renderRevision + 1;
     const documentToken = uuid();
-    const html = `${editorDocument(document, dark, autoFocus, readOnly, options, documentToken)}\n<!-- doompile-editor-render:${renderRevision} -->`;
+    const html = `${editorDocument(document, dark, autoFocus && state.current.id !== note.id, readOnly, options, documentToken)}\n<!-- doompile-editor-render:${renderRevision} -->`;
     state.current = { id: note.id, readOnly, options: optionsKey, content, html, renderRevision, resetKey, documentToken,
       lastSequence: 0, mediaRevision: 0, raw: document, patches: [] };
   };
@@ -56,6 +59,8 @@ export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean,
     else state.current.content = content;
   }
   return {
+    openingContent: !opened && !options.embedded && !readOnly ? document : undefined,
+    ready: () => setOpened(true),
     html: state.current.html,
     documentToken: state.current.documentToken,
     documentPatch: state.current.documentPatch,

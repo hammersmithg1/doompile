@@ -11,6 +11,7 @@ import { draftPrefix } from './src/drafts';
 import type { Storage } from './src/model';
 import { apiRemote } from './src/remote';
 import { AuthScreen } from './src/AuthScreen';
+import { OpeningText } from './src/OpeningText';
 import { useEditorDocument } from './src/useEditorDocument';
 import { appColors } from './src/theme';
 import { fetchWithTimeout } from './src/network';
@@ -28,6 +29,7 @@ type NativeProps = { apiOrigin: string; reviewMode?: boolean; reviewReset?: bool
 const reviewRecordingOwner = (key: string) => key.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)?.[0]?.toLowerCase() ?? '00000000-0000-4000-8000-000000000001';
 const EditorView = requireNativeComponent<ViewProps & {
   html: string; dark: boolean; embedded: boolean; active: boolean;
+  onReady: () => void;
   onDocumentChange: (event: NativeSyntheticEvent<{ content: string; text: string; documentToken?: string; changeSequence?: number; mediaRevision?: number }>) => void;
   onHeightChange: (event: NativeSyntheticEvent<{ height: number }>) => void;
   onScrollAttempt: (event: NativeSyntheticEvent<{ deltaY: number }>) => void;
@@ -37,24 +39,85 @@ const EditorView = requireNativeComponent<ViewProps & {
   documentPatch?: string;
   onMediaAction?: (event: NativeSyntheticEvent<{ message: string }>) => void;
 }>('DPEditor');
-function RichEditor({ note, dark, autoFocus, active = true, onChange, readOnly = false, embedded = false, placeholder, onScrollAttempt, onCaretChange, visibleViewport, mediaState, onMediaAction, getCurrentDocument }: EditorProps) {
+function RichEditor({
+  note,
+  dark,
+  autoFocus,
+  active = true,
+  onChange,
+  readOnly = false,
+  embedded = false,
+  placeholder,
+  onScrollAttempt,
+  onCaretChange,
+  visibleViewport,
+  mediaState,
+  onMediaAction,
+  getCurrentDocument,
+}: EditorProps) {
   const [height, setHeight] = useState(60);
   const trackCaret = Platform.OS === 'ios' && embedded;
-  const document = useEditorDocument(note, dark, autoFocus && active, onChange, readOnly, { embedded, placeholder, mediaEnabled: Boolean(onMediaAction), ...(trackCaret ? { trackCaret: true } : {}) }, getCurrentDocument);
-  return <EditorView style={embedded ? { height, minHeight: 60 } : { flex: 1, minHeight: 0 }} html={document.html} dark={dark} embedded={embedded} active={active} pointerEvents={active ? 'auto' : 'none'} accessibilityElementsHidden={!active} visibleViewport={trackCaret ? JSON.stringify(visibleViewport ?? null) : undefined} mediaState={JSON.stringify({ ...mediaState, dark })} documentPatch={JSON.stringify(document.documentPatch ?? {})} onMediaAction={event => {
-    if (!active) return;
-    try {
-      const action = JSON.parse(event.nativeEvent.message) as EditorMediaAction;
-      if (readOnly && action.type === 'meeting-record') return;
-      if (['meeting-record', 'audio-playback', 'note-open'].includes(action.type)) onMediaAction?.(action);
-    } catch { /* Ignore malformed media bridge events. */ }
-  }} onCaretChange={trackCaret ? event => onCaretChange?.(event.nativeEvent) : undefined} onScrollAttempt={event => onScrollAttempt?.(event.nativeEvent.deltaY)} onHeightChange={event => {
-    const next = event.nativeEvent.height;
-    if (Number.isFinite(next)) setHeight(Math.max(60, Math.min(100000, next)));
-  }} onDocumentChange={event => {
-    try { const content = JSON.parse(event.nativeEvent.content) as JSONContent; if (content.type === 'doc') document.change(content, event.nativeEvent); } catch { /* Ignore malformed bridge events. */ }
-  }} />;
+  const document = useEditorDocument(
+    note,
+    dark,
+    autoFocus && active,
+    onChange,
+    readOnly,
+    {
+      embedded,
+      placeholder,
+      mediaEnabled: Boolean(onMediaAction),
+      ...(trackCaret ? { trackCaret: true } : {}),
+    },
+    getCurrentDocument,
+  );
+  return (
+    <>
+      {active && document.openingContent && (
+        <OpeningText content={document.openingContent} dark={dark} continuing={autoFocus} />
+      )}
+      <EditorView
+        onReady={document.ready}
+        style={embedded ? { height, minHeight: 60 } : { flex: 1, minHeight: 0 }}
+        html={document.html}
+        dark={dark}
+        embedded={embedded}
+        active={active}
+        pointerEvents={active ? 'auto' : 'none'}
+        accessibilityElementsHidden={!active}
+        visibleViewport={trackCaret ? JSON.stringify(visibleViewport ?? null) : undefined}
+        mediaState={JSON.stringify({ ...mediaState, dark })}
+        documentPatch={JSON.stringify(document.documentPatch ?? {})}
+        onMediaAction={(event) => {
+          if (!active) return;
+          try {
+            const action = JSON.parse(event.nativeEvent.message) as EditorMediaAction;
+            if (readOnly && action.type === 'meeting-record') return;
+            if (['meeting-record', 'audio-playback', 'note-open'].includes(action.type))
+              onMediaAction?.(action);
+          } catch {
+            /* Ignore malformed media bridge events. */
+          }
+        }}
+        onCaretChange={trackCaret ? (event) => onCaretChange?.(event.nativeEvent) : undefined}
+        onScrollAttempt={(event) => onScrollAttempt?.(event.nativeEvent.deltaY)}
+        onHeightChange={(event) => {
+          const next = event.nativeEvent.height;
+          if (Number.isFinite(next)) setHeight(Math.max(60, Math.min(100000, next)));
+        }}
+        onDocumentChange={(event) => {
+          try {
+            const content = JSON.parse(event.nativeEvent.content) as JSONContent;
+            if (content.type === 'doc') document.change(content, event.nativeEvent);
+          } catch {
+            /* Ignore malformed bridge events. */
+          }
+        }}
+      />
+    </>
+  );
 }
+
 function Notes({ apiOrigin, session, reviewMode, reviewStorageKey, onUnauthorized, noteId }: { apiOrigin: string; session: Session | null; reviewMode?: boolean; reviewStorageKey: string; onUnauthorized: () => void; noteId?: string }) {
   const repository = useMemo(() => new NotesRepository(storage, reviewMode ? reviewStorageKey : `doompile:v2:${apiOrigin}:${session!.user.id}`, session ? apiRemote(apiOrigin, session.user.id, session.token, onUnauthorized) : undefined), [apiOrigin, session, reviewMode, reviewStorageKey]);
   const reviewAudioOwner = reviewRecordingOwner(reviewStorageKey);

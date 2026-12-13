@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { OpeningText } from "../../../packages/app/src/OpeningText";
 import { useEditorDocument } from "../../../packages/app/src/useEditorDocument";
 import type { EditorProps } from "../../../packages/app/src/Workspace";
 import { webLink } from "../../../packages/editor/src/external-links";
@@ -43,8 +44,8 @@ export function RichEditor({
     { embedded, placeholder, mediaEnabled: Boolean(onMediaAction) },
     getCurrentDocument,
   );
-  const current = useRef(document.change);
-  current.current = document.change;
+  const liveDocument = useRef(document);
+  liveDocument.current = document;
   const scrollAttempt = useRef(onScrollAttempt);
   scrollAttempt.current = onScrollAttempt;
   const currentActive = useRef(active);
@@ -55,10 +56,6 @@ export function RichEditor({
   currentMediaAction.current = onMediaAction;
   const currentMediaState = useRef({ ...mediaState, dark });
   currentMediaState.current = { ...mediaState, dark };
-  const currentDocumentToken = useRef(document.documentToken);
-  currentDocumentToken.current = document.documentToken;
-  const currentDocumentPatch = useRef(document.documentPatch);
-  currentDocumentPatch.current = document.documentPatch;
   const updateActivity = () => {
     frame.current?.contentWindow?.postMessage(
       { type: "editor-activity", active: currentActive.current },
@@ -72,8 +69,8 @@ export function RichEditor({
     );
   };
   const updateDocumentPatch = () => {
-    if (currentDocumentPatch.current) frame.current?.contentWindow?.postMessage(
-      { type: "editor-document-patch", patch: currentDocumentPatch.current }, "*",
+    if (liveDocument.current.documentPatch) frame.current?.contentWindow?.postMessage(
+      { type: "editor-document-patch", patch: liveDocument.current.documentPatch }, "*",
     );
   };
   useEffect(updateActivity, [active, document.html]);
@@ -83,11 +80,12 @@ export function RichEditor({
     const receive = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow) return;
       if (event.data?.type === "ready") {
-        if (event.data.documentToken !== currentDocumentToken.current) return;
+        if (event.data.documentToken !== liveDocument.current.documentToken) return;
+        liveDocument.current.ready();
         updateActivity(); updateMedia(); updateDocumentPatch();
       }
       else if (event.data?.type === "url-open") {
-        if (!currentActive.current || event.data.documentToken !== currentDocumentToken.current ||
+        if (!currentActive.current || event.data.documentToken !== liveDocument.current.documentToken ||
             !navigator.userActivation?.isActive) return;
         const href = event.data.href;
         if (webLink(href) || (typeof href === "string" && /^mailto:[^\s<>\\?@]+@[^\s<>\\?@]+$/i.test(href)))
@@ -114,12 +112,13 @@ export function RichEditor({
         event.data?.type === "change" &&
         event.data.content?.type === "doc"
       )
-        current.current(event.data.content, event.data);
+        liveDocument.current.change(event.data.content, event.data);
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
   }, []);
-  return (
+  return (<>
+    {active && document.openingContent && <OpeningText content={document.openingContent} dark={dark} continuing={autoFocus} />}
     <iframe
       ref={frame}
       data-note-id={note.id}
@@ -137,9 +136,10 @@ export function RichEditor({
       sandbox="allow-scripts"
       className="rich-editor"
       style={{
+        position: "relative",
         ...(embedded ? { height, minHeight: 60, flex: "none" } : {}),
         ...(!active ? { pointerEvents: "none" } : {}),
       }}
     />
-  );
+  </>);
 }

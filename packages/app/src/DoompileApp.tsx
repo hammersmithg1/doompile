@@ -436,6 +436,7 @@ export function DoompileApp(props: DoompileAppProps) {
       return props.renderDaily?.({
         dark,
         onOpen: select,
+        onOpenDraft: (id) => { select(id); setFresh(true); },
         onTasks: () => changePage("tasks"),
         desktop,
         active: active && !searchOpen,

@@ -988,6 +988,7 @@ type DailyInboxProps = {
   onDeleted: (id: string) => void;
   notes: Note[];
   onTasks: () => void;
+  onOpenDraft: (id: string) => void;
   command: InboxCommand | null;
   handled: (value: null) => void;
   agenda: AgendaIndex;
@@ -1578,8 +1579,7 @@ export function DailyInbox(props: DailyInboxProps) {
       );
       if (!quick) clearDraft(submitted);
       if (as === "note" && isActive.current) {
-        Keyboard.dismiss();
-        onOpen(id);
+        props.onOpenDraft(id);
       } else if (isActive.current && as === "task") setReceipt("Задача добавлена");
       else if (isActive.current) AccessibilityInfo.announceForAccessibility("В инбоксе");
     } catch (error) {

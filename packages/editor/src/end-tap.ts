@@ -3,8 +3,12 @@ import { TextSelection } from '@tiptap/pm/state';
 
 /** WebKit may restore the old caret (often before H1) when a tap lands
  * outside a line box. Resolve only the blank area below the final text block. */
-export function installEndTap(editor: Editor) {
+export function installEndTap(editor: Editor, resumeDraft = false) {
   const view = editor.view;
+  // A mobile browser can defer the keyboard until the next tap inside
+  // the editor. Keep the draft's selection for that first tap below the
+  // document. Once focused, normal end taps go to the last empty line.
+  if (resumeDraft) view.dom.addEventListener('focus', () => { resumeDraft = false; }, { once: true });
   const stage = view.dom.closest<HTMLElement>('.editor-stage')!;
   const blank = (x: number, y: number) => {
     if (!view.editable || view.composing || !view.state.doc.lastChild?.isTextblock) return false;
@@ -20,7 +24,7 @@ export function installEndTap(editor: Editor) {
     // StarterKit adds a trailing paragraph even to the empty title template.
     const emptyTitle = doc.firstChild?.type.name === 'heading' && !doc.firstChild.content.size &&
       (doc.childCount === 1 || (doc.childCount === 2 && doc.lastChild?.type.name === 'paragraph' && !doc.lastChild.content.size));
-    const selection = emptyTitle ? TextSelection.atStart(doc) : TextSelection.atEnd(doc);
+    const selection = resumeDraft ? state.selection : emptyTitle ? TextSelection.atStart(doc) : TextSelection.atEnd(doc);
     view.dispatch(state.tr.setSelection(selection).setMeta('pointer', true).scrollIntoView());
     // Focus synchronously inside the trusted gesture so iOS raises the keyboard.
     view.focus();
