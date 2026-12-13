@@ -114,6 +114,42 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await expect(noteEditor(page)).toContainText("Идея для поездки");
 });
 
+test("The first inbox row stays in reach when a draft fills the phone keyboard viewport", async ({
+  workspace: page,
+}, info) => {
+  const id = (name: string) => page.getByTestId(name);
+  const input = id("daily-composer");
+  const hint = page.getByText("Напиши, добавь фото или запиши голосовое.");
+  const mobile = info.project.name === "iphone";
+  const viewport = page.viewportSize()!;
+  const recent = "Проверить время поезда";
+  const draft = Array.from({ length: 10 }, (_, i) => `Пункт ${i + 1}`).join("\n");
+  await expect(hint).toBeVisible();
+  await input.focus();
+  if (mobile) await page.setViewportSize({ width: 402, height: 484 });
+  await input.fill(draft);
+  await expect(hint).toBeHidden();
+  await expect(id("expand-draft")).toBeInViewport({ ratio: 1 });
+  if (mobile) await expect(id("calendar-week")).toBeHidden();
+  await input.fill(recent);
+  await id("send-capture").click();
+  await expect(input).toHaveValue("");
+  await input.fill(draft);
+  await expect(page.getByRole("button", { name: recent, exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(id("send-capture")).toBeInViewport({ ratio: 1 });
+  await capture(page, info, "draft-with-previous-message");
+  if (mobile) {
+    // The press blurs the field before the click. Its target must stay put.
+    await id("previous-day").click();
+    await expect(id("daily-day-2030-05-14")).toBeVisible();
+    await expect(input).toHaveValue("");
+    await page.setViewportSize(viewport);
+    await expect(id("calendar-week")).toBeVisible();
+    await id(`date-${day}`).click();
+  }
+  await expect(input).toHaveValue(draft);
+});
+
 test("Filing two messages in the same note retains distinct, actionable rows", async ({ workspace: page }, info) => {
   const title = "Поездка в мае";
   const fragments = ["Спрошу про прокат в пятницу", "Забрать ключ в 16 часов"];

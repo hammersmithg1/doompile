@@ -575,6 +575,7 @@ function Day({
   desktop = false,
   active = true,
   previous = false,
+  showInboxHint,
   recordings,
   recordingState,
   allNotes = [],
@@ -616,6 +617,7 @@ function Day({
   desktop?: boolean;
   active?: boolean;
   previous?: boolean;
+  showInboxHint: boolean;
   recordings?: RecordingController | null;
   recordingState?: RecordingSnapshot;
   allNotes?: Note[];
@@ -950,7 +952,7 @@ function Day({
               )}
             </View>
           )}
-          {!captures.length && !previous && (
+          {!captures.length && !previous && showInboxHint && (
             <Text style={[s.emptyText, { color: colors.muted }]}>
               Напиши, добавь фото или запиши голосовое.
             </Text>
@@ -1075,7 +1077,12 @@ export function DailyInbox(props: DailyInboxProps) {
   // Keep the text column and the send button in place when a long caption
   // gets a second action. The side controls share the existing height.
   const stacked = !desktop && viewportWidth < 430 && longDraft;
-  const compactCalendar = !desktop && shortViewport && composerFocused;
+  // In a browser, pressing a feed action blurs the field before the click.
+  // Expanding the week on blur would move that action out from under the pointer.
+  const compactCalendar = !desktop && shortViewport && (Platform.OS === "web" || composerFocused);
+  // Five 22 pt lines and bottom padding keep the last line legible at the scroll limit.
+  const composerLimit = compactCalendar ? 120 : 140;
+  const showInboxHint = !compactCalendar && !draft && !photo && !holding && !transport;
   useLayoutEffect(() => {
     if (Platform.OS !== "web" || !active) return;
     const input = composerRef.current as unknown as HTMLTextAreaElement | null;
@@ -1085,11 +1092,11 @@ export function DailyInbox(props: DailyInboxProps) {
     // Measuring auto height also shrinks after deletion; scrollHeight on a
     // fixed-height textarea can only grow. Keep the active caret in view.
     input.style.height = "auto";
-    const height = Math.max(44, Math.min(140, input.scrollHeight));
+    const height = Math.max(44, Math.min(composerLimit, input.scrollHeight));
     input.style.height = `${height}px`;
     input.scrollTop = caretAtEnd ? input.scrollHeight : previousScroll;
     setInputHeight(height);
-  }, [draft, viewportWidth, composerWidth, active, transport, photo]);
+  }, [draft, viewportWidth, composerWidth, composerLimit, active, transport, photo]);
   const setDate = (value: string) => setSession((old) => ({ ...old, date: value }));
   const setDraft = (value: string) =>
     setSession((old) => ({ ...old, drafts: { ...old.drafts, [date]: value } }));
@@ -1789,6 +1796,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 }}
                 wide={desktop && feedWidth >= 720}
                 previous={day !== days[0]}
+                showInboxHint={showInboxHint}
                 task={session.taskDrafts[day] ?? ""}
                 taskInput={session.taskInputs[day] ?? false}
                 onTask={(value) =>
@@ -1837,7 +1845,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 accessibilityLabel="Показать предыдущий день"
                 testID="previous-day"
                 onPress={append}
-                style={s.boundaryButton}
+                style={[s.boundaryButton, compactCalendar && { flexDirection: "row" }]}
               >
                 <Icon
                   name="chevron-right"
@@ -1853,7 +1861,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 >
                   {ready
                     ? "Отпусти, чтобы перейти"
-                    : (desktop ? "Предыдущий день · " : "Потяни вверх · ") +
+                    : (compactCalendar ? "" : desktop ? "Предыдущий день · " : "Потяни вверх · ") +
                       dayFormat.format(dateFromKey(addDays(days.at(-1)!, -1)))}
                 </Text>
               </Pressable>
@@ -1870,6 +1878,7 @@ export function DailyInbox(props: DailyInboxProps) {
       session.taskInputs,
       marked,
       compactCalendar,
+      showInboxHint,
       feedWidth,
       feedHeight,
       layoutDay,
@@ -1892,7 +1901,10 @@ export function DailyInbox(props: DailyInboxProps) {
           ? undefined
           : (event) => {
               const height = event.nativeEvent.layout.height;
-              if (height > 0) setShortViewport(height < 410);
+              // Keep a full message visible above a growing draft. Reserve
+              // the space as soon as the keyboard opens, so the calendar
+              // does not jump when the text wraps or the message is sent.
+              if (height > 0) setShortViewport(height < 490);
             }
       }
       pointerEvents={active ? "auto" : "none"}
@@ -2056,7 +2068,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 }}
                 style={[
                   s.composerInput,
-                  { height: inputHeight },
+                  { height: Math.min(inputHeight, composerLimit) },
                   stacked && !!photo && { paddingLeft: 8 },
                   {
                     color: colors.text,
