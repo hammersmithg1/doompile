@@ -7,6 +7,10 @@ on:
       - '.agents/AGENTS.md'
       - 'AGENTS.md'
       - 'README.md'
+      # Only the manual preview uses this runner. The release suite uses NotesTests.
+      - '.github/workflows/native-preview.yml'
+      - 'apps/native/PreviewTests.swift'
+      - 'infra/native_preview_workflow_test.py'
   pull_request:
     types: [opened, reopened, ready_for_review]
     paths-ignore:

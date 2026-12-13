@@ -30,6 +30,22 @@ def verification(mode):
 
 
 class WebWorkflowTests(unittest.TestCase):
+    def test_preview_runner_is_the_only_native_exception_to_main_pushes(self):
+        source = (ROOT / '.github/workflows/web.yml').read_text()
+        push = source.split('\n  push:\n', 1)[1].split('\n  pull_request:', 1)[0]
+        self.assertIn('branches: [main]', push)
+        paths = push.split('paths-ignore:\n', 1)[1]
+        ignored = {line.strip().removeprefix('- ').strip("'")
+                   for line in paths.splitlines() if line.strip() and not line.lstrip().startswith('#')}
+        self.assertEqual(ignored, {
+            'docs/**', 'README.md', 'AGENTS.md', '.agents/AGENTS.md',
+            '.github/workflows/native-preview.yml', 'apps/native/PreviewTests.swift',
+            'infra/native_preview_workflow_test.py',
+        })
+        for name in ('ios', 'macos', 'web'):
+            workflow = (ROOT / f'.github/workflows/{name}.yml').read_text()
+            self.assertNotIn('DOOMPILE_PREVIEW_UI_TESTS', workflow)
+
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_only_the_production_build_moves_into_ui(self):
         full, checks, ui = map(verification, ('web', 'checks', 'ui'))
