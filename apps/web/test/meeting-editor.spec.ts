@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { build } from 'esbuild';
+import { editorBundle } from './editor-bundle';
 
 const meetingId = '00000000-0000-4000-8000-000000000001';
 const voiceId = '00000000-0000-4000-8000-000000000002';
@@ -39,8 +40,7 @@ test.beforeAll(async () => {
       `,
       resolveDir: process.cwd(), loader: 'tsx',
     },
-    bundle: true, write: false, platform: 'browser', jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"production"' },
+    ...editorBundle,
   });
   harness = result.outputFiles[0].text;
 });

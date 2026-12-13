@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { build } from 'esbuild';
+import { editorBundle } from './editor-bundle';
 
 // Keep the real repository, Workspace binding, React host and editor. Only the
 // shell is replaced so this regression does not depend on a particular tab UI.
@@ -31,12 +32,7 @@ test.beforeAll(async () => {
       resolveDir: process.cwd(),
       loader: 'tsx',
     },
-    bundle: true,
-    write: false,
-    platform: 'browser',
-    jsx: 'automatic',
-    alias: { 'react-native': 'react-native-web' },
-    define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' },
+    ...editorBundle,
     plugins: [{
       name: 'retained-editor-shell',
       setup(plugin) {

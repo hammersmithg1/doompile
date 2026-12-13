@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { build } from 'esbuild';
+import { editorBundle } from './editor-bundle';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const meetingId = uuid(1), newAudio = uuid(103), previousAudio = uuid(101), oldClip = uuid(102);
@@ -46,7 +47,7 @@ test.beforeAll(async () => {
       }
       createRoot(document.getElementById('root')).render(<Harness/>);
     ` },
-    bundle:true,write:false,platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},
+    ...editorBundle,
   });
   harness=result.outputFiles[0].text;
 });
