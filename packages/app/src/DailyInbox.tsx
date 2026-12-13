@@ -1954,7 +1954,9 @@ export function DailyInbox(props: DailyInboxProps) {
               onChangeText={setDraft}
               {...(Platform.OS === "macos"
                 ? {
-                    pastedTypes: ["image"],
+                    // AppKit replaces the entire readable type list here.
+                    // Keep plain text available alongside PNG and TIFF.
+                    pastedTypes: ["string", "image"],
                     onPaste: (event: { nativeEvent: { dataTransfer?: { files?: { uri?: string }[] } } }) => {
                       const files = event.nativeEvent.dataTransfer?.files ?? [];
                       if (files.length === 1 && files[0].uri) void pick(files[0].uri);
