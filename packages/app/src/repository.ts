@@ -379,12 +379,17 @@ export class NotesRepository {
     this.mutate(note);
     return note.id;
   }
+  /** A day backup keeps dailyDate for restoration. It must never become
+   * the target of an editor, capture, shared item or arriving voice memo. */
+  private activeDay(date: string) {
+    return this.snapshot.notes.find((note) => dailyNoteDate(note) === date);
+  }
   ensureDaily(date: string): string {
     if (!this.writable) {
       this.emit("error", readError);
       return "";
     }
-    const existing = [...this.notes.values()].find((note) => !note.deletedAt && dailyNoteDate(note) === date);
+    const existing = this.activeDay(date);
     if (existing) return existing.id;
     const id = dailyNoteId(date);
     const previous = this.notes.get(id);
@@ -1172,7 +1177,7 @@ export class NotesRepository {
   }
   private recordingDaily(date: string): Note {
     const id = dailyNoteId(date);
-    const existing = [...this.notes.values()].find((note) => !note.deletedAt && dailyNoteDate(note) === date);
+    const existing = this.activeDay(date);
     if (existing) return existing;
     const deleted = this.notes.get(id);
     return deleted

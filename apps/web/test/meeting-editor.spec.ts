@@ -93,6 +93,30 @@ test('meeting slash command creates an editable block with its own identity', as
   await page.screenshot({ path: info.outputPath('meeting-notes-light.png') });
 });
 
+test('meeting title wraps above the date beside a running timer, and Enter goes into notes', async ({page}, info) => {
+  const frame = await open(page, '?dark');
+  const title = frame.getByRole('textbox', {name:'Название встречи', exact:true});
+  await title.fill('Планирование\nнедели');
+  await expect(title).toHaveValue('Планирование недели');
+  await page.evaluate(({meetingId}) => (window as unknown as {meetingHarness: MediaHarness}).meetingHarness.state({recording:{id:meetingId,meetingId,status:'recording',durationMs:3665000}}), {meetingId});
+  await expect(frame.locator('.meeting-timer')).toHaveText('1:01:05');
+  for (const width of [390, 320, 840]) {
+    await page.setViewportSize({width, height:640});
+    await expect.poll(() => title.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+      el.scrollHeight <= el.clientHeight + 1 &&
+      el.getBoundingClientRect().right <= el.parentElement!.querySelector('.meeting-record')!.getBoundingClientRect().left)).toBe(true);
+    await expect.poll(() => frame.locator('.meeting-card .meeting-date').evaluate(el =>
+      el.scrollWidth <= el.clientWidth + 1 &&
+      el.getBoundingClientRect().right < el.parentElement!.querySelector('.meeting-timer')!.getBoundingClientRect().left)).toBe(true);
+    await page.screenshot({path: info.outputPath('meeting-title-' + width + '.png')});
+  }
+  await title.press('Enter');
+  await expect(frame.getByRole('textbox', {name:'Текст заметки', exact:true})).toBeFocused();
+  await page.keyboard.insertText('Начало. ');
+  await expect(frame.locator('.meeting-notes p')).toHaveText('Начало. Обсудить релиз.');
+  await expect(title).toHaveValue('Планирование недели');
+});
+
 test('interrupted meeting explains what was kept without crowding the title', async ({ page }, info) => {
   const frame = await open(page, '?dark&interrupted');
   const message = 'Запись прервана · сохранена доступная часть';

@@ -195,6 +195,9 @@ test("Trash handles captions, voices and meetings, and restoring a day keeps new
   assert.ok(repo.trashNote(day.id));
   const id = repo.getSnapshot().trash[0].id;
   repo.appendDailyCapture(date, "Пока день в корзине");
+  assert.ok(find(day.id), "A new message must be immediately visible, even without restoring the day");
+  assert.deepEqual(dailyCaptures(find(day.id)).map((c) => c.text), ["Пока день в корзине"]);
+  assert.equal(dailyCaptures(repo.getSnapshot().trash[0]).length, 3);
   assert.ok(repo.restoreTrash(id));
   assert.equal(dailyCaptures(find(day.id)).length, 4);
   assert.equal(dailyCaptures(find(day.id)).at(-1)?.text, "Пока день в корзине");
@@ -354,7 +357,9 @@ test("restoring a day rejoins task pages and preserves new arrivals on the reuse
   const [task] = library(notes()).tasks;
   assert.ok(task.pageId);
   assert.ok(repo.patchTask(task, { date: null, checked: true }));
+  assert.equal(repo.ensureDaily(date), day, "Open the live date, never the ID of an archived day");
   repo.addDailyTask(date, "Новая задача");
+  assert.equal(library(notes()).tasks.length, 2);
   assert.ok(repo.restoreTrash(saved.id));
   const rows = library(notes()).tasks;
   assert.equal(rows.length, 2);

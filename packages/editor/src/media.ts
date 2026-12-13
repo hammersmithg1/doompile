@@ -118,13 +118,20 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
   const glyph = document.createElement('span');
   glyph.className = 'meeting-glyph';
   glyph.innerHTML = editorIcon(meeting ? 'calendar' : 'mic');
-  const title = document.createElement(meeting ? 'input' : 'span');
+  const title = document.createElement(meeting ? 'textarea' : 'span');
   title.className = 'meeting-title';
-  if (title instanceof HTMLInputElement) {
-    title.type = 'text'; title.maxLength = 180; title.placeholder = 'Название встречи';
+  if (title instanceof HTMLTextAreaElement) {
+    title.rows = 1; title.enterKeyHint = 'next'; title.maxLength = 180; title.placeholder = 'Название встречи';
     title.setAttribute('aria-label', 'Название встречи'); title.readOnly = readOnly;
+    title.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.isComposing || readOnly || !editor.isEditable) return;
+      event.preventDefault();
+      const pos = getPos();
+      if (typeof pos === 'number') editor.commands.focus(pos + 2);
+    });
     title.addEventListener('input', () => {
       if (readOnly || !editor.isEditable) return;
+      if (/[\r\n]/.test(title.value)) title.value = title.value.replace(/[\r\n]+/g, ' ');
       const pos = getPos();
       if (typeof pos === 'number') editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...current.attrs, title: title.value.slice(0, 180) }));
     });
@@ -222,7 +229,13 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     dom.dataset.paused = String(!!recording?.paused);
     dom.dataset.audio = String(!!audioId);
     dom.dataset.interrupted = String(current.attrs.status === 'interrupted');
-    if (title instanceof HTMLInputElement && title.value !== String(current.attrs.title ?? 'Встреча')) title.value = String(current.attrs.title ?? 'Встреча');
+    if (title instanceof HTMLTextAreaElement) {
+      // The hidden grid cell sizes the textarea on resize and when the timer
+      // changes width. A timer tick never resets the selection or measures layout.
+      const name = String(current.attrs.title ?? 'Встреча');
+      if (title.value !== name) title.value = name;
+      if (header.dataset.title !== name) header.dataset.title = name;
+    }
     when.textContent = dateLabel(current.attrs.startedAt);
     interruption.hidden = current.attrs.status !== 'interrupted' || !!recording;
     timer.textContent = recordingTime(currentDuration);
