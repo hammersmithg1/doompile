@@ -114,6 +114,61 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await expect(noteEditor(page)).toContainText("Идея для поездки");
 });
 
+test("Filing two messages in the same note retains distinct, actionable rows", async ({ workspace: page }, info) => {
+  const title = "Поездка в мае";
+  const fragments = ["Спрошу про прокат в пятницу", "Забрать ключ в 16 часов"];
+  const id = (name: string) => page.getByTestId(name);
+  const rows = page.locator('[data-testid^="daily-capture-"]');
+  const submit = async (text: string) => {
+    await id("daily-composer").fill(text);
+    await id("send-capture").click();
+    const row = rows.filter({ hasText: text });
+    await expect(row).toHaveCount(1);
+    const key = (await row.getAttribute("data-testid"))!;
+    await row.click();
+    return id(key);
+  };
+  const pageLink = await submit(title);
+  await id("promote-capture").click();
+  await expect(noteEditor(page)).toContainText(title);
+  await back(page, info);
+  const filed = [];
+  for (const fragment of fragments) {
+    filed.push(await submit(fragment));
+    await id("file-capture").click();
+    await id("capture-note-search").fill(title);
+    await page.locator('[data-testid^="capture-target-"]').click();
+    await expect(noteEditor(page)).toContainText(fragment);
+    await back(page, info);
+  }
+  if (info.project.name === "iphone") await expectSettledMobilePage(page, "daily");
+  await expect(rows.filter({ hasText: title })).toHaveCount(3);
+  await capture(page, info, "filed-inbox");
+  await expect(pageLink).toHaveAccessibleName(title);
+  for (const [i, row] of filed.entries()) {
+    await expect(row).toContainText(fragments[i]);
+    await expect(row).toHaveAccessibleName(fragments[i] + ". В заметке «" + title + "»");
+  }
+  await filed[0].scrollIntoViewIfNeeded();
+  const r = (await filed[0].boundingBox())!;
+  await page.mouse.move(r.x + 45, r.y + r.height / 2);
+  await page.mouse.down();
+  await expect(id("remove-capture")).toHaveAccessibleName("Удалить фрагмент");
+  await page.mouse.up();
+  await id("remove-capture").click();
+  await expect(page.getByText(fragments[0], { exact: true }).last()).toBeVisible();
+  await id("confirm-remove-capture").click();
+  await expect(filed[0]).toHaveCount(0);
+  await expect(filed[1]).toHaveCount(1);
+  await id("undo-delete").click();
+  await expect(filed[0]).toContainText(fragments[0]);
+  await filed[0].click();
+  const doc = noteEditor(page);
+  for (const fragment of fragments) await expect(doc.getByText(fragment, { exact: true })).toHaveCount(1);
+  await expect.poll(async () => (await notes(page)).some((n) => n.title === title &&
+    fragments.every((text) => JSON.stringify(n.content).includes(text)))).toBe(true);
+});
+
 test("Task pages show all statuses, deadline and a persistent body without creating a day", async ({ workspace: page }, info) => {
   const id = (value: string) => page.getByTestId(value);
   await id("nav-tasks").click();

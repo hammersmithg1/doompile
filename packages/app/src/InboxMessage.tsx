@@ -38,6 +38,8 @@ export const InboxMessage = memo(function InboxMessage({
   favorite,
   seek,
   caption,
+  fragment,
+  fragmentImage,
   ...item
 }: Omit<DailyCapture, "node"> & {
   reveal: (id: string, view: View | null) => void;
@@ -50,6 +52,8 @@ export const InboxMessage = memo(function InboxMessage({
   recording: boolean;
   favorite: boolean;
   caption?: string;
+  fragment?: string;
+  fragmentImage?: string;
   position?: number;
   seek: (id: string, milliseconds: number) => void;
   act: (id: string, action: MessageAction) => void;
@@ -61,8 +65,12 @@ export const InboxMessage = memo(function InboxMessage({
   const jump = (ms: number) => {
     if (scrubbable) seek(item.audioId!, Math.min(duration, Math.max(0, ms)));
   };
-  const text = item.photoId ? caption : item.text;
+  const image = item.photoId || fragmentImage;
+  const text = image ? caption : fragment ?? item.text;
   const photoOnly = !!item.photoId && !text;
+  const label = fragment
+    ? `${fragment}${/[.!?…]$/.test(fragment) ? "" : "."} В заметке «${item.text}»`
+    : item.text;
   const url = item.kind === "text" && /^https?:\/\/[^\s]+$/i.test(item.text);
   const pin = favorite ? "Открепить" : "Закрепить";
   const time = item.capturedAt ? captureTime.format(new Date(item.capturedAt)) : "";
@@ -155,30 +163,31 @@ export const InboxMessage = memo(function InboxMessage({
               testID={"daily-capture-" + item.id}
               disabled={interactionDisabled}
               accessibilityRole="button"
-              accessibilityLabel={item.text}
+              accessibilityLabel={label}
               style={({ pressed }) => [
                 styles.row,
                 {
                   backgroundColor: pressed ? colors.tool : colors.surface,
                   opacity: missing ? 0.65 : 1,
                 },
-                item.photoId && styles.withPhoto,
+                !!fragment && styles.filedRow,
+                !!image && styles.withPhoto,
                 photoOnly && styles.barePhoto,
                 photoOnly && pressed && { opacity: 0.8 },
               ]}
             >
-              {!!item.noteId && (
+              {!!item.noteId && !fragment && (
                 <Icon
                   name={item.kind === "meeting" ? "calendar" : "file-text"}
                   color={colors.accent}
                   size={19}
                 />
               )}
-              {!!item.photoId && (
-                <PhotoPreview store={photos} id={item.photoId} active={active} colors={colors}
+              {!!image && (
+                <PhotoPreview store={photos} id={image} active={active} colors={colors}
                   thumbnail={!photoOnly} />
               )}
-              {!photoOnly && <View style={styles.content}>
+              {!photoOnly && <View style={[styles.content, !!fragment && styles.filedContent]}>
                 {!!text && (
                   <Text
                     numberOfLines={item.noteId || url ? 2 : 4}
@@ -186,12 +195,20 @@ export const InboxMessage = memo(function InboxMessage({
                       styles.text,
                       {
                         color: url ? colors.link : colors.text,
-                        fontWeight: item.noteId ? "600" : "400",
+                        fontWeight: item.noteId && !fragment ? "600" : "400",
                       },
                     ]}
                   >
                     {text}
                   </Text>
+                )}
+                {!!fragment && (
+                  <View style={styles.destination}>
+                    <Icon name="file-text" color={colors.muted} size={13} />
+                    <Text numberOfLines={1} style={[styles.destinationText, { color: colors.muted }]}>
+                      {item.text}
+                    </Text>
+                  </View>
                 )}
                 {(missing || (item.kind === "meeting" && duration > 0)) && (
                   <Text style={{ color: colors.muted, fontSize: 13 }}>
@@ -405,6 +422,10 @@ const styles = StyleSheet.create({
   },
   wrapper: { marginVertical: 3 },
   photoOnly: { alignSelf: "flex-start", maxWidth: "100%" },
+  filedRow: { paddingVertical: 8 },
+  filedContent: { gap: 2 },
+  destination: { flexDirection: "row", alignItems: "center", gap: 4 },
+  destinationText: { flexShrink: 1, fontSize: 13, lineHeight: 16 },
   withPhoto: { paddingLeft: 6, paddingVertical: 6 },
   barePhoto: { paddingVertical: 0, paddingHorizontal: 0, paddingLeft: 0, overflow: "hidden" },
   photoTime: {

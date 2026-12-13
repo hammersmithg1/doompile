@@ -1,6 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 import { dailyNoteDate, isCaptureNode, validDateKey, uuidPattern, type DailyCapture } from "./daily";
 import { documentText, type Note } from "./model";
+import { audioTime } from "./recording-types";
 
 export type Deletion = "note" | "meeting" | "fragment" | "message" | "unlink";
 
@@ -9,14 +10,14 @@ export function inTrash(note: Note) {
   return typeof at === "string" && Number.isFinite(Date.parse(at));
 }
 
-export function deletionFor(item: DailyCapture, day: string, target?: Note): Deletion {
-  if (!item.noteId) return "message";
+export function resolveCapture(item: DailyCapture, day: string, target?: Note): { kind: Deletion; fragment?: JSONContent } {
+  if (!item.noteId) return { kind: "message" };
   if (!target || target.deletedAt || inTrash(target) || dailyNoteDate(target) || target.id !== item.noteId)
-    return "unlink";
-  if (item.kind === "meeting") return target.id === item.id ? "meeting" : "unlink";
+    return { kind: "unlink" };
+  if (item.kind === "meeting") return { kind: target.id === item.id ? "meeting" : "unlink" };
   const attrs = target.content.attrs;
   const blocks = target.content.content ?? [];
-  if (attrs?.inboxOriginId === item.id) return "note";
+  if (attrs?.inboxOriginId === item.id) return { kind: "note" };
   // Earlier versions wrote sourceDate only when creating a whole note.
   // Filing into an older document never transfers ownership of that document.
   if (
@@ -24,14 +25,32 @@ export function deletionFor(item: DailyCapture, day: string, target?: Note): Del
     attrs?.sourceDate === day &&
     (target.createdAt === item.capturedAt || blocks[0]?.attrs?.captureId === item.id)
   )
-    return "note";
-  return blocks.filter((block) => block.attrs?.captureId === item.id).length === 1 ? "fragment" : "unlink";
+    return { kind: "note" };
+  let fragment: JSONContent | undefined;
+  for (const block of blocks) {
+    if (block.attrs?.captureId !== item.id) continue;
+    if (fragment) return { kind: "unlink" };
+    fragment = block;
+  }
+  return fragment ? { kind: "fragment", fragment } : { kind: "unlink" };
+}
+
+export function deletionFor(item: DailyCapture, day: string, target?: Note) {
+  return resolveCapture(item, day, target).kind;
+}
+
+/** Use the live, uniquely identified block, including edits made on another
+ * device. Never copy a private excerpt into a second document as link metadata. */
+export function fragmentText(fragment: JSONContent) {
+  if (fragment.type === "audio" && Number.isFinite(fragment.attrs?.durationMs))
+    return "Голосовое сообщение · " + audioTime(fragment.attrs!.durationMs);
+  return documentText(fragment).trim().replace(/\s+/g, " ") || "Фрагмент без текста";
 }
 
 export function trashTitle(note: Note) {
   const kind = note.content.attrs?.trashKind;
   const removed = note.content.content?.at(-1);
-  if (kind === "fragment" && removed) return documentText(removed).trim() || "Фрагмент заметки";
+  if (kind === "fragment" && removed) return fragmentText(removed);
   return note.title.trim() || "Без названия";
 }
 

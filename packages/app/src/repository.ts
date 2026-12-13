@@ -508,9 +508,15 @@ export class NotesRepository {
           attrs: { editorVersion: 2, sourceDate: date, inboxOriginId: captureId },
           content: [],
         };
+    const blocks = doc.content ?? [];
+    const last = blocks.at(-1);
+    // Keep the trailing editing line instead of adding a blank line between
+    // every pair of filed items. Leave the first block and all anchors intact.
+    const reuseEnd = blocks.length > 1 && last?.type === "paragraph" &&
+      !last.content?.length && !last.marks?.length && Object.values(last.attrs ?? {}).every((v) => v == null);
     const draft = this.changedDocument(target ?? newNote(), {
       ...doc,
-      content: [...(doc.content ?? []), block, paragraph()],
+      content: reuseEnd ? [...blocks.slice(0, -1), block, last] : [...blocks, block, paragraph()],
     });
     const link = this.noteLink(draft, captureId, original.attrs?.capturedAt || draft.createdAt);
     return this.saveDraftNotes(

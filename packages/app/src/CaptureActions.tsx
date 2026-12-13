@@ -1,7 +1,6 @@
-import { deletionFor, deletionLabels } from "./trash";
+import { deletionLabels, fragmentText, resolveCapture } from "./trash";
 import { useState } from "react";
 import { LinkChoices } from "./LinkChoices";
-import { documentText } from "./model";
 import { documentLinks } from "../../editor/src/external-links";
 import { Keyboard, Text } from "react-native";
 import { Action, Field, Sheet } from "./Controls";
@@ -40,7 +39,8 @@ export function CaptureActions({
   const [error, setError] = useState("");
   const targets = repository.getSnapshot().notes.filter((note) => !dailyNoteDate(note));
   const [target] = useState(() => targets.find((n) => n.id === item.noteId));
-  const kind = deletionFor(item, day, target);
+  const { kind, fragment } = resolveCapture(item, day, target);
+  const image = item.photoId || (fragment?.type === "photo" ? fragment.attrs?.photoId : undefined);
   const remove = deletionLabels[kind];
   const unlink = () => done(repository.changeCapture(day, item.id, null, item.node));
   const erase = () => {
@@ -64,7 +64,7 @@ export function CaptureActions({
     done(true);
     onOpen(id, targetId ? { captureId: item.id } : undefined);
   };
-  const links = documentLinks(item.node);
+  const links = documentLinks(fragment ?? item.node);
   const plain =
     item.node.type === "paragraph" &&
     item.node.content?.every((n) => n.type === "hardBreak" || (n.type === "text" && !n.marks?.length));
@@ -132,12 +132,19 @@ export function CaptureActions({
           ? remove.title
           : mode === "edit"
             ? "Изменить сообщение"
-            : item.noteId
-              ? "Заметка"
-              : "Сообщение"
+            : fragment
+              ? "Фрагмент заметки"
+              : item.noteId
+                ? "Заметка"
+                : "Сообщение"
       }
     >
-      {item.photoId && <PhotoPreview store={photos} id={item.photoId} active colors={colors} full />}
+      {fragment && target && (
+        <Text style={{ color: colors.muted }} numberOfLines={2}>
+          В заметке «{target.title.trim() || "Без названия"}»
+        </Text>
+      )}
+      {image && <PhotoPreview store={photos} id={image} active colors={colors} full />}
       {mode === "edit" ? (
         <Field
           autoFocus
@@ -150,15 +157,13 @@ export function CaptureActions({
           onChangeText={setText}
           style={{ minHeight: 110, textAlignVertical: "top" }}
         />
-      ) : item.photoId && !item.node.attrs?.caption ? null : (
+      ) : image && !(fragment ?? item.node).attrs?.caption ? null : (
         <Text
           style={{ color: colors.text, fontSize: 17, lineHeight: 24 }}
           selectable
           numberOfLines={mode === "delete" ? 3 : undefined}
         >
-          {kind === "fragment" && mode === "delete" && target
-            ? documentText(target.content.content!.find((block) => block.attrs?.captureId === item.id)!)
-            : target?.title || item.text}
+          {fragment ? fragmentText(fragment) : target?.title || item.text}
         </Text>
       )}
       {Boolean(error) && (

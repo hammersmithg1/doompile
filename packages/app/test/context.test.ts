@@ -7,7 +7,7 @@ import { TaskList, TaskItem } from "@tiptap/extension-list";
 import { BlockDocument, fitsDocumentTree } from "../../editor/src/blocks";
 import { Audio, Meeting, MeetingLink, NoteLink } from "../../editor/src/media";
 import { documentKey } from "../../editor/src/document-key";
-import { deletionFor } from "../src/trash";
+import { deletionFor, fragmentText, resolveCapture } from "../src/trash";
 import { NotesRepository } from "../src/repository";
 import { dailyCaptures, dailyNoteDate, dailyTasks, noteParentId } from "../src/daily";
 import { documentText, newNote, uuid, type Storage } from "../src/model";
@@ -170,6 +170,35 @@ test("a filed message never takes the destination with it or overwrites later pa
   const content = other.getSnapshot().notes.find((n) => n.id === parent)!.content;
   assert.match(documentText(content), /Проект\s+Оригинал\s+Только фрагмент\s+После добавления\s+После удаления/);
   assert.equal(other.getSnapshot().trash.length, 0);
+});
+
+test("Linked inbox rows resolve the live filed fragment without confusing the owner or another clip", async () => {
+  const { repo, notes, find } = await fixture();
+  const page = repo.createFromDraft(date, "Путеводитель");
+  const file = (id: string) => assert.equal(repo.promoteCapture(date, id, undefined, page), page);
+  file(repo.appendDailyCapture(date, "Адрес кафе"));
+  const photo = uuid();
+  file(repo.appendDailyCapture(date, "Карта", photo));
+  const voice = { id: uuid(), durationMs: 4401, startedAt: new Date().toISOString() };
+  repo.appendDailyVoice(date, voice);
+  file(voice.id);
+  const links = dailyCaptures(notes().find((n) => dailyNoteDate(n)));
+  const target = find(page);
+  assert.equal(links.length, 4);
+  assert.deepEqual(resolveCapture(links[0], date, target), { kind: "note" });
+  const clips = links.slice(1).map((item) => resolveCapture(item, date, target).fragment!);
+  assert.deepEqual(clips.map(fragmentText), ["Адрес кафе", "Карта", "Голосовое сообщение · 0:04"]);
+  assert.equal(clips[1].attrs?.photoId, photo);
+  assert.equal(target.content.content?.length, 5);
+  assert.deepEqual(target.content.content?.at(-1), paragraph());
+  const changed = { ...clips[0], content: paragraph("Новый адрес").content };
+  const doc = { ...target.content, content: [paragraph("Путеводитель"), clips[1], changed, clips[2]] };
+  repo.update(page, { content: doc });
+  assert.equal(fragmentText(resolveCapture(links[1], date, find(page)).fragment!), "Новый адрес");
+  assert.doesNotMatch(JSON.stringify(links[1].node), /Адрес кафе|Новый адрес/);
+  repo.update(page, { content: { ...doc, content: [...doc.content, clips[0]] } });
+  assert.deepEqual(resolveCapture(links[1], date, find(page)), { kind: "unlink" });
+  assert.equal(repo.deleteCapture(date, links[1], "fragment"), "");
 });
 
 test("Trash handles captions, voices and meetings, and restoring a day keeps new arrivals", async () => {

@@ -2048,6 +2048,17 @@ final class PreviewTests: XCTestCase {
 #endif
         capture("preview-library-filed-light")
         waitForSaved()
+#if os(macOS)
+        tapControl("nav-daily")
+#else
+        tapControl("back-to-notes")
+#endif
+        let clip = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH 'daily-capture-' AND label CONTAINS %@ AND label CONTAINS %@",
+            message, "План поездки")).firstMatch
+        reveal(clip, in: feed)
+        XCTAssertTrue(clip.isHittable)
+        capture("preview-library-receipts-light")
         app.terminate()
         launch(dark: true, reset: true, awaitDailyEditor: false)
         XCTAssertFalse(row.exists)

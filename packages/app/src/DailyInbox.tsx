@@ -57,6 +57,7 @@ import { haptic, Icon, IconButton, Rule, useListAction, webA11y } from "./Ui";
 import { hasTransport, RecordingMicrophone, VoiceRecordingHint } from "./RecordingControls";
 import type { RecordingController, RecordingSnapshot } from "./recordings";
 import { InboxMessage, type MessageAction } from "./InboxMessage";
+import { fragmentText, resolveCapture } from "./trash";
 
 const idleAudio: RecordingSnapshot = {
   active: null,
@@ -652,6 +653,25 @@ function Day({
     return dailyCaptures(note).filter((item) => !item.noteId || !hidden.has(item.noteId));
   }, [note, trash]);
   const targets = useMemo(() => new Map(allNotes.map((n) => [n.id, n])), [allNotes]);
+  const visibleMessages = useMemo(
+    () => captures.slice(-messageLimit).reverse().map((capture) => {
+      const { node, ...item } = capture;
+      const target = item.noteId ? targets.get(item.noteId) : undefined;
+      const fragment = target && resolveCapture(capture, date, target).fragment;
+      return {
+        ...item,
+        text: target
+          ? target.title.trim() || (item.kind === "meeting" ? "Встреча" : "Без названия")
+          : item.text,
+        favorite: !!target && noteIsFavorite(target),
+        caption: fragment?.type === "photo" ? fragment.attrs?.caption : item.photoId ? node.attrs?.caption : undefined,
+        missing: Boolean(item.noteId && !target),
+        fragment: fragment && fragmentText(fragment),
+        fragmentImage: fragment?.type === "photo" ? fragment.attrs?.photoId : undefined,
+      };
+    }),
+    [captures, date, messageLimit, targets],
+  );
   const seek = useListAction((id: string, milliseconds: number) => {
     if (!interactionDisabled) void recordings?.seek(id, milliseconds);
   });
@@ -935,37 +955,24 @@ function Day({
               Напиши, добавь фото или запиши голосовое.
             </Text>
           )}
-          {captures
-            .slice(-messageLimit)
-            .reverse()
-            .map(({ node, ...item }) => {
-              const target = item.noteId ? targets.get(item.noteId) : undefined;
-              const text = target
-                ? target.title.trim() || (item.kind === "meeting" ? "Встреча" : "Без названия")
-                : item.text;
-              const playback =
-                item.audioId && item.audioId === recordingState?.playback?.id
-                  ? recordingState.playback
-                  : null;
-              return (
-                <InboxMessage
-                  key={item.id}
-                  {...item}
-                  text={text}
-                  act={openCapture}
-                  seek={seek}
-                  favorite={!!target && noteIsFavorite(target)}
-                  caption={
-                    item.photoId && typeof node.attrs?.caption === "string" ? node.attrs.caption : undefined
-                  }
-                  {...{ reveal, colors, active, photos, interactionDisabled }}
-                  missing={Boolean(item.noteId && !target)}
-                  playing={playback?.status === "playing"}
-                  position={playback?.status !== "stopped" ? playback?.positionMs : undefined}
-                  recording={item.kind === "audio" && Boolean(recordingState?.active)}
-                />
-              );
-            })}
+          {visibleMessages.map((item) => {
+            const playback =
+              item.audioId && item.audioId === recordingState?.playback?.id
+                ? recordingState.playback
+                : null;
+            return (
+              <InboxMessage
+                key={item.id}
+                {...item}
+                act={openCapture}
+                seek={seek}
+                {...{ reveal, colors, active, photos, interactionDisabled }}
+                playing={playback?.status === "playing"}
+                position={playback?.status !== "stopped" ? playback?.positionMs : undefined}
+                recording={item.kind === "audio" && Boolean(recordingState?.active)}
+              />
+            );
+          })}
           {captures.length > messageLimit && (
             <Choice colors={colors} label="Показать ещё" onPress={() => setMessageLimit((n) => n + 30)} />
           )}
