@@ -29,7 +29,6 @@ type NativeProps = { apiOrigin: string; reviewMode?: boolean; reviewReset?: bool
 const reviewRecordingOwner = (key: string) => key.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)?.[0]?.toLowerCase() ?? '00000000-0000-4000-8000-000000000001';
 const EditorView = requireNativeComponent<ViewProps & {
   html: string; dark: boolean; embedded: boolean; active: boolean;
-  onReady: () => void;
   onDocumentChange: (event: NativeSyntheticEvent<{ content: string; text: string; documentToken?: string; changeSequence?: number; mediaRevision?: number }>) => void;
   onHeightChange: (event: NativeSyntheticEvent<{ height: number }>) => void;
   onScrollAttempt: (event: NativeSyntheticEvent<{ deltaY: number }>) => void;
@@ -72,24 +71,19 @@ function RichEditor({
     },
     getCurrentDocument,
   );
-  // WKWebView reports a working bridge before it displays its first frame.
-  // Delay only the disposal of the text underneath. Focus, touch and the
-  // document bridge are already live and never wait for this timer.
-  const dispose = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    if (dispose.current !== null) clearTimeout(dispose.current);
-  }, []);
-  const onReady = () => {
-    if (!document.openingContent || dispose.current !== null) return;
-    dispose.current = setTimeout(document.ready, 300);
-  };
+  // A ready bridge doesn't mean WebKit has composited a frame. Leave a
+  // bounded, noninteractive backdrop behind the opaque document until it
+  // changes or closes. Never show the old text behind a replacement load.
+  const firstToken = useRef(document.documentToken).current;
+  const opening = active && firstToken === document.documentToken ? document.openingContent : undefined;
+  const revealPath = mediaState?.reveal?.path;
+  const backdrop = useMemo(() => opening ? (
+    <OpeningText content={opening} dark={dark} continuing={autoFocus} revealPath={revealPath} />
+  ) : null, [opening, dark, autoFocus, revealPath]);
   return (
     <>
-      {active && document.openingContent && (
-        <OpeningText content={document.openingContent} dark={dark} continuing={autoFocus} revealPath={mediaState?.reveal?.path} />
-      )}
+      {backdrop}
       <EditorView
-        onReady={onReady}
         style={embedded ? { height, minHeight: 60 } : { flex: 1, minHeight: 0 }}
         html={document.html}
         dark={dark}
@@ -120,7 +114,9 @@ function RichEditor({
         onDocumentChange={(event) => {
           try {
             const content = JSON.parse(event.nativeEvent.content) as JSONContent;
-            if (content.type === 'doc') document.change(content, event.nativeEvent);
+            if (content.type !== 'doc') return;
+            document.change(content, event.nativeEvent);
+            if (document.openingContent && event.nativeEvent.documentToken === document.documentToken) document.ready();
           } catch {
             /* Ignore malformed bridge events. */
           }
