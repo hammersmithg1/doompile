@@ -1048,12 +1048,13 @@ final class PreviewTests: XCTestCase {
 #if os(iOS)
     private func assertNativeDraftValue(_ identifier: String, equals expected: String, _ description: String,
                                         file: StaticString = #filePath, line: UInt = #line) {
+        // Use the same typed field and atomic AX read as the bundled tests.
+        let field = identifier == "daily-task-input" ? app.textFields[identifier] : control(identifier)
         var lastValue = "<not sampled>"
         var lastPlaceholder = "<not sampled>"
         let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             // UIKit and AX can finish applying the stream after XCTest reports idle.
-            let current = self.control(identifier)
-            guard current.exists else { return false }
+            guard let current = try? field.snapshot(), current.identifier == identifier else { return false }
             let value = current.value
             let placeholder = current.placeholderValue
             lastValue = String(reflecting: value as? String)
@@ -1066,10 +1067,9 @@ final class PreviewTests: XCTestCase {
         }, object: nil)
         let result = XCTWaiter.wait(for: [exact], timeout: 8)
         if result != .completed {
-            let current = control(identifier)
-            let exists = current.exists
-            let freshValue = exists ? String(reflecting: current.value as? String) : "<missing>"
-            let freshPlaceholder = exists ? String(reflecting: current.placeholderValue) : "<missing>"
+            let fresh = try? field.snapshot()
+            let freshValue = fresh.map { String(reflecting: $0.value as? String) } ?? "<missing>"
+            let freshPlaceholder = fresh.map { String(reflecting: $0.placeholderValue) } ?? "<missing>"
             let diagnostics = XCTAttachment(string:
                 "identifier=\(identifier)\nexpected=\(String(reflecting: expected))\nlast value=\(lastValue)\nlast placeholder=\(lastPlaceholder)\n" +
                 "fresh value=\(freshValue)\nfresh placeholder=\(freshPlaceholder)\n\(app.debugDescription)")
@@ -1682,20 +1682,23 @@ final class PreviewTests: XCTestCase {
         // Keep the independent Unicode draft and restart checks within the existing cap.
         executionTimeAllowance = 180
         let day = dayKey()
-        launch(dark: false, reset: true, awaitDailyEditor: false)
+        launch(dark: false, reset: true)
         let taskText = "Собрать идеи для интерфейса"
-        require(control("add-task-\(day)"), "the Add task button")
-        control("add-task-\(day)").tap()
-        let taskField = control("daily-task-input")
-        XCTAssertTrue(taskField.waitForExistence(timeout: 15), "The native task input must appear")
+        let addTask = app.buttons["add-task-\(day)"]
+        require(addTask, "the Add task button")
+        addTask.tap()
+        let taskField = app.textFields["daily-task-input"]
+        require(taskField, "the native task input", timeout: 15)
         dismissKeyboardIntroduction()
-        require(taskField, "the native task input")
+        capture("preview-daily-task-input-ready-light")
         taskField.typeText(taskText)
+        capture("preview-daily-task-input-typed-light")
+        dismissKeyboardIntroduction()
         assertNativeDraftValue("daily-task-input", equals: taskText,
                                "Rapid typing must preserve the exact task text before saving")
-        capture("preview-daily-task-input-typed-light")
         taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: taskText.count))
         assertNativeDraftValue("daily-task-input", equals: "", "Deleting a native draft must clear it")
+        capture("preview-daily-task-input-first-cleared-light")
         let emojiDraft = "🧩 Идея для интерфейса"
         taskField.typeText(emojiDraft)
         assertNativeDraftValue("daily-task-input", equals: emojiDraft,
