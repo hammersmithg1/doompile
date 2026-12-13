@@ -1112,6 +1112,11 @@ final class PreviewTests: XCTestCase {
 
     private func assertDocument(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         let field = requireDocument("the note document", file: file, line: line)
+        assertDocumentValue(text, in: field, file: file, line: line)
+    }
+
+    private func assertDocumentValue(_ text: String, in field: XCUIElement,
+                                     file: StaticString = #filePath, line: UInt = #line) {
         let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard let value = field.value as? String else { return false }
             return self.normalized(value) == self.normalized(text)
@@ -2410,9 +2415,10 @@ final class PreviewTests: XCTestCase {
     /// Keep the real touch and keyboard path of testMinimalNotebookAndEditorPersist.
     /// The second cold open, after restoring a formatted version, matters here.
     func testHistoryPreview() {
-        // The release test reached the second edit at 131 s. Allow another
-        // history pass (~40 s), delete/undo, cold keyboard and cleanup.
-        executionTimeAllowance = 240
+        // Run 49106328755 reached the last keystroke at 197 s. With the last
+        // comparison, keyboard measurements and a ~22 s reset, allow a minute
+        // for variation across the four launches within the same 12 min step.
+        executionTimeAllowance = 300
         let title = "С чистого листа"
         let body = "Одна мысль. Одна заметка. И немного важного."
         let original = title + "\n" + body
@@ -2430,7 +2436,9 @@ final class PreviewTests: XCTestCase {
             app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: original.count + 4))
             assertDocument("")
             app.typeText(value)
-            assertDocument(value)
+            // After autoscroll, the whole WKWebView text area's hit point can
+            // be outside the visible page. No tap is needed to read its value.
+            assertDocumentValue(value, in: field)
         }
         resetWorkspaceAfterTest = true
         openNotes(dark: false, reset: true)
@@ -2490,6 +2498,16 @@ final class PreviewTests: XCTestCase {
         app.buttons["undo-delete"].tap()
         assertDocument(original)
         replace(title + " — очень длинная первая строка заметки, которая занимает несколько строк и прокручивается вместе со всем документом\n" + body + "\nПродолжаем писать с открытой клавиатурой.", sample: "undo-dark")
+        let toolbar = command("Добавить блок")
+        require(toolbar, "the editor toolbar after scrolling")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(toolbar.frame.maxY, keyboard.frame.minY)
+        let bounds = XCTAttachment(string:
+            "document=\(document().frame) toolbar=\(toolbar.frame) keyboard=\(keyboard.frame) app=\(app.frame)")
+        bounds.name = "preview-history-long-bounds"
+        bounds.lifetime = .keepAlways
+        add(bounds)
         capture("preview-history-long-dark")
     }
 #endif

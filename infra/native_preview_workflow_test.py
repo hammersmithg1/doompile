@@ -121,7 +121,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
     def test_only_extended_ios_scenarios_have_larger_per_test_caps(self):
         self.assertIn('-maximum-test-execution-time-allowance "$maximum"', self.source)
         self.assertRegex(self.source, r'Exercise selected native UI without compiling\n(?: *#.*\n)* *timeout-minutes: 12\n')
-        limits = {('ios', 'meeting'): 300, ('ios', 'context'): 240, ('ios', 'history'): 240}
+        limits = {('ios', 'meeting'): 300, ('ios', 'context'): 240, ('ios', 'history'): 300}
         for platform, scenario in CASES:
             with self.subTest(platform=platform, scenario=scenario):
                 cap = subprocess.check_output(
