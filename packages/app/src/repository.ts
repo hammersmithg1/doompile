@@ -18,10 +18,13 @@ import {
   type Event,
   type MeetingDraft,
 } from "./agenda";
-import { patchTask, type Task, type TaskPatch } from "./library";
+import { library, patchTask, type Task, type TaskPatch } from "./library";
+import { currentTask, isTaskNote, pageChanges, pageDocument, pageTask, taskOriginKey } from "./task-pages";
 import { RemoteError } from "./network";
 import {
+  dailyCaptures,
   dailyNoteDate,
+  type DailyCapture,
   dailyNoteId,
   dailyTasks,
   emptyDailyDocument,
@@ -36,6 +39,7 @@ import {
   voiceCaptureNode,
   type NoteMetadata,
 } from "./daily";
+import { deletionFor, insertAt, inTrash, removedCapture, withoutTrash, type Deletion } from "./trash";
 import type { JSONContent } from "@tiptap/core";
 import {
   blocksFromText,
@@ -70,6 +74,7 @@ import {
 export type Snapshot = {
   ready: boolean;
   notes: Note[];
+  trash: Note[];
   status: SaveStatus;
   error: string | null;
 };
@@ -113,6 +118,7 @@ export class NotesRepository {
   private snapshot: Snapshot = {
     ready: false,
     notes: [],
+    trash: [],
     status: "saving",
     error: null,
   };
@@ -207,12 +213,16 @@ export class NotesRepository {
       error = blocked.error.message;
       if (status === "saved" || status === "offline") status = "error";
     }
-    const notes =
-      this.emittedGeneration === this.generation
-        ? this.snapshot.notes
-        : [...this.notes.values()]
-            .filter((n) => !n.deletedAt)
-            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    let { notes, trash } = this.snapshot;
+    if (this.emittedGeneration !== this.generation) {
+      notes = [];
+      trash = [];
+      for (const note of this.notes.values()) {
+        if (!note.deletedAt) (inTrash(note) ? trash : notes).push(note);
+      }
+      notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      trash.sort((a, b) => String(b.content.attrs?.trashedAt).localeCompare(String(a.content.attrs?.trashedAt)));
+    }
     this.emittedGeneration = this.generation;
     if (
       notes === this.snapshot.notes &&
@@ -221,7 +231,7 @@ export class NotesRepository {
       this.snapshot.ready === this.writable
     )
       return;
-    this.snapshot = { ready: this.writable, notes, status, error };
+    this.snapshot = { ready: this.writable, notes, trash, status, error };
     for (const listener of this.listeners) listener();
   }
   load(): Promise<void> {
@@ -352,7 +362,7 @@ export class NotesRepository {
     }
     const note = newNote();
     const parent = parentId ? this.notes.get(parentId) : null;
-    if (parent && !parent.deletedAt && !dailyNoteDate(parent))
+    if (parent && !parent.deletedAt && !inTrash(parent) && !dailyNoteDate(parent))
       note.content.attrs = { ...note.content.attrs, parentId: parent.id };
     this.mutate(note);
     return note.id;
@@ -417,10 +427,11 @@ export class NotesRepository {
   createFromDraft(date: string, text: string, photoId?: string) {
     if (!this.writable || (photoId && !uuidPattern.test(photoId))) return "";
     const note = newNote();
+    const captureId = uuid();
     const body = text.trim();
     const content: JSONContent = {
       type: "doc",
-      attrs: { editorVersion: 2, sourceDate: date },
+      attrs: { editorVersion: 2, sourceDate: date, inboxOriginId: captureId },
       content: [
         ...(body || !photoId ? blocksFromText(body) : []),
         ...(photoId ? [{ type: "photo", attrs: { photoId, caption: "" } }] : []),
@@ -429,7 +440,7 @@ export class NotesRepository {
     };
     const daily = this.recordingDaily(date);
     const draft = this.changedDocument(note, content);
-    const link = this.noteLink(draft, uuid(), note.createdAt);
+    const link = this.noteLink(draft, captureId, note.createdAt);
     const linked = this.changedDocument(daily, {
       ...daily.content,
       content: [...(daily.content.content ?? []), link],
@@ -439,7 +450,7 @@ export class NotesRepository {
 
   appendPhoto(id: string, photoId: string): boolean {
     const note = this.notes.get(id);
-    if (!note || note.deletedAt || !uuidPattern.test(photoId)) return false;
+    if (!note || note.deletedAt || inTrash(note) || !uuidPattern.test(photoId)) return false;
     const doc = noteDocument(note);
     return this.saveDraftNotes(this.changedDocument(note, {
       ...doc,
@@ -472,12 +483,12 @@ export class NotesRepository {
     // exact block again, even if the destination document has grown.
     const block = original;
     const target = targetId ? this.notes.get(targetId) : undefined;
-    if (targetId && (!target || target.deletedAt || dailyNoteDate(target))) return "";
+    if (targetId && (!target || target.deletedAt || inTrash(target) || dailyNoteDate(target))) return "";
     const doc = target
       ? noteDocument(target)
       : {
           type: "doc",
-          attrs: { editorVersion: 2, sourceDate: date },
+          attrs: { editorVersion: 2, sourceDate: date, inboxOriginId: captureId },
           content: [],
         };
     const draft = this.changedDocument(target ?? newNote(), {
@@ -529,12 +540,308 @@ export class NotesRepository {
     );
   }
 
+  /** One local batch hides the linked page or clips just the filed block,
+   * removes its receipt, and retains the exact material needed for restoration. */
+  deleteCapture(date: string, item: DailyCapture, expected: Deletion, expectedTarget?: Note): string {
+    const daily = this.recordingDaily(date);
+    const blocks = daily.content.content ?? [];
+    const index = blocks.findIndex((n) => n.attrs?.captureId === item.id);
+    if (!this.writable || index < 0 || !equal(blocks[index], item.node)) return "";
+    const target = item.noteId ? this.notes.get(item.noteId) : undefined;
+    const kind = deletionFor(item, date, target);
+    if (kind !== expected || kind === "unlink" || (expectedTarget &&
+        (!target || target.id !== expectedTarget.id || !equal(target.content, expectedTarget.content)))) return "";
+    const changed = this.changedDocument(daily, { ...daily.content, content: blocks.filter((_, i) => i !== index) });
+    const trashedAt = new Date().toISOString();
+    const receipt = { trashedAt, trashKind: kind, trashDay: date, trashIndex: index };
+    if (kind === "note" || kind === "meeting") {
+      if (!target || !item.capturedAt) return "";
+      const archived = { ...target, updatedAt: trashedAt, content: {
+        ...target.content,
+        attrs: { ...target.content.attrs, ...receipt, trashCaptureId: item.id,
+          trashCapturedAt: item.capturedAt, trashDuration: item.durationMs ?? 0 },
+      } };
+      const root = this.skippedOccurrence(target, true);
+      return this.archiveWithTasks(target, archived, changed, ...(root ? [root] : [])) ? archived.id : "";
+    }
+    const archive: JSONContent = { type: "doc", attrs: { editorVersion: 2, ...receipt }, content: [blocks[index]] };
+    const changes = [changed];
+    if (kind === "fragment") {
+      if (!target || target.deletedAt || inTrash(target)) return "";
+      const original = target.content.content ?? [];
+      const slot = original.findIndex((n) => n.attrs?.captureId === item.id);
+      if (slot < 0) return "";
+      archive.attrs!.trashTargetIndex = slot;
+      archive.content!.push(original[slot]);
+      const retained = original.filter((_, i) => i !== slot);
+      changes.push(this.changedDocument(target, { ...target.content, content: retained.length ? retained : [paragraph()] }));
+    }
+    const saved = this.changedDocument(newNote(), archive);
+    return this.saveDraftNotes(saved, ...changes) ? saved.id : "";
+  }
+
+  trashNote(id: string): boolean {
+    const note = this.notes.get(id);
+    if (!note || note.deletedAt || inTrash(note)) return false;
+    if (dailyNoteDate(note)) {
+      // Keep the canonical day ID reusable if another message arrives before undo.
+      const now = new Date().toISOString();
+      const backup = { ...note, id: uuid(), revision: 0, updatedAt: now, content: {
+        ...note.content, attrs: { ...note.content.attrs, trashedAt: now, trashKind: "day", trashDayId: id },
+      } };
+      return this.archiveWithTasks(note, backup, { ...note, updatedAt: now, deletedAt: now });
+    }
+    for (const day of this.snapshot.notes) {
+      const date = dailyNoteDate(day);
+      if (!date) continue;
+      for (const item of dailyCaptures(day)) {
+        if (item.noteId !== id) continue;
+        const kind = deletionFor(item, date, note);
+        if (kind === "meeting" || kind === "note") return !!this.deleteCapture(date, item, kind, note);
+      }
+    }
+    const root = this.skippedOccurrence(note, true);
+    const trashedAt = new Date().toISOString();
+    const archived = { ...note, updatedAt: trashedAt, content: {
+      ...note.content, attrs: { ...note.content.attrs, trashedAt, trashKind: "note" },
+    } };
+    return this.archiveWithTasks(note, archived, ...(root ? [root] : []));
+  }
+
+  /** Materialize any unopened checkboxes before their source leaves the index.
+   * Keep the original day ID on links, even when the backup has another ID. */
+  private archiveWithTasks(source: Note, archive: Note, ...others: Note[]) {
+    const linked = new Set(this.snapshot.notes.map(taskOriginKey));
+    const pages: Note[] = [];
+    const used = new Set<string>();
+    for (const task of library([source]).tasks) {
+      if (!task.path) continue;
+      const id = task.taskId && !used.has(task.taskId) ? task.taskId : uuid();
+      used.add(id);
+      if (id !== task.taskId) {
+        const content = patchTask(source, task, {}, id);
+        if (!content) return false;
+        source = { ...source, content };
+      }
+      if (!linked.has(source.id + "/" + id)) pages.push(this.taskDocument(task, id));
+    }
+    const content = { ...source.content, attrs: archive.content.attrs };
+    return this.saveDraftNotes(...pages, { ...archive, content }, ...others);
+  }
+
+  /** Checkboxes may have been completed, rescheduled or renamed while their
+   * parent was in Trash. Rejoin by stable item ID, never by title or index. */
+  private rejoinTasks(source: Note): Note {
+    const pages = new Map<string, Task>();
+    for (const note of this.snapshot.notes) {
+      if (note.content.attrs?.taskSourceId !== source.id) continue;
+      const task = pageTask(note);
+      const key = taskOriginKey(note);
+      if (task && key) pages.set(key, task);
+    }
+    if (!pages.size) return source;
+    for (const item of library([source]).tasks) {
+      const current = pages.get(item.key);
+      if (!current || !item.path || currentTask(item, current)) continue;
+      const patch: TaskPatch = { status: current.status, pinned: current.pinned };
+      if (item.date !== current.date) patch.date = current.date;
+      if (item.canRename && item.text.length <= 500 && current.text !== item.text && current.canRename)
+        patch.text = current.text;
+      const content = patchTask(source, item, patch);
+      if (content) source = this.changedDocument(source, content);
+    }
+    return source;
+  }
+
+  restoreTrash(id: string): boolean {
+    const note = this.notes.get(id);
+    if (!note || note.deletedAt || !inTrash(note)) return false;
+    const attrs = note.content.attrs!;
+    if (attrs.trashKind === "day") {
+      const current = this.notes.get(attrs.trashDayId);
+      const day = dailyNoteDate(note);
+      if (!current || !day || (dailyNoteDate(current) !== day && !current.deletedAt)) return false;
+      const saved = withoutTrash(note.content);
+      if (!current.deletedAt) {
+        const previous = saved.content ?? [];
+        const existing = new Set(previous.map((node) => node.attrs?.captureId).filter(Boolean));
+        const recent = current.content.content ?? [];
+        if (recent.some((node) => existing.has(node.attrs?.captureId))) return false;
+        const oldList = previous.find(isDailyTaskList);
+        const newList = recent.find(isDailyTaskList);
+        const combined = oldList && newList ? {
+          ...oldList, content: [...(oldList.content ?? []), ...(newList.content ?? [])],
+        } : null;
+        saved.content = combined
+          ? [...previous.map((n) => n === oldList ? combined : n), ...recent.filter((n) => n !== newList)]
+          : [...previous, ...recent];
+      }
+      const now = new Date().toISOString();
+      return this.saveDraftNotes(this.rejoinTasks(this.changedDocument({ ...current, deletedAt: null }, saved)),
+        { ...note, deletedAt: now, updatedAt: now });
+    }
+    const restored: Note[] = [];
+    const block = removedCapture(note);
+    if (attrs.trashDay) {
+      if (!block) return false;
+      const day = this.recordingDaily(attrs.trashDay);
+      if (day.content.content?.some((n) => n.attrs?.captureId === block.attrs?.captureId)) return false;
+      restored.push(this.changedDocument(day, insertAt(day.content, block, attrs.trashIndex)));
+    }
+    const now = new Date().toISOString();
+    if (attrs.trashKind === "fragment" || attrs.trashKind === "message") {
+      if (!block) return false;
+      if (attrs.trashKind === "fragment") {
+        const target = this.notes.get(block.attrs?.noteId);
+        const fragment = note.content.content?.[1];
+        if (!target || target.deletedAt || inTrash(target) || dailyNoteDate(target) ||
+            !fragment || fragment.attrs?.captureId !== block.attrs?.captureId ||
+            target.content.content?.some((n) => n.attrs?.captureId === block.attrs?.captureId)) return false;
+        restored.push(this.changedDocument(target, insertAt(target.content, fragment, attrs.trashTargetIndex)));
+      }
+      restored.push({ ...note, deletedAt: now, updatedAt: now });
+    } else {
+      let page: Note = { ...note, updatedAt: now, content: withoutTrash(note.content) };
+      const key = taskOriginKey(page);
+      if (key) {
+        const owner = this.snapshot.notes.find((n) => taskOriginKey(n) === key);
+        if (owner) {
+          // A new rich page now owns this same checkbox. Restore the earlier
+          // document as a separate note, leaving both documents untouched.
+          const attrs = { ...page.content.attrs };
+          for (const field of ["taskOnly", "taskStatus", "taskPinned", "taskDeadline", "taskSourceId", "taskSourceItem"]) delete attrs[field];
+          page.content = { ...page.content, attrs };
+        } else {
+          const linked = library(this.snapshot.notes).tasks.find((task) => task.key === key);
+          if (linked) {
+            const content = pageChanges(page, {
+              date: linked.date, pinned: linked.pinned, status: linked.status,
+              ...(pageTask(page)?.canRename && linked.text.length <= 500 && !linked.text.includes("\n")
+                ? { text: linked.text } : {}),
+            });
+            if (content) page = this.changedDocument(page, content);
+          }
+        }
+      }
+      const root = this.skippedOccurrence(page, false);
+      if (root) restored.push(root);
+      restored.push(this.rejoinTasks(page));
+    }
+    return this.saveDraftNotes(...restored);
+  }
+
+  createTask(text: string, patch: TaskPatch = {}) {
+    const title = text.trim();
+    if (!title || title.length > 500 || /[\r\n]/.test(title)) return "";
+    const page = this.changedDocument(newNote(), pageDocument(title, { taskOnly: true }));
+    const doc = pageChanges(page, patch);
+    return doc && this.saveDraftNotes(this.changedDocument(page, doc)) ? page.id : "";
+  }
+
+  makeTask(id: string) {
+    const note = this.notes.get(id);
+    if (!note || note.deletedAt || inTrash(note) || dailyNoteDate(note)) return false;
+    if (isTaskNote(note)) return true;
+    const doc = noteDocument(note);
+    return this.saveDraftNotes(this.changedDocument(note, {
+      ...doc, attrs: { ...doc.attrs, taskStatus: "todo" },
+    }));
+  }
+
+  removeTaskProperties(id: string) {
+    const note = this.notes.get(id);
+    if (!note || note.deletedAt || inTrash(note) || !isTaskNote(note) || taskOriginKey(note)) return false;
+    const attrs = { ...note.content.attrs };
+    for (const field of ["taskOnly", "taskPinned", "taskStatus", "taskDeadline", "taskUrl"]) delete attrs[field];
+    return this.saveDraftNotes(this.changedDocument(note, { ...note.content, attrs }));
+  }
+
+  /** No migration writes on read. Give an inline task its own rich document
+   * when it needs one, binding it to a stable item even in older checklists. */
+  openTask(task: Task): string {
+    if (task.pageId) {
+      const current = this.notes.get(task.pageId);
+      return current && !current.deletedAt && !inTrash(current) && isTaskNote(current) ? current.id : "";
+    }
+    const source = this.notes.get(task.noteId);
+    if (!source || !task.path) return "";
+    const existing = task.taskId && this.snapshot.notes.find((n) => taskOriginKey(n) === task.key);
+    if (existing) return existing.id;
+    const id = task.taskId || uuid();
+    const verified = patchTask(source, task, {}, id);
+    if (!verified) return "";
+    const page = this.taskDocument(task, id);
+    const origin = task.taskId ? [] : [this.changedDocument(source, verified)];
+    return this.saveDraftNotes(page, ...origin) ? page.id : "";
+  }
+
+  private taskDocument(task: Task, id: string) {
+    const page = { ...newNote(), id: this.notes.has(id) ? uuid() : id };
+    return this.changedDocument(page, pageDocument(task.text.slice(0, 500).replace(/\s*\n\s*/g, " "), {
+      taskStatus: task.status, taskDeadline: task.date, taskPinned: task.pinned, taskOnly: true,
+      taskSourceId: task.noteId, taskSourceItem: id,
+    }));
+  }
+
   patchTask(task: Task, patch: TaskPatch) {
     const note = this.notes.get(task.noteId);
     const content = note && patchTask(note, task, patch);
     if (!note || !content) return false;
-    this.update(note.id, { content });
-    return true;
+    const edits = [this.changedDocument(note, content)];
+    if (task.path) {
+      const page = task.pageId ? this.notes.get(task.pageId)
+        : task.taskId ? this.snapshot.notes.find((n) => taskOriginKey(n) === task.key) : undefined;
+      if (page) {
+        if (page.deletedAt || inTrash(page) || taskOriginKey(page) !== task.key ||
+            (page.content.attrs?.taskUrl ?? undefined) !== task.sourceUrl) return false;
+        const changed = pageChanges(page, { ...patch, ...(!pageTask(page)?.canRename ? { text: undefined } : {}) });
+        if (!changed) return false;
+        edits.push(this.changedDocument(page, changed));
+      } else if (task.pageId || patch.sourceUrl) return false;
+    }
+    return this.saveDraftNotes(...edits);
+  }
+
+  /** Changes made directly inside the rich editor also reach the linked
+   * checkbox. Never flatten a formatted title or rewrite its nested items. */
+  private taskEdits(before: Note, after: Note) {
+    const edits = [after];
+    const key = taskOriginKey(after);
+    const source = key && this.notes.get(after.content.attrs!.taskSourceId);
+    if (source && !source.deletedAt && !inTrash(source) && source.id !== after.id) {
+      const task = library([source]).tasks.find((t) => t.key === key);
+      const page = pageTask(after);
+      const previous = pageTask(before);
+      if (page && task && previous && !currentTask(page, previous)) {
+        const update: TaskPatch = {};
+        if (page.status !== previous.status) update.status = page.status;
+        if (page.date !== previous.date) update.date = page.date;
+        if (page.pinned !== previous.pinned) update.pinned = page.pinned;
+        if (page.text !== previous.text && task.canRename && after.title.trim()) update.text = page.text;
+        if (Object.keys(update).length) {
+          const content = patchTask(source, task, update);
+          if (content) edits.push(this.changedDocument(source, content));
+        }
+      }
+    }
+    const links = this.snapshot.notes.filter((n) => n.content.attrs?.taskSourceId === after.id);
+    if (!links.length) return edits;
+    const old = new Map(library([before]).tasks.map((item) => [item.key, item]));
+    const tasks = new Map(library([after]).tasks.map((item) => [item.key, item]));
+    for (const page of links) {
+      const key = taskOriginKey(page);
+      if (!key || edits.some((n) => n.id === page.id)) continue;
+      const task = tasks.get(key);
+      const previous = old.get(key);
+      if (!task || (previous && currentTask(previous, task))) continue;
+      const doc = pageChanges(page, {
+        date: task.date, pinned: task.pinned, status: task.status,
+        ...(task.text !== previous?.text && pageTask(page)?.canRename && task.text.length <= 500 && !task.text.includes("\n")
+          ? { text: task.text } : {}),
+      });
+      if (doc) edits.push(this.changedDocument(page, doc));
+    }
+    return edits;
   }
 
   schedule(plan: MeetingDraft, id?: string): string {
@@ -544,7 +851,7 @@ export class NotesRepository {
       return this.saveDraftNotes(this.changedDocument(note, meetingDocument(note.id, plan))) ? note.id : "";
     }
     const note = this.notes.get(id);
-    if (!note || note.deletedAt) return "";
+    if (!note || note.deletedAt || inTrash(note)) return "";
     const current = eventForNote(note);
     if (dailyNoteDate(note) || (current && current.rootId !== id && plan.repeat !== "none")) return "";
     const template = meetingDocument(id, plan);
@@ -586,7 +893,7 @@ export class NotesRepository {
     if (!slot.virtual) return slot.note.id;
     const id = slotId(slot.rootId, slot.date);
     const existing = this.notes.get(id);
-    if (existing) return existing.deletedAt ? "" : existing.id;
+    if (existing) return existing.deletedAt || inTrash(existing) ? "" : existing.id;
     const previous = index.before(slot)[0];
     const agenda = previous ? meetingBrief(previous.note).next : "";
     this.mutate(
@@ -722,6 +1029,21 @@ export class NotesRepository {
     this.saveRecording(this.changedDocument(note, content));
     return recording.id;
   }
+  /** The recorder's ID is durable across interruptions. Open a writable
+   * meeting only on request, without scheduling a made-up calendar slot. */
+  openLiveMeeting(id: string, startedAt: string) {
+    if (!uuidPattern.test(id) || !Number.isFinite(Date.parse(startedAt))) return "";
+    const existing = this.notes.get(id);
+    if (existing)
+      return !existing.deletedAt && !inTrash(existing) && existing.content.attrs?.inboxOriginId === id ? id : "";
+    const block = meetingRecordingNode({ id, startedAt, durationMs: 0 });
+    block.attrs!.audioId = null;
+    const note = this.changedDocument({ ...newNote(), id, createdAt: startedAt }, {
+      type: "doc", attrs: { editorVersion: 2, inboxOriginId: id }, content: [block, paragraph()],
+    });
+    return this.saveDraftNotes(note) ? id : "";
+  }
+
   createDailyMeeting(date: string, recording: RecordingMetadata): string {
     if (!validRecordingMetadata(recording)) throw new Error("Некорректная запись.");
     if (!this.writable) {
@@ -729,22 +1051,32 @@ export class NotesRepository {
       return "";
     }
     const existing = this.notes.get(recording.id);
-    if (existing) {
-      // The stable imported note ID remains a receipt after its blocks are
-      // edited or removed. A replay cannot replace or resurrect that document.
+    // A finished meeting is a receipt, even if its blocks were edited or
+    // removed. Only a draft owned by this exact recorder may be completed.
+    if (existing && (existing.deletedAt || existing.content.attrs?.inboxOriginId !== recording.id))
       return existing.id;
-    }
-    const note = { ...newNote(), id: recording.id, createdAt: recording.startedAt };
-    const content: JSONContent = {
-      type: "doc",
-      attrs: { editorVersion: 2 },
-      content: [meetingRecordingNode(recording), { type: "paragraph" }],
+    const note = existing ?? { ...newNote(), id: recording.id, createdAt: recording.startedAt };
+    const attrs = { ...note.content.attrs, editorVersion: 2, inboxOriginId: null };
+    const block = meetingRecordingNode(recording);
+    let matched = false;
+    const attach = (node: JSONContent): JSONContent => {
+      if (!matched && node.type === "meeting" && node.attrs?.id === recording.id && !node.attrs?.audioId) {
+        matched = true;
+        return { ...node, attrs: { ...node.attrs, ...block.attrs, title: node.attrs.title } };
+      }
+      return node.content ? { ...node, content: node.content.map(attach) } : node;
     };
-    const meeting = this.changedDocument(note, content);
+    const body = existing?.content.content?.map(attach) ?? [paragraph()];
+    if (!matched) body.unshift(block);
+    const meeting = this.changedDocument(note, { type: "doc", attrs, content: body });
+    if (inTrash(meeting)) {
+      this.saveRecording(meeting);
+      return meeting.id;
+    }
     const daily = this.recordingDaily(date);
     const dailyContent = {
       ...daily.content,
-      content: [...(daily.content.content ?? []), meetingCaptureNode(meeting.id, recording)],
+      content: [...(daily.content.content ?? []), meetingCaptureNode(meeting.id, { ...recording, title: meeting.title })],
     };
     this.saveRecording(meeting, this.changedDocument(daily, dailyContent));
     return meeting.id;
@@ -756,7 +1088,7 @@ export class NotesRepository {
       return false;
     }
     const note = this.notes.get(noteId);
-    if (!note || note.deletedAt) return false;
+    if (!note || note.deletedAt || inTrash(note)) return false;
     let matched = false,
       changed = false;
     const attach = (node: JSONContent): JSONContent => {
@@ -838,8 +1170,8 @@ export class NotesRepository {
     return {
       ...note,
       content,
-      title: documentTitle(content),
-      preview: documentPreview(content),
+      title: isBlockDocument(content) ? documentTitle(content) : note.title,
+      preview: isBlockDocument(content) ? documentPreview(content) : documentText(content).slice(0, 280),
       updatedAt: new Date().toISOString(),
     };
   }
@@ -910,13 +1242,13 @@ export class NotesRepository {
   }
   updateNoteMetadata(id: string, metadata: NoteMetadata) {
     const note = this.notes.get(id);
-    if (!note || note.deletedAt) return;
+    if (!note || note.deletedAt || inTrash(note)) return;
     const attrs = { ...note.content.attrs };
     if (metadata.parentId !== undefined) {
       const parentId = metadata.parentId;
       if (parentId) {
         const parent = this.notes.get(parentId);
-        if (!parent || parent.deletedAt || parentId === id || dailyNoteDate(parent)) return;
+        if (!parent || parent.deletedAt || inTrash(parent) || parentId === id || dailyNoteDate(parent)) return;
         const visited = new Set([id]);
         let ancestor: Note | undefined = parent;
         while (ancestor) {
@@ -933,7 +1265,7 @@ export class NotesRepository {
   }
   update(id: string, change: Partial<Pick<Note, "title" | "content">>) {
     const note = this.notes.get(id);
-    if (!note || note.deletedAt) return;
+    if (!note || note.deletedAt || inTrash(note)) return;
     const attrs = { ...note.content.attrs, ...change.content?.attrs };
     const content = change.content
       ? {
@@ -941,7 +1273,7 @@ export class NotesRepository {
           ...(Object.keys(attrs).length ? { attrs } : {}),
         }
       : note.content;
-    this.mutate({
+    const next = {
       ...note,
       ...change,
       content,
@@ -952,7 +1284,8 @@ export class NotesRepository {
           : documentText(content).slice(0, 280)
         : note.preview,
       updatedAt: new Date().toISOString(),
-    });
+    };
+    this.mutateMany(this.taskEdits(note, next));
   }
   remove(id: string) {
     const note = this.notes.get(id);
@@ -1043,7 +1376,7 @@ export class NotesRepository {
   }
   restoreVersion(id: string, version: NoteVersion) {
     const current = this.notes.get(id);
-    if (!current || current.deletedAt || version.note.id !== id || !validVersion(version)) return;
+    if (!current || current.deletedAt || inTrash(current) || version.note.id !== id || !validVersion(version) || inTrash(version.note)) return;
     this.versions = mergeHistory(this.versions, [checkpoint(current)]);
     this.mutate({
       ...current,

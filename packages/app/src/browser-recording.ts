@@ -24,6 +24,9 @@ type Session = {
   started: boolean;
   finalizing: boolean;
   stoppedAt?: number;
+  pausedAt?: number;
+  pausedMs: number;
+  meter?: { context: AudioContext; analyser: AnalyserNode; samples: Uint8Array<ArrayBuffer> } | null;
   failure?: unknown;
   interrupted?: string;
   cancelled?: boolean;
@@ -31,6 +34,10 @@ type Session = {
   resolve: (recording: AudioRecording) => void;
   reject: (error: unknown) => void;
 };
+function elapsed(session: Session) {
+  return Math.max(0, (session.pausedAt ?? session.stoppedAt ?? Date.now()) -
+    Date.parse(session.recording.startedAt) - session.pausedMs);
+}
 let database: Promise<IDBDatabase> | undefined;
 function openDatabase(): Promise<IDBDatabase> {
   return (database ??= new Promise((resolve, reject) => {
@@ -305,6 +312,8 @@ export class BrowserRecordingDriver implements RecordingDriver {
     return this.wakeRequest;
   }
   private releaseSession(session: Session) {
+    void session.meter?.context.close().catch(() => {});
+    session.meter = null;
     session.stream.getTracks().forEach((track) => track.stop());
     if (this.session !== session) return;
     this.session = null;
@@ -368,6 +377,7 @@ export class BrowserRecordingDriver implements RecordingDriver {
         chunks: 0,
         bytes: 0,
         started: false,
+        pausedMs: 0,
         finalizing: false,
         finished,
         resolve,
@@ -396,11 +406,7 @@ export class BrowserRecordingDriver implements RecordingDriver {
         if (!event.data.size || this.session !== current) return;
         const chunk = current.chunks++;
         current.bytes += event.data.size;
-        const durationMs = Math.max(
-          0,
-          (current.stoppedAt ?? Date.now()) -
-            Date.parse(current.recording.startedAt),
-        );
+        const durationMs = elapsed(current);
         void this.enqueue(async () => {
           const save = (part: { blob: Blob } | { bytes: ArrayBuffer }) =>
             changeStored(this.key(current.recording.id), (saved, chunks) => {
@@ -534,11 +540,7 @@ export class BrowserRecordingDriver implements RecordingDriver {
           : { playable: blob.size > 0 };
         const final: AudioRecording = {
           ...session.recording,
-          durationMs: Math.max(
-            0,
-            (session.stoppedAt ?? Date.now()) -
-              Date.parse(session.recording.startedAt),
-          ),
+          durationMs: elapsed(session),
           bytes: blob.size,
           status: interrupted ? "interrupted" : "ready",
           playable: viable.playable,
@@ -571,6 +573,45 @@ export class BrowserRecordingDriver implements RecordingDriver {
       this.releaseSession(session);
       this.emit();
     }
+  }
+  async setPaused(id: string, paused: boolean) {
+    const session = this.session;
+    if (!session || session.recording.id !== id || !session.started || session.finalizing ||
+        session.recorder.state === "inactive") throw new Error("Запись не идёт.");
+    if (paused && session.pausedAt === undefined) {
+      session.recorder.pause();
+      session.pausedAt = Date.now();
+    } else if (!paused && session.pausedAt !== undefined) {
+      session.recorder.resume();
+      session.pausedMs += Math.max(0, Date.now() - session.pausedAt);
+      session.pausedAt = undefined;
+    }
+    this.emit();
+  }
+  async level(id: string) {
+    const session = this.session;
+    if (!session || session.recording.id !== id || session.pausedAt !== undefined || session.finalizing) return 0;
+    if (session.meter === undefined) {
+      session.meter = null;
+      let context: AudioContext | undefined;
+      try {
+        context = new AudioContext();
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 512;
+        context.createMediaStreamSource(session.stream).connect(analyser);
+        session.meter = { context, analyser, samples: new Uint8Array(analyser.fftSize) };
+        if (context.state === "suspended") void context.resume().catch(() => {});
+      } catch {
+        // The meter is optional. Losing it must never stop the durable recorder.
+        void context?.close().catch(() => {});
+      }
+    }
+    if (!session.meter) return 0;
+    const { analyser, samples } = session.meter;
+    analyser.getByteTimeDomainData(samples);
+    let sum = 0;
+    for (const sample of samples) sum += ((sample - 128) / 128) ** 2;
+    return Math.min(1, Math.max(0, 1 + 20 * Math.log10(Math.sqrt(sum / samples.length)) / 55));
   }
   async setMode(kind: RecordingKind) {
     const session = this.session;
@@ -642,11 +683,8 @@ export class BrowserRecordingDriver implements RecordingDriver {
       recording: session
         ? {
             ...session.recording,
-            durationMs: Math.max(
-              0,
-              (session.stoppedAt ?? Date.now()) -
-                Date.parse(session.recording.startedAt),
-            ),
+            durationMs: elapsed(session),
+            paused: session.pausedAt !== undefined,
           }
         : null,
       playback: this.playback,
@@ -916,6 +954,14 @@ export class BrowserRecordingDriver implements RecordingDriver {
       return;
     }
     update();
+  }
+  async seek(id: string, milliseconds: number) {
+    const player = this.player;
+    if (!player || this.playback?.id !== id || this.session || this.starting || !Number.isFinite(milliseconds)) return;
+    const target = Number.isFinite(player.duration) ? Math.min(player.duration - .05, milliseconds / 1000) : milliseconds / 1000;
+    player.currentTime = Math.max(0, target);
+    this.playback = { ...this.playback, positionMs: player.currentTime * 1000 };
+    this.emit();
   }
   async pause() {
     this.playEpoch++;

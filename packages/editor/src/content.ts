@@ -4,10 +4,14 @@ import type { JSONContent } from '@tiptap/core';
 export const maxDocumentNodes = 20_000;
 export const maxDocumentDepth = 40;
 
-// The editor must round-trip schedule and provenance when a body is edited.
+// The editor must round-trip properties even when only the body is edited.
+export const pageFields = [
+  "inboxOriginId", "taskStatus", "taskDeadline", "taskPinned", "taskUrl",
+  "taskSourceId", "taskSourceItem", "taskOnly",
+] as const;
 export const metadataFields = [
   "eventDate", "eventTime", "eventMinutes", "repeat", "repeatDays", "repeatUntil", "exceptDates",
-  "seriesId", "occurrence", "importKey", "sourceDate",
+  "seriesId", "occurrence", "importKey", "sourceDate", ...pageFields,
 ] as const;
 
 export const isBlockDocument = (content: JSONContent): boolean => content.attrs?.editorVersion === 2;

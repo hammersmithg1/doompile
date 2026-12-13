@@ -7,13 +7,14 @@ import './bridge';
 export type EditorMediaAction =
   | { type: 'meeting-record'; meetingId: string; action: 'start' | 'stop' }
   | { type: 'audio-playback'; audioId: string; action: 'play' | 'pause' }
+  | { type: 'audio-playback'; audioId: string; action: 'seek'; positionMs: number }
   | { type: 'note-open'; noteId: string };
 
 export type EditorMediaState = {
   dark?: boolean;
   reveal?: { key: string; path: number[] };
   photos?: Record<string, string | null>;
-  recording?: { meetingId?: string; id: string; status: 'recording' | 'interrupted'; durationMs: number } | null;
+  recording?: { meetingId?: string; id: string; status: 'recording' | 'interrupted'; paused?: boolean; durationMs: number } | null;
   playback?: { id: string; status: 'playing' | 'paused' | 'stopped'; durationMs: number; positionMs: number } | null;
   error?: string | null;
   noteLinks?: Record<string, { title: string; available: boolean }>;
@@ -46,7 +47,7 @@ export function duplicateBlock(node: JSONContent): JSONContent {
   const media = node.type === 'meeting' || node.type === 'audio';
   return {
     ...node,
-    ...(media || node.attrs?.captureId ? { attrs: { ...node.attrs, ...(media ? { id: mediaBlockId() } : {}), ...(node.attrs?.captureId ? { captureId: mediaBlockId() } : {}) } } : {}),
+    ...(media || node.attrs?.captureId || node.attrs?.taskId ? { attrs: { ...node.attrs, ...(node.attrs?.taskId ? { taskId: mediaBlockId() } : {}), ...(media ? { id: mediaBlockId() } : {}), ...(node.attrs?.captureId ? { captureId: mediaBlockId() } : {}) } } : {}),
     ...(node.content ? { content: node.content.map(duplicateBlock) } : {}),
   };
 }
@@ -59,7 +60,7 @@ export const MediaClipboard = Extension.create({
       const copy = (node: DocumentNode): DocumentNode => {
         if (node.isText) return node;
         const media = node.type.name === 'meeting' || node.type.name === 'audio';
-        const attrs = media || node.attrs.captureId ? { ...node.attrs, ...(media ? { id: mediaBlockId() } : {}), ...(node.attrs.captureId ? { captureId: mediaBlockId() } : {}) } : node.attrs;
+        const attrs = media || node.attrs.captureId || node.attrs.taskId ? { ...node.attrs, ...(node.attrs.taskId ? { taskId: mediaBlockId() } : {}), ...(media ? { id: mediaBlockId() } : {}), ...(node.attrs.captureId ? { captureId: mediaBlockId() } : {}) } : node.attrs;
         return node.type.create(attrs, Fragment.fromArray(node.content.content.map(copy)), node.marks);
       };
       return new Slice(Fragment.fromArray(slice.content.content.map(copy)), slice.openStart, slice.openEnd);
@@ -133,16 +134,13 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
   header.append(glyph, title, when);
   const controls = document.createElement('div');
   controls.className = 'meeting-controls'; controls.contentEditable = 'false';
-  const notesLabel = document.createElement('span');
-  notesLabel.className = 'meeting-notes-label';
-  notesLabel.innerHTML = `${editorIcon('square-pen')}<span>Заметки</span>`;
   const record = button('Записать встречу', 'mic', 'meeting-record');
   const recordText = document.createElement('span');
   recordText.textContent = 'Записать'; record.append(recordText);
   const timer = document.createElement('span'); timer.className = 'meeting-timer';
   const recordingStatus = document.createElement('span'); recordingStatus.className = 'meeting-recording-status';
   recordingStatus.setAttribute('role', 'status');
-  controls.append(notesLabel, timer, record);
+  controls.append(recordingStatus, timer, record);
   const player = document.createElement('div');
   player.className = 'meeting-player'; player.contentEditable = 'false';
   const play = button('Воспроизвести запись', 'play', 'audio-play');
@@ -150,12 +148,55 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
   progress.className = 'audio-progress'; progress.setAttribute('role', 'progressbar');
   progress.setAttribute('aria-label', 'Воспроизведение записи'); progress.setAttribute('aria-valuemin', '0');
   const fill = document.createElement('span'); progress.append(fill);
+  let seekDuration = 0, dragId: number | null = null, dragTarget = 0;
+  const seek = (ms: number) => {
+    const audioId = identifier(current.attrs.audioId);
+    if (!audioId || !seekDuration || !Number.isFinite(ms)) return;
+    requested = true;
+    send({ type: 'audio-playback', action: 'seek', audioId, positionMs: Math.max(0, Math.min(seekDuration, Math.round(ms))) });
+  };
+  const drag = (event: PointerEvent) => {
+    if (event.pointerId !== dragId || !seekDuration) return;
+    const rect = progress.getBoundingClientRect();
+    const fraction = Math.min(1, Math.max(0, (event.clientX - rect.x) / Math.max(1, rect.width)));
+    dragTarget = fraction * seekDuration;
+    fill.style.width = (fraction * 100) + '%';
+    position.textContent = recordingTime(dragTarget) + ' / ' + recordingTime(seekDuration);
+  };
+  progress.addEventListener('pointerdown', event => {
+    if (!seekDuration || !event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    dragId = event.pointerId;
+    progress.setPointerCapture(dragId);
+    drag(event);
+  });
+  progress.addEventListener('pointermove', drag);
+  progress.addEventListener('pointerup', event => {
+    if (event.pointerId !== dragId) return;
+    drag(event);
+    dragId = null;
+    seek(dragTarget);
+  });
+  progress.addEventListener('lostpointercapture', () => {
+    if (dragId !== null) { dragId = null; render(); }
+  });
+  progress.addEventListener('keydown', event => {
+    const from = Number(progress.getAttribute('aria-valuenow'));
+    const times: Record<string, number> = {
+      ArrowLeft: from - 5000, ArrowDown: from - 5000, ArrowUp: from + 5000, ArrowRight: from + 5000, Home: 0, End: seekDuration,
+    };
+    if (!Object.prototype.hasOwnProperty.call(times, event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    seek(times[event.key]);
+  });
   const position = document.createElement('span'); position.className = 'audio-duration';
   player.append(play, progress, position);
   const error = document.createElement('p'); error.className = 'media-error'; error.setAttribute('role', 'alert'); error.hidden = true;
   dom.append(header);
-  if (meeting) dom.append(controls);
-  dom.append(recordingStatus, player, error);
+  if (meeting) header.append(controls);
+  else dom.append(recordingStatus);
+  dom.append(player, error);
   let contentDOM: HTMLElement | undefined;
   if (meeting) {
     contentDOM = document.createElement('div'); contentDOM.className = 'meeting-notes';
@@ -174,9 +215,11 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     const currentDuration = recording?.durationMs ?? current.attrs.durationMs;
     dom.dataset.id = meetingId ?? '';
     dom.dataset.recording = String(recording?.status === 'recording');
+    dom.dataset.paused = String(!!recording?.paused);
+    dom.dataset.audio = String(!!audioId);
     dom.dataset.interrupted = String(current.attrs.status === 'interrupted');
     if (title instanceof HTMLInputElement && title.value !== String(current.attrs.title ?? 'Встреча')) title.value = String(current.attrs.title ?? 'Встреча');
-    when.textContent = dateLabel(current.attrs.startedAt);
+    when.textContent = current.attrs.status === 'interrupted' ? 'Прервано · ' + dateLabel(current.attrs.startedAt) : dateLabel(current.attrs.startedAt);
     timer.textContent = recordingTime(currentDuration);
     timer.hidden = !recording;
     record.hidden = !meeting || readOnly;
@@ -189,10 +232,13 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
       record.dataset.icon = recordIcon;
     }
     recordText.textContent = stop ? 'Завершить' : audioId ? 'Дополнить' : 'Записать';
+    recordText.hidden = stop || !!audioId;
     record.setAttribute('aria-label', stop ? 'Завершить запись встречи' : 'Записать встречу');
     record.title = !enabled || !meetingId ? 'Запись недоступна в этом просмотре' : record.disabled ? 'Сначала заверши текущую запись' : record.getAttribute('aria-label')!;
-    recordingStatus.textContent = stop ? 'Идёт запись · можно продолжать заметки' : current.attrs.status === 'interrupted' ? 'Запись прервана · сохранена доступная часть' : '';
+    recordingStatus.textContent = stop ? recording?.paused ? 'Пауза' : 'Запись'
+      : current.attrs.status === 'interrupted' ? 'Запись прервана' : '';
     recordingStatus.hidden = !recordingStatus.textContent;
+    controls.hidden = !recordingStatus.textContent && !recording && readOnly;
     player.hidden = !audioId;
     play.disabled = !enabled || !audioId || Boolean(state.recording);
     const playIcon = isPlaying ? 'pause' : 'play';
@@ -201,10 +247,15 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     play.setAttribute('aria-label', playLabel); play.title = state.recording ? 'Сначала заверши запись' : enabled ? playLabel : 'Прослушивание недоступно в этом просмотре';
     const total = Math.max(duration(current.attrs.durationMs), duration(playing?.durationMs));
     const elapsed = Math.min(total, duration(playing?.positionMs));
-    fill.style.width = `${total ? elapsed / total * 100 : 0}%`;
+    seekDuration = playing && !play.disabled ? total : 0;
+    progress.tabIndex = seekDuration ? 0 : -1;
+    progress.setAttribute('role', seekDuration ? 'slider' : 'progressbar');
+    progress.setAttribute('aria-label', seekDuration ? 'Позиция в записи' : 'Воспроизведение записи');
+    if (!seekDuration) dragId = null;
+    if (dragId === null) fill.style.width = total ? (elapsed / total * 100) + '%' : '0%';
     progress.setAttribute('aria-valuemax', String(total)); progress.setAttribute('aria-valuenow', String(elapsed));
     progress.setAttribute('aria-valuetext', `${recordingTime(elapsed)} из ${recordingTime(total)}`);
-    position.textContent = playing ? `${recordingTime(elapsed)} / ${recordingTime(total)}` : recordingTime(total);
+    if (dragId === null) position.textContent = playing ? `${recordingTime(elapsed)} / ${recordingTime(total)}` : recordingTime(total);
     if (requested && state.error) { error.textContent = state.error; error.hidden = false; requested = false; }
     else if (!state.error) error.hidden = true;
     if (recording || playing) requested = false;
@@ -242,7 +293,7 @@ export const Meeting = Node.create({
 
 export const Audio = Node.create({
   name: 'audio', group: 'block', atom: true,
-  addAttributes: () => attributes(),
+  addAttributes: () => ({ ...attributes(), waveform: { default: null, rendered: false } }),
   parseHTML: () => [{ tag: 'section[data-type="audio"]', getAttrs: element => identifier(element.dataset.id) && identifier(element.dataset.audioId) && date(element.dataset.startedAt) ? {} : false }],
   renderHTML: ({ HTMLAttributes, node }) => ['section', mergeAttributes(HTMLAttributes, { 'data-type': 'audio' }), `Голосовое сообщение · ${recordingTime(node.attrs.durationMs)}`],
   addNodeView: () => mediaView(false),

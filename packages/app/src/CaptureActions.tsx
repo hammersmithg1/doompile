@@ -1,5 +1,7 @@
+import { deletionFor, deletionLabels } from "./trash";
 import { useState } from "react";
 import { LinkChoices } from "./LinkChoices";
+import { documentText } from "./model";
 import { documentLinks } from "../../editor/src/external-links";
 import { Keyboard, Text } from "react-native";
 import { Action, Field, Sheet } from "./Controls";
@@ -12,6 +14,8 @@ import type { AppColors } from "./theme";
 
 export function CaptureActions({
   item,
+  deleting,
+  onDeleted,
   day,
   colors,
   close,
@@ -20,6 +24,8 @@ export function CaptureActions({
   onOpen,
 }: {
   item: DailyCapture;
+  deleting?: boolean;
+  onDeleted: (id: string) => void;
   day: string;
   colors: AppColors;
   close: () => void;
@@ -27,12 +33,22 @@ export function CaptureActions({
   photos: Photos;
   onOpen: OpenSource;
 }) {
-  const [mode, setMode] = useState<"read" | "edit" | "delete" | "file">("read");
+  const [mode, setMode] = useState<"read" | "edit" | "delete" | "file">(deleting ? "delete" : "read");
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(16);
   const [text, setText] = useState(item.text);
   const [error, setError] = useState("");
   const targets = repository.getSnapshot().notes.filter((note) => !dailyNoteDate(note));
+  const [target] = useState(() => targets.find((n) => n.id === item.noteId));
+  const kind = deletionFor(item, day, target);
+  const remove = deletionLabels[kind];
+  const unlink = () => done(repository.changeCapture(day, item.id, null, item.node));
+  const erase = () => {
+    if (kind === "unlink") return unlink();
+    const id = repository.deleteCapture(day, item, kind, target);
+    if (id) onDeleted(id);
+    done(!!id);
+  };
   const results =
     mode === "file"
       ? targets
@@ -111,7 +127,15 @@ export function CaptureActions({
     <Sheet
       colors={colors}
       close={close}
-      title={mode === "delete" ? "Убрать из инбокса?" : mode === "edit" ? "Изменить сообщение" : "Сообщение"}
+      title={
+        mode === "delete"
+          ? remove.title
+          : mode === "edit"
+            ? "Изменить сообщение"
+            : item.noteId
+              ? "Заметка"
+              : "Сообщение"
+      }
     >
       {item.photoId && <PhotoPreview store={photos} id={item.photoId} active colors={colors} full />}
       {mode === "edit" ? (
@@ -126,13 +150,15 @@ export function CaptureActions({
           onChangeText={setText}
           style={{ minHeight: 110, textAlignVertical: "top" }}
         />
-      ) : (
+      ) : item.photoId && !item.node.attrs?.caption ? null : (
         <Text
           style={{ color: colors.text, fontSize: 17, lineHeight: 24 }}
           selectable
           numberOfLines={mode === "delete" ? 3 : undefined}
         >
-          {item.text}
+          {kind === "fragment" && mode === "delete" && target
+            ? documentText(target.content.content!.find((block) => block.attrs?.captureId === item.id)!)
+            : target?.title || item.text}
         </Text>
       )}
       {Boolean(error) && (
@@ -143,6 +169,28 @@ export function CaptureActions({
       {mode === "read" && (
         <>
           {!!links.length && <LinkChoices links={links} colors={colors} testID="capture-link" />}
+          {target && (
+            <>
+              <Action
+                label="Открыть заметку"
+                icon="file-text"
+                colors={colors}
+                onPress={() => {
+                  close();
+                  onOpen(target.id, { captureId: item.id });
+                }}
+              />
+              <Action
+                label={noteIsFavorite(target) ? "Убрать из избранного" : "В избранное"}
+                icon="pin"
+                colors={colors}
+                onPress={() => {
+                  repository.updateNoteMetadata(target.id, { favorite: !noteIsFavorite(target) });
+                  close();
+                }}
+              />
+            </>
+          )}
           {!item.noteId && (
             <Action
               label="Продолжить в заметке"
@@ -180,11 +228,21 @@ export function CaptureActions({
               onPress={() => setMode("edit")}
             />
           )}
+          {item.noteId && kind !== "unlink" && (
+            <Action
+              label="Убрать из инбокса"
+              detail="Оставить заметку без изменений"
+              colors={colors}
+              icon="inbox"
+              testID="unlink-capture"
+              onPress={unlink}
+            />
+          )}
           <Action
-            label="Убрать из инбокса"
-            danger
+            label={remove.label}
+            danger={kind !== "unlink"}
             colors={colors}
-            icon="trash2"
+            icon={kind === "unlink" ? "inbox" : "trash2"}
             testID="remove-capture"
             onPress={() => setMode("delete")}
           />
@@ -202,20 +260,20 @@ export function CaptureActions({
       )}
       {mode === "delete" && (
         <>
-          <Text style={{ color: colors.muted }}>
-            {item.noteId ? "Сама заметка сохранится." : "Сообщение можно будет найти в истории заметки дня."}
-          </Text>
+          <Text style={{ color: colors.muted }}>{remove.detail}</Text>
           <Action
-            label="Убрать"
-            danger
+            label={kind === "unlink" ? "Убрать" : "В корзину"}
+            danger={kind !== "unlink"}
             colors={colors}
-            icon="trash2"
+            icon={kind === "unlink" ? "inbox" : "trash2"}
             testID="confirm-remove-capture"
-            onPress={() => done(repository.changeCapture(day, item.id, null, item.node))}
+            onPress={erase}
           />
         </>
       )}
-      {mode !== "read" && <Action label="Отмена" colors={colors} onPress={() => setMode("read")} />}
+      {mode !== "read" && (
+        <Action label="Отмена" colors={colors} onPress={() => (deleting ? close() : setMode("read"))} />
+      )}
     </Sheet>
   );
 }

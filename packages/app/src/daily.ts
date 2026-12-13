@@ -13,6 +13,7 @@ export type DailyCapture = {
   audioId?: string;
   noteId?: string;
   durationMs?: number;
+  waveform?: string;
 };
 export type DailyTask = { id: string; text: string; checked: boolean };
 export const uuidPattern =
@@ -82,6 +83,7 @@ export function dailyCaptures(
     node,
     kind: node.type === "audio" ? "audio" : node.type === "meetingLink" ? "meeting" : node.type === "photo" ? "photo" : node.type === "noteLink" ? "note" : "text",
     ...(node.type === "photo" && typeof node.attrs?.photoId === "string" ? { photoId: node.attrs.photoId } : {}),
+    ...(node.type === "audio" && typeof node.attrs?.waveform === "string" && /^[a-f0-9]{36}$/.test(node.attrs.waveform) ? { waveform: node.attrs.waveform } : {}),
     ...(node.type === "audio" && typeof node.attrs?.audioId === "string" ? { audioId: node.attrs.audioId } : {}),
     ...((node.type === "meetingLink" || node.type === "noteLink") && typeof node.attrs?.noteId === "string" ? { noteId: node.attrs.noteId } : {}),
     ...(["audio", "meetingLink"].includes(node.type ?? "") && typeof node.attrs?.durationMs === "number" ? { durationMs: node.attrs.durationMs } : {}),
@@ -160,6 +162,7 @@ export function validRecordingMetadata(value: RecordingMetadata): boolean {
 export function voiceCaptureNode(recording: RecordingMetadata): JSONContent {
   return { type: "audio", attrs: {
     id: recording.id, audioId: recording.id, startedAt: recording.startedAt,
+    ...(recording.waveform && /^[a-f0-9]{36}$/.test(recording.waveform) ? { waveform: recording.waveform } : {}),
     durationMs: recording.durationMs, captureId: recording.id, capturedAt: recording.startedAt,
   } };
 }

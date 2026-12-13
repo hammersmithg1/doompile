@@ -120,8 +120,18 @@ test('recording and playback state preserves notes and never writes transient st
   await expect.poll(() => actions(page)).toContainEqual({type:'audio-playback',audioId:voiceAudioId,action:'play'});
   await page.evaluate(({voiceAudioId}) => (window as unknown as {meetingHarness: MediaHarness}).meetingHarness.state({playback:{id:voiceAudioId,status:'playing',durationMs:64000,positionMs:12000}}), {voiceAudioId});
   await expect(frame.getByRole('button', { name: 'Приостановить голосовое сообщение', exact: true })).toBeVisible();
-  await expect(frame.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '12000');
-  await expect(frame.locator('.audio-card .audio-duration')).toHaveText('0:12 / 1:04');
+  const slider = frame.getByRole('slider', { name: 'Позиция в записи' });
+  await expect(slider).toHaveAttribute('aria-valuenow', '12000');
+  await slider.press('ArrowRight');
+  await expect.poll(() => actions(page)).toContainEqual({type:'audio-playback',audioId:voiceAudioId,action:'seek',positionMs:17000});
+  await slider.click();
+  await expect.poll(async () => {
+    const last = (await actions(page)).at(-1) as {action: string; positionMs: number};
+    return last.action === 'seek' && Math.abs(last.positionMs - 32000) < 1200;
+  }).toBe(true);
+  await page.screenshot({path: info.outputPath('meeting-voice-seek.png')});
+  await page.evaluate(({voiceAudioId}) => (window as unknown as {meetingHarness: MediaHarness}).meetingHarness.state({playback:{id:voiceAudioId,status:'playing',durationMs:64000,positionMs:32000}}), {voiceAudioId});
+  await expect(frame.locator('.audio-card .audio-duration')).toHaveText('0:32 / 1:04');
   expect(await page.evaluate(() => (window as unknown as {meetingHarness: MediaHarness}).meetingHarness.changes())).toBe(changes);
   await frame.getByRole('button', { name: 'Приостановить голосовое сообщение', exact: true }).click();
   await expect.poll(() => actions(page)).toContainEqual({type:'audio-playback',audioId:voiceAudioId,action:'pause'});

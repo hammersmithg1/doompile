@@ -1,3 +1,5 @@
+import { currentTask, inlineStatus, pageChanges, pageTask, statusAfter, taskOriginKey, type TaskStatus } from "./task-pages";
+import { inTrash } from "./trash";
 import type { JSONContent } from "@tiptap/core";
 import {
   dailyNoteDate,
@@ -15,6 +17,9 @@ import { isBlockDocument, noteDocument } from "../../editor/src/content";
 export type Task = {
   key: string;
   taskId?: string;
+  pageId?: string;
+  status: TaskStatus;
+  sourceUrl?: string;
   noteId: string;
   path: string;
   text: string;
@@ -26,12 +31,13 @@ export type Task = {
   canRename: boolean;
   sourceDay: string | null;
 };
-export type TaskPatch = { text?: string; checked?: boolean; date?: string | null; pinned?: boolean };
-export type Scope = "all" | "notes" | "days" | "meetings" | "photos" | "voice" | "favorites";
+export type TaskPatch = { status?: TaskStatus; sourceUrl?: string | null; text?: string; checked?: boolean; date?: string | null; pinned?: boolean };
+export type Scope = "all" | "notes" | "days" | "meetings" | "tasks" | "photos" | "voice" | "favorites";
 export const scopes: Record<Scope, string> = {
   all: "Все",
   notes: "Заметки",
   days: "Дни",
+  tasks: "Задачи",
   meetings: "Встречи",
   photos: "Фото",
   voice: "Аудио",
@@ -129,8 +135,13 @@ function indexNote(note: Note) {
   const day = dailyNoteDate(note);
   const event = eventForNote(note);
   const source = sourceLabel(note);
-  const tasks: Task[] = [];
+  const page = pageTask(note);
+  const tasks: Task[] = page ? [page] : [];
   const types = new Set<Scope>([day ? "days" : "notes"]);
+  if (page) {
+    types.add("tasks");
+    if (note.content.attrs?.taskOnly === true) types.delete("notes");
+  }
   if (noteIsFavorite(note)) types.add("favorites");
   if (event) types.add("meetings");
   const extra: string[] = [];
@@ -150,6 +161,7 @@ function indexNote(note: Note) {
           path,
           text,
           daily,
+          status: inlineStatus(node),
           source,
           sourceDay: day,
           canRename: canRenameTask(node),
@@ -193,16 +205,32 @@ const cached = new WeakMap<Note, IndexedNote>();
 export function library(notes: Note[]) {
   const rows: IndexedNote[] = [];
   const tasks: Task[] = [];
+  const pages = new Map<string, Task>();
+  const linked = new Set<string>();
   for (const note of notes) {
-    if (note.deletedAt) continue;
+    if (note.deletedAt || inTrash(note)) continue;
     let item = cached.get(note);
     if (!item) {
       item = indexNote(note);
       cached.set(note, item);
     }
     rows.push(item);
-    tasks.push(...item.tasks);
+    const key = taskOriginKey(note);
+    if (key && item.tasks[0]?.pageId) pages.set(key, item.tasks[0]);
   }
+  // An inline checkbox and its rich page have one row. The original task
+  // remains independently usable when the source document is unavailable.
+  for (const { tasks: entries } of rows) {
+    for (const task of entries) {
+      const page = pages.get(task.key);
+      if (page && !task.pageId && !linked.has(page.noteId)) {
+        tasks.push({ ...task, pageId: page.noteId, sourceUrl: page.sourceUrl });
+        linked.add(page.noteId);
+      } else tasks.push(task);
+    }
+  }
+  if (linked.size)
+    return { rows, tasks: tasks.filter((task) => task.path || !linked.has(task.noteId)) };
   return { rows, tasks };
 }
 
@@ -283,8 +311,13 @@ export function taskOrder(a: Task, b: Task) {
 
 /** Verify the latest leaf and its displayed state. A stale list action must
  * never toggle the task that has since moved into the same array slot. */
-export function patchTask(note: Note, task: Task, patch: TaskPatch): JSONContent | null {
-  if (note.id !== task.noteId || note.deletedAt || !/^\d+(?:\.\d+)*$/.test(task.path)) return null;
+export function patchTask(note: Note, task: Task, patch: TaskPatch, id?: string): JSONContent | null {
+  if (note.id !== task.noteId || note.deletedAt || inTrash(note)) return null;
+  if (!task.path) {
+    const current = pageTask(note);
+    return current && currentTask(current, task) ? pageChanges(note, patch) : null;
+  }
+  if (!/^\d+(?:\.\d+)*$/.test(task.path)) return null;
   if (patch.date && !validDateKey(patch.date)) return null;
   const path = task.path.split(".").map(Number);
   function visit(node: JSONContent, depth: number): JSONContent | null {
@@ -294,12 +327,18 @@ export function patchTask(note: Note, task: Task, patch: TaskPatch): JSONContent
         (node.attrs?.taskId ?? undefined) !== task.taskId ||
         ownText(node) !== task.text ||
         (node.attrs?.checked === true) !== task.checked ||
+        inlineStatus(node) !== task.status ||
         taskDate(node, dailyNoteDate(note)) !== task.date ||
         (node.attrs?.priority === true) !== task.pinned
       )
         return null;
       const attrs = { ...node.attrs };
-      if (patch.checked !== undefined) attrs.checked = patch.checked;
+      if (id) attrs.taskId = id;
+      if (patch.checked !== undefined || patch.status) {
+        const status = statusAfter(task, patch);
+        attrs.checked = status === "done";
+        attrs.inProgress = status === "doing";
+      }
       if (patch.date !== undefined) attrs.dueDate = patch.date ?? "";
       if (patch.pinned !== undefined) attrs.priority = patch.pinned;
       if (patch.text !== undefined && patch.text !== task.text) {
@@ -339,7 +378,8 @@ export function libraryOutline(notes: NoteSummary[], expanded: ReadonlyMap<strin
 /** Shared non-recursive tree for both sidebars. Cycles from independently
  * moved notes are still reachable, and a collapsed branch stays closed. */
 export function noteTree(notes: NoteSummary[], collapsed: Set<string>) {
-  const ordinary = notes.filter((n) => !n.dailyDate);
+  const parents = new Set(notes.map((n) => n.parentId));
+  const ordinary = notes.filter((n) => !n.dailyDate && (!n.taskOnly || n.favorite || n.parentId || parents.has(n.id)));
   const known = new Set(ordinary.map((n) => n.id));
   const groups = new Map<string | null, NoteSummary[]>();
   for (const n of ordinary) {

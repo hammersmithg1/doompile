@@ -12,6 +12,9 @@ import { DoompileApp } from "./DoompileApp";
 import { NotesRepository } from "./repository";
 import { uuid, type Note } from "./model";
 import { confirmRecoveredDrafts, DailyDrafts, DailySessionStore, draftPrefix } from "./drafts";
+import { TaskContext } from "./TaskProperties";
+import { isTaskNote } from "./task-pages";
+import { TrashButton } from "./NoteActions";
 import { DailyInbox } from "./DailyInbox";
 import { appColors } from "./theme";
 import { dailyNoteDate, dailyBodyDocument, localDateKey, noteParentId, noteIsFavorite } from "./daily";
@@ -213,11 +216,21 @@ export function Workspace({
           parentId: noteParentId(note),
           favorite: noteIsFavorite(note),
           dailyDate: dailyNoteDate(note),
+          task: isTaskNote(note),
+          taskOnly: note.content.attrs?.taskOnly === true,
+          sourceTask: !!note.content.attrs?.taskSourceId,
         };
       }),
     [state.notes],
   );
-  const [deletedId, setDeletedId] = useState<string | null>(null);
+  const [deleted, setDeleted] = useState<{ id: string; reopen?: string } | null>(null);
+  const onDeleted = (id: string) => setDeleted({ id });
+  const remove = (id: string) => {
+    if (!repository.trashNote(id)) return;
+    const saved = repository.getSnapshot().trash.find((n) => n.id === id || n.content.attrs?.trashDayId === id);
+    if (selectedId === id) setSelectedId(null);
+    if (saved) setDeleted({ id: saved.id, reopen: selectedId === id ? id : undefined });
+  };
   const [historyOpen, setHistoryOpen] = useState(false);
   const editorReset = useRef(new Map<string, number>());
   const { controller: recordings, state: audio } = useRecordings(
@@ -258,6 +271,7 @@ export function Workspace({
     />
   );
   const selected = state.notes.find((n) => n.id === selectedId) ?? null;
+  const selectedTask = selected && isTaskNote(selected) ? index.tasks.find((task) => task.pageId === selected.id) : null;
   useEffect(() => {
     if (selectedId && selectedId === audio.recentNoteId) recordings?.viewed(selectedId);
   }, [recordings, audio.recentNoteId, selectedId]);
@@ -270,8 +284,11 @@ export function Workspace({
     setScheduleSelected(false);
   }, [selectedId]);
   useEffect(() => {
-    if (deletedId && state.notes.some((note) => note.id === deletedId)) setDeletedId(null);
-  }, [deletedId, state.notes]);
+    if (!deleted) return;
+    if (!state.trash.some((note) => note.id === deleted.id)) setDeleted(null);
+    const timeout = setTimeout(() => setDeleted(null), 15000);
+    return () => clearTimeout(timeout);
+  }, [deleted]);
   useEffect(() => {
     void repository.load();
   }, [repository]);
@@ -337,6 +354,7 @@ export function Workspace({
       onSelect={setSelectedId}
       onCreate={(parentId) => setSelectedId(repository.create(parentId))}
       onMetadata={(id, metadata) => repository.updateNoteMetadata(id, metadata)}
+      onMakeTask={(id) => { if (repository.makeTask(id)) setSelectedId(id); }}
       onDay={openDay}
       shortcutsReady={state.ready && draftState === "ready"}
       onShortcut={(action) => {
@@ -358,6 +376,7 @@ export function Workspace({
         <SearchResults
           colors={appColors(dark)}
           rows={index.rows}
+          trash={<TrashButton colors={appColors(dark)} repository={repository} />}
           {...rest}
           onOpen={openSource(rest.onOpen)}
         />
@@ -377,6 +396,9 @@ export function Workspace({
       renderNoteContext={
         selected
           ? ({ dark, onOpen, onDay }) => (
+              <>
+              {selectedTask && <TaskContext key={selectedTask.key} task={selectedTask}
+                repository={repository} colors={appColors(dark)} onOpen={openSource(onOpen)} />}
               <MeetingContext
                 key={"meeting-" + selected.id}
                 colors={appColors(dark)}
@@ -387,6 +409,7 @@ export function Workspace({
                 onDay={onDay}
                 edit={setEditing}
               />
+              </>
             )
           : undefined
       }
@@ -457,6 +480,7 @@ export function Workspace({
           command={command}
           handled={setCommand}
           store={dailySession}
+          onDeleted={onDeleted}
           notes={state.notes}
           tasks={index.tasks}
           agenda={agenda}
@@ -493,11 +517,8 @@ export function Workspace({
             )
           : undefined
       }
-      onDelete={(id) => {
-        repository.remove(id);
-        setSelectedId(null);
-        setDeletedId(id);
-      }}
+      renderTrash={({ dark }) => <TrashButton colors={appColors(dark)} repository={repository} />}
+      onDelete={remove}
       onRetry={() => {
         setPhotoError("");
         shared.retry();
@@ -515,14 +536,14 @@ export function Workspace({
         else void repository.retry().catch(() => {});
       }}
       renderRecording={({ dark }) => (
-        <RecordingStatus controller={recordings} state={audio} colors={appColors(dark)} />
+        <RecordingStatus controller={recordings} state={audio} selectedId={selectedId} colors={appColors(dark)} />
       )}
-      canUndo={Boolean(deletedId)}
+      canUndo={!!deleted && state.trash.some((note) => note.id === deleted.id)}
+      undoMessage="Перемещено в корзину"
       onUndo={() => {
-        if (deletedId) {
-          repository.restore(deletedId);
-          setSelectedId(deletedId);
-          setDeletedId(null);
+        if (deleted && repository.restoreTrash(deleted.id)) {
+          if (deleted.reopen) setSelectedId(deleted.reopen);
+          setDeleted(null);
         }
       }}
       brandImageSource={brandImageSource}

@@ -8,6 +8,8 @@ export type AudioRecording = {
   status: "recording" | "ready" | "interrupted";
   source: "phone" | "watch" | "browser" | "mac";
   mimeType: string;
+  paused?: boolean;
+  waveform?: string;
   bytes?: number;
   fileURI?: string;
   userId?: string;
@@ -44,6 +46,7 @@ export type EditorMediaState = {
     meetingId?: string;
     id: string;
     status: "recording" | "interrupted";
+    paused?: boolean;
     durationMs: number;
   };
   playback?: AudioPlayback;
@@ -53,6 +56,7 @@ export type EditorMediaState = {
 export type EditorMediaAction =
   | { type: "meeting-record"; meetingId: string; action: "start" | "stop" }
   | { type: "audio-playback"; audioId: string; action: "play" | "pause" }
+  | { type: "audio-playback"; audioId: string; action: "seek"; positionMs: number }
   | { type: "note-open"; noteId: string };
 export type RecordingDriverState = {
   recording: AudioRecording | null;
@@ -62,6 +66,8 @@ export interface RecordingDriver {
   configureAccount(userId: string, apiOrigin: string): Promise<void>;
   start(recording: AudioRecording): Promise<AudioRecording>;
   setMode(kind: RecordingKind): Promise<AudioRecording>;
+  setPaused?(id: string, paused: boolean): Promise<void>;
+  level?(id: string): Promise<number>;
   stop(): Promise<AudioRecording>;
   cancel(): Promise<void>;
   discard(id: string): Promise<void>;
@@ -77,6 +83,7 @@ export interface RecordingDriver {
   ): Promise<void>;
   play(id: string, url: string, headers: Record<string, string>): Promise<void>;
   pause(): Promise<void>;
+  seek?(id: string, milliseconds: number): Promise<void>;
   exportRecording(id: string): Promise<void>;
   dispose?(): Promise<void>;
   subscribe(listener: () => void): () => void;
@@ -84,5 +91,6 @@ export interface RecordingDriver {
 export function audioTime(milliseconds: number): string {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
   const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+  const prefix = minutes >= 60 ? Math.floor(minutes / 60) + ":" + String(minutes % 60).padStart(2, "0") : String(minutes);
+  return `${prefix}:${String(seconds % 60).padStart(2, "0")}`;
 }

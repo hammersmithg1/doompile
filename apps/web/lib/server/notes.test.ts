@@ -221,6 +221,35 @@ test("changes return the latest revision per modified note, including tombstones
 });
 
 
+test("2.1 clients keep their existing documents but cannot erase task or trash metadata", async () => {
+  const fixture = testEnvironment(), account = fixture.account("properties");
+  try {
+    const device = (message: Request, version: string) => {
+      message.headers.set("X-Doompile-User-ID", account.user.id);
+      message.headers.set("X-Doompile-API-Version", version);
+      return message;
+    };
+    for (const attrs of [
+      { taskStatus: "doing", taskDeadline: "2026-12-24", taskUrl: "https://example.org/a" },
+      { trashedAt: time(1), trashKind: "note" },
+    ]) {
+      const plain = draft(), item = { ...plain, content: { ...plain.content, attrs } };
+      assert.equal((await put(device(request(account.token, item, 0), "2.2"), context(item.id))).status, 200);
+      assert.equal((await put(device(request(account.token, plain, 1), "2.1"), context(item.id))).status, 426);
+      const read = (version: string) => list(device(authorized(account.token, "/api/v2/notes"), version));
+      assert.equal((await read("2.1")).status, 426);
+      assert.equal((await read("2.2")).status, 200);
+      assert.deepEqual(notes(account.user.id).get(item.id)?.content.attrs, attrs);
+    }
+    const note = draft();
+    for (const attrs of [
+      { taskStatus: "unknown" }, { taskDeadline: "2026-02-29" }, { taskPinned: 1 },
+      { taskUrl: "javascript:alert(1)" }, { taskSourceId: note.id, taskSourceItem: randomUUID() },
+      { taskSourceId: randomUUID() }, { trashDay: "not-a-day" }, { trashedAt: true },
+    ]) assert.throws(() => parseNote({ ...note, content: { ...note.content, attrs } }, note.id));
+  } finally { fixture.cleanup(); }
+});
+
 test("old editors can sync plain text but cannot open or overwrite new document features", async () => {
   const fixture = testEnvironment(), account = fixture.account("compatibility");
   try {

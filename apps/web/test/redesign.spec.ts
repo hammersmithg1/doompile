@@ -205,6 +205,12 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
     await boundary.click();
   }
   await expect(page.getByTestId(`daily-open-note-${addDays(day, -1)}`)).toBeInViewport();
+  if (mobile) await expect(page.getByTestId(`date-${addDays(day, -1)}`)).toHaveAttribute('aria-pressed', 'true');
+  await expect(composer).toHaveValue('Черновик другого дня');
+  await expect.poll(() => page.getByTestId(`daily-day-${addDays(day, -1)}`).evaluate(element =>
+    Math.abs(element.getBoundingClientRect().top - element.closest('[data-testid="daily-scroll"]')!.getBoundingClientRect().top)
+  )).toBeLessThan(20);
+  await expect(composer).toHaveValue('Черновик другого дня');
   await capture(page, info, 'day-boundary-previous-day');
   await page.getByTestId('calendar-today').click();
   await page.getByTestId(`daily-open-note-${day}`).click();

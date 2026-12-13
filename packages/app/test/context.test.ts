@@ -7,6 +7,7 @@ import { TaskList, TaskItem } from "@tiptap/extension-list";
 import { BlockDocument, fitsDocumentTree } from "../../editor/src/blocks";
 import { Audio, Meeting, MeetingLink, NoteLink } from "../../editor/src/media";
 import { documentKey } from "../../editor/src/document-key";
+import { deletionFor } from "../src/trash";
 import { NotesRepository } from "../src/repository";
 import { dailyCaptures, dailyNoteDate, dailyTasks, noteParentId } from "../src/daily";
 import { documentText, newNote, uuid, type Storage } from "../src/model";
@@ -121,6 +122,229 @@ async function fixture() {
   const find = (id: string) => notes().find((n) => n.id === id)!;
   return { repo, notes, find, load, writes: () => writes };
 }
+
+test("Inbox deletion is durable and restores a note with its original receipt and nearby messages", async () => {
+  const { repo, notes, load } = await fixture();
+  const id = repo.createFromDraft(date, "Маршрут\nПодробный план");
+  const daily = () => notes().find((n) => dailyNoteDate(n));
+  const item = dailyCaptures(daily())[0];
+  const next = repo.appendDailyCapture(date, "Соседнее сообщение");
+  assert.equal(deletionFor(item, date, notes().find((n) => n.id === id)), "note");
+  assert.equal(repo.deleteCapture(date, item, "note"), id);
+  assert.deepEqual(dailyCaptures(daily()).map((n) => n.id), [next]);
+  assert.ok(!notes().some((n) => n.id === id));
+  repo.update(id, { title: "Поздний ввод" });
+  await repo.flush();
+  const other = await load();
+  assert.equal(other.getSnapshot().trash[0].title, "Маршрут");
+  assert.ok(other.restoreTrash(id));
+  assert.equal(other.restoreTrash(id), false);
+  assert.deepEqual(dailyCaptures(other.getSnapshot().notes.find((n) => dailyNoteDate(n))).map((n) => n.id), [item.id, next]);
+  assert.equal(other.getSnapshot().trash.length, 0);
+  assert.equal(other.getSnapshot().notes.find((n) => n.id === id)?.preview, "Подробный план");
+});
+
+test("a filed message never takes the destination with it or overwrites later paragraphs", async () => {
+  const { repo, notes, find, load } = await fixture();
+  const parent = repo.createFromDraft(date, "Проект\nОригинал");
+  const id = repo.appendDailyCapture(date, "Только фрагмент");
+  repo.promoteCapture(date, id, undefined, parent);
+  const item = dailyCaptures(notes().find((n) => dailyNoteDate(n))).at(-1)!;
+  const previous = find(parent);
+  const append = (text: string) => {
+    const doc = find(parent).content;
+    repo.update(parent, { content: { ...doc, content: [...doc.content!, paragraph(text)] } });
+  };
+  append("После добавления");
+  assert.equal(deletionFor(item, date, find(parent)), "fragment");
+  assert.equal(repo.deleteCapture(date, item, "note"), "");
+  assert.equal(repo.deleteCapture(date, item, "fragment", previous), "");
+  const receipt = repo.deleteCapture(date, item, "fragment", find(parent));
+  assert.ok(receipt && receipt !== parent);
+  assert.doesNotMatch(documentText(find(parent).content), /Только фрагмент/);
+  append("После удаления");
+  await repo.flush();
+  const other = await load();
+  assert.ok(other.restoreTrash(receipt));
+  const content = other.getSnapshot().notes.find((n) => n.id === parent)!.content;
+  assert.match(documentText(content), /Проект\s+Оригинал\s+Только фрагмент\s+После добавления\s+После удаления/);
+  assert.equal(other.getSnapshot().trash.length, 0);
+});
+
+test("Trash handles captions, voices and meetings, and restoring a day keeps new arrivals", async () => {
+  const { repo, notes, find } = await fixture();
+  const photoId = uuid();
+  repo.appendDailyCapture(date, "", photoId);
+  const recording = { id: uuid(), durationMs: 4567, startedAt: new Date().toISOString() };
+  repo.appendDailyVoice(date, recording);
+  const meeting = repo.createDailyMeeting(date, { ...recording, id: uuid() });
+  const day = notes().find((n) => dailyNoteDate(n))!;
+  for (const original of dailyCaptures(day)) {
+    const id = repo.deleteCapture(date, original, original.noteId ? "meeting" : "message");
+    assert.ok(id);
+    assert.ok(!dailyCaptures(find(day.id)).some((c) => c.id === original.id));
+    if (original.noteId) assert.equal(find(meeting), undefined);
+    assert.ok(repo.restoreTrash(id));
+    const restored = dailyCaptures(find(day.id)).find((c) => c.id === original.id)!;
+    assert.equal(restored.noteId, original.noteId);
+    assert.equal(restored.photoId, original.photoId);
+    assert.equal(restored.audioId, original.audioId);
+    assert.equal(restored.durationMs, original.durationMs);
+  }
+  assert.ok(repo.trashNote(day.id));
+  const id = repo.getSnapshot().trash[0].id;
+  repo.appendDailyCapture(date, "Пока день в корзине");
+  assert.ok(repo.restoreTrash(id));
+  assert.equal(dailyCaptures(find(day.id)).length, 4);
+  assert.equal(dailyCaptures(find(day.id)).at(-1)?.text, "Пока день в корзине");
+});
+
+test("standalone tasks are rich notes with optional properties and never create a dummy day", async () => {
+  const { repo, notes, load, find } = await fixture();
+  const id = repo.createTask("Забрать ключи", { sourceUrl: "https://example.org/a", status: "doing" });
+  assert.ok(id);
+  assert.equal(notes().length, 1);
+  assert.equal(dailyNoteDate(find(id)), null);
+  const [task] = library(notes()).tasks;
+  assert.equal(task.pageId, id);
+  assert.equal(task.source, "example.org");
+  assert.equal(task.date, null);
+  assert.equal(task.status, "doing");
+  assert.ok(!repo.createTask("Ссылка", { sourceUrl: "javascript:alert(1)" }));
+  assert.ok(!repo.patchTask(task, { date: "2026-02-29" }));
+  assert.ok(repo.patchTask(task, { text: "Передать ключи", date, checked: true }));
+  assert.ok(!repo.patchTask(task, { checked: false }));
+  const current = find(id);
+  const doc = { ...current.content, content: [...current.content.content!, paragraph("Подробности")] };
+  repo.update(id, { content: doc });
+  await repo.flush();
+  const original = (await load()).getSnapshot().notes[0];
+  const [restored] = library([original]).tasks;
+  assert.equal(restored.text, "Передать ключи");
+  assert.equal(restored.checked, true);
+  assert.equal(restored.sourceUrl, "https://example.org/a");
+  assert.equal(restored.date, date);
+  assert.equal(original.preview, "Подробности");
+  assert.equal(documentKey(schema.nodeFromJSON(original.content).toJSON()), documentKey(original.content));
+});
+
+test("a legacy inline task gets one persistent page, two-way state and an exact source after reordering", async () => {
+  const { repo, notes, find, load } = await fixture();
+  const original = repo.create();
+  repo.update(original, { content: { type: "doc", attrs: { editorVersion: 2 },
+    content: [paragraph("Поездка"), { type: "taskList", content: [
+      { type: "taskItem", attrs: { checked: false }, content: [paragraph("Позвонить")] },
+      { type: "taskItem", attrs: { checked: false }, content: [paragraph("Позвонить")] },
+    ] }] } });
+  const task = library(notes()).tasks[1];
+  const pageId = repo.openTask(task);
+  assert.ok(pageId);
+  let rows = library(notes()).tasks;
+  assert.equal(rows.length, 2);
+  assert.equal(repo.openTask(rows[1]), pageId);
+  assert.equal(rows[1].source, "Поездка");
+  assert.ok(repo.patchTask(rows[1], { date: next, status: "doing" }));
+  assert.equal(find(pageId).content.attrs?.taskStatus, "doing");
+  const document = find(original).content;
+  repo.update(original, { content: { ...document, content: [paragraph("Новый заголовок"), ...document.content!] } });
+  assert.equal(repo.patchTask(rows[1], { checked: true }), false);
+  rows = library(notes()).tasks;
+  assert.deepEqual(sourcePath(find(original), { task: rows[1] }), [2, 1]);
+  const page = find(pageId);
+  repo.update(page.id, { content: { ...page.content, content: [paragraph("Позвонить Анне"), paragraph("Детали")] } });
+  assert.equal(library(notes()).tasks[1].text, "Позвонить Анне");
+  const renamed = library(notes()).tasks[1];
+  const checked = patchTask(find(original), renamed, { checked: true })!;
+  repo.update(original, { content: checked });
+  assert.equal(find(pageId).content.attrs?.taskStatus, "done");
+  assert.equal(find(pageId).preview, "Детали");
+  assert.ok(repo.trashNote(original));
+  await repo.flush();
+  const reopened = await load();
+  const unsourced = library(reopened.getSnapshot().notes).tasks;
+  assert.equal(unsourced.length, 2, "even an unopened checkbox survives its note");
+  const independent = unsourced.find((task) => task.pageId === pageId)!;
+  assert.equal(independent.text, "Позвонить Анне");
+  assert.equal(independent.checked, true);
+  assert.equal(independent.date, next);
+  assert.ok(reopened.patchTask(independent, { text: "Позвонить в офис", date, checked: false }));
+  const first = unsourced.find((task) => task.pageId !== pageId)!;
+  assert.ok(reopened.patchTask(first, { status: "doing" }));
+  assert.ok(reopened.restoreTrash(original));
+  rows = library(reopened.getSnapshot().notes).tasks;
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].status, "doing");
+  assert.equal(rows[1].pageId, pageId);
+  assert.equal(rows[1].date, date);
+  assert.equal(rows[1].text, "Позвонить в офис");
+  assert.equal(rows[1].checked, false);
+});
+
+test("normal notes can gain task properties without replacing rich content or their child checklists", async () => {
+  const { repo, notes, find } = await fixture();
+  const id = repo.createFromDraft(date, "Список покупок\nДля дома");
+  const before = find(id).content.content;
+  assert.ok(repo.makeTask(id));
+  assert.deepEqual(find(id).content.content, before);
+  const [task] = library(notes()).tasks;
+  assert.equal(task.text, "Список покупок");
+  assert.equal(task.pageId, id);
+  assert.ok(repo.patchTask(task, { date: next, status: "doing", pinned: true }));
+  assert.deepEqual(find(id).content.content, before);
+  assert.equal(library(notes()).tasks[0].status, "doing");
+  assert.ok(repo.removeTaskProperties(id));
+  assert.equal(library(notes()).tasks.length, 0);
+  assert.deepEqual(find(id).content.content, before);
+  assert.equal(find(id).content.attrs?.taskDeadline, undefined);
+});
+
+test("restoring a day rejoins task pages and preserves new arrivals on the reused day", async () => {
+  const { repo, notes } = await fixture();
+  const day = repo.ensureDaily(date);
+  repo.addDailyTask(date, "Оставить отзыв");
+  assert.ok(repo.trashNote(day));
+  const saved = repo.getSnapshot().trash[0];
+  const [task] = library(notes()).tasks;
+  assert.ok(task.pageId);
+  assert.ok(repo.patchTask(task, { date: null, checked: true }));
+  repo.addDailyTask(date, "Новая задача");
+  assert.ok(repo.restoreTrash(saved.id));
+  const rows = library(notes()).tasks;
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].noteId, day);
+  assert.equal(rows[0].date, null);
+  assert.equal(rows[0].checked, true);
+  assert.equal(rows[0].pageId, task.pageId);
+  assert.equal(rows[1].date, date);
+});
+
+test("deleting an inbox page preserves its task and restoring never creates two copies", async () => {
+  const { repo, notes, find } = await fixture();
+  const id = repo.createFromDraft(date, "Первая запись");
+  const original = find(id);
+  const inline = { type: "taskList", content: [
+    { type: "taskItem", attrs: { checked: false }, content: [paragraph("Ответить")] },
+  ] };
+  repo.update(id, { content: { ...original.content, content: [...original.content.content!, inline] } });
+  assert.ok(repo.trashNote(id));
+  const [row] = library(notes()).tasks;
+  assert.equal(row.text, "Ответить");
+  assert.ok(repo.restoreTrash(id));
+  assert.equal(library(notes()).tasks.length, 1);
+  assert.ok(repo.trashNote(row.pageId!));
+  const [source] = library(notes()).tasks;
+  assert.equal(source.noteId, id);
+  assert.ok(repo.patchTask(source, { checked: true }));
+  assert.ok(repo.restoreTrash(row.pageId!));
+  assert.equal(find(row.pageId!).content.attrs?.taskStatus, "done");
+  assert.ok(repo.trashNote(row.pageId!));
+  const other = repo.openTask(library(notes()).tasks[0]);
+  assert.ok(other);
+  assert.notEqual(other, row.pageId);
+  assert.ok(repo.restoreTrash(row.pageId!));
+  assert.deepEqual(library(notes()).tasks.map((t) => t.pageId), [other]);
+  assert.equal(find(row.pageId!).title, "Ответить");
+});
 
 test("tasks roll up to their root note across deep trees, orphans and cycles", () => {
   const tree = Array.from({ length: 10000 }, () => newNote());

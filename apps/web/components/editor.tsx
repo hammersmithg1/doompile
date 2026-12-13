@@ -11,6 +11,9 @@ function mediaAction(value: unknown): EditorMediaAction | null {
   const validId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
   if (message.type === "meeting-record" && validId(message.meetingId) && (message.action === "start" || message.action === "stop")) return { type: message.type, meetingId: message.meetingId, action: message.action };
   if (message.type === "audio-playback" && validId(message.audioId) && (message.action === "play" || message.action === "pause")) return { type: message.type, audioId: message.audioId, action: message.action };
+  if (message.type === "audio-playback" && validId(message.audioId) && message.action === "seek" &&
+      typeof message.positionMs === "number" && Number.isFinite(message.positionMs) && message.positionMs >= 0)
+    return { type: message.type, audioId: message.audioId, action: "seek", positionMs: message.positionMs };
   if (message.type === "note-open" && validId(message.noteId)) return { type: message.type, noteId: message.noteId };
   return null;
 }

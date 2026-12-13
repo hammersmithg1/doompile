@@ -34,6 +34,7 @@ import {
   dailyCaptures,
   dailyNoteDate,
   dailyNoteId,
+  noteIsFavorite,
   type DailyCapture,
   dateFromKey,
   emptyDailyDocument,
@@ -44,17 +45,18 @@ import { Action, Choice, controls, DraftInput, Sheet } from "./Controls";
 import type { OpenSource } from "./library";
 import { CaptureActions } from "./CaptureActions";
 import { draftMessage, PendingWrite, sendDraft, type DailySessionStore } from "./drafts";
-import { localTime, type AgendaIndex, type Event } from "./agenda";
+import { type AgendaIndex, type Event } from "./agenda";
+import { TaskCheck, TaskSheet } from "./TaskProperties";
 import { type Task, taskOrder } from "./library";
 import { browserPhoto, type Photos } from "./photos";
 import type { InboxCommand } from "./reminders";
-import { choosePhoto, pastedMacPhoto, PhotoPreview } from "./PhotoViews";
+import { choosePhoto, pastedMacPhoto } from "./PhotoViews";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
 import { haptic, Icon, IconButton, Rule, useListAction, webA11y } from "./Ui";
-import { RecordingMicrophone, VoiceRecordingHint } from "./RecordingControls";
+import { hasTransport, RecordingMicrophone, VoiceRecordingHint } from "./RecordingControls";
 import type { RecordingController, RecordingSnapshot } from "./recordings";
-import { audioTime } from "./recording-types";
+import { InboxMessage, type MessageAction } from "./InboxMessage";
 
 const idleAudio: RecordingSnapshot = {
   active: null,
@@ -70,6 +72,7 @@ const monthFormat = new Intl.DateTimeFormat("ru", {
   month: "long",
   year: "numeric",
 });
+const compactDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long" });
 const dayFormat = new Intl.DateTimeFormat("ru", {
   weekday: "long",
   day: "numeric",
@@ -79,7 +82,6 @@ function weekStart(date: string) {
   const day = dateFromKey(date).getDay();
   return addDays(date, -(day || 7) + 1);
 }
-const captureTime = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 const titleCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 const CalendarDays = memo(function CalendarDays({
@@ -535,114 +537,6 @@ function DateHeader({
   );
 }
 
-// Pass the rendered values separately, so adding a new item or playing a
-// recording never re-renders the other rows in a long inbox.
-const CaptureRow = memo(function CaptureRow({
-  reveal,
-  colors,
-  active,
-  photos,
-  interactionDisabled,
-  desktop,
-  missing,
-  playing,
-  recording,
-  position,
-  open,
-  ...capture
-}: Omit<DailyCapture, "node"> & {
-  reveal: (id: string, view: View | null) => void;
-  colors: AppColors;
-  active: boolean;
-  photos: Photos;
-  interactionDisabled: boolean;
-  desktop: boolean;
-  missing: boolean;
-  playing: boolean;
-  recording: boolean;
-  position?: number;
-  open: (id: string, more: boolean) => void;
-}) {
-  return (
-    <View
-      ref={(view) => reveal(capture.id, view)}
-      collapsable={false}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        borderBottomColor: colors.line,
-        borderBottomWidth: StyleSheet.hairlineWidth,
-      }}
-    >
-      <Pressable
-        testID={`daily-capture-${capture.id}`}
-        disabled={interactionDisabled || missing || (capture.kind === "audio" && recording)}
-        accessibilityState={{
-          disabled: interactionDisabled || missing || (capture.kind === "audio" && recording),
-        }}
-        accessibilityRole="button"
-        accessibilityLabel={
-          capture.kind === "audio"
-            ? `${playing ? "Приостановить" : "Воспроизвести"} голосовое сообщение, ${audioTime(capture.durationMs ?? 0)}`
-            : capture.text
-        }
-        onPress={() => open(capture.id, false)}
-        style={[s.capture, { opacity: missing || (capture.kind === "audio" && recording) ? 0.55 : 1 }]}
-      >
-        <View style={[s.messageIcon, { backgroundColor: colors.tool }]}>
-          <Icon
-            name={
-              capture.kind === "meeting"
-                ? "calendar"
-                : capture.kind === "audio"
-                  ? playing
-                    ? "pause"
-                    : "play"
-                  : capture.kind === "photo"
-                    ? "image"
-                    : /^https?:\/\//i.test(capture.text)
-                      ? "link2"
-                      : capture.kind === "note"
-                        ? "file"
-                        : "square-pen"
-            }
-            color={colors.muted}
-            size={18}
-          />
-        </View>
-        <View style={s.captureContent}>
-          {capture.photoId && (
-            <PhotoPreview store={photos} id={capture.photoId} active={active} colors={colors} />
-          )}
-          <Text numberOfLines={5} style={{ color: colors.text, fontSize: 16, lineHeight: 23 }}>
-            {capture.text}
-          </Text>
-          {(capture.kind === "audio" || capture.kind === "meeting" || missing) && (
-            <Text style={{ color: colors.muted, fontSize: 12, marginTop: 3 }}>
-              {missing
-                ? "Заметка недоступна"
-                : (position !== undefined ? audioTime(position) + " / " : "") +
-                  audioTime(capture.durationMs ?? 0)}
-            </Text>
-          )}
-        </View>
-        <Text style={[s.captureTime, { color: colors.muted }]}>
-          {capture.capturedAt ? captureTime.format(new Date(capture.capturedAt)) : ""}
-        </Text>
-      </Pressable>
-      <IconButton
-        colors={colors}
-        name="more-horizontal"
-        label="Действия с сообщением"
-        testID={"capture-actions-" + capture.id}
-        disabled={interactionDisabled}
-        onPress={() => open(capture.id, true)}
-        style={{ width: desktop ? 36 : 44, height: 44 }}
-      />
-    </View>
-  );
-});
-
 function Day({
   date,
   note,
@@ -662,7 +556,7 @@ function Day({
   disabled,
   desktop = false,
   active = true,
-  showDateHeading = true,
+  previous = false,
   recordings,
   recordingState,
   allNotes = [],
@@ -682,7 +576,7 @@ function Day({
   photos: Photos;
   onTasks: () => void;
   onMeeting: (date: string) => void;
-  onCapture: (day: string, capture: DailyCapture) => void;
+  onCapture: (day: string, capture: DailyCapture, deleting?: boolean) => void;
   onDay: (date: string) => void;
   wide: boolean;
   date: string;
@@ -703,7 +597,7 @@ function Day({
   disabled: boolean;
   desktop?: boolean;
   active?: boolean;
-  showDateHeading?: boolean;
+  previous?: boolean;
   recordings?: RecordingController | null;
   recordingState?: RecordingSnapshot;
   allNotes?: Note[];
@@ -728,23 +622,44 @@ function Day({
         (date === localDateKey() && task.pinned && !task.date && !task.checked),
     )
     .sort(taskOrder);
+  const [taskKey, setTaskKey] = useState<string>();
+  const editingTask = taskKey ? tasks.find((task) => task.key === taskKey) : undefined;
   const taskLimit = wide ? 5 : 3;
   const visibleTasks = allVisible ? tasks : tasks.slice(0, taskLimit);
   const overdue =
     date === localDateKey() ? allTasks.filter((t) => t.date && t.date < date && !t.checked).length : 0;
-  const captures = useMemo(() => dailyCaptures(note), [note]);
-  const openCapture = useListAction((id: string, more: boolean) => {
+  const compactPlan = !wide && !tasks.length && !taskInput && !overdue;
+  const trash = repository.getSnapshot().trash;
+  const captures = useMemo(() => {
+    const hidden = new Set(trash.map((note) => note.id));
+    return dailyCaptures(note).filter((item) => !item.noteId || !hidden.has(item.noteId));
+  }, [note, trash]);
+  const targets = useMemo(() => new Map(allNotes.map((n) => [n.id, n])), [allNotes]);
+  const seek = useListAction((id: string, milliseconds: number) => {
+    if (!interactionDisabled) void recordings?.seek(id, milliseconds);
+  });
+  const openCapture = useListAction((id: string, action: MessageAction) => {
     const capture = captures.find((item) => item.id === id);
     if (!capture || interactionDisabled) return;
-    if (!more && capture.kind === "audio" && capture.audioId && recordings) {
+    if (action === "open" && capture.kind === "audio" && capture.audioId && recordings) {
       const playback = recordingState?.playback;
       if (playback?.id === capture.audioId && playback.status === "playing") void recordings.pause();
       else void recordings.play(capture.audioId);
-    } else if (!more && capture.noteId) onOpen(capture.noteId, { captureId: id });
-    else {
-      Keyboard.dismiss();
-      onCapture(date, capture);
+      return;
     }
+    if (action === "open" && capture.noteId) return onOpen(capture.noteId, { captureId: id });
+    if (action === "pin" && capture.noteId) {
+      const note = targets.get(capture.noteId);
+      if (note) repository.updateNoteMetadata(note.id, { favorite: !noteIsFavorite(note) });
+      return;
+    }
+    if (action === "task" && repository.captureToTask(date, id, capture.node)) return;
+    if (action === "note") {
+      const target = repository.promoteCapture(date, id, capture.node);
+      if (target) return onOpen(target, { captureId: id });
+    }
+    Keyboard.dismiss();
+    onCapture(date, capture, action === "delete");
   });
   const bodyNote: Note = {
     id: note?.id ?? dailyNoteId(date),
@@ -778,91 +693,104 @@ function Day({
   );
   return (
     <View style={[s.day, desktop && s.desktopDay]}>
-      {showDateHeading && desktop && (
+      {previous && (
         <View style={s.dayHeading}>
-          <Text testID="daily-date" style={[s.dayLabel, { color: colors.muted }]}>
+          <View style={[s.dayRule, { backgroundColor: colors.line }]} />
+          <Text testID="daily-date" accessibilityRole="header" style={[s.dayLabel, { color: colors.text }]}>
             {titleCase(dayFormat.format(dateFromKey(date)))}
           </Text>
+          <View style={[s.dayRule, { backgroundColor: colors.line }]} />
         </View>
       )}
       <View style={wide && { flexDirection: "row", gap: 32, alignItems: "flex-start" }}>
         <View style={wide && { flex: 0.88, minWidth: 292 }}>
           <DayAgenda
             date={date}
-            label={!desktop ? titleCase(dayFormat.format(dateFromKey(date))) : undefined}
+            label={
+              !desktop && !previous
+                ? compactPlan
+                  ? compactDate.format(dateFromKey(date))
+                  : titleCase(dayFormat.format(dateFromKey(date)))
+                : undefined
+            }
+            quickTask={compactPlan ? () => onTaskInput(true) : undefined}
             colors={colors}
             events={events}
             disabled={interactionDisabled}
             onOpen={openEvent}
             onCreate={() => onMeeting(date)}
-            showEmpty={wide}
+            showEmpty={wide && !previous}
             limit={wide ? 3 : 2}
           />
-          <View style={s.sectionHeading}>
-            <Text style={[s.sectionTitle, { color: colors.text }]}>Задачи на день</Text>
-            <View style={s.taskTools}>
-              {tasks.length > 0 && (
-                <Text style={{ color: colors.muted, fontSize: 13 }}>
-                  {tasks.filter((t) => t.checked).length} из {tasks.length}
-                </Text>
-              )}
-              <IconButton
-                colors={colors}
-                name="plus"
-                label="Добавить задачу"
-                testID={`add-task-${date}`}
-                disabled={interactionDisabled}
-                onPress={() => onTaskInput(!taskInput)}
-              />
-            </View>
-          </View>
-          {visibleTasks.map((task) => (
-            <Pressable
-              key={task.key}
-              accessibilityRole={
-                // Fabric on macOS leaves checkbox-only views disabled; use its button trait.
-                Platform.OS === "macos" ? "button" : "checkbox"
-              }
-              disabled={interactionDisabled}
-              accessibilityState={{ checked: task.checked, disabled: interactionDisabled }}
-              {...webA11y({ checked: task.checked, disabled: interactionDisabled })}
-              accessibilityLabel={task.text}
-              onPress={() => {
-                haptic();
-                repository.patchTask(task, { checked: !task.checked });
-              }}
-              style={s.taskRow}
-            >
-              <View
-                style={[
-                  s.checkbox,
-                  {
-                    borderColor: task.checked ? colors.lime : colors.muted,
-                    backgroundColor: task.checked ? colors.lime : "transparent",
-                  },
-                ]}
-              >
-                {task.checked && <Icon name="check" size={16} color={colors.onLime} />}
-              </View>
-              <Text
-                style={[
-                  s.taskText,
-                  {
-                    color: task.checked ? colors.muted : colors.text,
-                    textDecorationLine: task.checked ? "line-through" : "none",
-                  },
-                ]}
-              >
-                {task.text}
-                {(!task.date || task.noteId !== note?.id) && (
+          {!compactPlan && (
+            <View style={s.sectionHeading}>
+              <Text style={[s.sectionTitle, { color: colors.text }]}>Задачи</Text>
+              <View style={s.taskTools}>
+                {tasks.length > 0 && (
                   <Text style={{ color: colors.muted, fontSize: 13 }}>
-                    {"\n" + (!task.date ? "Без даты · " : "") + task.source}
+                    {tasks.filter((t) => t.checked).length} из {tasks.length}
                   </Text>
                 )}
-              </Text>
-              {task.pinned && <Icon name="pin" color={colors.accent} size={16} />}
-            </Pressable>
+                <IconButton
+                  colors={colors}
+                  name="plus"
+                  label="Добавить задачу"
+                  testID={`add-task-${date}`}
+                  disabled={interactionDisabled}
+                  onPress={() => onTaskInput(!taskInput)}
+                />
+              </View>
+            </View>
+          )}
+          {visibleTasks.map((task) => (
+            <View key={task.key} style={s.taskRow}>
+              <TaskCheck
+                task={task}
+                colors={colors}
+                disabled={interactionDisabled}
+                onPress={() => repository.patchTask(task, { checked: !task.checked })}
+              />
+              <Pressable
+                accessibilityRole="button"
+                disabled={interactionDisabled}
+                accessibilityLabel={"Открыть задачу " + task.text}
+                onPress={() => {
+                  const id = repository.openTask(task);
+                  if (id) onOpen(id);
+                }}
+                onLongPress={() => setTaskKey(task.key)}
+                style={({ pressed }) => [s.taskLink, { opacity: pressed ? 0.65 : 1 }]}
+              >
+                <Text
+                  numberOfLines={3}
+                  style={[
+                    s.taskText,
+                    {
+                      color: task.checked ? colors.muted : colors.text,
+                      textDecorationLine: task.checked ? "line-through" : "none",
+                    },
+                  ]}
+                >
+                  {task.text}
+                  {!!task.source && (!task.date || task.noteId !== note?.id) && (
+                    <Text style={{ color: colors.muted, fontSize: 13 }}>
+                      {"\n" + (!task.date ? "Без даты · " : "") + task.source}
+                    </Text>
+                  )}
+                </Text>
+                {task.pinned && <Icon name="pin" color={colors.accent} size={16} />}
+              </Pressable>
+            </View>
           ))}
+          {editingTask && (
+            <TaskSheet
+              task={editingTask}
+              colors={colors}
+              repository={repository}
+              onOpen={onOpen}
+              close={() => setTaskKey(undefined)}
+            />
+          )}
           {tasks.length > taskLimit && (
             <View style={controls.wrap}>
               <Choice
@@ -885,7 +813,7 @@ function Day({
               <Icon name="chevron-right" color={colors.accent} size={15} />
             </Pressable>
           )}
-          {!tasks.length && !taskInput && (
+          {wide && !previous && !tasks.length && !taskInput && (
             <Pressable
               onPress={() => onTaskInput(true)}
               disabled={interactionDisabled}
@@ -921,7 +849,9 @@ function Day({
               />
             </View>
           )}
-          {wide && <Upcoming index={agenda} date={date} colors={colors} onOpen={openEvent} onDay={onDay} />}
+          {wide && !previous && (
+            <Upcoming index={agenda} date={date} colors={colors} onOpen={openEvent} onDay={onDay} />
+          )}
         </View>
         <View
           style={
@@ -934,57 +864,65 @@ function Day({
             }
           }
         >
-          {!wide && (
+          {!wide && (events.length > 0 || !compactPlan) && (
             <View style={s.sectionRule}>
               <Rule colors={colors} />
             </View>
           )}
-          <View style={[s.sectionHeading, { minHeight: 44 }]}>
-            <Text style={[s.sectionTitle, { color: colors.text }]}>Заметка дня</Text>
-            {openNoteAction}
+          {wide && (
+            <View style={[s.sectionHeading, { minHeight: 44 }]}>
+              <Text style={[s.sectionTitle, { color: colors.text }]}>Заметка дня</Text>
+              {openNoteAction}
+            </View>
+          )}
+          <View style={!wide && s.inlineNote}>
+            {!wide && openNoteAction}
+            <View ref={bodyAnchor} collapsable={false} style={!wide && { flex: 1, minWidth: 0 }}>
+              {renderEditor({
+                note: bodyNote,
+                dark,
+                autoFocus: false,
+                active,
+                embedded: true,
+                readOnly: disabled,
+                onScrollAttempt,
+                visibleViewport,
+                onCaretChange:
+                  Platform.OS === "ios"
+                    ? (caret) => {
+                        if (bodyAnchor.current) onCaret(date, bodyAnchor.current, caret);
+                      }
+                    : undefined,
+                placeholder: wide ? "Продолжить мысль…" : "Заметка дня…",
+                onChange: (content) => repository.updateDailyBody(date, content),
+              })}
+            </View>
           </View>
-          <View ref={bodyAnchor} collapsable={false}>
-            {renderEditor({
-              note: bodyNote,
-              dark,
-              autoFocus: false,
-              active,
-              embedded: true,
-              readOnly: disabled,
-              onScrollAttempt,
-              visibleViewport,
-              onCaretChange:
-                Platform.OS === "ios"
-                  ? (caret) => {
-                      if (bodyAnchor.current) onCaret(date, bodyAnchor.current, caret);
-                    }
-                  : undefined,
-              placeholder: "Продолжить мысль…",
-              onChange: (content) => repository.updateDailyBody(date, content),
-            })}
-          </View>
-          <View style={s.sectionRule}>
+          <View style={wide && s.sectionRule}>
             <Rule colors={colors} />
           </View>
-          <View style={s.sectionHeading}>
-            <View style={s.inboxTitle}>
-              <Text style={[s.sectionTitle, { color: colors.text }]}>Инбокс</Text>
+          {(captures.length > 0 || !previous) && (
+            <View style={s.sectionHeading}>
+              <Text accessibilityRole="header" style={[s.sectionTitle, { color: colors.text }]}>
+                Инбокс
+              </Text>
               {captures.length > 0 && (
-                <View style={[s.badge, { backgroundColor: colors.tool }]}>
-                  <Text style={{ color: colors.text, fontSize: 13 }}>{captures.length}</Text>
-                </View>
+                <Text style={{ color: colors.muted, fontVariant: ["tabular-nums"], fontSize: 13 }}>
+                  {captures.length}
+                </Text>
               )}
             </View>
-            <Text style={{ color: colors.muted, fontSize: 13 }}>За день</Text>
-          </View>
-          {!captures.length && (
-            <Text style={[s.emptyText, { color: colors.muted }]}>Быстрые мысли останутся здесь.</Text>
+          )}
+          {!captures.length && !previous && (
+            <Text style={[s.emptyText, { color: colors.muted }]}>
+              Напиши, добавь фото или запиши голосовое.
+            </Text>
           )}
           {captures
             .slice(-messageLimit)
             .reverse()
             .map(({ node, ...item }) => {
-              const target = item.noteId ? allNotes.find((note) => note.id === item.noteId) : undefined;
+              const target = item.noteId ? targets.get(item.noteId) : undefined;
               const text = target
                 ? target.title.trim() || (item.kind === "meeting" ? "Встреча" : "Без названия")
                 : item.text;
@@ -993,15 +931,20 @@ function Day({
                   ? recordingState.playback
                   : null;
               return (
-                <CaptureRow
+                <InboxMessage
                   key={item.id}
                   {...item}
                   text={text}
-                  open={openCapture}
-                  {...{ reveal, colors, active, photos, desktop, interactionDisabled }}
+                  act={openCapture}
+                  seek={seek}
+                  favorite={!!target && noteIsFavorite(target)}
+                  caption={
+                    item.photoId && typeof node.attrs?.caption === "string" ? node.attrs.caption : undefined
+                  }
+                  {...{ reveal, colors, active, photos, interactionDisabled }}
                   missing={Boolean(item.noteId && !target)}
                   playing={playback?.status === "playing"}
-                  position={playback?.positionMs}
+                  position={playback?.status !== "stopped" ? playback?.positionMs : undefined}
                   recording={item.kind === "audio" && Boolean(recordingState?.active)}
                 />
               );
@@ -1016,6 +959,7 @@ function Day({
 }
 
 type DailyInboxProps = {
+  onDeleted: (id: string) => void;
   notes: Note[];
   onTasks: () => void;
   command: InboxCommand | null;
@@ -1064,7 +1008,9 @@ export function DailyInbox(props: DailyInboxProps) {
   const [options, setOptions] = useState(false);
   const [week, setWeek] = useState(false);
   const [meetingDay, setMeetingDay] = useState<string | null>(null);
-  const [capture, setCapture] = useState<{ day: string; item: DailyCapture } | null>(null);
+  const [capture, setCapture] = useState<{ day: string; item: DailyCapture; deleting?: boolean } | null>(
+    null,
+  );
   const [sending, setSending] = useState(false);
   const inFlight = useRef(false);
   const [error, setError] = useState("");
@@ -1084,9 +1030,18 @@ export function DailyInbox(props: DailyInboxProps) {
       setReceipt("");
     }
   }, [active]);
+  const [tip, setTip] = useState(false);
+  useEffect(() => {
+    if (!tip) return;
+    const timeout = setTimeout(() => setTip(false), 4500);
+    return () => clearTimeout(timeout);
+  }, [tip]);
+  const transport = hasTransport(recordingState);
+  const holding = !!recordingState.held && recordingState.phase !== "idle";
   const [composerFocused, setComposerFocused] = useState(false);
   const [composerWidth, setComposerWidth] = useState(0);
   const [feedWidth, setFeedWidth] = useState(0);
+  const [feedHeight, setFeedHeight] = useState(0);
   const composerRef = useRef<TextInput>(null);
   const isActive = useRef(active);
   isActive.current = active;
@@ -1104,7 +1059,7 @@ export function DailyInbox(props: DailyInboxProps) {
     input.style.height = `${height}px`;
     input.scrollTop = caretAtEnd ? input.scrollHeight : previousScroll;
     setInputHeight(height);
-  }, [draft, viewportWidth, composerWidth, active]);
+  }, [draft, viewportWidth, composerWidth, active, transport]);
   const setDate = (value: string) => setSession((old) => ({ ...old, date: value }));
   const setDraft = (value: string) =>
     setSession((old) => ({ ...old, drafts: { ...old.drafts, [date]: value } }));
@@ -1116,7 +1071,30 @@ export function DailyInbox(props: DailyInboxProps) {
   const restoreOffset = useRef(session.scrollOffset);
   const restoreTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const atBottom = useRef(false);
+  const [reduce, setReduce] = useState(false);
   const busy = useRef(false);
+  const pendingDay = useRef<string | null>(null);
+  const revealDayFrame = useRef<number | null>(null);
+  const cancelRevealDay = useCallback(() => {
+    pendingDay.current = null;
+    busy.current = false;
+    if (revealDayFrame.current != null) cancelAnimationFrame(revealDayFrame.current);
+    revealDayFrame.current = null;
+  }, []);
+  // RN Web measures children asynchronously. Wait for the new day itself,
+  // not a guessed delay that can expire before its embedded editor mounts.
+  const layoutDay = useListAction((day: string, top: number) => {
+    positions.current[day] = top;
+    if (pendingDay.current !== day || top <= 0 || !isActive.current) return;
+    if (revealDayFrame.current != null) cancelAnimationFrame(revealDayFrame.current);
+    revealDayFrame.current = requestAnimationFrame(() => {
+      revealDayFrame.current = null;
+      if (pendingDay.current !== day || !isActive.current) return;
+      scroll.current?.scrollTo({ y: Math.max(0, top - 12), animated: !reduce });
+      busy.current = false;
+    });
+  });
+  useEffect(() => cancelRevealDay, [cancelRevealDay]);
   const latest = useRef({ days, date, draft });
   latest.current = { days, date, draft };
   const nativePull = useRef<{
@@ -1245,9 +1223,9 @@ export function DailyInbox(props: DailyInboxProps) {
   const wheelResetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const drag = useRef(new Animated.Value(0)).current;
   const [ready, setReady] = useState(false);
-  const [reduce, setReduce] = useState(false);
   useEffect(() => {
     if (active) return;
+    cancelRevealDay();
     // Only resign this page's input; a newer page may already own the keyboard.
     composerRef.current?.blur();
     setComposerFocused(false);
@@ -1293,6 +1271,7 @@ export function DailyInbox(props: DailyInboxProps) {
       restoreOffset.current = 0;
       offset.current = 0;
       setSession((old) => ({ ...old, date: day, days: [day], scrollOffset: 0 }));
+      cancelRevealDay();
       positions.current = {};
       scroll.current?.scrollTo({ y: 0, animated: false });
     },
@@ -1309,7 +1288,7 @@ export function DailyInbox(props: DailyInboxProps) {
     busy.current = true;
     haptic();
     const previous = addDays(latest.current.days.at(-1)!, -1);
-    const oldOffset = offset.current;
+    pendingDay.current = previous;
     setSession((old) => ({
       ...old,
       days: [...old.days, previous],
@@ -1318,14 +1297,7 @@ export function DailyInbox(props: DailyInboxProps) {
     setReady(false);
     drag.setValue(0);
     wheelEffort.current = 0;
-    setTimeout(() => {
-      scroll.current?.scrollTo({
-        y: Math.max(oldOffset, (positions.current[previous] ?? oldOffset) - 12),
-        animated: !reduce,
-      });
-      busy.current = false;
-    }, 90);
-  }, [drag, reduce, setSession]);
+  }, [drag, setSession]);
   const appendRef = useRef(append);
   appendRef.current = append;
   const pan = useRef(
@@ -1392,6 +1364,12 @@ export function DailyInbox(props: DailyInboxProps) {
       }
     }
     if (Platform.OS !== "ios" && contentOffset.y > max + 70) appendRef.current();
+    const pending = pendingDay.current;
+    if (pending) {
+      const remaining = (positions.current[pending] ?? Infinity) - contentOffset.y;
+      if (remaining > 21) return;
+      pendingDay.current = null;
+    }
     const visible = [...latest.current.days]
       .reverse()
       .find((day) => (positions.current[day] ?? Infinity) <= contentOffset.y + 60);
@@ -1404,6 +1382,7 @@ export function DailyInbox(props: DailyInboxProps) {
   };
   const scrollAttempt = (deltaY: number) => {
     if (!isActive.current) return;
+    if (deltaY < 0 && !busy.current) cancelRevealDay();
     if (!Number.isFinite(deltaY) || !atBottom.current || deltaY <= 0 || busy.current) {
       resetWheel();
       return;
@@ -1442,9 +1421,9 @@ export function DailyInbox(props: DailyInboxProps) {
     setSession((old) => ({ ...old, photoDrafts: { ...old.photoDrafts, [date]: value } }));
   }
   const choosingPhoto = useRef(false);
-  async function pick(file?: File | string) {
+  async function pick(file?: File | string, replace = false) {
     if (inFlight.current || choosingPhoto.current) return;
-    if (photo) {
+    if (photo && !replace) {
       setError("Сначала отправь или убери выбранное фото.");
       return;
     }
@@ -1547,7 +1526,8 @@ export function DailyInbox(props: DailyInboxProps) {
       if (as === "note" && isActive.current) {
         Keyboard.dismiss();
         onOpen(id);
-      } else if (isActive.current) setReceipt(as === "task" ? "Задача добавлена" : "В инбоксе");
+      } else if (isActive.current && as === "task") setReceipt("Задача добавлена");
+      else if (isActive.current) AccessibilityInfo.announceForAccessibility("В инбоксе");
     } catch (error) {
       if (!(error instanceof PendingWrite)) setError(draftMessage(error));
     } finally {
@@ -1555,20 +1535,11 @@ export function DailyInbox(props: DailyInboxProps) {
       setSending(false);
     }
   }
-  function recordMeeting() {
+  async function recordMeeting() {
     if (!recordings || recordingState.phase !== "idle") return;
-    const today = localDateKey();
-    const id = repository.schedule({
-      date: today,
-      time: localTime(),
-      minutes: 30,
-      title: "Встреча",
-      repeat: "none",
-    });
-    if (!id) return;
     setOptions(false);
-    void recordings.start({ kind: "meeting", dailyDate: today, noteId: id, meetingId: id });
-    onOpen(id);
+    await recordings.start({ kind: "meeting", dailyDate: localDateKey() });
+    if (isActive.current) recordings.openActiveMeeting();
   }
   const { marked, counts } = useMemo(() => {
     const marked = new Set(notes.map(dailyNoteDate).filter((v): v is string => Boolean(v)));
@@ -1591,7 +1562,8 @@ export function DailyInbox(props: DailyInboxProps) {
         Keyboard.dismiss();
         setOptions(true);
       }}
-      style={desktop ? s.desktopComposerButton : { backgroundColor: colors.tool, width: 44, height: 44 }}
+      iconColor={colors.muted}
+      style={{ width: 44, height: 44 }}
     />
   );
   const sendButton =
@@ -1606,10 +1578,9 @@ export function DailyInbox(props: DailyInboxProps) {
         onPress={() => void send()}
         style={{
           backgroundColor: colors.lime,
-          width: desktop ? 36 : 44,
-          height: desktop ? 36 : 44,
-          borderRadius: desktop ? 8 : 22,
-          opacity: 1,
+          width: 44,
+          height: 44,
+          borderRadius: 22,
         }}
       />
     ) : (
@@ -1619,7 +1590,7 @@ export function DailyInbox(props: DailyInboxProps) {
         date={date}
         colors={colors}
         disabled={loading || !active}
-        desktop={desktop}
+        onTip={setTip}
       />
     );
   // Do not recreate the calendar, every capture, and the WK editors on a
@@ -1643,6 +1614,7 @@ export function DailyInbox(props: DailyInboxProps) {
           onLayout={(e) => {
             if (!isActive.current) return;
             if (desktop) setFeedWidth(e.nativeEvent.layout.width);
+            setFeedHeight(e.nativeEvent.layout.height);
             viewportHeight.current = e.nativeEvent.layout.height;
             atBottom.current = contentHeight.current <= viewportHeight.current + offset.current + 8;
             requestCaretLayout(true);
@@ -1665,11 +1637,15 @@ export function DailyInbox(props: DailyInboxProps) {
             if (changed) requestCaretLayout(true);
           }}
           onScroll={handleScroll}
+          onTouchStart={() => {
+            if (!busy.current && pendingDay.current) cancelRevealDay();
+          }}
           {...(Platform.OS === "ios"
             ? {
                 alwaysBounceVertical: true,
                 onScrollBeginDrag: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
                   if (!isActive.current) return;
+                  cancelRevealDay();
                   nativeDragging.current = true;
                   manualCaretScroll.current = true;
                   pendingCaretReveal.current = false;
@@ -1720,8 +1696,11 @@ export function DailyInbox(props: DailyInboxProps) {
             <View
               key={day}
               testID={`daily-day-${day}`}
+              // Keep the last date selectable even for an empty day on a tall display.
+              // Only this last wrapper grows. Earlier days keep their natural height.
+              style={days.length > 1 && day === days.at(-1) && { minHeight: Math.max(0, feedHeight - 120) }}
               onLayout={(e) => {
-                positions.current[day] = e.nativeEvent.layout.y;
+                layoutDay(day, e.nativeEvent.layout.y);
               }}
             >
               <Day
@@ -1751,9 +1730,15 @@ export function DailyInbox(props: DailyInboxProps) {
                   setMeetingDay(day);
                 }}
                 onDay={select}
-                onCapture={(day, item) => setCapture({ day, item })}
+                onCapture={(day, item, deleting) => {
+                  if (deleting && !item.noteId) {
+                    const id = repository.deleteCapture(day, item, "message");
+                    if (id) return props.onDeleted(id);
+                  }
+                  setCapture({ day, item, deleting });
+                }}
                 wide={desktop && feedWidth >= 720}
-                showDateHeading={!desktop || day !== days[0]}
+                previous={day !== days[0]}
                 task={session.taskDrafts[day] ?? ""}
                 taskInput={session.taskInputs[day] ?? false}
                 onTask={(value) =>
@@ -1835,6 +1820,8 @@ export function DailyInbox(props: DailyInboxProps) {
       session.taskInputs,
       marked,
       feedWidth,
+      feedHeight,
+      layoutDay,
       editorViewport,
       ready,
       append,
@@ -1855,26 +1842,20 @@ export function DailyInbox(props: DailyInboxProps) {
       {...webA11y({ hidden: !active })}
     >
       {feed}
-      {Boolean(photo) && (
-        <View
-          style={[controls.row, { paddingHorizontal: 18, paddingTop: 6, backgroundColor: colors.background }]}
+      {tip && !transport && !holding && !draft && !photo && !recordingState.error && (
+        <Pressable
+          testID="hands-free"
+          accessibilityRole="button"
+          accessibilityLabel="Записать без удержания"
+          onPress={() => {
+            setTip(false);
+            void recordings?.start({ kind: "voice", dailyDate: date });
+          }}
+          style={[s.coach, { backgroundColor: colors.surface, borderColor: colors.line }]}
         >
-          <Image
-            source={{ uri: photo }}
-            style={{ width: 66, height: 60, borderRadius: 10 }}
-            testID="draft-photo"
-            accessibilityLabel="Выбранное фото"
-          />
-          <Text style={{ color: colors.muted, fontSize: 14, flex: 1 }}>{sending ? "Сохраняю…" : "Фото"}</Text>
-          <IconButton
-            name="x"
-            colors={colors}
-            label="Убрать фото"
-            testID="discard-photo"
-            disabled={sending}
-            onPress={() => setPhoto("")}
-          />
-        </View>
+          <Text style={{ color: colors.muted, fontSize: 13, flexShrink: 1 }}>Удерживай микрофон или</Text>
+          <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>запиши без рук</Text>
+        </Pressable>
       )}
       {Boolean(error) && (
         <View style={[controls.row, { paddingHorizontal: 16 }]}>
@@ -1884,140 +1865,171 @@ export function DailyInbox(props: DailyInboxProps) {
           <IconButton name="x" colors={colors} label="Закрыть" onPress={() => setError("")} />
         </View>
       )}
-      <View style={[s.composer, desktop && s.desktopComposer, { backgroundColor: colors.background }]}>
-        {!desktop && attachmentButton}
-        <View
-          onLayout={desktop ? (event) => setComposerWidth(event.nativeEvent.layout.width) : undefined}
-          testID="composer-shell"
-          style={[
-            s.composerShell,
-            desktop && s.desktopComposerShell,
-            {
-              backgroundColor: colors.tool,
-              borderColor: composerFocused ? colors.accent : colors.line,
-            },
-          ]}
-        >
-          {recordingState.active?.kind === "voice" ||
-          (recordingState.phase === "starting" && recordingState.startingKind === "voice") ? (
-            <VoiceRecordingHint
-              state={recordingState}
-              colors={colors}
-              onCancel={() => {
-                void recordings?.cancel();
-              }}
-            />
-          ) : (
-            <DraftInput
-              // UIKit retains the foreground attributes of native-owned text.
-              // Recreate only this field on a theme change using the saved draft.
-              key={
-                Platform.OS === "web"
-                  ? "composer"
-                  : `${date}:${dark ? "dark" : "light"}:${session.draftVersion || 0}`
-              }
-              ref={composerRef}
-              testID="daily-composer"
-              onFocus={() => {
-                if (isActive.current) setComposerFocused(true);
-                else composerRef.current?.blur();
-              }}
-              onBlur={() => setComposerFocused(false)}
-              accessibilityLabel="Быстрая заметка"
-              placeholder={photo ? "Подпись к фото…" : desktop ? "Записать мысль…" : "Добавить в Doompile…"}
-              placeholderTextColor={colors.muted}
-              multiline
-              numberOfLines={Platform.OS === "web" ? 1 : undefined}
-              onContentSizeChange={(event) => {
-                if (Platform.OS !== "web")
-                  setInputHeight(Math.max(44, Math.min(140, event.nativeEvent.contentSize.height)));
-              }}
-              value={draft}
-              editable={!loading && active && !sending}
-              onChangeText={setDraft}
-              {...(Platform.OS === "macos"
-                ? {
-                    // AppKit replaces the entire readable type list here.
-                    // Keep plain text available alongside PNG and TIFF.
-                    pastedTypes: ["string", "image"],
-                    onPaste: (event: { nativeEvent: { dataTransfer?: { files?: { uri?: string }[] } } }) => {
-                      const files = event.nativeEvent.dataTransfer?.files ?? [];
-                      if (files.length === 1 && files[0].uri) void pick(files[0].uri);
-                    },
-                    keyDownEvents: [{ key: "Enter", metaKey: true }],
-                    onKeyDown: (event: {
-                      nativeEvent: {
-                        key: string;
-                        metaKey?: boolean;
-                        shiftKey?: boolean;
-                        altKey?: boolean;
-                        ctrlKey?: boolean;
-                        repeat?: boolean;
-                      };
-                    }) => {
-                      const key = event.nativeEvent;
-                      if (
-                        key.key === "Enter" &&
-                        key.metaKey &&
-                        !key.shiftKey &&
-                        !key.altKey &&
-                        !key.ctrlKey &&
-                        !key.repeat
-                      )
-                        void send();
-                    },
-                  }
-                : {})}
-              onKeyPress={(event) => {
-                if (Platform.OS === "macos") return;
-                const native = event.nativeEvent as unknown as {
-                  key: string;
-                  metaKey?: boolean;
-                  ctrlKey?: boolean;
-                };
-                if (
-                  native.key === "Enter" &&
-                  (native.metaKey || native.ctrlKey) &&
-                  !(native as { shiftKey?: boolean }).shiftKey &&
-                  !(native as { isComposing?: boolean }).isComposing
-                ) {
-                  event.preventDefault();
-                  // WebKit can deliver the key before React has committed the
-                  // preceding input event. Read this field's current value.
-                  const value =
-                    Platform.OS === "web"
-                      ? (event.currentTarget as unknown as HTMLTextAreaElement).value
-                      : undefined;
-                  void send("message", value);
+      {!transport && (
+        <View style={[s.composer, desktop && s.desktopComposer, { backgroundColor: colors.background }]}>
+          <View
+            onLayout={desktop ? (event) => setComposerWidth(event.nativeEvent.layout.width) : undefined}
+            testID="composer-shell"
+            style={[
+              s.composerShell,
+              desktop && s.desktopComposerShell,
+              {
+                backgroundColor: colors.surface,
+                borderColor: composerFocused ? colors.accent : colors.line,
+              },
+            ]}
+          >
+            {!holding && attachmentButton}
+            {!holding && !!photo && (
+              <Pressable
+                onPress={() => setPhoto("")}
+                testID="discard-photo"
+                disabled={sending}
+                accessibilityLabel="Убрать фото"
+                accessibilityRole="button"
+                style={s.thumb}
+              >
+                <Image
+                  source={{ uri: photo }}
+                  testID="draft-photo"
+                  accessibilityLabel="Выбранное фото"
+                  style={{ width: 42, height: 42, borderRadius: 13 }}
+                />
+                <View style={[s.thumbX, { backgroundColor: colors.text }]}>
+                  <Icon name="x" size={13} color={colors.background} />
+                </View>
+              </Pressable>
+            )}
+            {holding ? (
+              <VoiceRecordingHint state={recordingState} controller={recordings} colors={colors} />
+            ) : (
+              <DraftInput
+                // UIKit retains the foreground attributes of native-owned text.
+                // Recreate only this field on a theme change using the saved draft.
+                key={
+                  Platform.OS === "web"
+                    ? "composer"
+                    : `${date}:${dark ? "dark" : "light"}:${session.draftVersion || 0}`
                 }
-              }}
-              style={[
-                s.composerInput,
-                desktop && s.desktopComposerInput,
-                { height: inputHeight },
-                {
-                  color: colors.text,
-                  backgroundColor: "transparent",
-                },
-              ]}
-            />
-          )}
-          {(draft.length > 90 || draft.includes("\n")) && (
-            <IconButton
-              name="maximize2"
-              colors={colors}
-              label="Продолжить в заметке"
-              testID="expand-draft"
-              onPress={() => void send("note")}
-              disabled={sending}
-              style={{ width: desktop ? 36 : 44, height: 44 }}
-            />
-          )}
-          {desktop && attachmentButton}
-          {desktop && sendButton}
+                ref={composerRef}
+                testID="daily-composer"
+                onFocus={() => {
+                  if (isActive.current) setComposerFocused(true);
+                  else composerRef.current?.blur();
+                }}
+                onBlur={() => setComposerFocused(false)}
+                accessibilityLabel="Быстрая заметка"
+                placeholder={
+                  photo
+                    ? "Подпись к фото…"
+                    : date === localDateKey()
+                      ? "Записать мысль…"
+                      : "В инбокс · " + compactDate.format(dateFromKey(date))
+                }
+                placeholderTextColor={colors.muted}
+                multiline
+                numberOfLines={Platform.OS === "web" ? 1 : undefined}
+                onContentSizeChange={(event) => {
+                  if (Platform.OS !== "web")
+                    setInputHeight(Math.max(44, Math.min(140, event.nativeEvent.contentSize.height)));
+                }}
+                value={draft}
+                editable={!loading && active && !sending}
+                onChangeText={setDraft}
+                {...(Platform.OS === "macos"
+                  ? {
+                      // AppKit replaces the entire readable type list here.
+                      // Keep plain text available alongside PNG and TIFF.
+                      pastedTypes: ["string", "image"],
+                      onPaste: (event: {
+                        nativeEvent: { dataTransfer?: { files?: { uri?: string }[] } };
+                      }) => {
+                        const files = event.nativeEvent.dataTransfer?.files ?? [];
+                        if (files.length === 1 && files[0].uri) void pick(files[0].uri);
+                      },
+                      keyDownEvents: [{ key: "Enter", metaKey: true }],
+                      onKeyDown: (event: {
+                        nativeEvent: {
+                          key: string;
+                          metaKey?: boolean;
+                          shiftKey?: boolean;
+                          altKey?: boolean;
+                          ctrlKey?: boolean;
+                          repeat?: boolean;
+                        };
+                      }) => {
+                        const key = event.nativeEvent;
+                        if (
+                          key.key === "Enter" &&
+                          key.metaKey &&
+                          !key.shiftKey &&
+                          !key.altKey &&
+                          !key.ctrlKey &&
+                          !key.repeat
+                        )
+                          void send();
+                      },
+                    }
+                  : {})}
+                onKeyPress={(event) => {
+                  if (Platform.OS === "macos") return;
+                  const native = event.nativeEvent as unknown as {
+                    key: string;
+                    metaKey?: boolean;
+                    ctrlKey?: boolean;
+                  };
+                  if (
+                    native.key === "Enter" &&
+                    (native.metaKey || native.ctrlKey) &&
+                    !(native as { shiftKey?: boolean }).shiftKey &&
+                    !(native as { isComposing?: boolean }).isComposing
+                  ) {
+                    event.preventDefault();
+                    // WebKit can deliver the key before React has committed the
+                    // preceding input event. Read this field's current value.
+                    const value =
+                      Platform.OS === "web"
+                        ? (event.currentTarget as unknown as HTMLTextAreaElement).value
+                        : undefined;
+                    void send("message", value);
+                  }
+                }}
+                style={[
+                  s.composerInput,
+                  { height: inputHeight },
+                  {
+                    color: colors.text,
+                    backgroundColor: "transparent",
+                  },
+                ]}
+              />
+            )}
+            {(draft.length > 90 || draft.includes("\n")) && (
+              <IconButton
+                name="maximize2"
+                colors={colors}
+                label="Продолжить в заметке"
+                testID="expand-draft"
+                onPress={() => void send("note")}
+                disabled={sending}
+                style={{ width: desktop ? 36 : 44, height: 44 }}
+              />
+            )}
+            {!holding && !photo && !draft && (
+              <IconButton
+                name="image"
+                label="Добавить фото"
+                testID="quick-photo"
+                colors={colors}
+                iconColor={colors.muted}
+                disabled={loading || !active || sending}
+                onPress={() => void pick()}
+              />
+            )}
+            {sendButton}
+          </View>
         </View>
-        {!desktop && sendButton}
-      </View>
+      )}
       {Boolean(receipt) && !error && !draft && !photo && (
         <View
           pointerEvents="none"
@@ -2047,7 +2059,7 @@ export function DailyInbox(props: DailyInboxProps) {
             colors={colors}
             icon="image-plus"
             testID="pick-photo"
-            onPress={() => void pick()}
+            onPress={() => void pick(undefined, !!photo)}
           />
           <Action
             label={draft.trim() || photo ? "Продолжить в заметке" : "Длинная заметка"}
@@ -2077,6 +2089,19 @@ export function DailyInbox(props: DailyInboxProps) {
               setMeetingDay(date);
             }}
           />
+          {recordings && (
+            <Action
+              label="Голосовое без удержания"
+              icon="mic"
+              colors={colors}
+              testID="start-voice"
+              disabled={recordingState.phase !== "idle"}
+              onPress={() => {
+                setOptions(false);
+                void recordings.start({ kind: "voice", dailyDate: date });
+              }}
+            />
+          )}
           {recordings && (
             <Action
               label="Записать встречу сейчас"
@@ -2134,6 +2159,7 @@ export function DailyInbox(props: DailyInboxProps) {
       {capture && (
         <CaptureActions
           {...capture}
+          onDeleted={props.onDeleted}
           close={() => setCapture(null)}
           photos={photos}
           repository={repository}
@@ -2209,26 +2235,22 @@ const s = StyleSheet.create({
     justifyContent: "space-between",
   },
   desktopFeed: { paddingHorizontal: 28, paddingBottom: 8 },
-  desktopDay: { paddingBottom: 30, minHeight: 370 },
-  desktopComposer: { paddingHorizontal: 28, paddingTop: 14, paddingBottom: 24 },
-  desktopComposerShell: {
-    overflow: "visible",
-    flexDirection: "row",
-    alignItems: "flex-end",
-    borderRadius: 10,
-    maxHeight: 150,
-    paddingRight: 5,
-    paddingVertical: 4,
-    gap: 3,
+  desktopDay: { paddingBottom: 30 },
+  desktopComposer: {
+    paddingHorizontal: 28,
+    paddingTop: 14,
+    paddingBottom: 24,
+    width: "100%",
+    maxWidth: 836,
+    alignSelf: "center",
   },
-  desktopComposerInput: { paddingLeft: 15, paddingRight: 8 },
-  desktopComposerButton: { width: 36, height: 36, borderRadius: 8 },
-  calendar: { paddingHorizontal: 20, paddingTop: 5 },
+  desktopComposerShell: { borderRadius: 19, paddingHorizontal: 6 },
+  calendar: { paddingHorizontal: 20 },
   calendarTitle: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 7,
+    marginBottom: 3,
   },
   monthButton: {
     flexShrink: 1,
@@ -2266,53 +2288,31 @@ const s = StyleSheet.create({
     height: 38,
   },
   feed: { paddingHorizontal: 20, paddingBottom: 8 },
-  day: { paddingBottom: 22, minHeight: 340 },
-  dayHeading: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingTop: 7,
-  },
-  dayLabel: { fontSize: 16, fontWeight: "600", letterSpacing: 0.2 },
+  day: { paddingBottom: 20 },
+  dayHeading: { flexDirection: "row", alignItems: "center", gap: 16, paddingTop: 32, paddingBottom: 22 },
+  dayRule: { height: 1, flex: 1 },
+  dayLabel: { fontSize: 18, fontWeight: "700", letterSpacing: -0.35, flexShrink: 1, textAlign: "center" },
   sectionHeading: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     minHeight: 46,
   },
-  sectionTitle: { fontSize: 19, fontWeight: "700", letterSpacing: -0.25 },
+  sectionTitle: { fontSize: 18, fontWeight: "600", letterSpacing: -0.35 },
   taskTools: { flexDirection: "row", alignItems: "center", gap: 3 },
-  taskRow: {
+  inlineNote: { flexDirection: "row-reverse", alignItems: "flex-start", paddingTop: 2 },
+  taskRow: { flexDirection: "row", alignItems: "flex-start" },
+  taskLink: {
+    flex: 1,
     flexDirection: "row",
-    gap: 12,
-    minHeight: 39,
+    minHeight: 44,
     alignItems: "center",
-    paddingVertical: 5,
-  },
-  checkbox: {
-    width: 22,
-    height: 22,
-    borderWidth: 1.5,
-    borderRadius: 5,
-    alignItems: "center",
-    justifyContent: "center",
+    paddingVertical: 6,
+    gap: 6,
   },
   taskText: { flex: 1, fontSize: 16, lineHeight: 23 },
   emptyText: { fontSize: 15, lineHeight: 23, paddingVertical: 6 },
-  sectionRule: { marginTop: 7, marginBottom: 2 },
-  inboxTitle: { flexDirection: "row", alignItems: "center", gap: 9 },
-  badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 20 },
-  messageIcon: { width: 34, height: 34, borderRadius: 12, alignItems: "center", justifyContent: "center" },
-  capture: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingVertical: 12,
-  },
-  captureContent: { flex: 1, minWidth: 0, gap: 3 },
-  captureTime: { fontSize: 12, marginTop: 4 },
+  sectionRule: { marginTop: 12, marginBottom: 5 },
   taskEntry: { flexDirection: "row", alignItems: "center" },
   taskField: {
     flex: 1,
@@ -2328,24 +2328,48 @@ const s = StyleSheet.create({
     gap: 8,
     justifyContent: "center",
   },
+  coach: {
+    alignSelf: "center",
+    flexDirection: "row",
+    gap: 4,
+    paddingHorizontal: 14,
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    minHeight: 44,
+    alignItems: "center",
+  },
+  thumb: { height: 44, width: 52, alignItems: "center", justifyContent: "center" },
+  thumbX: {
+    position: "absolute",
+    right: 0,
+    top: -1,
+    borderRadius: 9,
+    width: 18,
+    height: 18,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   composer: {
     flexDirection: "row",
     alignItems: "flex-end",
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 14,
+    paddingHorizontal: 12,
+    paddingTop: 9,
+    paddingBottom: 10,
   },
   composerShell: {
     flexDirection: "row",
     alignItems: "flex-end",
     flex: 1,
     minWidth: 0,
-    minHeight: 44,
-    maxHeight: 142,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 24,
-    overflow: "hidden",
+    minHeight: 54,
+    maxHeight: 154,
+    padding: 5,
+    borderWidth: 1,
+    borderRadius: 27,
+    shadowColor: "#151820",
+    shadowOpacity: 0.055,
+    shadowRadius: 9,
+    shadowOffset: { width: 0, height: 2 },
   },
   composerInput: {
     flex: 1,
@@ -2354,7 +2378,7 @@ const s = StyleSheet.create({
     minHeight: 44,
     maxHeight: 140,
     borderWidth: 0,
-    paddingHorizontal: 17,
+    paddingHorizontal: 3,
     paddingTop: 11,
     paddingBottom: 10,
     fontSize: 16,

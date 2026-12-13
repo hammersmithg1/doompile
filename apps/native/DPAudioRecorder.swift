@@ -26,6 +26,12 @@ final class DPAudioRecorder: RCTEventEmitter {
     @objc func start(_ options: NSDictionary, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         store.start(options as? [String: Any] ?? [:]) { result in switch result { case .success(let value): resolve(value); case .failure(let error): self.reject(reject, error) } }
     }
+    @objc func setPaused(_ id: String, paused: Bool, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        do { try store.setPaused(id, paused: paused); resolve(nil) } catch { self.reject(reject, error) }
+    }
+    @objc func level(_ id: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        resolve(store.level(id))
+    }
     @objc func setMode(_ kind: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) { do { resolve(try store.setMode(kind)) } catch { self.reject(reject, error) } }
     @objc func stop(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) { do { resolve(try store.stop()) } catch { self.reject(reject, error) } }
     @objc func cancel(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) { do { try store.cancel(); resolve(nil) } catch { self.reject(reject, error) } }
@@ -76,6 +82,14 @@ final class DPAudioRecorder: RCTEventEmitter {
             #endif
             resolve(nil)
         } catch { self.reject(reject, error) }
+    }
+    @objc func seek(_ id: String, milliseconds: NSNumber, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        store.seek(id, milliseconds: milliseconds.doubleValue) { result in
+            switch result {
+            case .success: resolve(nil)
+            case .failure(let error): self.reject(reject, error)
+            }
+        }
     }
     @objc func pause(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) { store.pause(); resolve(store.playback) }
 }

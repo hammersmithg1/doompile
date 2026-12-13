@@ -1353,7 +1353,7 @@ final class PreviewTests: XCTestCase {
         XCTAssertTrue(playing.waitForExistence(timeout: 5), "The captured native file must be playable")
         playing.tap()
 
-        require(microphone, "the microphone before locking a meeting")
+        require(microphone, "the microphone before locking a voice message")
         let start = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
 #if os(macOS)
         start.click(forDuration: 1.0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -110)),
@@ -1362,7 +1362,30 @@ final class PreviewTests: XCTestCase {
         start.press(forDuration: 1.0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -110)),
                     withVelocity: .slow, thenHoldForDuration: 0.7)
 #endif
-        require(control("stop-meeting"), "the latched meeting Stop button after releasing the gesture")
+        require(control("send-voice"), "a locked voice message after releasing the gesture")
+        XCTAssertFalse(control("stop-meeting").exists, "Locking a voice must never silently change its type")
+        XCTAssertFalse(control("daily-composer").exists, "The locked controls replace the input")
+        require(control("pause-recording"), "the recording pause button")
+        control("pause-recording").tap()
+        require(control("resume-recording"), "the same paused recording")
+        capture("preview-voice-locked-paused-light")
+        require(control("voice-to-meeting"), "explicit conversion to a meeting")
+        control("voice-to-meeting").tap()
+        require(control("stop-meeting"), "the latched meeting Stop button after converting the recording")
+        require(control("resume-recording"), "switching to a meeting preserves the pause")
+        tapControl("open-live-meeting")
+        require(command("Заметки встречи"), "the working note before finalization", timeout: 45)
+        require(control("resume-recording"), "the same paused mic in the working note")
+        XCTAssertFalse(control("open-live-meeting").exists)
+        capture("preview-meeting-live-notes-light")
+#if os(macOS)
+        tapControl("nav-daily")
+#else
+        tapControl("back-to-notes")
+#endif
+        require(control("open-live-meeting"), "return to the same working note from Daily")
+        tapControl("resume-recording")
+        require(control("pause-recording"), "resumed microphone after leaving notes")
 #if os(macOS)
         // RN macOS flattens the parent View out of AX. The actual released
         // recording must retain its enabled Stop and exact recording phase.
@@ -1370,7 +1393,7 @@ final class PreviewTests: XCTestCase {
         let latched = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             ProcessInfo.processInfo.systemUptime - releasedAt >= 1.2 &&
                 self.control("stop-meeting").exists && self.control("stop-meeting").isEnabled &&
-                (microphone.value as? String) == "Идёт запись"
+                self.control("pause-recording").exists && !self.control("send-voice").exists
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [latched], timeout: 4), .completed,
                        "The real meeting must stay latched after releasing the mouse")
@@ -1502,7 +1525,8 @@ final class PreviewTests: XCTestCase {
         let retainedAudio = command("Воспроизвести запись встречи")
         require(retainedAudio, "the retained native meeting recording")
         func playbackSeconds() -> Int {
-            let progress = self.command("Воспроизведение записи")
+            let slider = self.command("Позиция в записи")
+            let progress = slider.exists ? slider : self.command("Воспроизведение записи")
             let value = progress.value
             var text = (value as? String ?? "").components(separatedBy: " из ").first ?? ""
             if !text.contains(":") {
@@ -1537,9 +1561,21 @@ final class PreviewTests: XCTestCase {
             ProcessInfo.processInfo.systemUptime - pauseStarted >= 1.2
         }
         XCTAssertEqual(playbackSeconds(), pausedAt, "The paused native playhead must stay still")
+        let timeline = command("Позиция в записи")
+        require(timeline, "the native playback slider while paused")
+        let beginning = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+#if os(macOS)
+        beginning.click()
+#else
+        beginning.tap()
+#endif
+        waitForPlayback("A paused seek must move the playhead without resuming") {
+            retainedAudio.exists && playbackSeconds() == 0
+        }
+        capture("preview-meeting-seek-paused-dark")
         retainedAudio.tap()
         require(command("Приостановить запись встречи"), "resuming the paused native recording")
-        waitForPlayback("Resume must advance from the retained position") { playbackSeconds() > pausedAt }
+        waitForPlayback("Resume must advance from the new position") { playbackSeconds() >= 1 }
         waitForPlayback("Natural end must clear the native player and reset its position", timeout: 15) {
             retainedAudio.exists && playbackSeconds() == 0
         }
@@ -1866,8 +1902,7 @@ final class PreviewTests: XCTestCase {
         first.tap()
         enter(parent, in: first)
         assertDocument(parent)
-        tapControl("note-more")
-        tapControl("favorite-note")
+        tapControl("pin-document")
         tapControl("note-more")
         tapControl("add-child")
         let second = requireDocument("the child")
@@ -1931,7 +1966,23 @@ final class PreviewTests: XCTestCase {
         tapControl("send-capture")
         let row = app.buttons.matching(NSPredicate(format: "label == %@", message)).firstMatch
         reveal(row, in: feed)
+#if os(iOS)
+        // Drive a horizontal gesture inside the real scroll view, including
+        // restoring the same block before filing it into the long note.
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+        start.press(forDuration: 0.09, thenDragTo: start.withOffset(CGVector(dx: -134, dy: 1)),
+                    withVelocity: .slow, thenHoldForDuration: 0.14)
+        require(control("undo-delete"), "the swipe sent a single message to Trash")
+        XCTAssertFalse(row.exists)
+        capture("preview-inbox-swiped-light")
+        tapControl("undo-delete")
+        reveal(row, in: feed)
+        row.press(forDuration: 0.72)
+#else
         row.tap()
+#endif
+        require(control("file-capture"), "the message actions including file into note")
+        capture("preview-message-actions-light")
         tapControl("file-capture")
         let target = app.buttons.matching(NSPredicate(format:
             "identifier BEGINSWITH 'capture-target-' AND label CONTAINS %@", "План поездки")).firstMatch
@@ -1979,7 +2030,7 @@ final class PreviewTests: XCTestCase {
         capture("preview-task-sheet-light")
         tapControl("save-task")
         let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", phrase)).firstMatch
-        require(task, "the task aggregated from its original day")
+        require(task, "the standalone task in the unfiltered list")
         capture("preview-tasks-light")
         tapControl("new-task")
         tapControl("task-title")
@@ -1987,7 +2038,8 @@ final class PreviewTests: XCTestCase {
         assertInput("task-title", equals: "Купить билеты")
         tapControl("save-task")
         tapControl("tasks-by-note")
-        require(task, "the first task grouped by its day")
+        require(task, "the first task grouped without a source note")
+        require(control("task-group-standalone"), "standalone tasks must not be filed into today")
         capture("preview-tasks-group-light")
         task.tap()
         tapControl("tasks-done")
@@ -2006,10 +2058,11 @@ final class PreviewTests: XCTestCase {
         enter("маршрут", in: control(search))
         assertInput(search, equals: "маршрут")
         let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "result-")).firstMatch
-        require(result, "the day found by task text")
+        require(result, "the task page found by its own title")
         capture("preview-search-results-dark")
         result.tap()
         requireDocument("the original document from search")
+        require(control("task-properties-edit"), "editable status and deadline in the task document")
         capture("preview-search-original-dark")
         app.terminate()
         launch(dark: false, reset: true, awaitDailyEditor: false)

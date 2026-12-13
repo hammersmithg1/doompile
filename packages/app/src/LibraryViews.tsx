@@ -1,8 +1,10 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
-import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { addDays, dailyNoteDate, localDateKey } from "./daily";
-import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
-import { haptic, Icon, IconButton, webA11y } from "./Ui";
+import { SwipeActions } from "./SwipeActions";
+import { deadline, Segment, TaskCheck, TaskSheet } from "./TaskProperties";
+import { Action, Choice, controls, Field, Sheet } from "./Controls";
+import { Icon, IconButton, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import {
   dayLabel,
@@ -19,6 +21,7 @@ import {
   type TaskPatch,
 } from "./library";
 import type { NotesRepository } from "./repository";
+import { NoteActions, type NoteCommands } from "./NoteActions";
 import { eventForNote } from "./agenda";
 
 function More({ colors, onPress }: { colors: AppColors; onPress: () => void }) {
@@ -31,6 +34,8 @@ export function SearchResults({
   colors,
   onOpen,
   browse = false,
+  trash,
+  commands,
   onCreate,
 }: {
   rows: IndexedNote[];
@@ -38,6 +43,8 @@ export function SearchResults({
   colors: AppColors;
   onOpen: OpenSource;
   browse?: boolean;
+  commands?: NoteCommands;
+  trash?: React.ReactNode;
   onCreate?: () => void;
 }) {
   const [scope, setScope] = useState<Scope>(browse ? "notes" : "all");
@@ -63,7 +70,10 @@ export function SearchResults({
             {browse ? "Заметки" : query.trim() ? "Результаты" : "Недавние"}
           </Text>
           {browse && onCreate ? (
-            <Choice colors={colors} icon="square-pen" label="Создать" onPress={onCreate} />
+            <View style={controls.row}>
+              {trash}
+              <Choice colors={colors} icon="square-pen" label="Создать" onPress={onCreate} />
+            </View>
           ) : (
             <Text accessibilityLiveRegion="polite" style={{ color: colors.muted, fontSize: 15 }}>
               {items.length}
@@ -92,7 +102,7 @@ export function SearchResults({
               {query.trim()
                 ? "Попробуй другое слово или убери фильтр."
                 : scope === "favorites"
-                  ? "Добавь заметку в избранное через меню редактора."
+                  ? "Смахни заметку вправо или нажми на булавку в редакторе."
                   : "Сохрани первую мысль в инбоксе или создай заметку."}
             </Text>
           </View>
@@ -103,20 +113,23 @@ export function SearchResults({
           const plan = eventForNote(note);
           const icon = day
             ? "inbox"
-            : types.has("meetings")
-              ? "calendar"
-              : types.has("photos")
-                ? "image"
-                : types.has("voice")
-                  ? "mic"
-                  : "file";
-          return (
+            : types.has("tasks")
+              ? "circle-check"
+              : types.has("meetings")
+                ? "calendar"
+                : types.has("photos")
+                  ? "image"
+                  : types.has("voice")
+                    ? "mic"
+                    : "file";
+          const open = () => onOpen(note.id, { query: deferred });
+          const render = (control: React.ComponentProps<typeof Pressable>) => (
             <Pressable
               key={note.id}
               testID={"result-" + note.id}
               accessibilityRole="button"
               accessibilityLabel={title}
-              onPress={() => onOpen(note.id, { query: deferred })}
+              {...control}
               style={({ pressed }) => [
                 styles.result,
                 { borderColor: colors.line, backgroundColor: pressed ? colors.tool : "transparent" },
@@ -146,6 +159,19 @@ export function SearchResults({
               <Icon name="chevron-right" color={colors.muted} size={16} />
             </Pressable>
           );
+          return commands ? (
+            <NoteActions
+              key={note.id}
+              colors={colors}
+              open={open}
+              commands={commands}
+              note={{ ...note, task: types.has("tasks"), dailyDate: day, favorite: types.has("favorites") }}
+            >
+              {render}
+            </NoteActions>
+          ) : (
+            render({ onPress: open })
+          );
         })}
         {items.length > limit && <More colors={colors} onPress={() => setLimit((n) => n + 60)} />}
       </ScrollView>
@@ -153,79 +179,23 @@ export function SearchResults({
   );
 }
 
-const taskScopes = {
-  open: "Активные",
-  now: "Сегодня",
-  upcoming: "Впереди",
-  unscheduled: "Без даты",
-  done: "Готово",
+const taskScopes = { all: "Все", open: "Открытые", done: "Готово" };
+const timeScopes = {
+  any: "Любой срок",
+  now: "Сегодня и просроченные",
+  overdue: "Просроченные",
+  upcoming: "Предстоящие",
+  unscheduled: "Без срока",
 };
 type Filter = keyof typeof taskScopes;
+type TimeFilter = keyof typeof timeScopes;
 export function taskGroup(task: Task, today: string) {
   if (task.checked) return "Выполнены";
   if (task.date && task.date < today) return "Просрочены";
   if (task.pinned) return "Важные";
-  if (!task.date) return "Без даты";
+  if (!task.date) return "Без срока";
   if (task.date === today) return "Сегодня";
   return task.date === addDays(today, 1) ? "Завтра" : dayLabel(task.date);
-}
-
-function taskSource(task: Task, today: string) {
-  const date = task.date;
-  const short = (value: string) =>
-    value.slice(0, 4) === today.slice(0, 4) ? dayLabel(value).replace(/ \d{4}$/, "") : dayLabel(value);
-  const due = !date
-    ? "Без даты"
-    : date === today
-      ? "Сегодня"
-      : date === addDays(today, 1)
-        ? "Завтра"
-        : short(date);
-  if (task.sourceDay === date && date) return "Заметка дня · " + short(date);
-  if (task.sourceDay) return due + " · из заметки за " + short(task.sourceDay);
-  return date ? due + " · " + task.source : task.source;
-}
-
-export function Check({
-  task,
-  colors,
-  onPress,
-  testID,
-  disabled,
-}: {
-  task: Pick<Task, "checked" | "text">;
-  colors: AppColors;
-  onPress: () => void;
-  testID?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <Pressable
-      accessibilityRole={Platform.OS === "macos" ? "button" : "checkbox"}
-      testID={testID}
-      accessibilityLabel={task.text}
-      accessibilityState={{ checked: task.checked, disabled }}
-      disabled={disabled}
-      {...webA11y({ checked: task.checked, disabled })}
-      onPress={() => {
-        haptic();
-        onPress();
-      }}
-      style={({ pressed }) => [styles.check, { opacity: pressed ? 0.6 : 1 }]}
-    >
-      <View
-        style={[
-          styles.box,
-          {
-            backgroundColor: task.checked ? colors.lime : "transparent",
-            borderColor: task.checked ? colors.lime : colors.muted,
-          },
-        ]}
-      >
-        {task.checked && <Icon name="check" color={colors.onLime} size={16} />}
-      </View>
-    </Pressable>
-  );
 }
 
 export function TaskPanel({
@@ -247,41 +217,46 @@ export function TaskPanel({
   today: string;
   active: boolean;
 }) {
-  const [filter, setFilter] = useState<Filter>("open");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [scope, setScope] = useState<TimeFilter>("any");
+  const [filters, setFilters] = useState(false);
+  const [search, setSearch] = useState(false);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(60);
   const [editing, setEditing] = useState<Task | null>(null);
-  const [draft, setDraft] = useState("");
-  const [title, setTitle] = useState("");
   const [adding, setAdding] = useState(false);
-  const [due, setDue] = useState<string | null>(today);
-  const [pin, setPin] = useState(false);
   const [notice, setNotice] = useState("");
   const [byNote, setByNote] = useState(false);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const deferred = useDeferredValue(query);
   const notes = repository.getSnapshot().notes;
   const folders = useMemo(() => taskFolders(notes), [notes]);
+  const notesById = useMemo(() => new Map(notes.map((n) => [n.id, n])), [notes]);
   const ordered = useMemo(() => [...tasks].sort(taskOrder), [tasks]);
   const list = useMemo(() => {
     const terms = termsFor(deferred);
     const groups = new Map<string, { label: string; tasks: Task[] }>();
-    let completed = 0,
-      total = 0;
+    const counts = { all: 0, open: 0, done: 0 };
+    let total = 0;
     for (const task of ordered) {
-      if (task.checked) completed++;
-      if (
-        task.checked !== (filter === "done") ||
-        (filter === "now" && !(task.date && task.date <= today)) ||
-        (filter === "upcoming" && !(task.date && task.date > today)) ||
-        (filter === "unscheduled" && task.date)
-      )
-        continue;
-      const folder = folders.get(task.noteId);
+      const folder =
+        !task.path && !notesById.get(task.noteId)?.content.attrs?.parentId
+          ? { id: "standalone", label: "Самостоятельные" }
+          : folders.get(task.noteId);
       if (terms.length) {
         const match = normalize(task.text + " " + task.source + " " + (folder?.label || ""));
         if (!terms.every((term) => match.includes(term))) continue;
       }
+      if (
+        (scope === "now" && !(task.date && task.date <= today)) ||
+        (scope === "overdue" && (task.checked || !task.date || task.date >= today)) ||
+        (scope === "upcoming" && !(task.date && task.date > today)) ||
+        (scope === "unscheduled" && task.date)
+      )
+        continue;
+      counts.all++;
+      counts[task.checked ? "done" : "open"]++;
+      if ((filter === "open" && task.checked) || (filter === "done" && !task.checked)) continue;
       const label = byNote && folder ? folder.label : taskGroup(task, today);
       const key = byNote && folder ? folder.id : label;
       const group = groups.get(key) ?? { label, tasks: [] };
@@ -289,9 +264,9 @@ export function TaskPanel({
       groups.set(key, group);
       total++;
     }
-    return { groups, completed, total };
-  }, [ordered, folders, filter, byNote, deferred, today]);
-  const { completed, total } = list;
+    return { groups, counts, total };
+  }, [ordered, folders, filter, byNote, deferred, today, scope, notesById]);
+  const { counts, total } = list;
   const visible = [];
   let remaining = limit;
   let more = false;
@@ -306,38 +281,38 @@ export function TaskPanel({
     visible.push({ key, label: group.label, count: group.tasks.length, items, folded });
     remaining -= Math.max(1, items.length);
   }
-  useEffect(() => setLimit(60), [filter, query, byNote]);
+  useEffect(() => setLimit(60), [filter, query, byNote, scope]);
   useEffect(() => {
     if (openDue && active) {
       setQuery("");
       setByNote(false);
-      setFilter("now");
+      setFilter("open");
+      setScope("overdue");
+      setSearch(false);
       setCollapsed(new Set());
       clearOpenDue();
     }
   }, [openDue, active, clearOpenDue]);
-  const [full, setFull] = useState(false);
   const close = () => {
-    setFull(false);
     Keyboard.dismiss();
     setEditing(null);
     setAdding(false);
   };
+  const reset = () => {
+    setQuery("");
+    setSearch(false);
+    setScope("any");
+    setFilter("all");
+    setByNote(false);
+    setCollapsed(new Set());
+  };
   const update = (task: Task, patch: TaskPatch) => {
     setNotice(repository.patchTask(task, patch) ? "" : "Задача изменилась. Выбери её ещё раз.");
   };
-  const save = (text = editing ? title : draft) => {
-    if (editing) {
-      if (editing.canRename && !text.trim()) return;
-      update(editing, { date: due, pinned: pin, ...(editing.canRename ? { text } : {}) });
-    } else if (text.trim()) {
-      if (!repository.addDailyTask(due || today, text, { undated: due === null, pinned: pin }))
-        return setFull(true);
-      setDraft("");
-      setQuery("");
-      setFilter("open");
-    } else return;
-    close();
+  const open = (task: Task) => {
+    const id = repository.openTask(task);
+    if (id) onOpen(id);
+    else setNotice("Не удалось открыть задачу. Проверь исходную заметку.");
   };
   return (
     <View style={controls.page}>
@@ -347,22 +322,28 @@ export function TaskPanel({
         testID="tasks-list"
         contentContainerStyle={styles.content}
       >
-        <View style={[controls.row, { marginBottom: 17 }]}>
-          <View style={{ flex: 1, gap: 4 }}>
-            <Text style={[controls.pageTitle, { color: colors.text }]}>Задачи</Text>
-            <Text style={{ color: colors.muted, fontSize: 14 }} testID="tasks-count">
-              {tasks.length - completed} в работе · {completed} готово
-            </Text>
-          </View>
+        <View style={[controls.row, { marginBottom: 14 }]}>
+          <Text style={[controls.pageTitle, { color: colors.text, flex: 1 }]}>Задачи</Text>
+          <IconButton
+            name="search"
+            label="Поиск по задачам"
+            testID="search-tasks"
+            colors={colors}
+            active={search}
+            onPress={() => {
+              setSearch(!search);
+              setQuery("");
+            }}
+          />
           {tasks.length > 1 && (
-            <Choice
+            <IconButton
               colors={colors}
               label="По заметкам"
-              icon="folder"
-              selected={byNote}
+              name="folder"
+              active={byNote}
               testID="tasks-by-note"
               onPress={() => {
-                setByNote((v) => !v);
+                setByNote(!byNote);
                 setCollapsed(new Set());
               }}
             />
@@ -373,36 +354,81 @@ export function TaskPanel({
             colors={colors}
             testID="new-task"
             disabled={!repository.getSnapshot().ready}
-            style={{ backgroundColor: colors.lime }}
+            style={{ backgroundColor: colors.lime, borderRadius: 22 }}
             iconColor={colors.onLime}
             onPress={() => {
-              setDue(today);
-              setPin(false);
+              setNotice("");
               setAdding(true);
             }}
           />
         </View>
-        <Field
-          colors={colors}
-          accessibilityLabel="Найти задачу"
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Задача или заметка"
-          autoCorrect={false}
-          testID="task-query"
-        />
-        <View style={[controls.wrap, { marginTop: 12, marginBottom: 6 }]}>
-          {(Object.keys(taskScopes) as Filter[]).map((key) => (
-            <Choice
-              key={key}
-              label={taskScopes[key]}
-              selected={filter === key}
+        {search && (
+          <View style={{ marginBottom: 12 }}>
+            <Field
               colors={colors}
-              testID={"tasks-" + key}
-              onPress={() => setFilter(key)}
+              autoFocus
+              accessibilityLabel="Найти задачу"
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Задача или источник"
+              autoCorrect={false}
+              testID="task-query"
             />
-          ))}
+          </View>
+        )}
+        <View style={[controls.row, { marginBottom: 6 }]} testID="tasks-count">
+          <Segment
+            colors={colors}
+            prefix="tasks"
+            value={filter}
+            options={(Object.keys(taskScopes) as Filter[]).map((key) => ({
+              key,
+              label: taskScopes[key],
+              count: counts[key],
+            }))}
+            onChange={(key) => {
+              setFilter(key);
+              setCollapsed(new Set());
+            }}
+          />
+          <IconButton
+            name="settings2"
+            label="Фильтр по сроку"
+            testID="task-filters"
+            colors={colors}
+            active={scope !== "any"}
+            onPress={() => {
+              Keyboard.dismiss();
+              setFilters(true);
+            }}
+          />
         </View>
+        {(scope !== "any" || byNote) && (
+          <View style={[controls.wrap, { marginTop: 6 }]}>
+            {scope !== "any" && (
+              <Choice
+                colors={colors}
+                label={timeScopes[scope]}
+                icon="x"
+                selected
+                testID="clear-task-date"
+                onPress={() => setScope("any")}
+              />
+            )}
+            {byNote && (
+              <Choice
+                colors={colors}
+                label="По заметкам"
+                icon="x"
+                selected
+                onPress={() => {
+                  setByNote(false);
+                  setCollapsed(new Set());
+                }}
+              />
+            )}
+          </View>
+        )}
         {Boolean(notice) && (
           <Text accessibilityRole="alert" style={{ color: colors.danger }}>
             {notice}
@@ -443,47 +469,115 @@ export function TaskPanel({
               </Text>
               <Text style={{ fontSize: 14, color: colors.muted }}>{count}</Text>
             </Pressable>
-            {items.map((task) => (
-              <View
-                key={task.key}
-                testID={"task-" + task.key}
-                style={[styles.task, { borderColor: colors.line }]}
-              >
-                <Check colors={colors} task={task} onPress={() => update(task, { checked: !task.checked })} />
-                <Pressable
-                  style={{ flex: 1, paddingVertical: 12, gap: 4 }}
-                  accessibilityRole="button"
-                  accessibilityLabel={"Открыть источник " + task.source}
-                  onPress={() => onOpen(task.noteId, { task })}
-                >
-                  <Text
-                    style={{
-                      color: task.checked ? colors.muted : colors.text,
-                      textDecorationLine: task.checked ? "line-through" : "none",
-                      fontSize: 16,
-                      lineHeight: 22,
-                    }}
-                  >
-                    {task.text}
-                  </Text>
-                  <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 13, lineHeight: 18 }}>
-                    {taskSource(task, today)}
-                  </Text>
-                </Pressable>
-                {task.pinned && <Icon name="pin" color={colors.accent} size={16} />}
-                <IconButton
-                  name="more-horizontal"
+            {items.map((task) => {
+              const late = !!task.date && task.date < today && !task.checked;
+              const showDate = !!task.date && (byNote || late || task.checked || task.pinned);
+              const pin = task.pinned ? "Открепить" : "Закрепить";
+              const toggle = () => update(task, { checked: !task.checked });
+              return (
+                <SwipeActions
+                  key={task.key}
                   colors={colors}
-                  label={"Настроить задачу " + task.text}
-                  onPress={() => {
-                    setEditing(task);
-                    setTitle(task.text);
-                    setDue(task.date);
-                    setPin(task.pinned);
+                  hoverActions={false}
+                  open={() => open(task)}
+                  menu={() => setEditing(task)}
+                  menuLabel="Свойства задачи"
+                  right={{
+                    icon: task.checked ? "undo2" : "check",
+                    label: task.checked ? "Вернуть в работу" : "Выполнить",
+                    hint: task.checked ? "Вернуть" : "Готово",
+                    run: toggle,
                   }}
-                />
-              </View>
-            ))}
+                  left={{
+                    icon: "pin",
+                    label: pin,
+                    hint: pin,
+                    run: () => update(task, { pinned: !task.pinned }),
+                  }}
+                >
+                  {(control) => (
+                    <View
+                      testID={"task-" + task.key}
+                      style={[styles.task, { borderColor: colors.line, backgroundColor: colors.background }]}
+                    >
+                      <TaskCheck colors={colors} task={task} onPress={toggle} />
+                      <View style={{ flex: 1, minWidth: 0, paddingVertical: 5 }}>
+                        <Pressable
+                          {...control}
+                          accessibilityRole="button"
+                          accessibilityLabel={"Открыть задачу " + task.text}
+                          testID={"open-task-" + task.key}
+                          style={({ pressed }) => [
+                            {
+                              minHeight: task.source ? 31 : 44,
+                              justifyContent: "center",
+                              opacity: pressed ? 0.55 : 1,
+                            },
+                          ]}
+                        >
+                          <Text
+                            numberOfLines={3}
+                            style={{
+                              color: task.checked ? colors.muted : colors.text,
+                              textDecorationLine: task.checked ? "line-through" : "none",
+                              fontSize: 16,
+                              lineHeight: 22,
+                            }}
+                          >
+                            {task.text}
+                          </Text>
+                        </Pressable>
+                        {!!task.path ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={"Открыть источник " + task.source}
+                            onPress={() => onOpen(task.noteId, { task })}
+                            style={styles.origin}
+                          >
+                            <Icon name="arrow-up-right" size={14} color={colors.muted} />
+                            <Text
+                              numberOfLines={1}
+                              style={{ color: colors.muted, fontSize: 13, flexShrink: 1 }}
+                            >
+                              {task.source}
+                            </Text>
+                          </Pressable>
+                        ) : task.source ? (
+                          <Text style={{ color: colors.muted, fontSize: 13 }}>{task.source}</Text>
+                        ) : null}
+                      </View>
+                      {task.pinned && <Icon name="pin" color={colors.accent} size={16} />}
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          "Настроить задачу " + task.text + ", " + deadline(task.date, today)
+                        }
+                        onPress={() => setEditing(task)}
+                        testID={"edit-task-" + task.key}
+                        style={({ pressed }) => [
+                          styles.properties,
+                          { backgroundColor: pressed ? colors.tool : "transparent" },
+                        ]}
+                      >
+                        {task.status === "doing" && (
+                          <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "600" }}>
+                            В работе
+                          </Text>
+                        )}
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                          <Icon name="calendar" size={15} color={late ? colors.danger : colors.muted} />
+                          {showDate && (
+                            <Text style={{ color: late ? colors.danger : colors.muted, fontSize: 13 }}>
+                              {deadline(task.date, today)}
+                            </Text>
+                          )}
+                        </View>
+                      </Pressable>
+                    </View>
+                  )}
+                </SwipeActions>
+              );
+            })}
           </View>
         ))}
         {!total && (
@@ -495,89 +589,46 @@ export function TaskPanel({
             <Text style={[styles.emptyBody, { color: colors.muted }]}>
               {query.trim()
                 ? "Попробуй другое слово."
-                : "Создай задачу здесь или добавь чек-лист в любой заметке. Отметки синхронизируются."}
+                : tasks.length
+                  ? "Измени статус или срок в фильтре."
+                  : "Создай задачу здесь или добавь чек-лист в любой заметке."}
             </Text>
+            {!!tasks.length && <Choice colors={colors} label="Показать все задачи" onPress={reset} />}
           </View>
         )}
         {more && <More colors={colors} onPress={() => setLimit((n) => n + 60)} />}
       </ScrollView>
-      {active && (adding || editing) && (
-        <Sheet
-          colors={colors}
-          close={close}
-          title={adding ? "Новая задача" : "Задача"}
-          footer={
+      {active && filters && (
+        <Sheet colors={colors} title="Срок" close={() => setFilters(false)}>
+          {(Object.keys(timeScopes) as TimeFilter[]).map((key) => (
             <Action
               colors={colors}
-              onPress={() => save()}
-              primary
-              label={adding ? "Добавить" : "Сохранить"}
-              disabled={adding ? !draft.trim() : Boolean(editing?.canRename && !title.trim())}
-              testID="save-task"
-            />
-          }
-        >
-          {editing ? (
-            editing.canRename ? (
-              <Field
-                colors={colors}
-                draft
-                testID="task-rename"
-                value={title}
-                onChangeText={setTitle}
-                accessibilityLabel="Текст задачи"
-                onSubmitEditing={({ nativeEvent }) => save(nativeEvent.text)}
-              />
-            ) : (
-              <Text style={{ fontSize: 17, lineHeight: 23, color: colors.text }}>{editing.text}</Text>
-            )
-          ) : (
-            <Field
-              colors={colors}
-              draft
-              testID="task-title"
-              value={draft}
-              onChangeText={setDraft}
-              onSubmitEditing={({ nativeEvent }) => save(nativeEvent.text)}
-              accessibilityLabel="Текст задачи"
-              placeholder="Что нужно сделать?"
-              autoFocus
-            />
-          )}
-          {full && (
-            <Text accessibilityRole="alert" style={{ color: colors.danger }}>
-              Не хватило места в заметке. Сократи текст или выбери другой день.
-            </Text>
-          )}
-          <Text style={[controls.caption, { color: colors.muted }]}>Срок</Text>
-          <DateChoice colors={colors} value={due} onChange={setDue} allowClear />
-          <View style={controls.wrap}>
-            <Choice
-              label="Важная"
-              icon="pin"
-              colors={colors}
-              selected={pin}
-              onPress={() => setPin((v) => !v)}
-            />
-          </View>
-          {adding && !due && (
-            <Text style={[controls.caption, { color: colors.muted }]}>
-              Источник — сегодняшняя заметка. Задача появится в списке «Без даты».
-            </Text>
-          )}
-          {editing && (
-            <Action
-              label="Открыть заметку"
-              icon="arrow-up-right"
-              colors={colors}
-              detail={editing.source}
+              key={key}
+              label={timeScopes[key]}
+              icon={key === scope ? "check" : "calendar"}
+              testID={"tasks-" + key}
               onPress={() => {
-                close();
-                onOpen(editing.noteId);
+                setScope(key);
+                if (key === "overdue") setFilter("open");
+                setFilters(false);
+                setCollapsed(new Set());
               }}
             />
-          )}
+          ))}
         </Sheet>
+      )}
+      {active && (adding || editing) && (
+        <TaskSheet
+          colors={colors}
+          repository={repository}
+          task={editing ?? undefined}
+          close={close}
+          onOpen={onOpen}
+          onSaved={() => {
+            setNotice("");
+            if (adding) reset();
+          }}
+        />
       )}
     </View>
   );
@@ -596,14 +647,15 @@ const styles = StyleSheet.create({
     paddingVertical: 15,
   },
   resultTitle: { fontSize: 17, lineHeight: 22, fontWeight: "600", flex: 1 },
-  task: { flexDirection: "row", alignItems: "center", gap: 5, borderBottomWidth: StyleSheet.hairlineWidth },
-  check: { width: 40, minHeight: 44, justifyContent: "center", alignItems: "center", marginLeft: -8 },
-  box: {
-    borderWidth: 1.5,
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    alignItems: "center",
+  origin: { flexDirection: "row", gap: 4, alignItems: "center", minHeight: 28, paddingBottom: 3 },
+  properties: {
+    minWidth: 44,
+    minHeight: 44,
     justifyContent: "center",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 7,
+    borderRadius: 10,
   },
+  task: { flexDirection: "row", alignItems: "center", gap: 5, borderBottomWidth: StyleSheet.hairlineWidth },
 });

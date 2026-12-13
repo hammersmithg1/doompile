@@ -10,7 +10,7 @@ export function GET(request: Request, context: Context) {
     if (!noteID.test(id)) throw new RequestError("Некорректный адрес заметки.");
     const note = notes(user.id).get(id);
     if (!note || note.deletedAt) throw new RequestError("Заметка не найдена.", 404);
-    if (legacyEditor(request)) checkLegacyDocument(note);
+    checkLegacyDocument(note, legacyEditor(request));
     return Response.json({ note });
   });
 }

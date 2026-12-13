@@ -17,7 +17,8 @@ import { appColors, useAppColorScheme, type AppColors } from "./theme";
 import { useDeviceActions } from "./useDeviceActions";
 import { localDateKey, validDateKey } from "./daily";
 import { brandCopy } from "../../design/copy";
-import { Icon, IconButton, webA11y } from "./Ui";
+import { NoteActions, type NoteCommands } from "./NoteActions";
+import { Icon, IconButton, useListAction, webA11y } from "./Ui";
 import type { DoompileAppProps, NoteSummary, SaveStatus } from "./types";
 import type { AppPage } from "./navigation";
 import { DesktopShell } from "./DesktopShell";
@@ -25,7 +26,7 @@ import { MobileNavigation } from "./MobileNavigation";
 import { MobilePageTransition } from "./MobilePageTransition";
 import { AgenticSearchSettings } from "./AgenticSearchSettings";
 import { libraryOutline, noteTree, normalize } from "./library";
-import { Choice, Field, SheetHost } from "./Controls";
+import { Choice, controls, Field, SheetHost } from "./Controls";
 import { agenticSearchProviderLabel } from "./agentic-search";
 
 const title = (note: NoteSummary) => note.title.trim() || "Без названия";
@@ -90,6 +91,8 @@ function Status({
   );
 }
 function Notes({
+  commands,
+  trash,
   props,
   colors,
   closed,
@@ -98,6 +101,8 @@ function Notes({
   setExpanded,
 }: {
   props: DoompileAppProps;
+  trash: React.ReactNode;
+  commands: NoteCommands;
   colors: AppColors;
   closed: Set<string>;
   setClosed: Dispatch<SetStateAction<Set<string>>>;
@@ -119,8 +124,8 @@ function Notes({
     const nested = branches.get(note.id) ?? [];
     const open = !collapsed.has(note.id);
     return (
-      <View key={note.id}>
-        <View style={[s.noteRow, { paddingLeft: tree ? Math.min(level, 5) * 18 : 0 }]}>
+      <NoteActions key={note.id} note={note} colors={colors} commands={commands} open={() => props.onSelect(note.id)}>
+        {(control) => <View style={[s.noteRow, { paddingLeft: tree ? Math.min(level, 5) * 18 : 0 }]}>
           {tree && nested.length > 0 ? (
             <Pressable
               accessibilityRole="button"
@@ -139,11 +144,11 @@ function Notes({
             accessibilityRole="button"
             accessibilityLabel={title(note)}
             testID={`note-${note.id}`}
-            onPress={() => props.onSelect(note.id)}
+            {...control}
             style={({ pressed }) => [s.noteLink, { opacity: pressed ? 0.5 : 1 }]}
           >
             <Icon
-              name={nested.length ? "folder" : note.favorite && !tree ? "pin" : "file"}
+              name={nested.length ? "folder" : note.favorite && !tree ? "pin" : note.task ? "circle-check" : "file"}
               color={colors.muted}
               size={22}
             />
@@ -151,8 +156,8 @@ function Notes({
               {title(note)}
             </Text>
           </Pressable>
-        </View>
-      </View>
+        </View>}
+      </NoteActions>
     );
   }
   const sections = [
@@ -166,6 +171,10 @@ function Notes({
   return (
     <View style={s.notesPage}>
       <ScrollView testID="note-list" contentContainerStyle={s.noteContent}>
+        <View style={[controls.row, { minHeight: 44, marginBottom: 8 }]}>
+          <Text style={[controls.pageTitle, { color: colors.text, flex: 1 }]}>Заметки</Text>
+          {trash}
+        </View>
         {props.loading ? (
           <Text style={{ color: colors.muted }}>Загружаем заметки…</Text>
         ) : ordinary.length === 0 ? (
@@ -227,13 +236,13 @@ function Notes({
         style={({ pressed }) => [
           s.createNote,
           {
-            backgroundColor: colors.tool,
-            borderColor: colors.line,
+            backgroundColor: colors.lime,
+            borderColor: colors.lime,
             opacity: props.loading ? 0.4 : pressed ? 0.6 : 1,
           },
         ]}
       >
-        <Icon name="square-pen" color={colors.text} size={28} />
+        <Icon name="square-pen" color={colors.onLime} size={26} />
       </Pressable>
     </View>
   );
@@ -377,9 +386,16 @@ export function DoompileApp(props: DoompileAppProps) {
       props.onShortcut?.({ kind: action, date, text });
     }
   });
+  const removeRow = useListAction(deleteNote);
+  const pinRow = useListAction((id: string, favorite: boolean) => props.onMetadata?.(id, { favorite }));
+  const child = useListAction((id: string) => create(id));
+  const makeTask = useListAction((id: string) => props.onMakeTask?.(id));
+  const commands: NoteCommands = useMemo(() => ({
+    remove: removeRow, pin: pinRow, child, asTask: props.onMakeTask ? makeTask : undefined,
+  }), [removeRow, pinRow, child, makeTask, Boolean(props.onMakeTask)]);
   const pageProps = { ...props, onSelect: select, onCreate: create };
   const searchResults = searchOpen
-    ? props.renderSearch?.({ dark, query: searchQuery, onOpen: select })
+    ? props.renderSearch?.({ dark, query: searchQuery, onOpen: select, commands })
     : null;
   const noteContext =
     selected && !props.renderHistory
@@ -400,10 +416,13 @@ export function DoompileApp(props: DoompileAppProps) {
           query: "",
           onOpen: select,
           browse: true,
+          commands,
           onCreate: props.loading ? undefined : () => create(),
         })
       ) : (
         <Notes
+          commands={commands}
+          trash={props.renderTrash?.({ dark })}
           props={pageProps}
           colors={colors}
           closed={closedSections}
@@ -514,9 +533,14 @@ export function DoompileApp(props: DoompileAppProps) {
         compact
         testID={desktop ? "document-save-status" : "save-status"}
       />
+      {!selected.dailyDate && (
+        <IconButton name="pin" label={selected.favorite ? "Открепить" : "Закрепить"} colors={colors}
+          active={selected.favorite} iconColor={selected.favorite ? colors.accent : colors.muted}
+          testID="pin-document" onPress={() => pinRow(selected.id, !selected.favorite)} />
+      )}
       <IconButton
         colors={colors}
-        name="more-horizontal"
+        name="settings2"
         label="Действия с заметкой"
         testID="note-more"
         active={menu}
@@ -596,6 +620,10 @@ export function DoompileApp(props: DoompileAppProps) {
               )}
               {!selected.dailyDate && (
                 <>
+                  {props.onMakeTask && !selected.task && (
+                    <MenuItem colors={colors} icon="circle-check" label="Сделать задачей" testID="note-to-task"
+                      onPress={() => { setMenu(false); props.onMakeTask?.(selected.id); }} />
+                  )}
                   {props.onScheduleNote && (
                     <MenuItem
                       colors={colors}
@@ -654,7 +682,7 @@ export function DoompileApp(props: DoompileAppProps) {
               <MenuItem
                 colors={colors}
                 icon="trash2"
-                label="Удалить заметку"
+                label={selected.sourceTask ? "Удалить страницу, оставить чекбокс" : selected.task ? "Удалить задачу" : "Удалить заметку"}
                 testID="delete-note"
                 danger
                 onPress={() => deleteNote(selected.id)}
@@ -698,10 +726,11 @@ export function DoompileApp(props: DoompileAppProps) {
       <SheetHost>
         {desktop ? (
           <DesktopShell
+            commands={commands}
             colors={colors}
             dark={dark}
             notes={props.notes}
-            activePage={selected ? (selected.dailyDate ? "daily" : "notes") : page}
+            activePage={selected ? (selected.dailyDate ? "daily" : selected.task ? "tasks" : "notes") : page}
             selectedNoteId={selected?.id ?? null}
             documents={openNotes.map((note) => ({ noteId: note.id, title: title(note) }))}
             onSelectPage={changePage}
@@ -754,6 +783,7 @@ export function DoompileApp(props: DoompileAppProps) {
               })}
               {!selected && renderPage(page)}
             </View>
+            {props.renderRecording?.({ dark })}
           </DesktopShell>
         ) : selected ? (
           mobileEditor
@@ -781,7 +811,7 @@ export function DoompileApp(props: DoompileAppProps) {
             </View>
           </View>
         )}
-        {props.renderRecording?.({ dark })}
+        {!desktop && props.renderRecording?.({ dark })}
         {noteMenu && (
           <Pressable
             accessibilityRole="button"
@@ -811,7 +841,7 @@ export function DoompileApp(props: DoompileAppProps) {
             )}
             {props.canUndo && (
               <View style={[s.banner, { backgroundColor: colors.text, borderColor: colors.text }]}>
-                <Text style={{ color: colors.background, flex: 1 }}>Заметка удалена</Text>
+                <Text style={{ color: colors.background, flex: 1 }}>{props.undoMessage ?? "Заметка удалена"}</Text>
                 <Pressable
                   testID="undo-delete"
                   accessibilityRole="button"
@@ -876,7 +906,7 @@ const s = StyleSheet.create({
     maxWidth: 800,
     alignSelf: "center",
   },
-  noteContent: { paddingHorizontal: 24, paddingTop: 7, paddingBottom: 110 },
+  noteContent: { paddingHorizontal: 21, paddingTop: 19, paddingBottom: 110 },
   noteSection: { marginBottom: 30 },
   sectionLabel: {
     flexDirection: "row",
@@ -906,9 +936,9 @@ const s = StyleSheet.create({
     position: "absolute",
     right: 22,
     bottom: 22,
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",

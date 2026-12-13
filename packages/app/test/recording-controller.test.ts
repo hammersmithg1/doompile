@@ -74,6 +74,8 @@ class Driver implements RecordingDriver {
   uploadCalls: string[] = [];
   exported: string[] = [];
   playCalls: string[] = [];
+  seekCalls: number[] = [];
+  async seek(_id: string, ms: number) { this.seekCalls.push(ms); }
   durationMs = 2200;
   startGate?: Promise<void>;
   startFailure?: Error;
@@ -99,6 +101,14 @@ class Driver implements RecordingDriver {
       durationMs: 0,
     };
     return this.active;
+  }
+  async setPaused(id: string, paused: boolean) {
+    assert.equal(this.active?.id, id);
+    this.active = { ...this.active!, paused };
+  }
+  async level(id: string) {
+    assert.equal(this.active?.id, id);
+    return 0.6;
   }
   async setMode(kind: RecordingKind) {
     assert.ok(this.active);
@@ -314,7 +324,76 @@ test("crashed voice with unknown duration retains its original and export action
   assert.deepEqual(driver.exported, [first]);
 });
 
-test("locked voice creates one meeting and daily link before acknowledgement", async () => {
+test("hands-free keeps the voice identity and stores one measured waveform after pause and resume", async () => {
+  const { controller, driver, repository } = await setup();
+  await controller.start({ kind: "voice", dailyDate: "2026-11-29" }, true);
+  const id = driver.active!.id;
+  assert.ok(controller.getSnapshot().held);
+  controller.lockVoice();
+  assert.equal(controller.getSnapshot().held, false);
+  assert.equal(driver.active?.kind, "voice");
+  assert.equal(await controller.level(first), 0);
+  assert.equal(await controller.level(id), .6);
+  await controller.setPaused(true);
+  assert.equal(controller.getSnapshot().active?.paused, true);
+  assert.equal(await controller.level(id), 0);
+  await controller.setPaused(false);
+  assert.equal(controller.getSnapshot().active?.paused, false);
+  assert.equal(driver.active?.id, id);
+  for (let i = 0; i < 518; i++) await controller.level(id);
+  await Promise.all([controller.finish(), controller.finish()]);
+  assert.equal(driver.startCalls, 1);
+  assert.equal(driver.stopCalls, 1);
+  assert.equal(repository.getSnapshot().notes.length, 1);
+  const audio = repository.getSnapshot().notes[0].content.content!.filter((n) => n.type === "audio");
+  assert.equal(audio.length, 1);
+  assert.equal(audio[0].attrs?.waveform, "9".repeat(36));
+  assert.equal(audio[0].attrs?.audioId, id);
+});
+
+test("live meeting text survives a pause and finish and only receives one daily link", async () => {
+  const { controller, driver, repository } = await setup();
+  await controller.start({ kind: "meeting", dailyDate: "2026-11-29" });
+  const id = driver.active!.id;
+  controller.openActiveMeeting();
+  controller.openActiveMeeting();
+  assert.equal(repository.getSnapshot().notes.length, 1);
+  const note = repository.getSnapshot().notes[0];
+  assert.equal(note.id, id);
+  assert.equal(note.content.attrs?.eventDate, undefined);
+  const [meeting] = note.content.content!;
+  repository.update(id, { content: { ...note.content, content: [{
+    ...meeting, attrs: { ...meeting.attrs, title: "Демо" },
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Договорённость" }] }],
+  }] } });
+  await controller.setPaused(true);
+  assert.equal(controller.editorState(id).recording?.meetingId, id);
+  assert.equal(controller.editorState(id).recording?.paused, true);
+  await controller.editorAction({ type: "meeting-record", action: "stop", meetingId: id }, note);
+  await controller.recover();
+  const saved = repository.getSnapshot().notes;
+  assert.equal(saved.length, 2);
+  assert.equal(saved.find((n) => n.id === id)?.title, "Демо");
+  assert.equal(saved.find((n) => n.id === id)?.content.content?.[0].attrs?.audioId, id);
+  assert.equal(saved.find((n) => n.id === id)?.content.content?.[0].content?.[0].content?.[0].text, "Договорённость");
+  assert.equal(saved.find((n) => n.id !== id)?.content.content?.filter((n) => n.type === "meetingLink").length, 1);
+  assert.equal(driver.acknowledged.length, 1);
+});
+
+test("seeking is scoped to the current track and never resumes playback", async () => {
+  const { controller, driver } = await setup();
+  driver.nextState = Promise.resolve({ recording: null, playback: {
+    id: first, durationMs: 20000, positionMs: 300, status: "paused",
+  } });
+  await controller.refresh();
+  await controller.seek(second, 6000);
+  await controller.seek(first, NaN);
+  await controller.seek(first, 3725);
+  assert.deepEqual(driver.seekCalls, [3725]);
+  assert.equal(driver.playCalls.length, 0);
+});
+
+test("explicit voice conversion creates one meeting and daily link before acknowledgement", async () => {
   const { controller, driver, storage, repository } = await setup();
   driver.onAcknowledge = (id) => {
     const stored = JSON.parse(storage.value!);

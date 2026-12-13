@@ -9,24 +9,34 @@ import { validDateKey } from "../../../../packages/app/src/daily";
 import { validSchedule } from "../../../../packages/app/src/agenda";
 import { dataDirectory } from "./identity";
 import { RequestError } from "./http";
-import { documentTitle, documentPreview, isBlockDocument, metadataFields, maxDocumentDepth, maxDocumentNodes } from "../../../../packages/editor/src/content";
+import { webLink } from "../../../../packages/editor/src/external-links";
+import { taskStatus } from "../../../../packages/app/src/task-pages";
+import { documentTitle, documentPreview, isBlockDocument, metadataFields, pageFields, maxDocumentDepth, maxDocumentNodes } from "../../../../packages/editor/src/content";
 
 /** Desktop, web and iOS before protocol 2.1 bind their user ID but omit
  * a protocol. Raw JSON tools do not load documents in a Tiptap editor.
  * This is a compatibility check only. Authorisation always happens in api(). */
-export function legacyEditor(request: Request) {
-  return request.headers.has("X-Doompile-User-ID") && request.headers.get("X-Doompile-API-Version") !== noteApiVersion;
+type Legacy = boolean | "2.1";
+export function legacyEditor(request: Request): Legacy {
+  const version = request.headers.get("X-Doompile-API-Version");
+  if (!request.headers.has("X-Doompile-User-ID") || version === noteApiVersion) return false;
+  return version === "2.1" ? version : true;
 }
 
-function requiresUpgrade(node: Note["content"]): boolean {
-  if (node.type === "photo" || node.type === "noteLink") return true;
-  if (node.type === "doc" && metadataFields.some(field => node.attrs?.[field] != null)) return true;
-  if (node.type === "taskItem" && (node.attrs?.taskId || node.attrs?.dueDate != null || node.attrs?.priority)) return true;
-  return node.content?.some(requiresUpgrade) ?? false;
+function requiresUpgrade(node: Note["content"], legacy: Legacy): boolean {
+  if (node.type === "doc" && (node.attrs?.trashedAt || pageFields.some(field => node.attrs?.[field] != null))) return true;
+  if (node.type === "taskItem" && node.attrs?.inProgress) return true;
+  if (node.type === "audio" && node.attrs?.waveform) return true;
+  if (legacy !== "2.1") {
+    if (node.type === "photo" || node.type === "noteLink") return true;
+    if (node.type === "doc" && metadataFields.some(field => node.attrs?.[field] != null)) return true;
+    if (node.type === "taskItem" && (node.attrs?.taskId || node.attrs?.dueDate != null || node.attrs?.priority)) return true;
+  }
+  return node.content?.some((child) => requiresUpgrade(child, legacy)) ?? false;
 }
 
-export function checkLegacyDocument(note: Note) {
-  if (!note.deletedAt && requiresUpgrade(note.content)) {
+export function checkLegacyDocument(note: Note, legacy: Legacy = true) {
+  if (legacy && !note.deletedAt && requiresUpgrade(note.content, legacy)) {
     throw new RequestError("Обнови Doompile для синхронизации. В заметках есть данные, которые эта версия не поддерживает.", 426);
   }
 }
@@ -74,15 +84,36 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
     if (typeof node.type !== "string" || !nodeTypes.has(node.type) || (node.text !== undefined && typeof node.text !== "string") || (node.attrs !== undefined && !attributes(node.attrs)) || (node.content !== undefined && !Array.isArray(node.content)) || (node.marks !== undefined && !Array.isArray(node.marks))) throw new RequestError("Некорректный документ заметки.");
     const metadata = node.attrs as DocumentNode["attrs"];
     if (node.type === "doc" && metadata) {
+      if (["inboxOriginId", "taskSourceId", "taskSourceItem", "trashDayId", "trashCaptureId"].some(
+            (key) => metadata[key] != null && (typeof metadata[key] !== "string" || !noteID.test(metadata[key]))) ||
+          metadata.taskSourceId === id ||
+          (metadata.taskSourceId == null) !== (metadata.taskSourceItem == null) ||
+          (metadata.taskStatus != null && !taskStatus(metadata.taskStatus)) ||
+          (metadata.taskDeadline != null && !validDateKey(metadata.taskDeadline)) ||
+          (metadata.taskUrl != null && !webLink(metadata.taskUrl)) ||
+          (metadata.taskPinned != null && typeof metadata.taskPinned !== "boolean") ||
+          (metadata.taskOnly != null && typeof metadata.taskOnly !== "boolean") ||
+          (metadata.trashedAt != null && !timestamp(metadata.trashedAt)) ||
+          (metadata.trashDay != null && !validDateKey(metadata.trashDay)) ||
+          (metadata.trashCapturedAt != null && !timestamp(metadata.trashCapturedAt)) ||
+          (metadata.trashKind != null && !["note", "meeting", "message", "fragment", "day"].includes(String(metadata.trashKind))) ||
+          ["trashIndex", "trashTargetIndex", "trashDuration"].some((key) =>
+            metadata[key] != null && (!Number.isSafeInteger(metadata[key]) || Number(metadata[key]) < 0))) {
+        throw new RequestError("Некорректные свойства заметки.");
+      }
       if (!validSchedule(metadata) || metadata.seriesId === id ||
           (metadata.sourceDate != null && !validDateKey(metadata.sourceDate)) ||
           (metadata.importKey != null && metadata.importKey !== id)) {
         throw new RequestError("Некорректные данные расписания или источника заметки.");
       }
     }
+    if (node.type === "audio" && metadata?.waveform != null && (typeof metadata.waveform !== "string" || !/^[a-f0-9]{36}$/.test(metadata.waveform))) {
+      throw new RequestError("Некорректная форма аудиосигнала.");
+    }
     if (node.type === "taskItem" && metadata) {
       if ((metadata.taskId != null && (typeof metadata.taskId !== "string" || !noteID.test(metadata.taskId))) ||
           (metadata.dueDate != null && metadata.dueDate !== "" && !validDateKey(metadata.dueDate)) ||
+          (metadata.inProgress != null && typeof metadata.inProgress !== "boolean") ||
           (metadata.priority != null && typeof metadata.priority !== "boolean")) {
         throw new RequestError("Проверь срок и приоритет задачи.");
       }
@@ -197,11 +228,11 @@ export class Notes {
     if (!this.get(note.id)) throw new RequestError("Заметка не найдена.", 404);
     return this.record(note, "edit", id);
   }
-  save(incoming: Omit<Note, "revision">, baseRevision: number, suppliedBase?: Note, legacy = false): { ok: true; note: Note } {
+  save(incoming: Omit<Note, "revision">, baseRevision: number, suppliedBase?: Note, legacy: Legacy = false): { ok: true; note: Note } {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const current = this.get(incoming.id);
-      if (current && legacy) checkLegacyDocument(current);
+      if (current && legacy) checkLegacyDocument(current, legacy);
       if (current) this.record(current);
       const draft: Note = { ...incoming, createdAt: current?.createdAt ?? incoming.createdAt, revision: baseRevision };
       const fingerprint = createHash("sha256").update(versionKey(draft)).digest("hex");

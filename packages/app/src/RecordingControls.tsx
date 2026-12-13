@@ -5,17 +5,15 @@ import {
   Platform,
   Pressable,
   StyleSheet,
+  useWindowDimensions,
   Text,
   View,
 } from "react-native";
 import type { AppColors } from "./theme";
 import { haptic, Icon, IconButton, webA11y } from "./Ui";
 import { audioTime } from "./recording-types";
-import {
-  minimumVoiceDuration,
-  type RecordingController,
-  type RecordingSnapshot,
-} from "./recordings";
+import { minimumVoiceDuration, type RecordingController, type RecordingSnapshot } from "./recordings";
+import { Action, Sheet } from "./Controls";
 import { useReducedMotion } from "./useReducedMotion";
 
 export function RecordingMicrophone({
@@ -24,25 +22,24 @@ export function RecordingMicrophone({
   date,
   colors,
   disabled,
-  desktop = false,
+  onTip,
 }: {
   controller: RecordingController | null;
   state: RecordingSnapshot;
   date: string;
   colors: AppColors;
   disabled?: boolean;
-  desktop?: boolean;
+  onTip: (show: boolean) => void;
 }) {
   const gesture = useRef<{
     holding: boolean;
     x: number;
     y: number;
-    locking?: Promise<boolean>;
     cancelled: boolean;
     pressedAt?: number;
     pressedWall?: number;
   }>({ holding: false, x: 0, y: 0, cancelled: false });
-  const translate = useRef(new Animated.Value(0)).current;
+  const [translate] = useState(() => new Animated.ValueXY());
   const [holding, setHolding] = useState(false);
   const statusId = useId();
   const phaseText =
@@ -57,19 +54,11 @@ export function RecordingMicrophone({
   const current = useRef({ controller, state, date, disabled });
   current.current = { controller, state, date, disabled };
   const busy =
-    disabled ||
-    !controller ||
-    Boolean(state.active?.kind === "meeting") ||
-    state.phase === "saving";
+    disabled || !controller || Boolean(state.active?.kind === "meeting") || state.phase === "saving";
   const begin = (x: number, y: number, timestamp: number) => {
     const value = current.current;
-    if (
-      !value.controller ||
-      value.disabled ||
-      value.state.active ||
-      value.state.phase !== "idle"
-    )
-      return;
+    if (!value.controller || value.disabled || value.state.active || value.state.phase !== "idle") return;
+    onTip(false);
     Keyboard.dismiss();
     gesture.current = {
       holding: true,
@@ -80,46 +69,41 @@ export function RecordingMicrophone({
       pressedWall: Date.now(),
     };
     setHolding(true);
-    void value.controller
-      .start({ kind: "voice", dailyDate: value.date })
-      .then(() => {
-        if (value.controller?.getSnapshot().active) haptic();
-      });
+    void value.controller.start({ kind: "voice", dailyDate: value.date }, true).then(() => {
+      if (value.controller?.getSnapshot().active) haptic();
+    });
   };
   const release = (timestamp?: number) => {
     const g = gesture.current;
     if (!g.holding) return;
     g.holding = false;
     setHolding(false);
-    if (reduced) translate.setValue(0);
+    if (reduced) translate.setValue({ x: 0, y: 0 });
     else
       Animated.spring(translate, {
-        toValue: 0,
+        toValue: { x: 0, y: 0 },
         useNativeDriver: false,
         damping: 22,
         stiffness: 260,
       }).start();
     if (g.cancelled) return;
-    if (g.locking)
-      void g.locking.then((locked) => {
-        if (!locked) void current.current.controller?.finish();
-      });
-    else if (
+    if (
       (timestamp === undefined
         ? Date.now() - (g.pressedWall ?? Date.now())
         : timestamp - (g.pressedAt ?? timestamp)) < minimumVoiceDuration
-    )
+    ) {
       // A quick physical tap stays accidental even when permission or durable
       // recorder startup takes longer than the audio-duration threshold.
       void current.current.controller?.cancel();
-    else void current.current.controller?.finish();
+      onTip(true);
+    } else void current.current.controller?.finish();
   };
   const cancel = () => {
     if (!gesture.current.holding) return;
     gesture.current.cancelled = true;
     gesture.current.holding = false;
     setHolding(false);
-    translate.setValue(0);
+    translate.setValue({ x: 0, y: 0 });
     void current.current.controller?.cancel();
   };
   useEffect(
@@ -130,18 +114,14 @@ export function RecordingMicrophone({
     [],
   );
   const accessibleStart = () => {
-    if (!busy) void controller?.start({ kind: "meeting", dailyDate: date });
+    if (!busy) void controller?.start({ kind: "voice", dailyDate: date });
   };
   const keyboard =
     Platform.OS === "web"
       ? {
           tabIndex: busy ? (-1 as const) : (0 as const),
           "aria-describedby": statusId,
-          onKeyDown: (event: {
-            key: string;
-            repeat: boolean;
-            preventDefault(): void;
-          }) => {
+          onKeyDown: (event: { key: string; repeat: boolean; preventDefault(): void }) => {
             if ((event.key === "Enter" || event.key === " ") && !event.repeat) {
               event.preventDefault();
               accessibleStart();
@@ -174,32 +154,20 @@ export function RecordingMicrophone({
         <View
           pointerEvents="none"
           testID="meeting-lock-hint"
-          style={[
-            styles.lockHint,
-            { backgroundColor: colors.surface, borderColor: colors.line },
-          ]}
+          style={[styles.lockHint, { backgroundColor: colors.surface, borderColor: colors.line }]}
         >
-          <Icon
-            name={
-              state.active?.kind === "meeting" ? "lock-keyhole" : "arrow-up"
-            }
-            color={colors.text}
-            size={20}
-          />
-          <Text
-            style={{ color: colors.muted, fontSize: 11, textAlign: "center" }}
-          >
-            {state.active?.kind === "meeting" ? "Встреча" : "Встреча ↑"}
-          </Text>
+          <Icon name="lock-keyhole" color={colors.text} size={18} />
+          <Icon name="chevron-right" rotate={-90} color={colors.muted} size={17} />
         </View>
       )}
-      <Animated.View style={{ transform: [{ translateY: translate }] }}>
+      <Animated.View style={{ transform: translate.getTranslateTransform() }}>
+        {holding && <View pointerEvents="none" style={[styles.halo, { backgroundColor: colors.limeSoft }]} />}
         <View
           testID="record-microphone"
           accessible
           accessibilityRole="button"
           accessibilityLabel="Записать голосовое сообщение"
-          accessibilityHint="Удерживай для записи, отпусти для отправки. Сдвинь вверх для записи встречи. Двойное касание начинает встречу."
+          accessibilityHint="Удерживай и отпусти для отправки. Вверх — закрепить, влево — отменить. Двойное касание начинает запись без удержания."
           accessibilityState={{ disabled: Boolean(busy) }}
           {...webA11y({ disabled: Boolean(busy) })}
           accessibilityValue={{ text: phaseText }}
@@ -207,40 +175,33 @@ export function RecordingMicrophone({
           onAccessibilityTap={accessibleStart}
           onStartShouldSetResponder={() => !busy}
           onResponderGrant={(event) =>
-            begin(
-              event.nativeEvent.pageX,
-              event.nativeEvent.pageY,
-              event.timeStamp,
-            )
+            begin(event.nativeEvent.pageX, event.nativeEvent.pageY, event.timeStamp)
           }
           onResponderMove={(event) => {
             const g = gesture.current;
             if (!g.holding || g.cancelled) return;
             const dy = event.nativeEvent.pageY - g.y;
             const dx = event.nativeEvent.pageX - g.x;
-            translate.setValue(Math.max(-80, Math.min(0, dy)));
-            if (dy <= -72 && !g.locking) {
-              g.locking =
-                current.current.controller?.lockMeeting().then((locked) => {
-                  if (locked) haptic();
-                  return locked;
-                }) ?? Promise.resolve(false);
-            } else if (dx <= -100 && !g.locking) cancel();
+            if (!reduced)
+              translate.setValue({ y: Math.max(-65, Math.min(0, dy)), x: Math.max(-65, Math.min(0, dx)) });
+            if (dy <= -72 && -dy > -dx) {
+              g.holding = false;
+              setHolding(false);
+              translate.setValue({ x: 0, y: 0 });
+              haptic();
+              current.current.controller?.lockVoice();
+            } else if (dx <= -94) cancel();
           }}
           onResponderRelease={(event) => release(event.timeStamp)}
           onResponderTerminationRequest={() => !gesture.current.holding}
-          onResponderTerminate={() => {
-            // A successful lock survives interruptions of the original touch.
-            if (gesture.current.locking) release();
-            else cancel();
-          }}
+          onResponderTerminate={cancel}
           style={[
             styles.microphone,
             {
-              width: desktop ? 36 : 44,
-              height: desktop ? 36 : 44,
-              borderRadius: desktop ? 8 : 22,
-              backgroundColor: colors.lime,
+              width: 44,
+              height: 44,
+              borderRadius: 22,
+              backgroundColor: holding ? colors.lime : colors.text,
               opacity: busy ? 0.45 : 1,
             },
             Platform.OS === "web" &&
@@ -251,62 +212,16 @@ export function RecordingMicrophone({
               } as never),
           ]}
         >
-          <Icon
-            name={
-              holding && state.active?.kind === "meeting"
-                ? "lock-keyhole"
-                : "mic"
-            }
-            color={colors.onLime}
-            size={22}
-          />
+          <Icon name="mic" color={holding ? colors.onLime : colors.background} size={22} />
         </View>
       </Animated.View>
     </View>
   );
 }
 
-export function VoiceRecordingHint({
-  state,
-  colors,
-  onCancel,
-}: {
-  state: RecordingSnapshot;
-  colors: AppColors;
-  onCancel: () => void;
-}) {
-  return (
-    <View testID="voice-recording-state" style={styles.voiceHint}>
-      <View style={[styles.dot, { backgroundColor: colors.danger }]} />
-      <Text
-        style={{
-          color: colors.text,
-          fontSize: 16,
-          fontVariant: ["tabular-nums"],
-        }}
-      >
-        {state.phase === "starting"
-          ? "Микрофон…"
-          : audioTime(state.active?.durationMs ?? 0)}
-      </Text>
-      <Text
-        numberOfLines={2}
-        style={{ color: colors.muted, fontSize: 12, flex: 1 }}
-      >
-        Вверх — встреча{"\n"}Влево — отмена
-      </Text>
-      <IconButton
-        name="x"
-        label="Отменить голосовое сообщение"
-        colors={colors}
-        onPress={onCancel}
-        testID="cancel-voice"
-      />
-    </View>
-  );
-}
-
-export function RecordingStatus({
+/** Sample the microphone locally. Meter changes never rerender the editor,
+ * navigation or feed. No samples are requested while paused. */
+function Meter({
   controller,
   state,
   colors,
@@ -315,54 +230,240 @@ export function RecordingStatus({
   state: RecordingSnapshot;
   colors: AppColors;
 }) {
-  if (!controller) return null;
-  const recording = state.active?.kind === "meeting" ? state.active : null;
-  if (recording || state.phase === "saving")
-    return (
-      <View
-        testID="meeting-recording-bar"
-        style={[
-          styles.bar,
-          { backgroundColor: colors.surface, borderColor: colors.line },
-        ]}
-      >
-        <View style={[styles.dot, { backgroundColor: colors.danger }]} />
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={{ color: colors.text, fontSize: 14, fontWeight: "600" }}>
-            {state.phase === "saving" ? "Сохраняем запись…" : "Запись встречи"}
-          </Text>
-          <Text style={{ color: colors.muted, fontSize: 11 }}>
-            {state.phase === "saving"
-              ? "Аудио остаётся на устройстве"
-              : Platform.OS === "web"
-                ? "В браузере оставь экран открытым"
-                : "Можно заблокировать экран"}
-          </Text>
-        </View>
-        <Text
-          testID="meeting-duration"
+  const id = state.active?.id;
+  const paused = state.active?.paused;
+  const reduced = useReducedMotion();
+  const [bars, setBars] = useState<number[]>([]);
+  const [slots, setSlots] = useState(18);
+  useEffect(() => {
+    if (!id || !controller || paused) return;
+    let live = true;
+    let next: ReturnType<typeof setTimeout>;
+    const sample = async () => {
+      const level = await controller.level(id);
+      if (!live) return;
+      if (!reduced) setBars((old) => [...old.slice(-63), level]);
+      next = setTimeout(sample, reduced ? 180 : 90);
+    };
+    void sample();
+    return () => {
+      live = false;
+      clearTimeout(next);
+    };
+  }, [controller, id, paused, reduced]);
+  return (
+    <View
+      style={styles.meter}
+      pointerEvents="none"
+      onLayout={({ nativeEvent: { layout } }) =>
+        setSlots(Math.max(6, Math.min(64, Math.floor(layout.width / 4))))
+      }
+    >
+      {Array.from({ length: slots }, (_, i) => (
+        <View
+          key={i}
           style={{
-            color: colors.text,
-            fontSize: 15,
-            fontVariant: ["tabular-nums"],
-          }}
-        >
-          {audioTime(recording?.durationMs ?? 0)}
-        </Text>
-        <IconButton
-          name="square"
-          label="Остановить и сохранить встречу"
-          testID="stop-meeting"
-          disabled={state.phase === "saving"}
-          colors={colors}
-          iconColor={colors.onLime}
-          style={{ backgroundColor: colors.lime }}
-          onPress={() => {
-            haptic();
-            void controller.finish();
+            borderRadius: 2,
+            flex: 1,
+            maxWidth: 3,
+            minWidth: 1,
+            height: 3 + (bars[bars.length - slots + i] ?? 0) * 22,
+            opacity: 0.45 + (i * 0.55) / slots,
+            backgroundColor: paused ? colors.muted : colors.accent,
           }}
         />
+      ))}
+    </View>
+  );
+}
+
+function Timer({ state, colors }: { state: RecordingSnapshot; colors: AppColors }) {
+  const paused = state.active?.paused;
+  return (
+    <View style={styles.time}>
+      <View style={[styles.dot, { backgroundColor: paused ? colors.muted : colors.danger }]} />
+      <Text
+        testID="meeting-duration"
+        style={{ color: colors.text, fontSize: 15, fontWeight: "500", fontVariant: ["tabular-nums"] }}
+      >
+        {audioTime(state.active?.durationMs ?? 0)}
+      </Text>
+    </View>
+  );
+}
+
+export function VoiceRecordingHint({
+  state,
+  colors,
+  controller,
+}: {
+  state: RecordingSnapshot;
+  colors: AppColors;
+  controller: RecordingController | null;
+}) {
+  return (
+    <View testID="voice-recording-state" style={styles.voiceHint}>
+      <Timer state={state} colors={colors} />
+      <Meter controller={controller} state={state} colors={colors} />
+      <View style={styles.direction}>
+        <Icon name="chevron-right" rotate={180} size={16} color={colors.muted} />
+        <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 14 }}>
+          {state.phase === "starting" ? "Запуск…" : "Отмена"}
+        </Text>
       </View>
+    </View>
+  );
+}
+
+export const hasTransport = (state: RecordingSnapshot) =>
+  state.phase === "saving" || (!state.held && (!!state.active || state.phase === "starting"));
+
+function Transport({
+  controller,
+  state,
+  colors,
+  inMeeting,
+}: {
+  inMeeting: boolean;
+  controller: RecordingController;
+  state: RecordingSnapshot;
+  colors: AppColors;
+}) {
+  const [confirm, setConfirm] = useState(false);
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width < 370 || fontScale > 1.16;
+  const recording = state.active;
+  const meeting = (recording?.kind ?? state.startingKind) === "meeting";
+  const paused = recording?.paused;
+  const busy = state.phase !== "recording" || !!state.changing;
+  const saving = state.phase === "saving";
+  return (
+    <View style={styles.transportWrap}>
+      <View
+        testID={meeting ? "meeting-recording-bar" : "locked-voice"}
+        style={[styles.bar, { backgroundColor: colors.surface, borderColor: colors.line }]}
+      >
+        {saving || !recording ? (
+          <Text
+            accessibilityLiveRegion="polite"
+            style={{ paddingHorizontal: 14, color: colors.muted, fontSize: 15 }}
+          >
+            {saving ? "Сохраняю запись…" : "Подключаю микрофон…"}
+          </Text>
+        ) : (
+          <>
+            <IconButton
+              name="trash2"
+              colors={colors}
+              iconColor={colors.danger}
+              label={meeting ? "Отменить запись встречи" : "Отменить голосовое сообщение"}
+              testID={meeting ? "cancel-meeting" : "cancel-voice"}
+              disabled={busy}
+              onPress={() =>
+                meeting || recording.durationMs >= 30000 ? setConfirm(true) : void controller.cancel()
+              }
+            />
+            <Timer state={state} colors={colors} />
+            <Meter controller={controller} state={state} colors={colors} />
+            {!inMeeting && (
+              <Pressable
+                testID={meeting ? "open-live-meeting" : "voice-to-meeting"}
+                accessibilityRole="button"
+                accessibilityLabel={meeting ? "К заметкам встречи" : "Продолжить как запись встречи"}
+                disabled={busy}
+                style={({ pressed }) => [styles.modeButton, { opacity: pressed || busy ? 0.65 : 1 }]}
+                onPress={() => (meeting ? controller.openActiveMeeting() : void controller.lockMeeting())}
+              >
+                <View
+                  style={[
+                    styles.modeChip,
+                    { backgroundColor: colors.tool },
+                    compact && { width: 40, justifyContent: "center" },
+                  ]}
+                >
+                  <Icon name={meeting ? "square-pen" : "calendar"} color={colors.text} size={16} />
+                  {!compact && (
+                    <Text numberOfLines={1} style={[styles.mode, { color: colors.text }]}>
+                      {meeting ? "Заметки" : "Встреча"}
+                    </Text>
+                  )}
+                </View>
+              </Pressable>
+            )}
+            <IconButton
+              name={paused ? "play" : "pause"}
+              colors={colors}
+              label={paused ? "Продолжить запись" : "Приостановить запись"}
+              testID={paused ? "resume-recording" : "pause-recording"}
+              disabled={busy}
+              onPress={() => void controller.setPaused(!paused)}
+            />
+            <IconButton
+              name={meeting ? "square" : "arrow-up"}
+              label={meeting ? "Остановить и сохранить встречу" : "Отправить голосовое сообщение"}
+              testID={meeting ? "stop-meeting" : "send-voice"}
+              disabled={busy}
+              colors={colors}
+              iconColor={colors.onLime}
+              style={{ backgroundColor: colors.lime, borderRadius: 22 }}
+              onPress={() => {
+                haptic();
+                void controller.finish();
+              }}
+            />
+          </>
+        )}
+      </View>
+      {!!state.error && recording && (
+        <Text accessibilityRole="alert" style={{ color: colors.danger }}>
+          {state.error}
+        </Text>
+      )}
+      {confirm && (
+        <Sheet colors={colors} title="Удалить запись?" close={() => setConfirm(false)}>
+          <Text style={{ color: colors.muted }}>
+            Это аудио нельзя будет восстановить. Текст заметки сохранится.
+          </Text>
+          <Action
+            colors={colors}
+            label="Удалить запись"
+            danger
+            icon="trash2"
+            testID="discard-recording"
+            onPress={() => {
+              setConfirm(false);
+              void controller.cancel();
+            }}
+          />
+          <Action colors={colors} label="Продолжить" onPress={() => setConfirm(false)} />
+        </Sheet>
+      )}
+    </View>
+  );
+}
+
+export function RecordingStatus({
+  selectedId,
+  controller,
+  state,
+  colors,
+}: {
+  selectedId?: string | null;
+  controller: RecordingController | null;
+  state: RecordingSnapshot;
+  colors: AppColors;
+}) {
+  if (!controller) return null;
+  if (hasTransport(state))
+    return (
+      <Transport
+        controller={controller}
+        state={state}
+        colors={colors}
+        inMeeting={
+          state.active?.kind === "meeting" && (state.active.noteId ?? state.active.id) === selectedId
+        }
+      />
     );
   const unassigned = state.unassigned[0];
   const error = state.error || state.recoveryError || state.uploadError;
@@ -371,7 +472,7 @@ export function RecordingStatus({
     <View
       testID="recording-result"
       style={[
-        styles.bar,
+        styles.result,
         {
           backgroundColor: colors.surface,
           borderColor: error ? colors.danger : colors.line,
@@ -387,10 +488,7 @@ export function RecordingStatus({
         accessibilityRole={error ? "alert" : undefined}
         style={{ flex: 1, minWidth: 0, color: colors.text, fontSize: 13 }}
       >
-        {error ||
-          (unassigned
-            ? "Запись с часов готова. Добавить в этот аккаунт?"
-            : "Встреча сохранена")}
+        {error || (unassigned ? "Запись с часов готова. Добавить в этот аккаунт?" : "Встреча сохранена")}
       </Text>
       {error && state.retained?.[0] && (
         <IconButton
@@ -404,13 +502,7 @@ export function RecordingStatus({
         />
       )}
       <Pressable
-        testID={
-          error
-            ? "retry-recording"
-            : unassigned
-              ? "claim-watch-recording"
-              : "open-recorded-meeting"
-        }
+        testID={error ? "retry-recording" : unassigned ? "claim-watch-recording" : "open-recorded-meeting"}
         accessibilityRole="button"
         style={styles.action}
         onPress={() => {
@@ -439,34 +531,74 @@ const styles = StyleSheet.create({
   microphone: { alignItems: "center", justifyContent: "center" },
   lockHint: {
     position: "absolute",
-    width: 72,
-    height: 76,
-    bottom: 110,
-    left: -14,
-    borderRadius: 30,
+    width: 44,
+    height: 72,
+    bottom: 88,
+    borderRadius: 22,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
     gap: 7,
   },
+  halo: { position: "absolute", width: 70, height: 70, top: -13, left: -13, borderRadius: 35 },
   dot: { width: 7, height: 7, borderRadius: 4 },
+  time: { flexDirection: "row", alignItems: "center", gap: 7 },
+  meter: {
+    flex: 1,
+    minWidth: 24,
+    height: 32,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 1.5,
+    justifyContent: "center",
+    overflow: "hidden",
+  },
   voiceHint: {
     flex: 1,
     minWidth: 0,
     minHeight: 44,
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-    paddingLeft: 16,
+    gap: 14,
+    paddingLeft: 13,
+    paddingRight: 22,
+  },
+  direction: { flexDirection: "row", alignItems: "center", gap: 1 },
+  modeButton: { flexShrink: 1, minWidth: 42, minHeight: 44, justifyContent: "center" },
+  modeChip: {
+    flexDirection: "row",
+    height: 34,
+    paddingHorizontal: 10,
+    borderRadius: 18,
+    alignItems: "center",
+    gap: 5,
+  },
+  mode: { fontSize: 13, fontWeight: "500", flexShrink: 1 },
+  transportWrap: {
+    width: "100%",
+    alignSelf: "center",
+    maxWidth: 540,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 4,
   },
   bar: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 28,
+    padding: 5,
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 56,
+    gap: 3,
+  },
+  result: {
     borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
     paddingHorizontal: 16,
-    paddingVertical: 10,
-    minHeight: 64,
+    paddingVertical: 6,
+    minHeight: 56,
   },
-  action: { minHeight: 44, paddingHorizontal: 5, justifyContent: "center" },
+  action: { minHeight: 44, flexShrink: 1, paddingHorizontal: 5, justifyContent: "center" },
 });

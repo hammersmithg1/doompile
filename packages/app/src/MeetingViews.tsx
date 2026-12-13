@@ -391,6 +391,7 @@ export function DayAgenda({
   disabled,
   date,
   label,
+  quickTask,
   showEmpty = false,
   limit = 2,
 }: {
@@ -401,6 +402,7 @@ export function DayAgenda({
   disabled: boolean;
   date: string;
   label?: string;
+  quickTask?: () => void;
   showEmpty?: boolean;
   limit?: number;
 }) {
@@ -429,8 +431,21 @@ export function DayAgenda({
             flex: 1,
           }}
         >
-          {label || "Встречи"}
+          {label || (quickTask ? "План" : "Встречи")}
         </Text>
+        {quickTask && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Добавить задачу"
+            testID={"add-task-" + date}
+            disabled={disabled}
+            onPress={quickTask}
+            style={({ pressed }) => [styles.add, { opacity: pressed ? 0.6 : 1 }]}
+          >
+            <Icon name="plus" size={18} color={colors.accent} />
+            <Text style={{ color: colors.accent, fontSize: 15, fontWeight: "600" }}>Задача</Text>
+          </Pressable>
+        )}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Добавить встречу"
@@ -441,7 +456,7 @@ export function DayAgenda({
         >
           <Icon name="plus" size={19} color={colors.accent} />
           <Text style={{ color: colors.accent, fontSize: 15, fontWeight: "600" }}>
-            {label ? "Встреча" : "Добавить"}
+            {label || quickTask ? "Встреча" : "Добавить"}
           </Text>
         </Pressable>
       </View>

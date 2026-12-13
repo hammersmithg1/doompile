@@ -34,6 +34,123 @@ async function back(page: Page, info: TestInfo) {
   await expect(page.getByTestId("daily-composer")).toBeEditable();
 }
 
+test("Inbox gestures act on the intended item and trash restores the actual note", async ({ workspace: page }, info) => {
+  const id = (value: string) => page.getByTestId(value);
+  const composer = id("daily-composer");
+  const captures = page.locator('[data-testid^="daily-capture-"]');
+  const message = (text: string) => captures.filter({ hasText: text });
+  const send = async (value: string) => {
+    await composer.fill(value);
+    await id("send-capture").click();
+    await expect(message(value)).toHaveCount(1);
+  };
+  const drag = async (text: string, dx: number) => {
+    const row = message(text);
+    await row.scrollIntoViewIfNeeded();
+    const box = (await row.boundingBox())!;
+    const start = box.x + box.width * (dx > 0 ? .2 : .58);
+    await page.mouse.move(start, box.y + 21);
+    await page.mouse.down();
+    await page.mouse.move(start + dx, box.y + 23, { steps: 6 });
+    if (dx > 0) await capture(page, info, "swipe-convert");
+    if (dx < -100 && text === "Книжный на углу") await capture(page, info, "swipe-delete");
+    await page.mouse.up();
+    await page.mouse.move(0, 0);
+  };
+  await send("Забрать посылку");
+  await send("Книжный на углу");
+  await send("Идея для поездки");
+  await capture(page, info, "compact-inbox");
+  await drag("Книжный на углу", -37);
+  await expect(message("Книжный на углу")).toHaveCount(1);
+  await drag("Забрать посылку", 115);
+  await expect(page.getByRole("checkbox", { name: "Забрать посылку" })).toHaveCount(1);
+  await expect(message("Забрать посылку")).toHaveCount(0);
+  await drag("Книжный на углу", -115);
+  await expect(message("Книжный на углу")).toHaveCount(0);
+  await id("undo-delete").click();
+  await expect(message("Книжный на углу")).toHaveCount(1);
+  const idea = message("Идея для поездки");
+  await idea.scrollIntoViewIfNeeded();
+  if (info.project.name === "desktop") await idea.click({ button: "right" });
+  else {
+    const box = (await idea.boundingBox())!;
+    await page.mouse.move(box.x + 55, box.y + 18);
+    await page.mouse.down();
+    await expect(id("promote-capture")).toBeVisible();
+    await page.mouse.up();
+  }
+  await id("promote-capture").click();
+  await expect(noteEditor(page)).toContainText("Идея для поездки");
+  await back(page, info);
+  await drag("Идея для поездки", -115);
+  await expect(id("confirm-remove-capture")).toHaveAccessibleName("В корзину");
+  await capture(page, info, "delete-owned-note");
+  await id("confirm-remove-capture").click();
+  await expect(message("Идея для поездки")).toHaveCount(0);
+  // Wait for both sides on the server. A reload during the outgoing fetch
+  // aborts it in WebKit and would exercise only the local archive.
+  await expect.poll(async () => {
+    const rows = await notes(page);
+    const archived = rows.find((n) => n.title === "Идея для поездки" && n.content.attrs?.trashedAt);
+    const daily = rows.find((n) => n.content.attrs?.dailyDate === day);
+    return !!archived && !!daily && !daily.content.content?.some((n) => n.attrs?.noteId === archived.id);
+  }).toBe(true);
+  await page.reload();
+  await expect(composer).toBeEditable({ timeout: 20000 });
+  await id("nav-notes").click();
+  await expect(page.locator('[data-testid^="note-"]').filter({ hasText: "Идея для поездки" })).toHaveCount(0);
+  await id("trash").click();
+  await capture(page, info, "trash");
+  await page.getByRole("button", { name: "Восстановить Идея для поездки" }).click();
+  await id("nav-daily").click();
+  await expect(message("Идея для поездки")).toHaveCount(1);
+  await message("Идея для поездки").click();
+  await expect(noteEditor(page)).toContainText("Идея для поездки");
+});
+
+test("Task pages show all statuses, deadline and a persistent body without creating a day", async ({ workspace: page }, info) => {
+  const id = (value: string) => page.getByTestId(value);
+  await id("nav-tasks").click();
+  await expect(id("tasks-all")).toHaveAttribute("aria-pressed", "true");
+  await id("new-task").click();
+  await id("task-title").fill("Купить билеты");
+  await id("task-status-doing").click();
+  await id("choose-tomorrow").click();
+  await id("add-task-source").click();
+  await id("task-url").fill("https://example.org/train");
+  await capture(page, info, "task-properties-sheet");
+  await id("save-task").click();
+  await id("new-task").click();
+  await id("task-title").fill("Заполнить анкету");
+  await id("save-task").click();
+  const done = page.getByRole("checkbox", { name: "Заполнить анкету" });
+  await done.click();
+  await expect(done).toBeChecked();
+  await expect(id("tasks-count")).toContainText("Готово1");
+  await capture(page, info, "tasks-all");
+  await id("tasks-open").click();
+  await expect(done).toHaveCount(0);
+  await id("tasks-all").click();
+  await expect(done).toBeChecked();
+  await page.getByRole("button", { name: "Открыть задачу Купить билеты" }).click();
+  await expect(id("task-properties")).toContainText("В работе");
+  await expect(id("task-properties")).toContainText("Завтра");
+  await expect(id("task-external-source")).toHaveAccessibleName("Открыть example.org");
+  await noteEditor(page).locator("p").last().click();
+  await page.keyboard.insertText("Поезд до Выборга");
+  await expect(noteEditor(page)).toContainText("Поезд до Выборга");
+  await capture(page, info, "standalone-task");
+  await expect.poll(async () => (await notes(page)).some((note) => note.preview.includes("Выборга"))).toBe(true);
+  expect((await notes(page)).filter((note) => note.content.attrs?.dailyDate)).toHaveLength(0);
+  await page.reload();
+  await expect(id("daily-composer")).toBeEditable({ timeout: 20000 });
+  await id("nav-tasks").click();
+  await expect(done).toBeChecked();
+  await page.getByRole("button", { name: "Открыть задачу Купить билеты" }).click();
+  await expect(noteEditor(page)).toContainText("Поезд до Выборга");
+});
+
 test("Inbox text, photo, draft recovery, promotion and tasks stay connected", async ({
   workspace: page,
 }, info) => {
@@ -111,7 +228,9 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await id("choose-tomorrow").click();
   await page.getByRole("button", { name: "Важная", exact: true }).click();
   await id("save-task").click();
+  await id("task-filters").click();
   await id("tasks-upcoming").click();
+  await expect(id("clear-task-date")).toBeVisible();
   await capture(page, info, "tasks-dark");
   await taskList.getByRole("checkbox", { name: message }).click();
   await id("tasks-done").click();
@@ -715,11 +834,12 @@ test("Review a private import, sync once, skip duplicates and export original me
   await expect(page.getByRole("checkbox", { name: "Обычная задача" })).toHaveCount(1);
   await id("tasks-by-note").click();
   await expect(id("task-group-" + parent.id)).toHaveText(/Проект/);
-  await expect(id("task-group-daily")).toBeVisible();
+  await expect(id("task-group-standalone")).toBeVisible();
   await capture(page, info, "tasks-by-note");
   await id("task-group-" + parent.id).click();
   const task = page.getByRole("checkbox", { name: "Согласовать срок" });
   await expect(task).toBeHidden();
+  await id("search-tasks").click();
   await id("task-query").fill("Проект");
   await expect(task).toBeVisible();
   await expect(page.getByRole("checkbox", { name: "Обычная задача" })).toHaveCount(0);

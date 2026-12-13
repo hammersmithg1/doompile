@@ -17,10 +17,12 @@ import type { AppColors } from "./theme";
 import type { NoteSummary } from "./types";
 import type { AppPage, OpenDocumentTab } from "./navigation";
 import { libraryOutline } from "./library";
+import { NoteActions, type NoteCommands } from "./NoteActions";
 import { Choice } from "./Controls";
 import { Icon, IconButton, useListAction, webA11y } from "./Ui";
 
 export interface DesktopShellProps {
+  commands: NoteCommands;
   colors: AppColors;
   dark: boolean;
   notes: NoteSummary[];
@@ -56,6 +58,7 @@ const clampWidth = (width: number) => Math.min(360, Math.max(224, width));
 
 const NoteTree = memo(
   function NoteTree({
+    commands,
     notes,
     colors,
     selectedId,
@@ -66,6 +69,7 @@ const NoteTree = memo(
     onToggle,
   }: {
     notes: NoteSummary[];
+    commands: NoteCommands;
     colors: AppColors;
     selectedId: string | null;
     onSelect: (id: string) => void;
@@ -84,8 +88,8 @@ const NoteTree = memo(
       const expanded = !collapsed.has(note.id);
       const selected = selectedId === note.id;
       return (
-        <View key={note.id}>
-          <View
+        <NoteActions key={note.id} note={note} colors={colors} commands={commands} open={() => onSelect(note.id)}>
+          {(control) => <View
             style={[
               styles.treeRow,
               {
@@ -114,11 +118,11 @@ const NoteTree = memo(
               accessibilityState={{ selected }}
               {...webA11y({ selected })}
               testID={`${tree ? "note" : "desktop-favorite"}-${note.id}`}
-              onPress={() => onSelect(note.id)}
+              {...control}
               style={({ pressed }) => [styles.treeLink, { opacity: pressed ? 0.6 : 1 }]}
             >
               <Icon
-                name={nested.length ? "folder" : "file"}
+                name={nested.length ? "folder" : note.task ? "circle-check" : "file"}
                 size={18}
                 color={selected ? colors.text : colors.muted}
               />
@@ -126,8 +130,8 @@ const NoteTree = memo(
                 {label(note)}
               </Text>
             </Pressable>
-          </View>
-        </View>
+          </View>}
+        </NoteActions>
       );
     }
     return (
@@ -179,6 +183,7 @@ const NoteTree = memo(
   },
   (a, b) =>
     a.colors === b.colors &&
+    a.commands === b.commands &&
     a.selectedId === b.selectedId &&
     a.loading === b.loading &&
     a.expansion === b.expansion &&
@@ -193,12 +198,13 @@ const NoteTree = memo(
             entry.id === next.id &&
             entry.title === next.title &&
             entry.parentId === next.parentId &&
-            entry.favorite === next.favorite
+            entry.task === next.task && entry.favorite === next.favorite
           );
         }))),
 );
 
 export function DesktopShell({
+  commands,
   colors,
   dark,
   notes,
@@ -429,6 +435,7 @@ export function DesktopShell({
             ))}
           </View>
           <NoteTree
+            commands={commands}
             notes={ordinaryNotes}
             colors={colors}
             selectedId={searchOpen ? null : selectedNoteId}

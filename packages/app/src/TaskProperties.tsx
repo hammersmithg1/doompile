@@ -1,0 +1,446 @@
+import { useState } from "react";
+import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
+import { LinkChoices } from "./LinkChoices";
+import { dayLabel, type OpenSource, type Task, type TaskPatch } from "./library";
+import { addDays, localDateKey } from "./daily";
+import { taskStates, type TaskStatus } from "./task-pages";
+import { haptic, Icon, webA11y } from "./Ui";
+import type { AppColors } from "./theme";
+import type { NotesRepository } from "./repository";
+import { webLink } from "../../editor/src/external-links";
+
+export function deadline(value: string | null, today = localDateKey()) {
+  if (!value) return "Без срока";
+  if (value === today) return "Сегодня";
+  if (value === addDays(today, 1)) return "Завтра";
+  if (value === addDays(today, -1)) return "Вчера";
+  return value.slice(0, 4) === today.slice(0, 4) ? dayLabel(value).replace(/ \d{4}$/, "") : dayLabel(value);
+}
+
+export function Segment<T extends string>({
+  colors,
+  options,
+  value,
+  onChange,
+  prefix,
+}: {
+  colors: AppColors;
+  options: { key: T; label: string; count?: number }[];
+  value: T;
+  onChange: (value: T) => void;
+  prefix: string;
+}) {
+  return (
+    <View style={[styles.track, { backgroundColor: colors.tool }]}>
+      {options.map(({ key, label, count }) => {
+        const selected = value === key;
+        return (
+          <Pressable
+            key={key}
+            testID={prefix + "-" + key}
+            accessibilityRole="button"
+            accessibilityLabel={count === undefined ? label : label + ", " + count}
+            accessibilityState={{ selected }}
+            {...webA11y({ pressed: selected })}
+            onPress={() => onChange(key)}
+            style={({ pressed }) => [
+              styles.segment,
+              {
+                opacity: pressed ? 0.65 : 1,
+                backgroundColor: selected ? colors.surface : "transparent",
+              },
+            ]}
+          >
+            <Text
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
+              numberOfLines={1}
+              style={{
+                color: selected ? colors.text : colors.muted,
+                fontSize: 14,
+                fontWeight: selected ? "600" : "500",
+                flexShrink: 1,
+              }}
+            >
+              {label}
+            </Text>
+            {count !== undefined && <Text style={{ color: colors.muted, fontSize: 12 }}>{count}</Text>}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+export function TaskCheck({
+  task,
+  colors,
+  onPress,
+  testID,
+  disabled,
+}: {
+  task: Pick<Task, "checked" | "text">;
+  colors: AppColors;
+  onPress: () => void;
+  testID?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole={Platform.OS === "macos" ? "button" : "checkbox"}
+      testID={testID}
+      accessibilityLabel={task.text}
+      accessibilityState={{ checked: task.checked, disabled }}
+      disabled={disabled}
+      {...webA11y({ checked: task.checked, disabled })}
+      onPress={() => {
+        haptic();
+        onPress();
+      }}
+      style={({ pressed }) => [styles.check, { opacity: pressed ? 0.6 : 1 }]}
+    >
+      <View
+        style={[
+          styles.box,
+          {
+            backgroundColor: task.checked ? colors.lime : "transparent",
+            borderColor: task.checked ? colors.lime : colors.muted,
+          },
+        ]}
+      >
+        {task.checked && <Icon name="check" color={colors.onLime} size={16} />}
+      </View>
+    </Pressable>
+  );
+}
+
+export function TaskSheet({
+  task,
+  colors,
+  repository,
+  onOpen,
+  close,
+  onSaved,
+  inPage = false,
+}: {
+  task?: Task;
+  colors: AppColors;
+  repository: NotesRepository;
+  onOpen: OpenSource;
+  close: () => void;
+  onSaved?: () => void;
+  inPage?: boolean;
+}) {
+  const [text, setText] = useState(task?.text ?? "");
+  const [due, setDue] = useState(task?.date ?? null);
+  const [pinned, setPinned] = useState(!!task?.pinned);
+  const [status, setStatus] = useState<TaskStatus>(task?.status ?? "todo");
+  const [url, setUrl] = useState(task?.sourceUrl ?? "");
+  const [linkField, setLinkField] = useState(!!task?.sourceUrl);
+  const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState("");
+  const link = webLink(url.trim());
+  const canEdit = !task || task.canRename;
+  const save = (title = text, openPage = false) => {
+    if (canEdit && !title.trim()) return;
+    if (url.trim() && !link) return setError("Введи полный адрес с http:// или https://.");
+    const patch: TaskPatch = { date: due, pinned, status, sourceUrl: link?.href ?? null };
+    if (task) {
+      // Materialize the source first so following the link never loses edits.
+      const id = openPage ? repository.openTask(task) : task.pageId;
+      if (openPage && !id) return setError("Не удалось открыть задачу. Проверь исходную заметку.");
+      const changed =
+        status !== task.status ||
+        due !== task.date ||
+        pinned !== task.pinned ||
+        url.trim() !== (task.sourceUrl ?? "") ||
+        (canEdit && title.trim() !== task.text);
+      if (changed) {
+        const current =
+          !task.taskId && task.path && id && !task.pageId
+            ? { ...task, pageId: id, taskId: id, key: task.noteId + "/" + id }
+            : { ...task, pageId: id };
+        if (!repository.patchTask(current, { ...patch, ...(canEdit ? { text: title } : {}) }))
+          return setError("Задача изменилась. Открой её заново, чтобы увидеть актуальные данные.");
+      }
+      close();
+      if (openPage && id) onOpen(id);
+    } else {
+      if (!repository.createTask(title, patch))
+        return setError("Не удалось создать задачу. Проверь заголовок и свободное место.");
+      close();
+    }
+    onSaved?.();
+  };
+  if (confirm && task) {
+    return (
+      <Sheet colors={colors} title="Убрать из задач?" close={() => setConfirm(false)}>
+        <Text style={{ color: colors.muted, fontSize: 16, lineHeight: 23 }}>
+          Текст и вложения останутся в заметке. Статус, срок и ссылка на источник будут удалены.
+        </Text>
+        <Action
+          colors={colors}
+          icon="file-text"
+          label="Оставить заметку"
+          testID="confirm-note-only"
+          onPress={() => {
+            if (repository.removeTaskProperties(task.noteId)) close();
+            else {
+              setConfirm(false);
+              setError("Не удалось изменить свойства заметки.");
+            }
+          }}
+        />
+        <Action colors={colors} label="Отмена" onPress={() => setConfirm(false)} />
+      </Sheet>
+    );
+  }
+  return (
+    <Sheet
+      colors={colors}
+      title={task ? "Свойства задачи" : "Новая задача"}
+      close={close}
+      footer={
+        <Action
+          colors={colors}
+          label={task ? "Сохранить" : "Добавить"}
+          testID="save-task"
+          disabled={canEdit && !text.trim()}
+          primary
+          onPress={() => save()}
+        />
+      }
+    >
+      {!inPage &&
+        (canEdit ? (
+          <Field
+            colors={colors}
+            draft
+            value={text}
+            onChangeText={setText}
+            maxLength={500}
+            accessibilityLabel="Текст задачи"
+            testID={task ? "task-rename" : "task-title"}
+            placeholder="Что нужно сделать?"
+            autoFocus={!task}
+            onSubmitEditing={({ nativeEvent }) => save(nativeEvent.text)}
+          />
+        ) : (
+          <Text style={{ fontSize: 17, lineHeight: 23, color: colors.text }}>{task.text}</Text>
+        ))}
+      {!!error && (
+        <Text accessibilityRole="alert" style={{ color: colors.danger }}>
+          {error}
+        </Text>
+      )}
+      <Text style={[controls.caption, { color: colors.muted }]}>Статус</Text>
+      <View style={controls.row}>
+        <Segment
+          colors={colors}
+          prefix="task-status"
+          value={status}
+          onChange={setStatus}
+          options={(Object.keys(taskStates) as TaskStatus[]).map((key) => ({
+            key,
+            label: key === "todo" ? "Открыта" : taskStates[key],
+          }))}
+        />
+      </View>
+      <Text style={[controls.caption, { color: colors.muted }]}>Срок</Text>
+      <DateChoice colors={colors} value={due} onChange={setDue} allowClear />
+      <View style={controls.wrap}>
+        <Choice
+          colors={colors}
+          icon="pin"
+          label="Важная"
+          testID="task-important"
+          selected={pinned}
+          onPress={() => setPinned(!pinned)}
+        />
+        {!task?.path && !linkField && (
+          <Choice
+            colors={colors}
+            icon="link2"
+            label="Ссылка на источник"
+            testID="add-task-source"
+            onPress={() => setLinkField(true)}
+          />
+        )}
+      </View>
+      {linkField && (
+        <>
+          <Field
+            colors={colors}
+            draft
+            value={url}
+            onChangeText={setUrl}
+            placeholder="https://…"
+            accessibilityLabel="Адрес источника"
+            testID="task-url"
+            keyboardType="url"
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          {link && <LinkChoices links={[link]} colors={colors} testID="open-task-url" />}
+        </>
+      )}
+      {!!task?.path && (
+        <Action
+          colors={colors}
+          testID="task-source"
+          icon="arrow-up-right"
+          label="Открыть источник"
+          detail={task.source}
+          onPress={() => {
+            close();
+            onOpen(task.noteId, { task });
+          }}
+        />
+      )}
+      {task &&
+        inPage &&
+        !task.path &&
+        !repository.getSnapshot().notes.find((n) => n.id === task.noteId)?.content.attrs?.taskSourceId && (
+          <Action
+            colors={colors}
+            label="Убрать из задач"
+            icon="minus"
+            testID="note-only"
+            onPress={() => setConfirm(true)}
+          />
+        )}
+      {task && !inPage && (
+        <Action
+          colors={colors}
+          icon="file-text"
+          label="Открыть как заметку"
+          testID="task-page"
+          onPress={() => save(text, true)}
+        />
+      )}
+    </Sheet>
+  );
+}
+
+export function TaskContext({
+  task,
+  colors,
+  repository,
+  onOpen,
+}: {
+  task: Task;
+  colors: AppColors;
+  repository: NotesRepository;
+  onOpen: OpenSource;
+}) {
+  const [open, setOpen] = useState(false);
+  const overdue = task.date && task.date < localDateKey() && !task.checked;
+  return (
+    <View testID="task-properties" style={[styles.context, { borderColor: colors.line }]}>
+      <Pressable
+        testID="task-properties-edit"
+        accessibilityRole="button"
+        accessibilityLabel="Свойства задачи"
+        style={[controls.row, { minHeight: 44, flexShrink: 1 }]}
+        onPress={() => {
+          Keyboard.dismiss();
+          setOpen(true);
+        }}
+      >
+        <View style={[styles.status, { backgroundColor: task.checked ? colors.limeSoft : colors.tool }]}>
+          <Icon
+            name={task.checked ? "circle-check" : task.status === "doing" ? "play" : "square"}
+            color={task.checked ? colors.accent : colors.muted}
+            size={16}
+          />
+          <Text style={{ fontSize: 14, fontWeight: "500", color: colors.text }}>
+            {taskStates[task.status]}
+          </Text>
+        </View>
+        <Icon name="calendar" color={overdue ? colors.danger : colors.muted} size={16} />
+        <Text numberOfLines={1} style={{ color: overdue ? colors.danger : colors.text, fontSize: 14 }}>
+          {deadline(task.date)}
+        </Text>
+        {task.pinned && <Icon name="pin" size={16} color={colors.accent} />}
+      </Pressable>
+      {!!task.path && (
+        <Pressable
+          accessibilityRole="button"
+          testID="task-origin"
+          accessibilityLabel={"Открыть источник " + task.source}
+          onPress={() => onOpen(task.noteId, { task })}
+          style={[controls.row, { minHeight: 40, flexShrink: 1 }]}
+        >
+          <Icon name="arrow-up-right" color={colors.accent} size={16} />
+          <Text numberOfLines={1} style={{ fontSize: 14, color: colors.accent, flexShrink: 1 }}>
+            {task.source}
+          </Text>
+        </Pressable>
+      )}
+      {task.sourceUrl && (
+        <LinkChoices links={[webLink(task.sourceUrl)!]} colors={colors} testID="task-external-source" />
+      )}
+      {open && (
+        <TaskSheet
+          colors={colors}
+          task={task}
+          inPage
+          close={() => setOpen(false)}
+          repository={repository}
+          onOpen={onOpen}
+        />
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  check: { width: 44, minHeight: 44, justifyContent: "center", alignItems: "center", marginLeft: -11 },
+  box: {
+    borderWidth: 1.5,
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  track: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    borderRadius: 13,
+    padding: 3,
+    minHeight: 44,
+    flex: 1,
+  },
+  segment: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    borderRadius: 10,
+    paddingHorizontal: 3,
+  },
+  context: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    alignSelf: "center",
+    maxWidth: 800,
+    width: "100%",
+    paddingVertical: 6,
+    paddingHorizontal: 18,
+    columnGap: 16,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  status: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 10,
+    minHeight: 32,
+    borderRadius: 10,
+  },
+});

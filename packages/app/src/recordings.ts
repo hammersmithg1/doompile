@@ -18,6 +18,8 @@ export type RecordingSnapshot = {
   active: AudioRecording | null;
   phase: "idle" | "starting" | "recording" | "saving";
   startingKind?: "voice" | "meeting";
+  held?: boolean;
+  changing?: boolean;
   error: string | null;
   uploadError: string | null;
   pendingUploads: number;
@@ -52,6 +54,9 @@ export class RecordingController {
   private listeners = new Set<() => void>();
   private starting?: Promise<void>;
   private stopping?: Promise<void>;
+  private samples: number[] = [];
+  private bucket = 1;
+  private sampleCount = 0;
   private cancelling?: Promise<void>;
   private recovering?: Promise<void>;
   private uploading?: Promise<void>;
@@ -175,13 +180,17 @@ export class RecordingController {
       this.set({ error: message(error, "Не удалось проверить запись.") });
     }
   }
-  start(target: RecordingTarget): Promise<void> {
+  start(target: RecordingTarget, held = false): Promise<void> {
     if (this.disposed) return Promise.resolve();
     if (this.starting) return this.starting;
     if (this.snapshot.active || this.stopping || this.cancelling)
       return Promise.resolve();
     this.revision++;
+    this.samples = [];
+    this.bucket = 1;
+    this.sampleCount = 0;
     this.set({
+      held,
       phase: "starting",
       startingKind: target.kind,
       error: null,
@@ -228,22 +237,75 @@ export class RecordingController {
       });
     return this.starting;
   }
+  lockVoice() {
+    if (!this.disposed && this.snapshot.held) this.set({ held: false });
+  }
+  async level(id: string) {
+    if (!this.driver.level || this.disposed || this.snapshot.active?.id !== id) return 0;
+    const value = await this.driver.level(id).catch(() => 0);
+    if (!Number.isFinite(value) || this.snapshot.active?.id !== id || this.snapshot.active.paused) return 0;
+    const level = Math.max(0, Math.min(1, value));
+    // Keep an envelope of the actual signal. Pairwise reduction bounds memory
+    // even if the microphone stays on for hours.
+    if (this.snapshot.active.kind === "voice") {
+      const index = Math.floor(this.sampleCount++ / this.bucket);
+      this.samples[index] = Math.max(level, this.samples[index] ?? 0);
+      if (this.samples.length === 256) {
+        this.samples = Array.from({ length: 128 }, (_, i) => Math.max(this.samples[2*i], this.samples[2*i+1]));
+        this.bucket *= 2;
+      }
+    }
+    return level;
+  }
+  private waveform() {
+    const samples = this.samples;
+    if (!samples.some((level) => level > 0)) return undefined;
+    const count = 36;
+    return Array.from({ length: count }, (_, i) => {
+      const start = Math.floor(i * samples.length / count);
+      const end = Math.max(start + 1, Math.floor((i + 1) * samples.length / count));
+      return Math.round(15 * Math.max(...samples.slice(start, end))).toString(16);
+    }).join("");
+  }
+  async setPaused(paused: boolean) {
+    const { active, changing, phase } = this.snapshot;
+    if (!this.driver.setPaused || !active || phase !== "recording" || this.disposed || changing) return;
+    this.revision++;
+    this.set({ changing: true, error: null });
+    try {
+      await this.driver.setPaused(active.id, paused);
+      if (this.disposed || this.snapshot.active?.id !== active.id) return;
+      this.revision++;
+      await this.refresh();
+    } catch (error) {
+      this.set({ error: message(error, "Не удалось изменить состояние записи.") });
+    } finally {
+      this.set({ changing: false });
+    }
+  }
   async lockMeeting() {
     await this.starting;
-    if (this.disposed || !this.snapshot.active) return false;
+    if (this.disposed || !this.snapshot.active || this.snapshot.changing || this.stopping || this.cancelling) return false;
+    this.set({ changing: true });
+    const id = this.snapshot.active.id;
     try {
       this.revision++;
       const active = await this.driver.setMode("meeting");
-      this.set({ active, error: null });
+      if (this.disposed || this.snapshot.active?.id !== id || active.id !== id) return false;
+      this.revision++;
+      this.set({ active, error: null, held: false });
+      await this.refresh();
       return true;
     } catch (error) {
       this.set({
         error: message(
           error,
-          "Не удалось закрепить запись. Продолжай удерживать микрофон.",
+          "Не удалось переключиться на встречу. Голосовое можно сохранить.",
         ),
       });
       return false;
+    } finally {
+      this.set({ changing: false });
     }
   }
   finish(): Promise<void> {
@@ -256,8 +318,9 @@ export class RecordingController {
       if (!this.snapshot.active) return;
       this.set({ phase: "saving", error: null });
       const recording = await this.driver.stop();
-      this.set({ active: null });
-      await this.importRecording(recording);
+      const waveform = recording.kind === "voice" ? this.waveform() : undefined;
+      this.set({ active: null, held: false });
+      await this.importRecording(waveform ? { ...recording, waveform } : recording);
       void this.recover();
     })()
       .catch((error) => {
@@ -301,7 +364,7 @@ export class RecordingController {
         await this.driver.discard(id);
         cancelled = true;
       }
-      this.set({ active: null, phase: "idle", ...(cancelled ? { error: null } : {}) });
+      this.set({ active: null, held: false, phase: "idle", ...(cancelled ? { error: null } : {}) });
     })()
       .catch((error) => {
         if (id) this.discarded.delete(id);
@@ -589,6 +652,16 @@ export class RecordingController {
     if (this.snapshot.recentNoteId === id)
       this.set({ recentNoteId: undefined });
   }
+  openActiveMeeting() {
+    const { active, phase } = this.snapshot;
+    if (this.disposed || !active || active.kind !== "meeting" || phase !== "recording") return;
+    const id = active.noteId ?? this.repository.openLiveMeeting(active.id, active.startedAt);
+    if (id && this.repository.getSnapshot().notes.some((note) => note.id === id)) {
+      this.openNote(id);
+    } else {
+      this.set({ error: "Не удалось открыть заметку встречи. Запись продолжается." });
+    }
+  }
   openRecent() {
     const id = this.snapshot.recentNoteId;
     if (
@@ -611,6 +684,17 @@ export class RecordingController {
       await this.refresh();
     } catch (error) {
       this.set({ error: message(error, "Не удалось воспроизвести аудио.") });
+    }
+  }
+  async seek(id: string, positionMs: number) {
+    if (this.disposed || !this.driver.seek || this.snapshot.active || this.starting ||
+        this.snapshot.playback?.id !== id || !Number.isFinite(positionMs)) return;
+    try {
+      await this.driver.seek(id, Math.max(0, Math.round(positionMs)));
+      if (this.snapshot.playback?.id === id) await this.refresh();
+    } catch (error) {
+      if (this.snapshot.playback?.id === id)
+        this.set({ error: message(error, "Не удалось перемотать аудио.") });
     }
   }
   async pause() {
@@ -647,11 +731,12 @@ export class RecordingController {
       ...(active
         ? {
             recording: {
-              meetingId:
-                active.noteId === noteId ? active.meetingId : undefined,
+              meetingId: active.kind === "meeting" && (active.noteId ?? active.id) === noteId
+                ? active.meetingId ?? active.id : undefined,
               id: active.id,
               status: "recording" as const,
               durationMs: active.durationMs,
+              paused: active.paused,
             },
           }
         : {}),
@@ -684,7 +769,8 @@ export class RecordingController {
       )
         return;
       if (action.action === "play") await this.play(action.audioId);
-      else await this.pause();
+      else if (action.action === "seek") await this.seek(action.audioId, action.positionMs);
+      else if (action.action === "pause" && this.snapshot.playback?.id === action.audioId) await this.pause();
     } else if (action.type === "meeting-record" && !readOnly) {
       if (
         !contains(
@@ -695,10 +781,9 @@ export class RecordingController {
       )
         return;
       if (action.action === "stop") {
-        if (
-          this.snapshot.active?.meetingId === action.meetingId &&
-          this.snapshot.active.noteId === note.id
-        )
+        const { active } = this.snapshot;
+        if (active?.kind === "meeting" && (active.meetingId ?? active.id) === action.meetingId &&
+            (active.noteId ?? active.id) === note.id)
           await this.finish();
       } else
         await this.start({

@@ -80,6 +80,7 @@ export function PhotoPreview({
   full?: boolean;
 }) {
   const data = useImages(store, [id], active)[id];
+  const [aspect, setAspect] = useState(1);
   const size = full ? 350 : 128;
   return data ? (
     <Image
@@ -87,13 +88,16 @@ export function PhotoPreview({
       testID={"photo-" + id}
       source={{ uri: data }}
       style={{
-        width: full ? "100%" : "88%",
-        maxWidth: full ? undefined : 248,
+        width: full ? "100%" : Math.min(244, Math.max(70, Math.round(size * aspect))),
+        maxWidth: "100%",
         height: size,
         borderRadius: 12,
         backgroundColor: colors.tool,
       }}
-      resizeMode={full ? "contain" : "cover"}
+      onLoad={full ? undefined : ({ nativeEvent: { source } }) => {
+        if (source?.height && source.width) setAspect(source.width / source.height);
+      }}
+      resizeMode="contain"
     />
   ) : (
     <View

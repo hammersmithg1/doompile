@@ -109,6 +109,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     func snapshot() -> [String: Any]? {
         guard var item = current else { return nil }
         item["durationMs"] = Int((recorder?.currentTime ?? 0) * 1000)
+        item["paused"] = recorder?.isRecording == false
         if let id = item["id"] as? String { item["bytes"] = (try? files.attributesOfItem(atPath: fileURL(id).path)[.size]) ?? 0 }
         return item
     }
@@ -149,7 +150,9 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
                 let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16000.0, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000, AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue]
                 let recorder = try AVAudioRecorder(url: self.fileURL(id), settings: settings)
                 recorder.delegate = self
-                recorder.isMeteringEnabled = false
+                #if !os(watchOS)
+                recorder.isMeteringEnabled = true
+                #endif
                 var item: [String: Any] = ["id": id, "kind": kind, "startedAt": Self.timestamp(), "dailyDate": options["dailyDate"] as? String ?? Self.localDate(), "durationMs": 0, "status": "recording", "source": "phone", "mimeType": "audio/mp4", "fileURI": self.fileURL(id).absoluteString, "bytes": 0, "imported": false, "playable": true]
                 #if os(watchOS)
                 item["source"] = "watch"
@@ -200,6 +203,20 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     static func localDate() -> String {
         let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd"; return formatter.string(from: Date())
     }
+    func setPaused(_ id: String, paused: Bool) throws {
+        guard current?["id"] as? String == id, let recorder else { throw failure("Запись не идёт") }
+        if paused && recorder.isRecording {
+            recorder.pause()
+        } else if !paused && !recorder.isRecording {
+            guard recorder.record() else { throw failure("Не удалось продолжить запись. Сохрани записанную часть.") }
+        }
+        notify()
+    }
+    func level(_ id: String) -> Double {
+        guard current?["id"] as? String == id, let recorder, recorder.isRecording else { return 0 }
+        recorder.updateMeters()
+        return min(1, max(0, 1 + Double(recorder.averagePower(forChannel: 0)) / 55))
+    }
     func setMode(_ kind: String) throws -> [String: Any] {
         guard var item = current else { throw failure("Запись не идёт") }
         item["kind"] = kind == "meeting" ? "meeting" : "voice"
@@ -210,6 +227,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         let active = recorder
         recorder = nil; current = nil
         active?.delegate = nil; active?.stop()
+        item.removeValue(forKey: "paused")
         item["status"] = interruption == nil ? "ready" : "interrupted"
         item["bytes"] = (try? files.attributesOfItem(atPath: fileURL(id).path)[.size]) ?? 0
         if let audio = try? AVAudioPlayer(contentsOf: fileURL(id)) {
@@ -552,6 +570,28 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
             DispatchQueue.main.async {
                 guard let self, let item, self.playbackItemEpoch == epoch, self.player?.currentItem === item else { return }
                 self.failPlayback(item.error ?? self.failure("Воспроизведение аудио прервано"), epoch: epoch)
+            }
+        }
+    }
+    // A seek belongs to the already prepared player. It must not start
+    // playback, unpause, or apply to a new recording after an account switch.
+    func seek(_ id: String, milliseconds: Double, completion: @escaping (Result<Void, Error>) -> Void) {
+        guard id == playbackID, current == nil, !preparing, pendingPlayback == nil,
+              milliseconds.isFinite, let player, let item = player.currentItem,
+              item.status == .readyToPlay, item.duration.seconds.isFinite, item.duration.seconds > 0 else {
+            completion(.failure(failure("Сначала открой запись.")))
+            return
+        }
+        let seconds = min(max(0, item.duration.seconds - 0.05), max(0, milliseconds / 1000))
+        let epoch = playbackItemEpoch
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
+            DispatchQueue.main.async {
+                if let self, self.playbackItemEpoch == epoch, self.player === player, finished {
+                    self.notify()
+                }
+                // A later seek can legitimately supersede this one.
+                completion(.success(()))
             }
         }
     }

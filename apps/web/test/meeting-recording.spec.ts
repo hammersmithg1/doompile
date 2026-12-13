@@ -144,6 +144,13 @@ for (const width of [390, 1440])
       });
       await page.mouse.click(point.x, point.y);
       await expect(voiceRow).toBeVisible();
+      const track = page.locator('[data-testid^="voice-progress-"]');
+      const widthOfTrack = (await track.boundingBox())!.width;
+      await track.click({ position: { x: widthOfTrack * .65, y: 22 } });
+      await expect.poll(async () => Number(await track.getAttribute("aria-valuenow")) /
+        Number(await track.getAttribute("aria-valuemax"))).toBeCloseTo(.65, 1);
+      await expect(voiceRow).toBeVisible();
+      await capture(page, info, "voice-seek-paused");
 
       await expect
         .poll(async () =>
@@ -192,13 +199,34 @@ for (const width of [390, 1440])
         .toBe(true);
       await capture(page, info, "meeting-lock-intermediate");
       await page.mouse.move(meeting.x, meeting.y - 110, { steps: 8 });
-      await expect(page.getByTestId("meeting-recording-bar")).toBeVisible();
+      await expect(page.getByTestId("locked-voice")).toBeVisible();
       await page.mouse.up();
+      await expect(page.getByTestId("send-voice")).toBeVisible();
+      await expect(page.getByTestId("meeting-recording-bar")).toHaveCount(0);
+      await expect(page.getByTestId("daily-composer")).toBeHidden();
+      await page.getByTestId("pause-recording").click();
+      await expect(page.getByTestId("resume-recording")).toBeEnabled();
+      const elapsed = await page.getByTestId("meeting-duration").innerText();
+      await capture(page, info, "voice-locked-paused");
+      await page.waitForTimeout(1100);
+      await expect(page.getByTestId("meeting-duration")).toHaveText(elapsed);
+      await page.getByTestId("resume-recording").click();
+      await expect(page.getByTestId("meeting-duration")).not.toHaveText(elapsed);
+      await page.getByTestId("voice-to-meeting").click();
       await expect(page.getByTestId("meeting-recording-bar")).toBeVisible();
       await page.getByTestId("nav-notes").click();
       await expect(page.getByTestId("meeting-recording-bar")).toBeVisible();
       await page.waitForTimeout(1100);
       await capture(page, info, "meeting-recording-another-page");
+      await page.getByTestId("open-live-meeting").click();
+      const live = page.frameLocator('iframe[title="Редактор заметки"]:visible');
+      const body = live.getByRole("textbox", { name: "Заметки встречи", exact: true });
+      await expect(body).toBeVisible();
+      await body.locator("p").first().click();
+      await page.keyboard.insertText("Во время разговора. ");
+      await expect(body).toContainText("Во время разговора.");
+      await capture(page, info, "meeting-live-edit");
+      await page.getByTestId(width < 900 ? "back-to-notes" : "nav-daily").click();
       await page.getByTestId("stop-meeting").click();
       await expect(page.getByTestId("open-recorded-meeting")).toBeVisible();
       await page.getByTestId("open-recorded-meeting").click();
@@ -210,8 +238,10 @@ for (const width of [390, 1440])
         exact: true,
       });
       await expect(notes).toBeVisible();
+      await expect(notes).toContainText("Во время разговора.");
       await expect(page.getByTestId("open-recorded-meeting")).toHaveCount(0);
       await notes.locator("p").first().click();
+      await page.keyboard.press("End");
       await page.keyboard.insertText(
         "Решения встречи: следующий шаг записан вручную.",
       );

@@ -393,7 +393,7 @@ export function MobileNavigation({
                   style={({ pressed }) => [
                     styles.pill,
                     {
-                      backgroundColor: active ? colors.tool : colors.surface,
+                      backgroundColor: active ? colors.limeSoft : colors.surface,
                       opacity: pressed ? 0.65 : 1,
                     },
                   ]}
@@ -502,7 +502,7 @@ export function MobileNavigation({
 }
 
 const styles = StyleSheet.create({
-  container: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 17 },
+  container: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 8 },
   bar: { height: 48, position: "relative" },
   row: { flexDirection: "row", alignItems: "center", height: 48 },
   circle: {

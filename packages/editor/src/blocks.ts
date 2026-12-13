@@ -3,6 +3,7 @@ import { maxDocumentDepth, maxDocumentNodes, metadataFields } from './content';
 import { Extension, type Editor } from '@tiptap/core';
 import { NodeSelection, TextSelection, Plugin, PluginKey } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
+import { mediaBlockId } from './media';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
 export const maxIndent = 6;
@@ -68,6 +69,21 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
   addProseMirrorPlugins() {
     return [new Plugin<Preview>({
       key: previewKey,
+      appendTransaction(transactions, _previous, state) {
+        if (!transactions.some(transaction => transaction.docChanged)) return null;
+        const seen = new Set<string>();
+        const tr = state.tr;
+        state.doc.descendants((node, pos) => {
+          if (node.type.name !== 'taskItem') return;
+          let id = node.attrs.taskId;
+          if (!id || seen.has(id)) {
+            id = mediaBlockId();
+            tr.setNodeMarkup(pos, undefined, { ...node.attrs, taskId: id });
+          }
+          seen.add(id);
+        });
+        return tr.docChanged ? tr.setMeta('addToHistory', false) : null;
+      },
       filterTransaction: transaction => {
         if (!transaction.docChanged || fitsDocumentTree(transaction.doc)) return true;
         this.options.onLimit?.();
@@ -114,6 +130,7 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
         taskId: { default: null, rendered: false, keepOnSplit: false },
         dueDate: { default: null, rendered: false, keepOnSplit: false },
         priority: { default: false, rendered: false, keepOnSplit: false },
+        inProgress: { default: false, rendered: false, keepOnSplit: false },
       } },
       { types: ['taskList'], attributes: {
         dailyTasks: { default: false, rendered: false, keepOnSplit: false },

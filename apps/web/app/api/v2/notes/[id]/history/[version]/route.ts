@@ -9,7 +9,7 @@ export function GET(request: Request, context: Context) {
     const { id, version } = await context.params;
     if (!noteID.test(id) || !noteID.test(version)) throw new RequestError("Некорректный адрес версии.");
     const snapshot = notes(user.id).version(id, version);
-    if (legacyEditor(request)) checkLegacyDocument(snapshot.note);
+    checkLegacyDocument(snapshot.note, legacyEditor(request));
     return Response.json({ version: snapshot });
   });
 }

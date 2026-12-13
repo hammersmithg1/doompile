@@ -6,7 +6,8 @@ export const OPTIONS = options;
 export function GET(request: Request) {
   return api(request, user => {
     const page = notes(user.id).changes(new URL(request.url).searchParams.get("after"));
-    if (legacyEditor(request)) page.notes.forEach(checkLegacyDocument);
+    const legacy = legacyEditor(request);
+    if (legacy) page.notes.forEach((note) => checkLegacyDocument(note, legacy));
     return Response.json(page);
   });
 }

@@ -1,3 +1,4 @@
+import type { NoteCommands } from "./NoteActions";
 import type { InboxCommand } from "./reminders";
 import type { ReactNode } from "react";
 import type { ImageSourcePropType } from "react-native";
@@ -12,6 +13,9 @@ export interface NoteSummary {
   parentId?: string | null;
   favorite?: boolean;
   dailyDate?: string | null;
+  task?: boolean;
+  taskOnly?: boolean;
+  sourceTask?: boolean;
 }
 
 export type SaveStatus = "saved" | "saving" | "offline" | "error";
@@ -52,7 +56,7 @@ export interface DoompileAppProps {
     onOpen: (id: string) => void;
   }) => ReactNode;
   renderTasks?: (props: { dark: boolean; active: boolean; onOpen: (id: string) => void }) => ReactNode;
-  renderSearch?: (props: { dark: boolean; query: string; browse?: boolean; onOpen: (id: string) => void; onCreate?: () => void }) => ReactNode;
+  renderSearch?: (props: { dark: boolean; query: string; browse?: boolean; commands?: NoteCommands; onOpen: (id: string) => void; onCreate?: () => void }) => ReactNode;
   renderNoteContext?: (props: { dark: boolean; onOpen: (id: string) => void; onDay: (date: string) => void }) => ReactNode;
   renderOverlay?: (props: { dark: boolean }) => ReactNode;
   renderTransfers?: (props: { dark: boolean }) => ReactNode;
@@ -60,12 +64,15 @@ export interface DoompileAppProps {
   onScheduleNote?:()=>void;
   onDay?: (date: string) => void;
   onDelete: (id: string) => void;
+  onMakeTask?: (id: string) => void;
+  renderTrash?: (props: { dark: boolean }) => ReactNode;
   onHistory?: () => void;
   renderHistory?: (props: { dark: boolean }) => ReactNode;
   renderRecording?: (props: { dark: boolean }) => ReactNode;
   onRetry?: () => void;
   onUndo?: () => void;
   canUndo?: boolean;
+  undoMessage?: string;
   brandImageSource?: ImageSourcePropType;
   renderEditor: (props: EditorRenderProps) => ReactNode;
 }

@@ -1,0 +1,192 @@
+import { useState, type ReactNode } from "react";
+import { Pressable, Text, View, type PressableProps } from "react-native";
+import { Action, controls, Field, Sheet } from "./Controls";
+import { haptic, Icon } from "./Ui";
+import { SwipeActions } from "./SwipeActions";
+import type { AppColors } from "./theme";
+import type { NoteSummary } from "./types";
+import type { NotesRepository } from "./repository";
+import { normalize, dayLabel } from "./library";
+import { dailyNoteDate, localDateKey } from "./daily";
+import { trashTitle } from "./trash";
+
+export type NoteCommands = {
+  pin: (id: string, value: boolean) => void;
+  remove: (id: string) => void;
+  child: (id: string) => void;
+  asTask?: (id: string) => void;
+};
+
+export function NoteActions({
+  note,
+  colors,
+  open,
+  commands,
+  children,
+}: {
+  note: NoteSummary;
+  colors: AppColors;
+  commands: NoteCommands;
+  open: () => void;
+  children: (props: PressableProps) => ReactNode;
+}) {
+  const [menu, setMenu] = useState(false);
+  const favorite = note.favorite;
+  const label = favorite ? "Убрать из избранного" : "В избранное";
+  const toggle = () => commands.pin(note.id, !favorite);
+  const run = (action: () => void) => {
+    setMenu(false);
+    action();
+  };
+  return (
+    <>
+      <SwipeActions
+        colors={colors}
+        menu={() => setMenu(true)}
+        menuID={"actions-" + note.id}
+        menuLabel={"Действия · " + (note.title || "Без названия")}
+        open={open}
+        right={{ icon: "pin", label, hint: favorite ? "Открепить" : "Закрепить", run: toggle }}
+        left={{
+          icon: "trash2",
+          label: "В корзину",
+          hint: "В корзину",
+          danger: true,
+          run: () => commands.remove(note.id),
+        }}
+      >
+        {children}
+      </SwipeActions>
+      {menu && (
+        <Sheet colors={colors} title={note.title || "Без названия"} close={() => setMenu(false)}>
+          <Action colors={colors} label="Открыть" icon="file-text" onPress={() => run(open)} />
+          <Action
+            colors={colors}
+            label={label}
+            icon="pin"
+            testID="row-favorite"
+            onPress={() => run(toggle)}
+          />
+          {!note.dailyDate && (
+            <>
+              {commands.asTask && !note.task && (
+                <Action
+                  colors={colors}
+                  label="Сделать задачей"
+                  icon="circle-check"
+                  testID="row-as-task"
+                  onPress={() => run(() => commands.asTask?.(note.id))}
+                />
+              )}
+              <Action
+                colors={colors}
+                label="Дочерняя заметка"
+                icon="plus"
+                onPress={() => run(() => commands.child(note.id))}
+              />
+            </>
+          )}
+          <Action
+            colors={colors}
+            label="В корзину"
+            icon="trash2"
+            danger
+            testID="row-delete"
+            onPress={() => run(() => commands.remove(note.id))}
+          />
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+export function TrashButton({ colors, repository }: { colors: AppColors; repository: NotesRepository }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState("");
+  const [limit, setLimit] = useState(30);
+  const trash = repository.getSnapshot().trash;
+  const close = () => {
+    setOpen(false);
+    setQuery("");
+    setError("");
+    setLimit(30);
+  };
+  if (!trash.length && !open) return null;
+  const rows = open ? trash.filter((note) => normalize(trashTitle(note)).includes(normalize(query))) : [];
+  return (
+    <>
+      <Pressable
+        testID="trash"
+        accessibilityRole="button"
+        accessibilityLabel="Корзина"
+        onPress={() => setOpen(true)}
+        style={({ pressed }) => [
+          controls.row,
+          { paddingHorizontal: 6, minHeight: 44, opacity: pressed ? 0.55 : 1 },
+        ]}
+      >
+        <Icon name="trash2" size={18} color={colors.muted} />
+        <Text style={{ color: colors.muted, fontSize: 15 }}>Корзина · {trash.length}</Text>
+      </Pressable>
+      {open && (
+        <Sheet colors={colors} title="Корзина" close={close}>
+          {(trash.length > 10 || !!query) && (
+            <Field
+              colors={colors}
+              draft
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Найти в корзине"
+              accessibilityLabel="Найти в корзине"
+            />
+          )}
+          {!!error && (
+            <Text accessibilityRole="alert" style={{ color: colors.danger }}>
+              {error}
+            </Text>
+          )}
+          {!rows.length && (
+            <Text style={{ color: colors.muted }}>{query ? "Нет совпадений" : "Корзина пуста"}</Text>
+          )}
+          {rows.slice(0, limit).map((note) => {
+            const day = dailyNoteDate(note);
+            const title = day ? dayLabel(day) : trashTitle(note);
+            return (
+              <View key={note.id} style={[controls.row, { paddingVertical: 6 }]}>
+                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                  <Text numberOfLines={2} style={{ color: colors.text, fontSize: 16 }}>
+                    {title}
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 12 }}>
+                    {dayLabel(localDateKey(new Date(note.content.attrs!.trashedAt)))}
+                  </Text>
+                </View>
+                <Pressable
+                  testID={"restore-trash-" + note.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={"Восстановить " + title}
+                  style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 6 }}
+                  onPress={() => {
+                    if (repository.restoreTrash(note.id)) {
+                      haptic();
+                      close();
+                    } else
+                      setError(
+                        "Не удалось вернуть запись. Проверь, что исходная заметка доступна и в ней есть место.",
+                      );
+                  }}
+                >
+                  <Text style={{ fontSize: 15, fontWeight: "600", color: colors.accent }}>Вернуть</Text>
+                </Pressable>
+              </View>
+            );
+          })}
+          {rows.length > limit && (
+            <Action colors={colors} label="Показать ещё" onPress={() => setLimit((n) => n + 30)} />
+          )}
+        </Sheet>
+      )}
+    </>
+  );
+}

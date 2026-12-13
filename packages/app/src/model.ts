@@ -1,7 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 
-/** 2.1 editors retain image and note links, schedules and task metadata. */
-export const noteApiVersion = "2.1";
+/** 2.2 round-trips task pages, source links, recording envelopes and Trash. */
+export const noteApiVersion = "2.2";
 
 export interface Note {
   id: string;
@@ -19,6 +19,7 @@ export interface RecordingMetadata {
   id: string;
   startedAt: string;
   durationMs: number;
+  waveform?: string;
   title?: string;
   status?: "ready" | "interrupted";
 }
