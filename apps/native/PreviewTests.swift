@@ -2304,8 +2304,9 @@ final class PreviewTests: XCTestCase {
     func testDailyPreview() {
         resetWorkspaceAfterTest = true
 #if os(iOS)
-        // Daily capture, full WK document and relaunch share the existing 180s cap.
-        executionTimeAllowance = 180
+        // The dark relaunch took up to 173s. The same-account reset and its
+        // empty-state checks in tearDown continued through 205s on a cold host.
+        executionTimeAllowance = 240
 #endif
         let thought = "Идея для следующего шага"
         launch(dark: false, reset: true)
