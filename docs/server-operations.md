@@ -11,8 +11,8 @@ Set the public HTTPS origins before deploying. The site is available at /doompil
 | DOOMPILE_YANDEX_CLIENT_ID / DOOMPILE_YANDEX_CLIENT_SECRET | Yandex sign-in |
 | DOOMPILE_GOOGLE_CLIENT_ID / DOOMPILE_GOOGLE_CLIENT_SECRET | Optional Google sign-in |
 | DOOMPILE_S3_ACCESS_KEY / DOOMPILE_S3_SECRET_KEY | Object-storage credentials |
-| DOOMPILE_S3_ENDPOINT / DOOMPILE_S3_REGION / DOOMPILE_S3_BUCKET_PREFIX | Private audio-object storage; Compose supplies the endpoint and prefix |
-| DOOMPILE_STORAGE | Optional `filesystem` for local audio storage instead of S3; filesystem is also used when no S3 endpoint is configured |
+| DOOMPILE_S3_ENDPOINT / DOOMPILE_S3_REGION / DOOMPILE_S3_BUCKET_PREFIX | Private media storage. Compose supplies the endpoint and prefix |
+| DOOMPILE_STORAGE | Optional `filesystem` for local media storage. Filesystem is also used when no S3 endpoint is configured |
 | DOOMPILE_DELIVERY_REPOSITORY / DOOMPILE_DELIVERY_REPOSITORY_ID | Trusted GitHub owner/repository and its numeric ID |
 | DOOMPILE_DELIVERY_IDENTITY | Private age identity for receiving native archives |
 
@@ -22,7 +22,9 @@ Register each deployment's OAuth callback at its provider. Keep the browser, iOS
 
 When moving the same instance to another public origin, set DOOMPILE_PUBLIC_URL to the new origin and DOOMPILE_PREVIOUS_PUBLIC_URL to the old one in the Apple builds. Keep the previous origin in build settings so clients continue to use their existing on-device account storage. Update DOOMPILE_MACOS_UPDATE_FEED_URL to the new origin with the same feed path and signing key.
 
-Use the pinned Node version, Docker Compose and rsync.
+Keep `/notes/<uuid>` and `/.well-known/apple-app-site-association` for installed note links. Both `/doompile/downloads/macos` and `/downloads/macos` serve existing updaters. The notebook API is `/api/v2/notes`. Retain the application bundle identifiers and Sparkle key.
+
+Use the pinned Node version, Docker Compose and rsync. These are individual operator commands. Run rollback only for an incident.
 
 ~~~sh
 mise exec -- npm ci
@@ -38,6 +40,13 @@ mise exec -- npm ci
 Use ./infra/ops edge to validate and apply the Caddy configuration for the configured origins. App and S3 ports bind to loopback. The app retains its data when containers change. A production deployment backs up and verifies SQLite and S3. Rollback selects the saved app image. Restore data separately from a verified backup while the app is stopped.
 
 Release snapshots and manifests live under releases/. Durable data, downloads, diagnostics, edge state and backups live under runtime/. To build from another checkout, pass its path via --source and set DOOMPILE_PROJECT_ROOT to the deployment root. A release ID can be deployed with ./infra/ops deploy prod --release RELEASE.
+
+## Reviewed main release
+
+1. Confirm the exact remote main SHA and its hosted run. Pause the automatic receipt timer before the receipts arrive and check that no receiver is running.
+2. While validation runs, deploy one immutable staging snapshot of that SHA. Record the source, release ID and image digest. Use isolated test credentials and fixtures. Verify the API, restart the same image, verify persistence and keep a verified backup. Remove only the probe's own data.
+3. Require all five checks (core, browser, iOS, macOS and Watch) for that SHA. Check the current remote main and the running staging image digest again. Promote the tested release. If a build input or release source changes, start a new candidate. Never relabel a previous image.
+4. Verify production health, image identity, backup and receipt state. Resume the receiver after promotion and check the new TestFlight build and signed Mac download. On failure, retain diagnostic evidence and avoid releasing an unverified candidate.
 
 ## Automatic delivery
 
@@ -61,8 +70,8 @@ Use ./infra/ops status, logs and traces for the relevant environment. Bound tele
 
 ## Doompile 2 notebook
 
-The application stores Tiptap JSON notes in `users/<uuid>/notes.sqlite`. Audio metadata is in the same database's `audio_assets` table. Immutable audio objects use SHA-256 keys in the existing private `<bucket-prefix>-<user-uuid>` S3 bucket, or `users/<uuid>/media/<sha256>` with filesystem storage. The authenticated `/api/v2/media/<uuid>` endpoint streams uploads up to 512 MiB and serves playback with byte ranges; object-storage URLs and credentials are never embedded in documents.
+The application stores Tiptap JSON notes in `users/<uuid>/notes.sqlite`. Audio and photo metadata share the existing `audio_assets` table. Immutable objects use SHA-256 keys in the existing private `<bucket-prefix>-<user-uuid>` S3 bucket, or `users/<uuid>/media/<sha256>` with filesystem storage. The authenticated `/api/v2/media/<uuid>` endpoint accepts audio up to 512 MiB and JPEG/PNG up to 4 MiB. It serves byte ranges for playback. Keep object-storage URLs and credentials out of documents.
 
-Backups snapshot the notebook before copying immutable filesystem and S3 objects. Verification checks each committed audio row's account, size and checksum. Restore `users/` together with its notebook and filesystem-media contents; use `infra/restore-s3.mjs` for the backed-up S3 buckets while the app is stopped. Files retained only on an offline recording device are not yet server backups. A note may synchronize before its pending audio upload, so verification checks committed server media metadata rather than requiring every note reference to have already uploaded.
+Backups snapshot the notebook before copying immutable filesystem and S3 objects. Verification checks each committed media row's account, size and checksum. Restore `users/` together with its notebook and filesystem-media contents. Use `infra/restore-s3.mjs` for the backed-up S3 buckets while the app is stopped. Files retained only on an offline recording device are not yet server backups. A note may synchronize before its pending media upload, so verification checks committed server media metadata rather than requiring every note reference to have already uploaded.
 
 Existing accounts and login configuration are retained. Legacy collections and their attachments are excluded from the new UI and remain covered by verified backups. Backup verification supports both formats. Do not delete existing runtime directories while replacing application source.

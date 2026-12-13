@@ -1,13 +1,13 @@
 # Быстрый старт Doompile
 
-Открой [Doompile](https://doompile.space/doompile), войди и нажми кнопку добавления заметки. Внутри заметки доступны заголовок и визуальный редактор. Приложения iOS/macOS используют тот же интерфейс и аккаунт.
+Открой [Doompile](https://doompile.space/doompile), войди и отправь сообщение внизу экрана Daily. После синхронизации войди в тот же аккаунт на другом устройстве и открой этот день. О том, как организовать встречи, собрать задачи и перенести материалы, читай в [руководстве](product.md).
 
 ## Локальный запуск
 
 ```sh
 mise install
 mise exec -- npm ci
-mise exec -- npm run shared:generate
+mise exec -- npm run editor:build
 DOOMPILE_DEV_LOGIN=1 mise exec -- npm run dev
 ```
 
@@ -21,9 +21,9 @@ DOOMPILE_DEV_LOGIN=1 mise exec -- npm run dev
 | --- | --- |
 | `DOOMPILE_PUBLIC_URL` | HTTPS origin без `/doompile` |
 | `DOOMPILE_DATA_PATH` | Постоянная папка SQLite |
-| `DOOMPILE_S3_DATA_PATH` | Существующее хранилище для резервных копий старых данных |
+| `DOOMPILE_S3_DATA_PATH` | Постоянная папка объектного хранилища для аудио и изображений |
 | `DOOMPILE_MACOS_RELEASES_PATH` | Публичные подписанные Mac releases |
-| `DOOMPILE_S3_ACCESS_KEY`, `DOOMPILE_S3_SECRET_KEY` | Доступ к существующему хранилищу |
+| `DOOMPILE_S3_ACCESS_KEY`, `DOOMPILE_S3_SECRET_KEY` | Доступ к приватному хранилищу |
 | `DOOMPILE_YANDEX_CLIENT_ID`, `DOOMPILE_YANDEX_CLIENT_SECRET` | OAuth Яндекса |
 | `DOOMPILE_GOOGLE_CLIENT_ID`, `DOOMPILE_GOOGLE_CLIENT_SECRET` | OAuth Google |
 
@@ -38,7 +38,7 @@ docker compose -f infra/compose.yml up -d --build --wait
 ## Клиенты
 
 - Веб: `/doompile`.
-- [iOS](../apps/ios/README.md): новая сборка прежнего приложения через TestFlight.
-- [macOS](../apps/macos/README.md): новый клиент через существующий канал обновления.
+- [iOS](../apps/ios/README.md): приложение через TestFlight.
+- [macOS](../apps/macos/README.md): подписанная сборка с автообновлением.
 
 Из браузерных расширений сохранена только подмена поиска в Safari на iOS. Выбор поисковой системы находится в настройках iOS-приложения. Остальные браузерные и системные расширения удалены.
