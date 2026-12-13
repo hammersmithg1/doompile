@@ -259,12 +259,21 @@ final class WatchUITests: XCTestCase {
     }
     private func assertRecording(_ app: XCUIApplication) -> XCUIElement {
         let finish = app.buttons["watch-finish-recording"]
-        if !finish.waitForExistence(timeout: 3) {
-            let neutralHeader = app.staticTexts["Встреча"].firstMatch
-            XCTAssertTrue(neutralHeader.waitForExistence(timeout: 3))
-            neutralHeader.tap() // Permission monitor trigger; never taps Start.
+        if finish.waitForExistence(timeout: 3) { return finish }
+        let neutralHeader = app.staticTexts["Встреча"].firstMatch
+        XCTAssertTrue(neutralHeader.waitForExistence(timeout: 3))
+        // XCTest invokes its interruption monitor on an interaction. Give a
+        // late system prompt a second opportunity within the original budget.
+        // Never tap Start here, including when launched through Smart Stack.
+        let deadline = Date().addingTimeInterval(20)
+        for _ in 0..<2 {
+            neutralHeader.tap()
+            if finish.waitForExistence(timeout: 3) { return finish }
         }
-        XCTAssertTrue(finish.waitForExistence(timeout: 20), "The real AVAudioRecorder must start; a simulated recording is not accepted.")
+        if !finish.waitForExistence(timeout: max(0, deadline.timeIntervalSinceNow)) {
+            capture("watch-start-unconfirmed", app: app)
+            XCTFail("The real AVAudioRecorder must start; a simulated recording is not accepted.")
+        }
         return finish
     }
     private func assertSavedCapture(_ app: XCUIApplication, count: Int = 1) {
@@ -281,8 +290,14 @@ final class WatchUITests: XCTestCase {
         let start = app.buttons["watch-start-recording"]
         XCTAssertTrue(start.waitForExistence(timeout: 20)); XCTAssertTrue(start.isHittable)
         XCTAssertTrue(app.staticTexts["Запись сохранится на часах. iPhone может быть не рядом."].exists)
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 3))
+        let startFrame = start.frame
+        XCTAssertTrue(start.isEnabled && start.isHittable && app.frame.contains(startFrame))
+        XCTAssertGreaterThanOrEqual(min(startFrame.width, startFrame.height), 44)
         capture("watch-idle", app: app)
-        start.tap()
+        // The cold simulator kept the enabled Start button after a synthetic
+        // tap in run 49148472540. Use one deliberate touch in its live frame.
+        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.16)
         let finish = assertRecording(app)
         let window = app.windows.firstMatch
         let viewport = window.exists ? window.frame : app.frame
