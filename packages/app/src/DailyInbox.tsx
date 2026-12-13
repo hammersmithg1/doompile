@@ -642,7 +642,7 @@ function Day({
         </Text>
       </View>}
       <View style={wide && {flexDirection:"row", gap:32, alignItems:"flex-start"}}>
-      <View style={wide && {flex:0.88, minWidth:0}}>
+      <View style={wide && {flex:0.88, minWidth:292}}>
       <DayAgenda date={date} label={!desktop ? titleCase(dayFormat.format(dateFromKey(date))) : undefined} colors={colors} events={events} disabled={interactionDisabled}
         onOpen={openEvent} onCreate={() => onMeeting(date)} showEmpty={wide}/>
       <View style={s.sectionHeading}>
@@ -1534,8 +1534,8 @@ export function DailyInbox({
                 }}
               >
                 {ready
-                  ? "Отпустите, чтобы перейти"
-                  : "Потяните вверх · " +
+                  ? "Отпусти, чтобы перейти"
+                  : (desktop ? "Предыдущий день · " : "Потяни вверх · ") +
                     dayFormat.format(dateFromKey(addDays(days.at(-1)!, -1)))}
               </Text>
             </Pressable>

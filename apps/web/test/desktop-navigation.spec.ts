@@ -164,6 +164,8 @@ test('desktop sidebar, search and settings preserve the document; history and de
   await expect(search).toBeFocused();
   await search.fill('Сохранённый запрос');
   await expect(page.getByTestId('desktop-search-panel')).toBeVisible();
+  await expect(page.getByTestId('desktop-section-title')).toHaveText('Поиск');
+  await expect(page.getByTestId(`desktop-tab-${documents[0].id}`)).toHaveAttribute('aria-selected', 'false');
   await expect(page.locator(`iframe[data-note-id="${documents[0].id}"]`).contentFrame().locator('html')).toHaveAttribute('data-active', 'false');
   await page.screenshot({ path: info.outputPath('desktop-search.png') });
   await page.getByTestId('desktop-close-search').click();

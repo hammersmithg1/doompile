@@ -43,6 +43,14 @@ export interface DesktopShellProps {
   searchOverlay?: ReactNode;
 }
 
+const sectionTabs = {
+  daily: ["calendar", "День"],
+  profile: ["settings", "Настройки"],
+  notes: ["file", "Библиотека"],
+  tasks: ["list-checks", "Все задачи"],
+  search: ["search", "Поиск"],
+} as const;
+
 const label = (note: NoteSummary) => note.title.trim() || "Без названия";
 const clampWidth = (width: number) => Math.min(360, Math.max(224, width));
 
@@ -220,6 +228,7 @@ export function DesktopShell({
   const tabScroll = useRef<ScrollView>(null);
   const tabPositions = useRef<Record<string, number>>({});
   const shown = compact ? overlayOpen : !collapsed;
+  const [sectionIcon, sectionTitle] = sectionTabs[searchOpen ? "search" : activePage];
   useEffect(() => {
     if (!compact || selectedNoteId) setOverlayOpen(false);
   }, [compact, selectedNoteId]);
@@ -233,10 +242,10 @@ export function DesktopShell({
     else setCollapsed(false);
   }, [searchOpen, shown, compact]);
   useEffect(() => {
-    const x = selectedNoteId ? tabPositions.current[selectedNoteId] : 0;
+    const x = !searchOpen && selectedNoteId ? tabPositions.current[selectedNoteId] : 0;
     if (x !== undefined)
       tabScroll.current?.scrollTo({ x: Math.max(0, x - 36), animated: false });
-  }, [selectedNoteId]);
+  }, [selectedNoteId, searchOpen]);
   const resizing = useMemo(
     () =>
       PanResponder.create({
@@ -410,7 +419,7 @@ export function DesktopShell({
       <NoteTree
         notes={notes}
         colors={colors}
-        selectedId={selectedNoteId}
+        selectedId={searchOpen ? null : selectedNoteId}
         onSelect={selectNote}
         loading={loading}
         onCreate={createNote}
@@ -558,7 +567,7 @@ export function DesktopShell({
             />
           )}
           {(!shown || compact) && <IconButton name="inbox" label="Daily Inbox" testID={!shown ? "nav-daily" : undefined} colors={colors}
-            onPress={() => selectPage("daily")} style={styles.chromeButton} active={!selectedNoteId && activePage === "daily"}/>}
+            onPress={() => selectPage("daily")} style={styles.chromeButton} active={!searchOpen && !selectedNoteId && activePage === "daily"}/>}
           <ScrollView
             ref={tabScroll}
             horizontal
@@ -569,13 +578,14 @@ export function DesktopShell({
             style={styles.tabScroll}
             keyboardShouldPersistTaps="handled"
           >
-            {!selectedNoteId && <View style={[styles.documentTab, {borderBottomColor: colors.accent}]}>
-              <Icon name={activePage === "daily" ? "calendar" : activePage === "profile" ? "settings" : activePage === "tasks" ? "list-checks" : "file"}
-                color={colors.muted} size={18} />
-              <Text style={[styles.tabTitle,{color:colors.text}]}>{activePage === "daily" ? "День" : activePage === "tasks" ? "Все задачи" : activePage === "profile" ? "Настройки" : "Библиотека"}</Text>
-            </View>}
+            {(searchOpen || !selectedNoteId) && (
+              <View style={[styles.documentTab, {borderBottomColor: colors.accent}]}>
+                <Icon name={sectionIcon} color={colors.muted} size={18} />
+                <Text testID="desktop-section-title" style={[styles.tabTitle, {color:colors.text}]}>{sectionTitle}</Text>
+              </View>
+            )}
             {documents.map((document) => {
-              const active = selectedNoteId === document.noteId;
+              const active = !searchOpen && selectedNoteId === document.noteId;
               const title = document.title.trim() || "Без названия";
               return (
                 <View
@@ -636,7 +646,7 @@ export function DesktopShell({
               style={styles.chromeButton}
             />
           </ScrollView>
-          {headerActions && (
+          {!searchOpen && headerActions && (
             <View style={styles.headerActions}>{headerActions}</View>
           )}
         </View>
