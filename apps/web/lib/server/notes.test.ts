@@ -44,6 +44,45 @@ test("validate agenda and task metadata while accepting notes without a schedule
   assert.throws(() => task("","1"));
 });
 
+test("two devices entering details in the first empty task paragraph keep both bodies through the API", async () => {
+  const fixture = testEnvironment(), account = fixture.account("shared-task");
+  try {
+    for (const reversed of [false, true]) {
+      const id = randomUUID();
+      const page = pageDocument("Билеты", {
+        taskOnly: true, taskSourceId: randomUUID(), taskSourceItem: id, taskStatus: "doing",
+      });
+      const base = { ...draft(), id, content: page, updatedAt: time(0) };
+      const send = async (second: number, text: string) => {
+        const content = structuredClone(page);
+        content.content![1] = lines(text).content[0];
+        if (second === 1) content.attrs!.taskStatus = "todo";
+        if (second === 2) {
+          content.attrs!.taskDeadline = "2026-12-01";
+          content.content![0].attrs!.indent = 0;
+        }
+        const note = { ...base, content, updatedAt: time(second) };
+        // After the first local edit the queue supplies the empty template as baseNote.
+        const req = new Request(`${origin}/api/v2/notes/${id}`, {
+          method: "PUT", headers: { Authorization: `Bearer ${account.token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ note, baseRevision: 0, baseNote: base }),
+        });
+        const response = await put(req, context(id));
+        assert.equal(response.status, 200);
+        return (await response.json()).note;
+      };
+      const order: [number, string][] = [[1, "Поезд"], [2, "Паром"]];
+      if (reversed) order.reverse();
+      await send(...order[0]);
+      const merged = await send(...order[1]);
+      assert.equal(documentText(merged.content), "Билеты\nПоезд\nПаром");
+      assert.equal(merged.content.attrs.taskStatus, "todo");
+      assert.equal(merged.content.attrs.taskDeadline, "2026-12-01");
+      for (const change of order) assert.deepEqual(await send(...change), merged);
+    }
+  } finally { fixture.cleanup(); }
+});
+
 test("offline branches merge from their common revision, archive the loser and replay a lost response idempotently", async () => {
   const fixture = testEnvironment(), account = fixture.account("merge");
   try {

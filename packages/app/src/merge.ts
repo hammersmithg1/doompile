@@ -349,28 +349,34 @@ function mergeDocument(
   return node;
 }
 
-/** Two devices opening the same checkbox can create a page with no common
- * saved revision. Both start with a title and an empty editing paragraph.
- * Merge bodies independently of Tiptap adding default attributes to the title. */
-function mergeNewTask(a: Note, b: Note, preferA: boolean): Note | undefined {
+/** A task starts with a heading and one empty paragraph. Offline edits may
+ * have no common revision or supply that blank template as their base. Each
+ * first body is an insertion, even when both replace the same placeholder. */
+function mergeNewTask(base: Note | null, a: Note, b: Note, preferA: boolean): Note | undefined {
+  if (!isTaskNote(a) || !isTaskNote(b) || a.deletedAt || b.deletedAt) return;
   const key = taskOriginKey(a);
-  if (!key || key !== taskOriginKey(b) || !isTaskNote(a) || !isTaskNote(b) || a.deletedAt || b.deletedAt) return;
+  if (key !== taskOriginKey(b) || (!key && !base)) return;
+  if (base && (!isTaskNote(base) || taskOriginKey(base) !== key || base.deletedAt)) return;
   const [earlier, later] = preferA ? [b, a] : [a, b];
   const [first, ...left] = earlier.content.content ?? [];
   const [last, ...right] = later.content.content ?? [];
   if (first?.type !== "heading" || last?.type !== "heading") return;
   const blank = (body: JSONContent[]) =>
     body.length === 1 && body[0].type === "paragraph" && !body[0].content?.length;
-  const attrs = {
+  const [heading, ...initial] = base?.content.content ?? [];
+  if (base && (heading?.type !== "heading" || !blank(initial))) return;
+  const attrs = base?.content.attrs ?? {
     editorVersion: 2, taskStatus: "todo", taskDeadline: null, taskPinned: false, taskUrl: null,
   };
   const doc = (attrs = {}): JSONContent => ({ type: "doc", attrs });
   const content = mergeDocument(doc(attrs), doc(earlier.content.attrs), doc(later.content.attrs), false);
-  const title = blank(right) && !blank(left) ? first : last;
+  const title = heading
+    ? mergeDocument(heading, first, last, false)
+    : blank(right) && !blank(left) ? first : last;
   const body = blank(left) ? right : blank(right) ? left : insertBlocks(left, right);
   content.content = [title, ...body];
   return { ...later, content, title: documentTitle(content), preview: documentPreview(content),
-    createdAt: earlier.createdAt, revision: Math.max(a.revision, b.revision) };
+    createdAt: base?.createdAt ?? earlier.createdAt, revision: Math.max(a.revision, b.revision) };
 }
 
 /** Three-way, line-based rich-text merge. Both inputs remain separate history entries. */
@@ -383,14 +389,14 @@ export function mergeNotes(base: Note | null, a: Note, b: Note): Note {
     (Date.parse(a.updatedAt) === Date.parse(b.updatedAt) &&
       versionKey(a) > versionKey(b));
   const winner = preferA ? a : b;
+  const firstDetails = mergeNewTask(base, a, b, preferA);
+  if (firstDetails) return firstDetails;
   if (!base) {
     const date = dailyNoteDate(a);
     // Two devices can independently open the same day, task or occurrence offline.
     if (date && date === dailyNoteDate(b)) {
       base = { ...winner, title: "", preview: "", content: emptyDailyDocument(date), revision: 0, deletedAt: null };
     } else {
-      const firstOpen = mergeNewTask(a, b, preferA);
-      if (firstOpen) return firstOpen;
       const first = eventForNote(a), other = eventForNote(b);
       if (!first || !other || first.rootId !== other.rootId || first.occurrence !== other.occurrence ||
         first.rootId === a.id || slotId(first.rootId,first.occurrence) !== a.id)
