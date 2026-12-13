@@ -1,5 +1,8 @@
 import type { JSONContent } from "@tiptap/core";
 
+/** 2.1 editors retain image and note links, schedules and task metadata. */
+export const noteApiVersion = "2.1";
+
 export interface Note {
   id: string;
   title: string;

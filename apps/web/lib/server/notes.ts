@@ -3,13 +3,33 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { mergeNotes, versionKey } from "../../../../packages/app/src/merge";
-import type { Note } from "../../../../packages/app/src/model";
+import { noteApiVersion, type Note } from "../../../../packages/app/src/model";
 import { summarize, type NoteVersion, type VersionPage } from "../../../../packages/app/src/history";
 import { validDateKey } from "../../../../packages/app/src/daily";
 import { validSchedule } from "../../../../packages/app/src/agenda";
 import { dataDirectory } from "./identity";
 import { RequestError } from "./http";
-import { documentTitle, documentPreview, isBlockDocument } from "../../../../packages/editor/src/content";
+import { documentTitle, documentPreview, isBlockDocument, metadataFields } from "../../../../packages/editor/src/content";
+
+/** Desktop, web and iOS before protocol 2.1 bind their user ID but omit
+ * a protocol. Raw JSON tools do not load documents in a Tiptap editor.
+ * This is a compatibility check only. Authorisation always happens in api(). */
+export function legacyEditor(request: Request) {
+  return request.headers.has("X-Doompile-User-ID") && request.headers.get("X-Doompile-API-Version") !== noteApiVersion;
+}
+
+function requiresUpgrade(node: Note["content"]): boolean {
+  if (node.type === "photo" || node.type === "noteLink") return true;
+  if (node.type === "doc" && metadataFields.some(field => node.attrs?.[field] != null)) return true;
+  if (node.type === "taskItem" && (node.attrs?.dueDate || node.attrs?.priority)) return true;
+  return node.content?.some(requiresUpgrade) ?? false;
+}
+
+export function checkLegacyDocument(note: Note) {
+  if (!note.deletedAt && requiresUpgrade(note.content)) {
+    throw new RequestError("Обнови Doompile для синхронизации. В заметках есть данные, которые эта версия не поддерживает.", 426);
+  }
+}
 
 export type DocumentNode = {
   type: string;
@@ -176,10 +196,11 @@ export class Notes {
     if (!this.get(note.id)) throw new RequestError("Заметка не найдена.", 404);
     return this.record(note, "edit", id);
   }
-  save(incoming: Omit<Note, "revision">, baseRevision: number, suppliedBase?: Note): { ok: true; note: Note } {
+  save(incoming: Omit<Note, "revision">, baseRevision: number, suppliedBase?: Note, legacy = false): { ok: true; note: Note } {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const current = this.get(incoming.id);
+      if (current && legacy) checkLegacyDocument(current);
       if (current) this.record(current);
       const draft: Note = { ...incoming, createdAt: current?.createdAt ?? incoming.createdAt, revision: baseRevision };
       const fingerprint = createHash("sha256").update(versionKey(draft)).digest("hex");

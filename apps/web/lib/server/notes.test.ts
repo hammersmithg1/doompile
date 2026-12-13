@@ -220,6 +220,40 @@ test("changes return the latest revision per modified note, including tombstones
 });
 
 
+test("old editors can sync plain text but cannot open or overwrite new document features", async () => {
+  const fixture = testEnvironment(), account = fixture.account("compatibility");
+  try {
+    const device = (message: Request, current = false) => {
+      message.headers.set("X-Doompile-User-ID", account.user.id);
+      if (current) message.headers.set("X-Doompile-API-Version", "2.1");
+      return message;
+    };
+    const plain = draft();
+    assert.equal((await put(device(request(account.token, plain, 0)), context(plain.id))).status, 200);
+    const read = (current = false) => list(device(authorized(account.token, "/api/v2/notes"), current));
+    assert.equal((await read()).status, 200);
+    for (const content of [
+      { type: "doc", content: [{ type: "photo", attrs: { photoId: randomUUID() } }] },
+      { type: "doc", content: [{ type: "noteLink", attrs: { noteId: randomUUID(), title: "Заметка", startedAt: time(0), durationMs: 0 } }] },
+      { ...plain.content, attrs: { eventDate: "2026-12-01", eventMinutes: 45, eventTime: "10:00", repeat: "weekly" } },
+      { type: "doc", content: [{ type: "taskList", content: [{ type: "taskItem", attrs: { priority: true }, content: plain.content.content }] }] },
+    ]) {
+      const item = { ...draft(), content };
+      const stored = await put(device(request(account.token, item, 0), true), context(item.id));
+      assert.equal(stored.status, 200);
+      const old = await get(device(authorized(account.token, "/api/v2/notes/" + item.id)), context(item.id));
+      assert.equal(old.status, 426);
+      const stripped = device(request(account.token, { ...item, content: plain.content }, 1));
+      assert.equal((await put(stripped, context(item.id))).status, 426);
+      assert.deepEqual(notes(account.user.id).get(item.id)?.content, item.content);
+      assert.equal((await read()).status, 426);
+      assert.equal((await read(true)).status, 200);
+    }
+    const edit = device(request(account.token, { ...plain, content: lines("Ещё один абзац") }, 1));
+    assert.equal((await put(edit, context(plain.id))).status, 200);
+  } finally { fixture.cleanup(); }
+});
+
 test("reimporting offline leaves edits and deletions on another device intact", async()=>{
   const fixture=testEnvironment(),account=fixture.account("reimport");
   try{

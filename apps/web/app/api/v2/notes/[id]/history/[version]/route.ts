@@ -1,5 +1,5 @@
 import { api, options, readJSON, RequestError } from "../../../../../../../lib/server/http";
-import { noteID, notes, parseNote } from "../../../../../../../lib/server/notes";
+import { checkLegacyDocument, legacyEditor, noteID, notes, parseNote } from "../../../../../../../lib/server/notes";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const OPTIONS = options;
@@ -8,7 +8,9 @@ export function GET(request: Request, context: Context) {
   return api(request, async user => {
     const { id, version } = await context.params;
     if (!noteID.test(id) || !noteID.test(version)) throw new RequestError("Некорректный адрес версии.");
-    return Response.json({ version: notes(user.id).version(id, version) });
+    const snapshot = notes(user.id).version(id, version);
+    if (legacyEditor(request)) checkLegacyDocument(snapshot.note);
+    return Response.json({ version: snapshot });
   });
 }
 export function PUT(request: Request, context: Context) {

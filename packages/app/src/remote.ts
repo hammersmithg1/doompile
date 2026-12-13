@@ -1,5 +1,5 @@
 import type { Remote } from "./repository";
-import { emptyDocument, type Note } from "./model";
+import { emptyDocument, noteApiVersion, type Note } from "./model";
 import { fetchWithTimeout, responseError } from "./network";
 import type { NoteVersion, VersionPage } from "./history";
 
@@ -12,6 +12,7 @@ export function apiRemote(
   const headers = {
     "Content-Type": "application/json",
     "X-Doompile-User-ID": userId,
+    "X-Doompile-API-Version": noteApiVersion,
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
   const request = async (path: string, init?: RequestInit) => {
