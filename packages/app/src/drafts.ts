@@ -56,6 +56,13 @@ const unconfirmed = new WeakMap<NotesRepository, Map<string, Pending>>();
 
 // The app already displays a storage alert with a retry action for these.
 export class PendingWrite extends Error {}
+export class RejectedDraft extends Error {}
+
+export function draftMessage(error: unknown) {
+  return error instanceof RejectedDraft
+    ? "Запись не поместилась. Раздели текст или выбери другой день."
+    : "Не получилось сохранить. Проверь свободное место и попробуй снова.";
+}
 
 /** A retry in the global alert or another successful edit also commits the
  * pending write. Clear only its own unchanged input, even on a different day. */
@@ -120,7 +127,7 @@ export async function sendDraft(
             ? "task"
             : ""
           : repository.appendDailyCapture(date, text, photoId);
-    if (!id) throw new Error("Не удалось добавить запись.");
+    if (!id) throw new RejectedDraft();
     pending = { ...input, id };
     byDay.set(key, pending);
     if (kind === "message") reveal(id);

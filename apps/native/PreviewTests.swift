@@ -1661,8 +1661,11 @@ final class PreviewTests: XCTestCase {
         taskField.typeText(taskText)
         assertNativeDraftValue("daily-task-input", equals: taskText,
                                "The exact task draft must be restored before saving")
-        require(control("save-daily-task"), "the task Save button")
-        control("save-daily-task").tap()
+        // A broad AX query took 14.32 s on the full tree in 49064862332.
+        // Query the actual button directly and keep the scenario's 180 s limit.
+        let save = app.buttons["save-daily-task"]
+        require(save, "the task Save button", timeout: 30)
+        save.tap()
         let savedTask = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", taskText)).firstMatch
         require(savedTask, "the saved task with its exact text")
@@ -1762,11 +1765,28 @@ final class PreviewTests: XCTestCase {
         }
         enter(address, in: control("meeting-agenda"))
         assertInput("meeting-agenda", equals: address)
+#if os(iOS)
+        // The text view used to be clipped to 4.3 points when the keyboard
+        // appeared under a weekly schedule, see 49064840349.
+        let agenda = control("meeting-agenda")
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let field = agenda.frame, submit = self.control("meeting-save").frame
+            return agenda.isHittable && field.height >= 62 && field.maxY <= submit.minY
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 6), .completed)
+        capture("preview-bookmark-agenda-keyboard")
+#endif
         tapControl("meeting-save")
         require(control("next-meeting"), "a repeating meeting")
         requireDocument("the meeting document")
+#if os(iOS)
+        // The surrounding TextView has the same value but a 98 pt frame.
+        // Tapping its center puts the caret below the 24 pt address.
+        let link = app.webViews.links.matching(NSPredicate(format: "label == %@", address)).firstMatch
+#else
         let link = app.webViews.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ OR value == %@", address, address)).firstMatch
+#endif
         require(link, "the literal address in the meeting agenda")
         link.tap()
         // WebKit exposes a link title (no AX label) on macOS, see 49059892847.
@@ -2131,6 +2151,19 @@ final class PreviewTests: XCTestCase {
         let save = apps.matching(identifier: "share-save").firstMatch
         guard visible(save, "the active destination and decoded image") else { return }
         screen("extension")
+        let caption = apps.matching(identifier: "share-text").firstMatch
+        guard visible(caption, "the optional caption") else { return }
+        caption.tap()
+        // The system can show its first-use keyboard sheet in Photos too.
+        let introduction = photos.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS[c] %@ OR (label CONTAINS[c] %@ AND label CONTAINS[c] %@)",
+            "Speed up your typing", "пальцем", "букв")).firstMatch
+        if introduction.waitForExistence(timeout: 5) {
+            guard visible(next, "the keyboard introduction Continue button") else { return }
+            next.tap()
+        }
+        guard visible(save, "Save while entering a caption") else { return }
+        screen("keyboard")
         save.tap()
         let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !save.exists }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 12), .completed)
@@ -2139,7 +2172,14 @@ final class PreviewTests: XCTestCase {
         require(rows.firstMatch, "a photo shared by Photos")
         XCTAssertEqual(rows.count, 1)
         screen("inbox")
-        waitForSaved()
+        // Daily on iOS has no document toolbar. Confirm the local save in
+        // settings before killing the app and checking the retained photo.
+        control("nav-search").press(forDuration: 0.9)
+        require(control("theme-toggle"), "settings from Daily")
+        let stored = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "profile-save-status", "Сохранено на устройстве")).firstMatch
+        XCTAssertTrue(stored.waitForExistence(timeout: 8), "Photo must be durable before relaunch")
+        screen("saved")
         app.terminate()
         launch(dark: true, awaitDailyEditor: false)
         require(rows.firstMatch, "the shared photo after relaunch")

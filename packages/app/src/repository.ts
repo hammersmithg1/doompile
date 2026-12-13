@@ -10,7 +10,6 @@ import {
 import {
   agendaIndex,
   eventForNote,
-  heading,
   meetingBrief,
   meetingDocument,
   paragraph,
@@ -38,7 +37,13 @@ import {
   type NoteMetadata,
 } from "./daily";
 import type { JSONContent } from "@tiptap/core";
-import { documentTitle, documentPreview, isBlockDocument, noteDocument } from "../../editor/src/content";
+import {
+  blocksFromText,
+  documentTitle,
+  documentPreview,
+  isBlockDocument,
+  noteDocument,
+} from "../../editor/src/content";
 import {
   emptyCache,
   readCache,
@@ -371,6 +376,12 @@ export class NotesRepository {
     this.mutate(note);
     return id;
   }
+  private saveDraftNotes(...notes: Note[]): boolean {
+    // Preflight both sides of the link. A rejected draft stays in the composer.
+    if (!notes.every((note) => validNote(note) && archiveFits(note))) return false;
+    this.mutateMany(notes);
+    return true;
+  }
   appendDailyCapture(date: string, text: string, photoId?: string): string {
     const value = text.trim();
     if ((!value && !photoId) || (photoId && (!uuidPattern.test(photoId) || value.length > 8192))) return "";
@@ -384,22 +395,22 @@ export class NotesRepository {
     const node: JSONContent = photoId
       ? { type: "photo", attrs: { photoId, caption: value, captureId, capturedAt } }
       : quickCaptureNode(captureId, value, capturedAt);
-    this.mutate(
-      this.changedDocument(note, { ...note.content, content: [...(note.content.content ?? []), node] }),
-    );
-    return captureId;
+    const next = this.changedDocument(note, {
+      ...note.content,
+      content: [...(note.content.content ?? []), node],
+    });
+    return this.saveDraftNotes(next) ? captureId : "";
   }
 
   createFromDraft(date: string, text: string, photoId?: string) {
     if (!this.writable || (photoId && !uuidPattern.test(photoId))) return "";
     const note = newNote();
-    const lines = text.trim().split(/\r?\n/);
+    const body = text.trim();
     const content: JSONContent = {
       type: "doc",
       attrs: { editorVersion: 2, sourceDate: date },
       content: [
-        heading(lines[0], 1),
-        ...lines.slice(1).map((line) => paragraph(line)),
+        ...(body || !photoId ? blocksFromText(body) : []),
         ...(photoId ? [{ type: "photo", attrs: { photoId, caption: "" } }] : []),
         paragraph(),
       ],
@@ -407,11 +418,11 @@ export class NotesRepository {
     const daily = this.recordingDaily(date);
     const draft = this.changedDocument(note, content);
     const link = this.noteLink(draft, uuid(), note.createdAt);
-    this.mutateMany([
-      draft,
-      this.changedDocument(daily, { ...daily.content, content: [...(daily.content.content ?? []), link] }),
-    ]);
-    return note.id;
+    const linked = this.changedDocument(daily, {
+      ...daily.content,
+      content: [...(daily.content.content ?? []), link],
+    });
+    return this.saveDraftNotes(draft, linked) ? note.id : "";
   }
 
   appendPhoto(id: string, photoId: string): boolean {
@@ -861,8 +872,9 @@ export class NotesRepository {
   addDailyTask(date: string, text: string, options?: { undated?: boolean; pinned?: boolean }) {
     if (!text.trim() || !this.writable) return false;
     const note = this.recordingDaily(date);
-    this.mutate(this.withTask(note, note.content.content ?? [], paragraph(text.trim()), options));
-    return true;
+    return this.saveDraftNotes(
+      this.withTask(note, note.content.content ?? [], paragraph(text.trim()), options),
+    );
   }
   toggleDailyTask(date: string, taskId: string | number) {
     const id = this.ensureDaily(date);

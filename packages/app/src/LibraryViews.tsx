@@ -316,7 +316,9 @@ export function TaskPanel({
       clearOpenDue();
     }
   }, [openDue, active, clearOpenDue]);
+  const [full, setFull] = useState(false);
   const close = () => {
+    setFull(false);
     Keyboard.dismiss();
     setEditing(null);
     setAdding(false);
@@ -327,7 +329,8 @@ export function TaskPanel({
   const save = () => {
     if (editing) update(editing, { date: due, pinned: pin, ...(editing.canRename ? { text: title } : {}) });
     else if (draft.trim()) {
-      if (!repository.addDailyTask(due || today, draft, { undated: due === null, pinned: pin })) return;
+      if (!repository.addDailyTask(due || today, draft, { undated: due === null, pinned: pin }))
+        return setFull(true);
       setDraft("");
       setQuery("");
       setFilter("open");
@@ -538,6 +541,11 @@ export function TaskPanel({
               placeholder="Что нужно сделать?"
               autoFocus
             />
+          )}
+          {full && (
+            <Text accessibilityRole="alert" style={{ color: colors.danger }}>
+              Не хватило места в заметке. Сократи текст или выбери другой день.
+            </Text>
           )}
           <Text style={[controls.caption, { color: colors.muted }]}>Срок</Text>
           <DateChoice colors={colors} value={due} onChange={setDue} allowClear />

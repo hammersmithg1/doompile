@@ -50,8 +50,8 @@ export function RichEditor({
   currentReadOnly.current = readOnly;
   const currentMediaAction = useRef(onMediaAction);
   currentMediaAction.current = onMediaAction;
-  const currentMediaState = useRef(mediaState);
-  currentMediaState.current = mediaState;
+  const currentMediaState = useRef({ ...mediaState, dark });
+  currentMediaState.current = { ...mediaState, dark };
   const currentDocumentToken = useRef(document.documentToken);
   currentDocumentToken.current = document.documentToken;
   const currentDocumentPatch = useRef(document.documentPatch);
@@ -74,7 +74,7 @@ export function RichEditor({
     );
   };
   useEffect(updateActivity, [active, document.html]);
-  useEffect(updateMedia, [mediaState, document.html]);
+  useEffect(updateMedia, [mediaState, dark, document.html]);
   useEffect(updateDocumentPatch, [document.documentPatch, document.html]);
   useEffect(() => {
     const receive = (event: MessageEvent) => {

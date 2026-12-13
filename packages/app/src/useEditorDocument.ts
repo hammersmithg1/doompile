@@ -14,10 +14,10 @@ export type EditorDocumentContext = { content: JSONContent; resetKey: number };
 // with those equivalent forms must not recreate the editor under the caret.
 export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean, onChange: (content: JSONContent) => void, readOnly = false, options: EditorOptions = {}, getCurrentDocument?: () => EditorDocumentContext | undefined) {
   const state = useRef<{
-    id: string; dark: boolean; readOnly: boolean; options: string; content: string; html: string; renderRevision: number;
+    id: string; readOnly: boolean; options: string; content: string; html: string; renderRevision: number;
     resetKey: number; documentToken: string; lastSequence: number; mediaRevision: number; raw: JSONContent;
     patches: DocumentMediaPatch['patches']; documentPatch?: DocumentMediaPatch;
-  }>({ id: '', dark: false, readOnly: false, options: '', content: '', html: '', renderRevision: 0,
+  }>({ id: '', readOnly: false, options: '', content: '', html: '', renderRevision: 0,
     resetKey: 0, documentToken: '', lastSequence: 0, mediaRevision: 0, raw: { type: 'doc' }, patches: [] });
   const receive = useRef(onChange);
   receive.current = onChange;
@@ -32,7 +32,7 @@ export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean,
     const renderRevision = state.current.renderRevision + 1;
     const documentToken = uuid();
     const html = `${editorDocument(document, dark, autoFocus, readOnly, options, documentToken)}\n<!-- doompile-editor-render:${renderRevision} -->`;
-    state.current = { id: note.id, dark, readOnly, options: optionsKey, content, html, renderRevision, resetKey, documentToken,
+    state.current = { id: note.id, readOnly, options: optionsKey, content, html, renderRevision, resetKey, documentToken,
       lastSequence: 0, mediaRevision: 0, raw: document, patches: [] };
   };
   const addMedia = (latest: JSONContent, through: number) => {
@@ -48,7 +48,9 @@ export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean,
     }
     return true;
   };
-  if (state.current.id !== note.id || state.current.dark !== dark || state.current.readOnly !== readOnly || state.current.options !== optionsKey || state.current.resetKey !== resetKey) replace();
+  // Later appearance changes travel with live view state. Reloading the HTML
+  // would discard selection, composition and the undo stack.
+  if (state.current.id !== note.id || state.current.readOnly !== readOnly || state.current.options !== optionsKey || state.current.resetKey !== resetKey) replace();
   else if (state.current.content !== content) {
     if (!addMedia(document, state.current.mediaRevision)) replace();
     else state.current.content = content;

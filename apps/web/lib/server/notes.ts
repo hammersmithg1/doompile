@@ -9,7 +9,7 @@ import { validDateKey } from "../../../../packages/app/src/daily";
 import { validSchedule } from "../../../../packages/app/src/agenda";
 import { dataDirectory } from "./identity";
 import { RequestError } from "./http";
-import { documentTitle, documentPreview, isBlockDocument, metadataFields } from "../../../../packages/editor/src/content";
+import { documentTitle, documentPreview, isBlockDocument, metadataFields, maxDocumentDepth, maxDocumentNodes } from "../../../../packages/editor/src/content";
 
 /** Desktop, web and iOS before protocol 2.1 bind their user ID but omit
  * a protocol. Raw JSON tools do not load documents in a Tiptap editor.
@@ -69,7 +69,7 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
   let count = 0;
   const text: string[] = [];
   function visit(value: unknown, depth: number): DocumentNode {
-    if (++count > 20000 || depth > 40 || !value || typeof value !== "object" || Array.isArray(value)) throw new RequestError("Некорректный документ заметки.");
+    if (++count > maxDocumentNodes || depth > maxDocumentDepth || !value || typeof value !== "object" || Array.isArray(value)) throw new RequestError("Некорректный документ заметки.");
     const node = value as Record<string, unknown>;
     if (typeof node.type !== "string" || !nodeTypes.has(node.type) || (node.text !== undefined && typeof node.text !== "string") || (node.attrs !== undefined && !attributes(node.attrs)) || (node.content !== undefined && !Array.isArray(node.content)) || (node.marks !== undefined && !Array.isArray(node.marks))) throw new RequestError("Некорректный документ заметки.");
     const metadata = node.attrs as DocumentNode["attrs"];

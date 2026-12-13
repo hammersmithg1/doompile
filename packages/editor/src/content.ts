@@ -1,5 +1,9 @@
 import type { JSONContent } from '@tiptap/core';
 
+// The same structural limits apply in the editor, local cache and sync API.
+export const maxDocumentNodes = 20_000;
+export const maxDocumentDepth = 40;
+
 // The editor must round-trip schedule and provenance when a body is edited.
 export const metadataFields = [
   "eventDate", "eventTime", "eventMinutes", "repeat", "repeatDays", "repeatUntil", "exceptDates",
@@ -11,6 +15,19 @@ export const isBlockDocument = (content: JSONContent): boolean => content.attrs?
 export const createBlockDocument = (): JSONContent => ({
   type: 'doc', attrs: { editorVersion: 2 }, content: [{ type: 'heading', attrs: { level: 1 } }],
 });
+
+/** Plain text starts the same way whether it arrives from Daily or the clipboard.
+ * A long first paragraph still supplies a list title without becoming a giant H1. */
+export function blocksFromText(text: string): JSONContent[] {
+  return text.split(/\r\n?|\n/).map((line, index) => {
+    const title = index === 0 && line.length <= 120 && (!text || Boolean(line.trim()));
+    return {
+      type: title ? 'heading' : 'paragraph',
+      ...(title ? { attrs: { level: 1 } } : {}),
+      ...(line ? { content: [{ type: 'text', text: line }] } : {}),
+    };
+  });
+}
 
 /** Adapt legacy notes at the editor boundary; opening a note never writes a migration. */
 export function noteDocument(note: { title: string; content: JSONContent }): JSONContent {

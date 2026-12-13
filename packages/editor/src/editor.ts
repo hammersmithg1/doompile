@@ -3,7 +3,9 @@ import StarterKit from '@tiptap/starter-kit';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import Placeholder from '@tiptap/extension-placeholder';
 import { BlockDocument } from './blocks';
-import { createBlockDocument } from './content';
+import { TextSelection } from '@tiptap/pm/state';
+import { closeHistory } from '@tiptap/pm/history';
+import { blocksFromText, createBlockDocument } from './content';
 import { installLinks, PlainLinks } from './link-preview';
 import { installSourceNavigation } from './source-navigation';
 import { EditorControls } from './controls';
@@ -22,7 +24,12 @@ function reportChange(current: Editor) {
   send({ type: 'change', content: current.getJSON(), text: current.getText(), documentToken, changeSequence: ++changeSequence, mediaRevision });
 }
 
-document.documentElement.dataset.theme = window.__DOOMPILE_DARK__ ? 'dark' : 'light';
+function applyAppearance() {
+  const dark = window.__DOOMPILE_MEDIA_STATE__?.dark ?? window.__DOOMPILE_DARK__;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+applyAppearance();
+window.addEventListener('doompile-media-state', applyAppearance);
 const readOnly = Boolean(window.__DOOMPILE_READONLY__);
 let active = window.__DOOMPILE_ACTIVE__ !== false;
 document.documentElement.dataset.readonly = String(readOnly);
@@ -63,26 +70,61 @@ function reportHeight() {
   if (height !== lastHeight) { lastHeight = height; send({ type: 'height', height }); }
   scheduleCaret(false);
 }
+let warningTimer = 0;
+function explainLimit() {
+  let warning = document.querySelector<HTMLElement>('.editor-limit');
+  if (!warning) {
+    warning = document.createElement('div');
+    warning.className = 'editor-limit';
+    warning.setAttribute('role', 'alert');
+    warning.textContent = 'Слишком много блоков или уровней вложенности. Раздели текст на несколько заметок.';
+    document.body.append(warning);
+  }
+  window.clearTimeout(warningTimer);
+  warningTimer = window.setTimeout(() => warning.remove(), 6500);
+}
 let controls: EditorControls | undefined;
 const editor = new Editor({
   element: document.getElementById('editor')!,
   content: window.__DOOMPILE_DOCUMENT__ ?? createBlockDocument(),
   extensions: [
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true } }),
-    TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }), BlockDocument, Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard, PlainLinks,
+    TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }), BlockDocument.configure({ onLimit: explainLimit }), Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard, PlainLinks,
     Placeholder.configure({
       includeChildren: true,
-      // A retained native editor can load while inactive (e.g. theme change).
+      // A retained native editor can load while inactive (e.g. a background tab).
       // Build decorations then too: setEditable alone does not rebuild the
       // placeholder plugin's cached state. Read-only versions keep them hidden.
       showOnlyWhenEditable: readOnly,
-      placeholder: ({ node, pos }) => options.placeholder ?? (node.type.name === 'heading' && node.attrs.level === 1 && pos === 0 ? 'Начни с мысли…' : 'Текст или / для команд'),
+      placeholder: ({ editor, node, pos }) => options.placeholder ?? (node.type.name === 'heading' && node.attrs.level === 1 && pos === 0 ? (editor.isEmpty ? 'Начни с мысли…' : '') : 'Текст или / для команд'),
     }),
   ],
   autofocus: false,
   editable: !readOnly && active,
   editorProps: {
     attributes: { 'aria-label': readOnly && !options.embedded ? 'Текст версии' : 'Текст заметки', role: 'textbox', 'aria-readonly': String(readOnly), 'aria-multiline': 'true', spellcheck: 'true' },
+    handlePaste(view, event) {
+      // Preserve rich paste, internal links, and all edits to existing documents.
+      const data = event.clipboardData;
+      const { state } = view;
+      const { doc } = state;
+      const first = doc.firstChild;
+      if (!data || !view.editable || options.embedded || doc.attrs.dailyDate || data.files.length ||
+          first?.type.name !== 'heading' || first.attrs.level !== 1 || first.attrs.indent || first.content.size ||
+          doc.childCount > 2 || (doc.childCount === 2 && (doc.lastChild?.type.name !== 'paragraph' || doc.lastChild.content.size)) ||
+          data.getData('text/html')) return false;
+      const text = data.getData('text/plain');
+      if (!text) return false;
+      const blocks = blocksFromText(text);
+      if (blocks.length === 1 && blocks[0].type === 'heading') return false;
+      const tr = state.tr.replaceWith(0, doc.content.size, blocks.map(block => state.schema.nodeFromJSON(block)));
+      tr.setSelection(TextSelection.atEnd(tr.doc));
+      // Keep the first typed character after a paste in its own undo group
+      // even when the OS delivers both edits within a single history delay.
+      view.dispatch(closeHistory(tr).setMeta('paste', true).setMeta('uiEvent', 'paste').scrollIntoView());
+      view.dispatch(closeHistory(view.state.tr));
+      return true;
+    },
     handleKeyDown: (_view, event) => controls?.keyDown(event) ?? false,
   },
   onUpdate: ({ editor }) => { reportChange(editor); controls?.update(); scheduleCaret(); },

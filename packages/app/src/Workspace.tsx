@@ -127,6 +127,7 @@ export function Workspace({
   );
   const [draftState, setDraftState] = useState<"loading" | "ready" | "error">("loading");
   const [draftError, setDraftError] = useState(false);
+  const [draftAttempt, setDraftAttempt] = useState(0);
   useEffect(() => {
     let alive = true;
     drafts
@@ -147,7 +148,7 @@ export function Workspace({
     return () => {
       alive = false;
     };
-  }, [drafts, setDailySession]);
+  }, [drafts, setDailySession, draftAttempt]);
   useEffect(() => {
     if (draftState !== "ready") return;
     let active = true;
@@ -314,7 +315,10 @@ export function Workspace({
         state.error ||
         shared.error ||
         photoError ||
-        (draftError || draftState === "error" ? "Не удалось сохранить черновик на устройстве." : null) ||
+        (draftState === "error"
+          ? "Не удалось открыть черновики. Повтори загрузку, чтобы продолжить."
+          : null) ||
+        (draftError ? "Не удалось сохранить черновик на устройстве." : null) ||
         (images.error ? "Не все фото отправлены. Оригиналы на устройстве." : null)
       }
       saveStatus={state.status}
@@ -459,7 +463,7 @@ export function Workspace({
           desktop={desktop}
           active={active}
           onOpen={openSource(onOpen)}
-          loading={!state.ready || draftState === "loading"}
+          loading={!state.ready || draftState !== "ready"}
         />
       )}
       onHistory={() => setHistoryOpen(true)}
@@ -490,6 +494,10 @@ export function Workspace({
       onRetry={() => {
         setPhotoError("");
         shared.retry();
+        if (draftState === "error") {
+          setDraftState("loading");
+          setDraftAttempt((value) => value + 1);
+        }
         if (draftError)
           void drafts.save(dailySession.getSnapshot()).then(
             () => setDraftError(false),

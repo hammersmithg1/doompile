@@ -41,7 +41,7 @@ function RichEditor({ note, dark, autoFocus, active = true, onChange, readOnly =
   const [height, setHeight] = useState(60);
   const trackCaret = Platform.OS === 'ios' && embedded;
   const document = useEditorDocument(note, dark, autoFocus && active, onChange, readOnly, { embedded, placeholder, mediaEnabled: Boolean(onMediaAction), ...(trackCaret ? { trackCaret: true } : {}) }, getCurrentDocument);
-  return <EditorView style={embedded ? { height, minHeight: 60 } : { flex: 1, minHeight: 0 }} html={document.html} dark={dark} embedded={embedded} active={active} pointerEvents={active ? 'auto' : 'none'} accessibilityElementsHidden={!active} visibleViewport={trackCaret ? JSON.stringify(visibleViewport ?? null) : undefined} mediaState={JSON.stringify(mediaState ?? {})} documentPatch={JSON.stringify(document.documentPatch ?? {})} onMediaAction={event => {
+  return <EditorView style={embedded ? { height, minHeight: 60 } : { flex: 1, minHeight: 0 }} html={document.html} dark={dark} embedded={embedded} active={active} pointerEvents={active ? 'auto' : 'none'} accessibilityElementsHidden={!active} visibleViewport={trackCaret ? JSON.stringify(visibleViewport ?? null) : undefined} mediaState={JSON.stringify({ ...mediaState, dark })} documentPatch={JSON.stringify(document.documentPatch ?? {})} onMediaAction={event => {
     if (!active) return;
     try {
       const action = JSON.parse(event.nativeEvent.message) as EditorMediaAction;

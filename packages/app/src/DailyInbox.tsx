@@ -45,7 +45,7 @@ import { DayAgenda, MeetingSheet, Upcoming, WeekAgenda } from "./MeetingViews";
 import { Action, Choice, controls, Sheet } from "./Controls";
 import type { OpenSource } from "./library";
 import { CaptureActions } from "./CaptureActions";
-import { PendingWrite, sendDraft, type DailySessionStore } from "./drafts";
+import { draftMessage, PendingWrite, sendDraft, type DailySessionStore } from "./drafts";
 import { localTime, type AgendaIndex, type Event } from "./agenda";
 import { type Task, taskOrder } from "./library";
 import { browserPhoto, type Photos } from "./photos";
@@ -1565,8 +1565,7 @@ export function DailyInbox(props: DailyInboxProps) {
         onOpen(id);
       } else if (isActive.current) setReceipt(as === "task" ? "Задача добавлена" : "В инбоксе");
     } catch (error) {
-      if (!(error instanceof PendingWrite))
-        setError("Не получилось сохранить. Проверь свободное место и попробуй снова.");
+      if (!(error instanceof PendingWrite)) setError(draftMessage(error));
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -1728,7 +1727,8 @@ export function DailyInbox(props: DailyInboxProps) {
             : {})}
           scrollEventThrottle={16}
           keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
+          // React Native Web also blurs on programmatic scroll-to-reveal.
+          keyboardDismissMode={Platform.OS === "web" ? "none" : "on-drag"}
           contentContainerStyle={[s.feed, desktop && s.desktopFeed]}
           {...wheelProps}
         >
@@ -1797,8 +1797,7 @@ export function DailyInbox(props: DailyInboxProps) {
                           },
                     );
                   } catch (error) {
-                    if (!(error instanceof PendingWrite))
-                      setError("Не получилось сохранить. Проверь свободное место и попробуй снова.");
+                    if (!(error instanceof PendingWrite)) setError(draftMessage(error));
                   }
                 }}
                 onTaskInput={(value) =>

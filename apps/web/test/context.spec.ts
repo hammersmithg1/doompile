@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { strToU8, strFromU8, unzipSync, zipSync } from "fflate";
 import type { Note } from "../../../packages/app/src/model";
 import { setBrowserDate } from "./browser-date";
-import { noteEditor, editorFrame, setAppTheme } from "./editor-helpers";
+import { noteEditor, editorFrame, selectText, setAppTheme } from "./editor-helpers";
 
 const day = "2030-05-15";
 const notes = async (page: Page): Promise<Note[]> =>
@@ -86,6 +86,7 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await composer.press("Control+Enter");
   await expect(captures.filter({ hasText: "example.org" })).toHaveCount(1);
   await expect(composer).toHaveValue("");
+  await expect(composer).toBeFocused();
   await captures.filter({ hasText: "example.org" }).click();
   await expect(id("capture-link")).toHaveAccessibleName("Открыть example.org");
   await id("edit-capture").click();
@@ -135,6 +136,95 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await expect(captures).toHaveCount(2);
   await captures.first().click();
   await expect(noteEditor(page)).toContainText("example.org/walk");
+});
+
+test("Multiline paste in a blank document keeps the title, caret and single undo step", async ({
+  workspace: page,
+}, info) => {
+  await page.getByTestId("nav-notes").click();
+  await page.getByTestId("create-note").click();
+  const editor = noteEditor(page);
+  const frame = editorFrame(page);
+  await expect(editor).toBeEditable({ timeout: 30000 });
+  const paste = async (text: string) => {
+    await editor.focus();
+    await editor.evaluate((root, text) => {
+      const transfer = new DataTransfer();
+      transfer.setData("text/plain", text);
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: transfer });
+      root.dispatchEvent(event);
+    }, text);
+  };
+  const entry = "Следующий шаг\nОдна заметка. Одна хорошая идея.";
+  await paste(entry);
+  await expect(editor.locator("h1")).toHaveText("Следующий шаг");
+  await expect(editor.locator("p").first()).toHaveText("Одна заметка. Одна хорошая идея.");
+  await page.keyboard.insertText(" Ещё одна.");
+  await expect(editor.locator("p").first()).toHaveText("Одна заметка. Одна хорошая идея. Ещё одна.");
+  await capture(page, info, "plain-paste-light");
+  const undo = frame.locator('[data-editor-action="undo"]');
+  await undo.click();
+  await expect(editor.locator("p").first()).toHaveText("Одна заметка. Одна хорошая идея.");
+  await undo.click();
+  await expect(editor).toHaveText("");
+  await frame.locator('[data-editor-action="redo"]').click();
+  await expect(editor.locator("h1")).toHaveText("Следующий шаг");
+  await selectText(page, "Одна хорошая идея.");
+  await setAppTheme(page, "dark");
+  await expect(undo).toBeEnabled();
+  expect(await editor.evaluate(() => window.getSelection()?.toString())).toBe("Одна хорошая идея.");
+  await expect(editor.locator("h1[data-placeholder='Начни с мысли…']")).toHaveCount(0);
+  await capture(page, info, "plain-paste-dark");
+  await undo.click();
+  const body = "Длинный первый абзац остаётся обычным текстом. ".repeat(5);
+  await paste(body);
+  await expect(editor.locator("h1")).toHaveCount(0);
+  await expect(editor.locator("p").first()).toHaveText(body.trim());
+  await capture(page, info, "plain-paste-paragraph");
+});
+
+test("A failed draft read can be retried without overwriting the saved inbox", async ({
+  workspace: page,
+}, info) => {
+  const box = page.getByTestId("daily-composer");
+  const text = "Сначала вернуть черновик";
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (typeof key === "string" && key.startsWith("doompile:drafts:") && key.endsWith(":text")) {
+        this.transaction.addEventListener("complete", () => (document.body.dataset.draftSaved = "yes"));
+      }
+      return put.call(this, value, key);
+    };
+  });
+  await box.fill(text);
+  await expect(page.locator("body")).toHaveAttribute("data-draft-saved", "yes");
+  await page.addInitScript(() => {
+    const get = IDBObjectStore.prototype.get;
+    Object.assign(window, {
+      recoverDraft: () => {
+        IDBObjectStore.prototype.get = get;
+      },
+    });
+    IDBObjectStore.prototype.get = function (key) {
+      if (typeof key === "string" && key.startsWith("doompile:drafts:") && key.endsWith(":text")) {
+        throw new DOMException("Test unavailable", "InvalidStateError");
+      }
+      return get.call(this, key);
+    };
+  });
+  await page.reload();
+  const failure = page.getByRole("alert").filter({ hasText: "Не удалось открыть черновики" });
+  await expect(failure).toBeVisible({ timeout: 45000 });
+  await expect(box).not.toBeEditable();
+  await capture(page, info, "draft-read-failed");
+  await page.evaluate(() => (window as unknown as { recoverDraft(): void }).recoverDraft());
+  await failure.getByRole("button", { name: "Повторить" }).click();
+  await expect(box).toBeEditable();
+  await expect(box).toHaveValue(text);
+  await expect(failure).toHaveCount(0);
+  await capture(page, info, "draft-read-recovered");
 });
 
 test("A failed local write keeps the inline task draft and a retry commits it exactly once", async ({
@@ -254,6 +344,18 @@ test("Scheduled meetings share the previous brief while keeping separate editabl
   const address = "https://call.example.org/planning";
   await id("meeting-agenda").fill("Что изменилось в проекте?\n" + address);
   await capture(page, info, "meeting-schedule");
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: viewport.width, height: 456 });
+  await expect
+    .poll(async () => {
+      const field = await id("meeting-agenda").boundingBox();
+      const submit = await id("meeting-save").boundingBox();
+      return Boolean(field && submit && field.y >= 50 && field.y + field.height <= submit.y);
+    })
+    .toBe(true);
+  await expect(id("meeting-agenda")).toBeFocused();
+  await capture(page, info, "meeting-short-viewport");
+  await page.setViewportSize(viewport);
   await id("meeting-save").click();
   const editor = noteEditor(page);
   await expect(editor).toContainText("Что изменилось в проекте?");

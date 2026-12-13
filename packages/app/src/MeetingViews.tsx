@@ -322,7 +322,8 @@ export function MeetingSheet({
             colors={colors}
             value={values.agenda}
             onChangeText={(agenda) => change({ agenda })}
-            style={{ minHeight: 82, textAlignVertical: "top" }}
+            style={{ minHeight: 82, maxHeight: 160, textAlignVertical: "top" }}
+            autoFocus
             multiline
             placeholder="Что обсудить?"
             accessibilityLabel="Повестка"

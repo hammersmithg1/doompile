@@ -1,4 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Keyboard,
   Platform,
@@ -18,6 +27,7 @@ import { dayLabel } from "./library";
 
 type PanelOutlet = (id: object, sheet: ReactNode) => void;
 const SheetOutlet = createContext<PanelOutlet | null>(null);
+const SheetFocus = createContext<((field: TextInput, active: boolean) => void) | null>(null);
 
 /** Render a sheet above both navigation and content. Keeping its source
  * mounted preserves a draft, selection and the scroll position underneath. */
@@ -35,12 +45,14 @@ export function SheetHost({ children }: { children: ReactNode }) {
   const blocked = panels.size > 0;
   return (
     <SheetOutlet.Provider value={show}>
-      <View style={{ flex: 1, minHeight: 0 }}
+      <View
+        style={{ flex: 1, minHeight: 0 }}
         pointerEvents={blocked ? "none" : "auto"}
         importantForAccessibility={blocked ? "no-hide-descendants" : "auto"}
         accessibilityElementsHidden={blocked}
         {...webA11y({ hidden: blocked })}
-        {...(Platform.OS === "web" ? { inert: blocked } : {})}>
+        {...(Platform.OS === "web" ? { inert: blocked } : {})}
+      >
         {children}
       </View>
       {Array.from(panels.values()).at(-1)}
@@ -77,6 +89,60 @@ function Panel({
   const { width } = useWindowDimensions();
   const wide = width >= 650;
   const dialog = useRef<View>(null);
+  const scroll = useRef<ScrollView>(null);
+  const offset = useRef(0);
+  const field = useRef<TextInput | null>(null);
+  const pass = useRef(0);
+  // KeyboardAvoidingView resizes this sheet, but the fixed submit row can
+  // still cover the focused field. Compare the actual scroll viewport.
+  const reveal = useCallback(() => {
+    const input = field.current;
+    const token = ++pass.current;
+    if (!input && Platform.OS !== "web") return;
+    requestAnimationFrame(() => {
+      const viewport = scroll.current?.getNativeScrollRef();
+      if (!viewport || token !== pass.current) return;
+      if (Platform.OS === "web") {
+        // React DOM can focus an autoFocus element before its ref is set.
+        const active = document.activeElement;
+        if (
+          (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) &&
+          (viewport as unknown as HTMLElement).contains(active)
+        )
+          active.scrollIntoView({ block: "nearest", inline: "nearest" });
+        return;
+      }
+      if (!input) return;
+      viewport.measureInWindow((_left: number, top: number, _width: number, height: number) => {
+        if (token !== pass.current || height <= 0) return;
+        input.measureInWindow((_x, y, _w, h) => {
+          if (token !== pass.current || field.current !== input || h <= 0) return;
+          const margin = Math.min(10, height / 10);
+          const bottom = top + height - margin;
+          const delta =
+            y < top + margin || h > height - 2 * margin ? y - top - margin : Math.max(0, y + h - bottom);
+          if (Math.abs(delta) > 0.5)
+            scroll.current?.scrollTo({ y: Math.max(0, offset.current + delta), animated: false });
+        });
+      });
+    });
+  }, []);
+  const focus = useCallback(
+    (input: TextInput, active: boolean) => {
+      if (!active && field.current !== input) return;
+      field.current = active ? input : null;
+      reveal();
+    },
+    [reveal],
+  );
+  useEffect(() => {
+    const keyboard = Platform.OS === "ios" ? Keyboard.addListener("keyboardDidShow", reveal) : null;
+    return () => {
+      pass.current++;
+      field.current = null;
+      keyboard?.remove();
+    };
+  }, [reveal]);
   const dismiss = useRef(close);
   dismiss.current = close;
   useEffect(() => {
@@ -106,13 +172,17 @@ function Panel({
       if (!element.contains(document.activeElement)) targets()[0]?.focus({ preventScroll: true });
     });
     document.addEventListener("keydown", keys);
+    element.addEventListener("focusin", reveal);
+    window.addEventListener("resize", reveal);
     return () => {
+      element.removeEventListener("focusin", reveal);
+      window.removeEventListener("resize", reveal);
       cancelAnimationFrame(frame);
       document.removeEventListener("keydown", keys);
       if (previous instanceof HTMLElement && previous.isConnected && !element.contains(previous))
         previous.focus({ preventScroll: true });
     };
-  }, []);
+  }, [reveal]);
   return (
     <View
       style={[
@@ -144,12 +214,19 @@ function Panel({
           <IconButton colors={colors} name="x" label="Закрыть" onPress={close} />
         </View>
         <ScrollView
+          ref={scroll}
+          onLayout={reveal}
+          scrollEventThrottle={16}
+          onScroll={(event) => {
+            offset.current = event.nativeEvent.contentOffset.y;
+          }}
           keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
+          // React Native Web also blurs on programmatic scroll-to-reveal.
+          keyboardDismissMode={Platform.OS === "web" ? "none" : "on-drag"}
           style={{ flexShrink: 1, flexGrow: 0 }}
           contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 20, gap: 12 }}
         >
-          {children}
+          <SheetFocus.Provider value={focus}>{children}</SheetFocus.Provider>
         </ScrollView>
         {footer && (
           <View
@@ -265,10 +342,27 @@ export function Action({
   );
 }
 export function Field({ colors, style, ...props }: TextInputProps & { colors: AppColors }) {
+  const track = useContext(SheetFocus);
+  const input = useRef<TextInput>(null);
+  useEffect(() => {
+    const node = input.current;
+    if (!track || !node) return;
+    if (node.isFocused()) track(node, true);
+    return () => track(node, false);
+  }, [track]);
   return (
     <TextInput
+      ref={input}
       placeholderTextColor={colors.muted}
       {...props}
+      onFocus={(event) => {
+        if (input.current) track?.(input.current, true);
+        props.onFocus?.(event);
+      }}
+      onBlur={(event) => {
+        if (input.current) track?.(input.current, false);
+        props.onBlur?.(event);
+      }}
       style={[styles.field, { color: colors.text, backgroundColor: colors.tool }, style]}
     />
   );

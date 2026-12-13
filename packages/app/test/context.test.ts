@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { getSchema } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskList, TaskItem } from "@tiptap/extension-list";
-import { BlockDocument } from "../../editor/src/blocks";
+import { BlockDocument, fitsDocumentTree } from "../../editor/src/blocks";
 import { Audio, Meeting, MeetingLink, NoteLink } from "../../editor/src/media";
 import { documentKey } from "../../editor/src/document-key";
 import { NotesRepository } from "../src/repository";
@@ -186,6 +186,36 @@ test("today's first capture and its promotion each take a single durable transac
   const draft = repo.createFromDraft(date, "Заголовок\n\nТекст");
   assert.equal(find(draft).title, "Заголовок");
   assert.equal(find(draft).preview, "Текст");
+  assert.deepEqual(
+    find(draft).content.content?.map((b) => b.type),
+    ["heading", "paragraph", "paragraph", "paragraph"],
+  );
+});
+
+test("plain drafts share the title rule and a rejected long document never leaves a dangling daily link", async () => {
+  const { repo, find, load, notes } = await fixture();
+  const body = "Большой абзац. ".repeat(600);
+  const target = repo.createFromDraft(date, body + "\r\nНовая строка");
+  assert.equal(find(target).content.content![0].type, "paragraph");
+  assert.equal(find(target).title, body.slice(0, 500));
+  assert.equal(find(target).preview, "Новая строка");
+  const photo = repo.createFromDraft(date, "", uuid());
+  assert.equal(find(photo).content.content![0].type, "photo");
+  const before = notes();
+  assert.equal(repo.createFromDraft(date, "строка\n".repeat(10_000)), "");
+  assert.equal(repo.appendDailyCapture(date, "я".repeat(1_048_576)), "");
+  assert.deepEqual(notes(), before);
+  await repo.flush();
+  assert.deepEqual((await load()).getSnapshot().notes, before);
+
+  const p = schema.nodeFromJSON(paragraph("текст"));
+  const doc = (n: number) => schema.node("doc", null, Array(n).fill(p));
+  assert.equal(fitsDocumentTree(doc(9999)), true);
+  assert.equal(fitsDocumentTree(doc(10000)), false);
+  let nested = p;
+  for (let i = 0; i < 38; i++) nested = schema.node("blockquote", null, nested);
+  assert.equal(fitsDocumentTree(schema.node("doc", null, nested)), true);
+  assert.equal(fitsDocumentTree(schema.node("doc", null, schema.node("blockquote", null, nested))), false);
 });
 
 test("source navigation follows nested tasks, formatted text, links and legacy headings without editing", () => {

@@ -1,3 +1,4 @@
+import { maxDocumentDepth, maxDocumentNodes } from "../../editor/src/content";
 import { uuid, type Note } from "./model";
 import { equal, mergeNotes } from "./merge";
 import { checkpoint, mergeHistory, type CachedVersion } from "./history";
@@ -28,8 +29,8 @@ function validDocument(value: unknown): boolean {
   let count = 0;
   const visit = (value: unknown, depth: number): boolean => {
     if (
-      ++count > 20000 ||
-      depth > 40 ||
+      ++count > maxDocumentNodes ||
+      depth > maxDocumentDepth ||
       !value ||
       typeof value !== "object" ||
       Array.isArray(value)

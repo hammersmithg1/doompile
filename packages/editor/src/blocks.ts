@@ -1,4 +1,5 @@
-import { metadataFields } from './content';
+import type { Node as DocumentNode } from '@tiptap/pm/model';
+import { maxDocumentDepth, maxDocumentNodes, metadataFields } from './content';
 import { Extension, type Editor } from '@tiptap/core';
 import { NodeSelection, TextSelection, Plugin, PluginKey } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
@@ -48,12 +49,30 @@ export function selectBlock(editor: Editor, pos: number) {
   editor.view.dispatch(editor.state.tr.setSelection(selection));
 }
 
-export const BlockDocument = Extension.create({
+/** Reject an edit before it can make the account cache unreadable on restart. */
+export function fitsDocumentTree(doc: DocumentNode): boolean {
+  let count = 0;
+  function visit(node: DocumentNode, depth: number): boolean {
+    if (++count > maxDocumentNodes || depth > maxDocumentDepth) return false;
+    for (let i = 0; i < node.childCount; i++) {
+      if (!visit(node.child(i), depth + 1)) return false;
+    }
+    return true;
+  }
+  return visit(doc, 0);
+}
+
+export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
   name: 'blockDocument',
   priority: 1100,
   addProseMirrorPlugins() {
     return [new Plugin<Preview>({
       key: previewKey,
+      filterTransaction: transaction => {
+        if (!transaction.docChanged || fitsDocumentTree(transaction.doc)) return true;
+        this.options.onLimit?.();
+        return false;
+      },
       state: {
         init: () => null,
         apply: (transaction, current) => {
