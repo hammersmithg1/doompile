@@ -1,4 +1,4 @@
-import { createElement, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, createElement, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Image, NativeModules, Platform, Pressable, Text, View } from "react-native";
 import { chooseBrowserPhoto, photoIds, photoMime, type Photos } from "./photos";
 import type { EditorProps } from "./Workspace";
@@ -20,8 +20,16 @@ export async function pastedMacPhoto(uri: string) {
   return value;
 }
 
-function useImages(store: Photos, ids: string[], active: boolean) {
-  const [values, set] = useState<Record<string, string | null>>({});
+type PhotoSize = { width: number; height: number };
+type Preview = { id: string; data: string; size?: PhotoSize };
+
+// Carry one inspected picture from the actions sheet to its own page.
+// Stores belong to a single workspace. Never key a cache by a global photo ID.
+const inspected = new WeakMap<Photos, Preview>();
+const InspectedPhoto = createContext<Preview | undefined>(undefined);
+
+function useImages(store: Photos, ids: string[], active: boolean, initial?: Preview) {
+  const [values, set] = useState<Record<string, string | null>>(() => initial ? { [initial.id]: initial.data } : {});
   const { generation } = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const keys = ids.join(",");
   useEffect(() => {
@@ -52,8 +60,13 @@ export function PhotoEditor({
   render: (props: EditorProps) => ReactNode;
 }) {
   const ids = useMemo(() => photoIds(editor.note.content), [editor.note.content]);
-  const values = useImages(store, ids, editor.active !== false);
-  return render(
+  const [preview] = useState(() => {
+    if (Platform.OS !== "macos" || editor.embedded || editor.readOnly || editor.active === false) return;
+    const saved = inspected.get(store);
+    return saved && saved.id === ids[0] ? saved : undefined;
+  });
+  const values = useImages(store, ids, editor.active !== false, preview);
+  const output = render(
     ids.length
       ? {
           ...editor,
@@ -64,6 +77,9 @@ export function PhotoEditor({
         }
       : editor,
   );
+  return preview
+    ? <InspectedPhoto.Provider value={preview}>{output}</InspectedPhoto.Provider>
+    : output;
 }
 
 // The inbox and the opening editor both show the full image. Use the
@@ -73,10 +89,12 @@ export function NaturalPhoto({ data, colors, id, maxHeight }: {
   data: string; colors: AppColors; id?: string; maxHeight?: number;
 }) {
   const inbox = !!id;
-  const [dimensions, setDimensions] = useState<{ width: number; height: number }>();
+  const recent = useContext(InspectedPhoto);
+  const known = recent?.data === data ? recent.size : undefined;
+  const [dimensions, setDimensions] = useState<PhotoSize>();
   const [area, setArea] = useState(0);
   useEffect(() => {
-    if (Platform.OS === "web" || inbox) return;
+    if (Platform.OS === "web" || inbox || known) return;
     // onLoad reports the downsampled bitmap on Apple platforms. A thumbnail
     // has the right ratio but cannot tell us how large the original is.
     let live = true;
@@ -84,7 +102,7 @@ export function NaturalPhoto({ data, colors, id, maxHeight }: {
       if (live && width > 0 && height > 0) setDimensions({ width, height });
     }).catch(() => { /* Keep the native aspect-fit frame. */ });
     return () => { live = false; };
-  }, [inbox, data]);
+  }, [inbox, data, known]);
   if (Platform.OS === "web") {
     return createElement("img", {
       src: data, alt: inbox ? "Фотография" : "", draggable: false,
@@ -97,10 +115,10 @@ export function NaturalPhoto({ data, colors, id, maxHeight }: {
       },
     });
   }
-  const size = dimensions ?? { width: 128, height: 128 };
+  const size = known ?? dimensions ?? { width: 128, height: 128 };
   const scale = inbox ? Math.min(244 / size.width, 128 / size.height) :
-    Math.min(1, area / size.width, (maxHeight ?? 128) / size.height);
-  const fitting = !inbox && (!area || !dimensions);
+    Math.min(1, (area || size.width) / size.width, (maxHeight ?? 128) / size.height);
+  const fitting = !inbox && !known && (!area || !dimensions);
   const width = fitting ? "100%" : Math.max(inbox ? 96 : 1, Math.round(size.width * scale));
   const height = fitting ? maxHeight : Math.max(inbox ? 72 : 1, Math.round(size.height * scale));
   return (
@@ -135,6 +153,17 @@ export function PhotoPreview({
   thumbnail?: boolean;
 }) {
   const data = useImages(store, [id], active)[id];
+  useEffect(() => {
+    if (Platform.OS !== "macos" || !active || !full || !data) return;
+    // Measure the original while it is already visible. Resizing an NSImageView
+    // after it paints cross-fades two differently sized copies of the picture.
+    const preview: Preview = { id, data };
+    inspected.set(store, preview);
+    void Image.getSize(data).then(({ width, height }) => {
+      if (width > 0 && height > 0) preview.size = { width, height };
+    }).catch(() => { /* The editor can measure the image again on demand. */ });
+    return () => { if (inspected.get(store) === preview) inspected.delete(store); };
+  }, [active, full, data, id, store]);
   const size = full ? 350 : 66;
   if (!data)
     return (

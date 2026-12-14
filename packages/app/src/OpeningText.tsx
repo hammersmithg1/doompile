@@ -1,5 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
-import { useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { Platform, StyleSheet, Text, View, useWindowDimensions, type TextStyle } from "react-native";
 import { openingBlocks } from "./opening-content";
 import { NaturalPhoto } from "./PhotoViews";
@@ -270,13 +270,18 @@ function openingLines(props: OpeningProps, width: number, height: number, follow
   return rows(blocks);
 }
 
+// The Mac window includes chrome and a variable sidebar. Use the actual pane
+// for the first frame and keep measuring this editor as its bounds change.
+export const DocumentPaneSize = createContext<{ width: number; height: number } | undefined>(undefined);
+
 // The host is transparent until WebKit paints. Draw the opening portion of the
 // actual document behind it. The editor owns hit testing and accessibility
 // throughout, even if its first ready event is delayed.
 export function OpeningText(props: OpeningProps) {
   const { content, continuing, revealPath, dark, recordingId, photos, noteLinks } = props;
   const viewport = useWindowDimensions();
-  const [{ width, height }, setArea] = useState({ width: viewport.width, height: viewport.height });
+  const pane = useContext(DocumentPaneSize);
+  const [{ width, height }, setArea] = useState(pane ?? { width: viewport.width, height: viewport.height });
   const phone = width <= 600;
   const blocks = content.content ?? [];
   // A filed message ends the note, usually followed by the editor's

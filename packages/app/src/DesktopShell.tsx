@@ -19,6 +19,7 @@ import type { AppPage, OpenDocumentTab } from "./navigation";
 import { libraryOutline } from "./library";
 import { NoteActions, type NoteCommands } from "./NoteActions";
 import { Choice } from "./Controls";
+import { DocumentPaneSize } from "./OpeningText";
 import { Icon, IconButton, useListAction, webA11y } from "./Ui";
 
 export interface DesktopShellProps {
@@ -231,6 +232,7 @@ export function DesktopShell({
   const [collapsed, setCollapsed] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(272);
+  const [pane, setPane] = useState<{ width: number; height: number }>();
   const [expansion, setExpansion] = useState<Map<string, boolean>>(new Map());
   const widthRef = useRef(sidebarWidth);
   widthRef.current = sidebarWidth;
@@ -657,12 +659,16 @@ export function DesktopShell({
         </View>
         <View
           style={styles.content}
+          onLayout={Platform.OS !== "macos" ? undefined : ({ nativeEvent }) => {
+            const { width, height } = nativeEvent.layout;
+            if (width && height) setPane((prev) => prev?.width === width && prev.height === height ? prev : { width, height });
+          }}
           pointerEvents={searchOpen ? "none" : "auto"}
           accessibilityElementsHidden={searchOpen}
           importantForAccessibility={searchOpen ? "no-hide-descendants" : "auto"}
           {...webA11y({ hidden: searchOpen })}
         >
-          {children}
+          <DocumentPaneSize.Provider value={pane}>{children}</DocumentPaneSize.Provider>
         </View>
         {searchOpen && !compact && (
           <View
