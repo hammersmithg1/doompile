@@ -1,4 +1,4 @@
-"""Repair the pinned macOS multiline input's scroller and accessibility.
+"""Repair the pinned macOS multiline input and image rendering.
 
 React Native macOS 0.83.0 initializes RCTWrappedTextView with a legacy vertical
 scroller. Fabric does not expose its hideVerticalScrollIndicator property, so
@@ -13,6 +13,8 @@ Synchronize actual editability and AX enabled state after backing-view changes.
 Report measured glyph bounds when text changes, including padding and the final
 empty line, so a height-controlled composer can grow and shrink. Refresh native
 image tint layers when tintColor changes without replacing the source image.
+Disable implicit Core Animation actions for image replacement so recycled
+views cannot cross-fade an unrelated glyph into the new control.
 Remove this compatibility patch when the pinned runtime supports the behavior.
 """
 
@@ -262,6 +264,17 @@ REFRESHING_IMAGE_SETTER = b"""- (void)setTintColor:(RCTPlatformColor *)tintColor
     }
   }
 }"""
+# Keep the old replacement intact to recognize and upgrade existing installs.
+IMAGE_METHOD = b"- (void)setImage:(RCTPlatformImage *)image\n{"
+ATOMIC_IMAGE_SETTER = REFRESHING_IMAGE_SETTER.replace(
+    IMAGE_METHOD,
+    IMAGE_METHOD + b"""
+  // Fabric reuses this layer for unrelated controls, e.g. a checkmark and a close button.
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];""",
+    1,
+).removesuffix(b"}") + b"  [CATransaction commit];\n}"
+
 PATCHES = (
     {
         "path": SOURCE_PATH,
@@ -319,10 +332,17 @@ PATCHES = (
     {
         "path": Path("ReactApple/Libraries/RCTUIKit/RCTUIImageView.m"),
         "upstream": "fa28fbb2b3e6211ea40368e20a9438cc2fd7369ec4397d0fe65921a4cdeda7e9",
-        "patched": "68dd587c6a69ec98dcc71688e8bd01b668c6943736de375ead978bf6e5ce9bec",
+        "patched": "7c9eee849ec4ec53c37cc76313cfa2520c2d851e81cf6b4562c7fffe16e19bf8",
+        "previous": {
+            "68dd587c6a69ec98dcc71688e8bd01b668c6943736de375ead978bf6e5ce9bec": (
+                (REFRESHING_IMAGE_SETTER, IMAGE_SETTER),
+                (TINT_IMPLEMENTATION, IMAGE_IMPLEMENTATION),
+            ),
+        },
         "replacements": (
+            (b"#import <CoreImage/CIFilter.h>", b"#import <CoreImage/CIFilter.h>\n#import <QuartzCore/CATransaction.h>"),
             (IMAGE_IMPLEMENTATION, TINT_IMPLEMENTATION),
-            (IMAGE_SETTER, REFRESHING_IMAGE_SETTER),
+            (IMAGE_SETTER, ATOMIC_IMAGE_SETTER),
         ),
     },
 )

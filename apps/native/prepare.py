@@ -6,8 +6,6 @@ import json
 import os
 import subprocess
 import sys
-from patch_macos_runtime import patch_macos_runtime
-from patch_ios_runtime import patch_ios_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser()
@@ -15,8 +13,10 @@ parser.add_argument('platform', choices=['ios', 'macos'])
 parser.add_argument('--skip-pods', action='store_true')
 args = parser.parse_args()
 if args.platform == 'macos':
+    from patch_macos_runtime import patch_macos_runtime
     patch_macos_runtime(ROOT)
 else:
+    from patch_ios_runtime import patch_ios_runtime
     patch_ios_runtime(ROOT)
 environment = {**os.environ, 'DOOMPILE_NATIVE_PLATFORM': args.platform, 'RCT_NEW_ARCH_ENABLED': '1'}
 bundle = ROOT / 'apps' / args.platform / 'Doompile/Bundle'

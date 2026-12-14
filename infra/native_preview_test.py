@@ -145,6 +145,21 @@ class NativePreviewTests(unittest.TestCase):
         for target in ('ios', 'macos'):
             self.assertEqual(before[target], self.fingerprint(target))
 
+    def test_runtime_patch_invalidates_only_the_shell_that_applies_it(self):
+        platforms = ('ios', 'macos')
+        before = {target: self.fingerprint(target)['key'] for target in platforms}
+        for target in platforms:
+            path = self.root / f'apps/native/patch_{target}_runtime.py'
+            original = path.read_bytes()
+            path.write_bytes(b'changed platform patch')
+            for platform in platforms:
+                with self.subTest(patch=target, shell=platform):
+                    self.assertEqual(self.fingerprint(platform)['key'] != before[platform], platform == target)
+            path.write_bytes(original)
+        self.write('apps/native/prepare.py', 'shared build change')
+        for target in platforms:
+            self.assertNotEqual(before[target], self.fingerprint(target)['key'])
+
     def test_watch_inputs_and_watch_theme_invalidate_only_the_ios_shell(self):
         ios = self.fingerprint()['key']
         mac = self.fingerprint('macos')['key']

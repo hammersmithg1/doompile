@@ -96,6 +96,28 @@ class MacOSRuntimePatchTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), patch["patched"])
         self.assertFalse(patcher.patch_macos_runtime(self.root))
 
+    def test_image_changes_are_atomic_when_recycling_a_tinted_view(self):
+        image = self.root / "node_modules/react-native-macos/ReactApple/Libraries/RCTUIKit/RCTUIImageView.m"
+        # Start with the exact previous install as well as clean npm files.
+        old = self.originals[image].replace(patcher.IMAGE_IMPLEMENTATION, patcher.TINT_IMPLEMENTATION, 1)
+        old = old.replace(patcher.IMAGE_SETTER, patcher.REFRESHING_IMAGE_SETTER, 1)
+        self.assertEqual(hashlib.sha256(old).hexdigest(),
+                         "68dd587c6a69ec98dcc71688e8bd01b668c6943736de375ead978bf6e5ce9bec")
+        image.write_bytes(old)
+        self.assertTrue(patcher.patch_macos_runtime(self.root))
+        result = image.read_bytes()
+        setter = result.split(b"- (void)setImage:(RCTPlatformImage *)image", 1)[1].split(b"\n}", 1)[0]
+        self.assertEqual(setter.count(b"[CATransaction begin]"), 1)
+        self.assertEqual(setter.count(b"[CATransaction commit]"), 1)
+        start = setter.index(b"[CATransaction setDisableActions:YES]")
+        end = setter.index(b"[CATransaction commit]")
+        self.assertLess(setter.index(b"[CATransaction begin]"), start)
+        for action in (b"[self _updateTintColor]", b"[layer setContents:image]", b"[layer setContents:nil]"):
+            self.assertLess(start, setter.index(action))
+            self.assertLess(setter.index(action), end)
+        self.assertIn(b"[self _updateTintColor]", result.split(b"- (void)setTintColor:", 1)[1].split(b"\n}", 1)[0])
+        self.assertFalse(patcher.patch_macos_runtime(self.root))
+
     def test_modified_previous_patch_is_rejected(self):
         previous = self.original.replace(patcher.INITIALIZER, patcher.INITIALIZER + patcher.OVERLAY_LINE, 1)
         changed = previous + b"// local change\r\n"

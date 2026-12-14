@@ -98,8 +98,12 @@ def native_inputs(root, target, driver):
     for path in required:
         if not path.is_file():
             raise ValueError('Missing native preview input: ' + str(path.relative_to(root)))
+    # prepare.py imports only the selected runtime patch. All shared build
+    # steps and unknown files keep invalidating both platforms.
+    other_patch = 'patch_macos_runtime.py' if target == 'ios' else 'patch_ios_runtime.py'
     native = [path for path in files_under(root / 'apps/native')
               if path.suffix in ('.swift', '.mm', '.m', '.h', '.c', '.cpp', '.py', '.rb')
+              and path != root / 'apps/native' / other_patch
               and (target == 'ios' or path.name != 'DPAgenticSearch.mm')]
     host = [path for path in files_under(root / f'apps/{target}/Doompile')
             if path.name not in ('Info.plist', 'Info-Release.plist', 'App.entitlements')]
