@@ -95,17 +95,18 @@ private struct RecordingView: View {
                             .accessibilityLabel("Длительность записи")
                     }
                     Text("Можно опустить руку").font(.footnote).foregroundStyle(.secondary)
-                } else if hasPending {
-                    Text("На часах: \(model.pending.count)")
-                        .font(.headline)
-                        .accessibilityValue(model.lastSavedDescription)
-                    start
-                    queue
                 } else {
                     header
                     start
-                    Text("Запись сохранится на часах. iPhone может быть не рядом.")
-                        .font(.caption2).foregroundStyle(.secondary)
+                    if hasPending {
+                        Text("На часах: \(model.pending.count)")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .accessibilityValue(model.lastSavedDescription)
+                        queue
+                    } else {
+                        Text("Запись сохранится на часах. iPhone может быть не рядом.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
                 if let error = model.error {
                     Text(error).font(.caption2).foregroundStyle(.red)
