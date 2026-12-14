@@ -77,9 +77,10 @@ function RichEditor({
   const firstToken = useRef(document.documentToken).current;
   const opening = active && firstToken === document.documentToken ? document.openingContent : undefined;
   const revealPath = mediaState?.reveal?.path;
+  const recordingId = mediaState?.recording?.meetingId;
   const backdrop = useMemo(() => opening ? (
-    <OpeningText content={opening} dark={dark} continuing={autoFocus} revealPath={revealPath} />
-  ) : null, [opening, dark, autoFocus, revealPath]);
+    <OpeningText content={opening} dark={dark} continuing={autoFocus} revealPath={revealPath} recordingId={recordingId} />
+  ) : null, [opening, dark, autoFocus, revealPath, recordingId]);
   return (
     <>
       {backdrop}

@@ -1,6 +1,23 @@
 import { expect, type Page } from '@playwright/test';
 import designTokens from '../../../packages/design/tokens.json';
 
+// Sample the commit that mounts the frame, even when WebKit starts in one tick.
+export async function observeOpening(page: Page) {
+  await page.evaluate(() => {
+    delete document.body.dataset.opening;
+    const observer = new MutationObserver(() => {
+      const frame = document.querySelector('iframe[title="Редактор заметки"]');
+      if (!frame) return;
+      observer.disconnect();
+      const text = document.querySelector('[data-testid="opening-text"]');
+      const layer = text?.closest('[aria-hidden="true"]');
+      if (layer && getComputedStyle(layer).pointerEvents === "none" && !text?.querySelector("[contenteditable]"))
+        document.body.dataset.opening = text?.textContent ?? "";
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+}
+
 export async function expectSettledMobilePage(page: Page, name: 'notes' | 'daily' | 'tasks' | 'profile') {
   const panes = page.locator('[data-testid^="mobile-page-"]:visible');
   const active = page.getByTestId(`mobile-page-${name}`);

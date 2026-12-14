@@ -2,6 +2,7 @@ import { test, expect, type Page, type TestInfo } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { addDays, dailyNoteDate, dateFromKey } from "../../../packages/app/src/daily";
 import { setBrowserDate } from "./browser-date";
+import { observeOpening } from "./editor-helpers";
 import type { Note } from "../../../packages/app/src/model";
 
 // A deterministic microphone input exercises the real browser encoder, local
@@ -232,10 +233,13 @@ for (const width of [390, 1440])
       await expect(page.getByTestId("meeting-recording-bar")).toBeVisible();
       await page.waitForTimeout(1100);
       await capture(page, info, "meeting-recording-another-page");
+      await observeOpening(page);
       await page.getByTestId("open-live-meeting").click();
       const live = page.frameLocator('iframe[title="Редактор заметки"]:visible');
       const body = live.getByRole("textbox", { name: "Заметки встречи", exact: true });
       await expect(body).toBeVisible();
+      await expect(page.locator("body")).toHaveAttribute("data-opening", /Встреча.*Повестка, мысли и договорённости/);
+      await expect(page.getByTestId("opening-text")).toHaveCount(0);
       await body.locator("p").first().click();
       await page.keyboard.insertText("Во время разговора. ");
       await expect(body).toContainText("Во время разговора.");

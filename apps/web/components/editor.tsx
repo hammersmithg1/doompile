@@ -123,7 +123,15 @@ export function RichEditor({
     return () => window.removeEventListener("message", receive);
   }, []);
   return (<>
-    {active && document.openingContent && <OpeningText content={document.openingContent} dark={dark} continuing={autoFocus} revealPath={mediaState?.reveal?.path} />}
+    {active && document.openingContent && (
+      <OpeningText
+        content={document.openingContent}
+        dark={dark}
+        continuing={autoFocus}
+        revealPath={mediaState?.reveal?.path}
+        recordingId={mediaState?.recording?.meetingId}
+      />
+    )}
     <iframe
       ref={frame}
       data-note-id={note.id}

@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { strToU8, strFromU8, unzipSync, zipSync } from "fflate";
 import type { Note } from "../../../packages/app/src/model";
 import { setBrowserDate } from "./browser-date";
-import { noteEditor, editorFrame, selectText, setAppTheme, expectSettledMobilePage } from "./editor-helpers";
+import { noteEditor, editorFrame, observeOpening, selectText, setAppTheme, expectSettledMobilePage } from "./editor-helpers";
 
 const day = "2030-05-15";
 const notes = async (page: Page): Promise<Note[]> =>
@@ -122,21 +122,7 @@ test("A long draft is visible through editor startup without a second editable c
   const title = "План поездки";
   const body = [...Array.from({ length: 43 }, (_, i) => "День " + (i + 1)), "Смета"];
   await page.getByTestId("daily-composer").fill([title, ...body].join("\n"));
-  // Sample the commit that mounts the frame, even when WebKit starts in one tick.
-  const observeOpening = () => page.evaluate(() => {
-    delete document.body.dataset.opening;
-    const observer = new MutationObserver(() => {
-      const frame = document.querySelector('iframe[title="Редактор заметки"]');
-      if (!frame) return;
-      observer.disconnect();
-      const text = document.querySelector('[data-testid="opening-text"]');
-      const layer = text?.closest('[aria-hidden="true"]');
-      if (layer && getComputedStyle(layer).pointerEvents === "none" && !text?.querySelector("[contenteditable]"))
-        document.body.dataset.opening = text?.textContent ?? "";
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-  });
-  await observeOpening();
+  await observeOpening(page);
   await page.getByTestId("expand-draft").click();
   const editor = noteEditor(page);
   await expect(editor.locator("h1")).toHaveText(title);
@@ -170,7 +156,7 @@ test("A long draft is visible through editor startup without a second editable c
   await page.locator('[data-testid^="daily-capture-"]').filter({ hasText: clip }).click();
   await page.getByTestId("file-capture").click();
   await expect(page.locator('iframe[title="Редактор заметки"]')).toHaveCount(0);
-  await observeOpening();
+  await observeOpening(page);
   await page.locator('[data-testid^="capture-target-"]').filter({ hasText: title }).click();
   await expect(page.locator("body")).toHaveAttribute("data-opening", /Смета на неделюВзять билеты/);
   await expect(editor.getByText(clip, { exact: true })).toBeInViewport({ ratio: 1 });
