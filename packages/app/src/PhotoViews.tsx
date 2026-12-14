@@ -73,8 +73,18 @@ export function NaturalPhoto({ data, colors, id, maxHeight }: {
   data: string; colors: AppColors; id?: string; maxHeight?: number;
 }) {
   const inbox = !!id;
-  const [dimensions, setDimensions] = useState({ width: 128, height: 128 });
+  const [dimensions, setDimensions] = useState<{ width: number; height: number }>();
   const [area, setArea] = useState(0);
+  useEffect(() => {
+    if (Platform.OS === "web" || inbox) return;
+    // onLoad reports the downsampled bitmap on Apple platforms. A thumbnail
+    // has the right ratio but cannot tell us how large the original is.
+    let live = true;
+    void Image.getSize(data).then(({ width, height }) => {
+      if (live && width > 0 && height > 0) setDimensions({ width, height });
+    }).catch(() => { /* Keep the native aspect-fit frame. */ });
+    return () => { live = false; };
+  }, [inbox, data]);
   if (Platform.OS === "web") {
     return createElement("img", {
       src: data, alt: inbox ? "Фотография" : "", draggable: false,
@@ -87,10 +97,12 @@ export function NaturalPhoto({ data, colors, id, maxHeight }: {
       },
     });
   }
-  const scale = inbox ? Math.min(244 / dimensions.width, 128 / dimensions.height) :
-    Math.min(1, (area || 128) / dimensions.width, (maxHeight ?? 128) / dimensions.height);
-  const width = Math.max(inbox ? 96 : 1, Math.round(dimensions.width * scale));
-  const height = Math.max(inbox ? 72 : 1, Math.round(dimensions.height * scale));
+  const size = dimensions ?? { width: 128, height: 128 };
+  const scale = inbox ? Math.min(244 / size.width, 128 / size.height) :
+    Math.min(1, area / size.width, (maxHeight ?? 128) / size.height);
+  const fitting = !inbox && (!area || !dimensions);
+  const width = fitting ? "100%" : Math.max(inbox ? 96 : 1, Math.round(size.width * scale));
+  const height = fitting ? maxHeight : Math.max(inbox ? 72 : 1, Math.round(size.height * scale));
   return (
     <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
       collapsable={false} onLayout={inbox ? undefined : (e) => setArea(e.nativeEvent.layout.width)}>
@@ -98,10 +110,10 @@ export function NaturalPhoto({ data, colors, id, maxHeight }: {
         accessible={false}
         source={{ uri: data }}
         resizeMode="contain"
-        style={{ width, height, maxWidth: "100%", borderRadius: 12, backgroundColor: colors.tool }}
-        onLoad={({ nativeEvent: { source } }) => {
+        style={{ width, height, maxWidth: "100%", borderRadius: 12, backgroundColor: fitting ? undefined : colors.tool }}
+        onLoad={inbox ? ({ nativeEvent: { source } }) => {
           if (source?.width && source?.height) setDimensions({ width: source.width, height: source.height });
-        }}
+        } : undefined}
       />
     </View>
   );

@@ -86,8 +86,11 @@ export function RichEditor({
       if (event.source !== frame.current?.contentWindow) return;
       if (event.data?.type === "ready") {
         if (event.data.documentToken !== liveDocument.current.documentToken) return;
-        liveDocument.current.ready();
+        if (!event.data.waitingForPhoto) liveDocument.current.ready();
         updateActivity(); updateMedia(); updateDocumentPatch();
+      }
+      else if (event.data?.type === "photo-ready") {
+        if (event.data.documentToken === liveDocument.current.documentToken) liveDocument.current.ready();
       }
       else if (event.data?.type === "url-open") {
         if (!currentActive.current || event.data.documentToken !== liveDocument.current.documentToken ||
@@ -152,6 +155,8 @@ export function RichEditor({
       className="rich-editor"
       style={{
         position: "relative",
+        // WebKit can paint a solid canvas before the frame gets its theme.
+        ...(active && document.openingContent?.content?.[0]?.type === "photo" ? { opacity: 0 } : {}),
         ...(embedded ? { height, minHeight: 60, flex: "none" } : {}),
         ...(!active ? { pointerEvents: "none" } : {}),
       }}

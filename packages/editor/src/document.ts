@@ -8,6 +8,7 @@ export type EditorOptions = {
   placeholder?: string;
   trackCaret?: boolean;
   mediaEnabled?: boolean;
+  openingPhoto?: boolean;
   initialReveal?: EditorMediaState['reveal'];
 };
 
@@ -15,7 +16,7 @@ const escapeScript = (value: unknown) => JSON.stringify(value).replace(/</g, '\\
 const tool = (command: string, label: string, glyph: string) => `<button type="button" data-command="${command}" aria-label="${label}" title="${label}">${glyph}</button>`;
 const action = (command: string, label: string, glyph: string) => `<button type="button" data-editor-action="${command}" aria-label="${label}" title="${label}">${glyph}</button>`;
 export function editorDocument(content: JSONContent, dark: boolean, autoFocus = false, readOnly = false, options: EditorOptions = {}, documentToken = ''): string {
-  return `<!doctype html><html lang="ru" data-theme="${dark ? 'dark' : 'light'}" data-readonly="${readOnly}" data-embedded="${Boolean(options.embedded)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><style>${editorCSS}</style></head><body>
+  return `<!doctype html><html lang="ru" data-theme="${dark ? 'dark' : 'light'}" data-readonly="${readOnly}" data-embedded="${Boolean(options.embedded)}"${options.openingPhoto ? " data-opening-photo" : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><style>${editorCSS}</style></head><body>
 <div class="editor-scroll"><div class="editor-stage"><div id="editor"></div><div id="block-handles" aria-label="Блоки документа"></div></div></div>
 <div id="selection-tools" class="selection-tools floating" hidden><div role="toolbar" aria-label="Форматирование выделения">${tool('bold', 'Жирный', '<b>B</b>')}${tool('italic', 'Курсив', '<i>I</i>')}${tool('underline', 'Подчёркнутый', '<u>U</u>')}${tool('strike', 'Зачёркнутый', '<s>S</s>')}${tool('code', 'Код', '&lt;/&gt;')}${tool('link', 'Ссылка', '↗')}</div>
 <div id="link-form" role="group" aria-label="Редактирование ссылки" hidden><label for="link-url">Адрес ссылки</label><div class="link-fields"><input id="link-url" type="text" inputmode="url" autocomplete="off" placeholder="https://" aria-label="Адрес ссылки"><button type="button" id="apply-link" aria-label="Применить ссылку">↵</button><button type="button" id="unlink" aria-label="Убрать ссылку">×</button></div><span id="link-error" role="alert" hidden>Введи адрес https://, http:// или mailto:</span></div></div>

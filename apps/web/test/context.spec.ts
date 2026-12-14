@@ -511,8 +511,7 @@ test("Quick photos use their own footprint and a caption shares the row with the
   await expect.poll(async () => (await image.boundingBox())!.width).toBeLessThan(140);
   await expect.poll(async () => (await captioned.boundingBox())!.height).toBeLessThan(96);
   await capture(page, info, "photos-together");
-  // RN Web reports the original size on the loaded image, Apple hosts on
-  // nativeEvent.source. A wide shot should not get a square inbox frame.
+  // A wide shot should not get a square inbox frame.
   const choosing = page.waitForEvent("filechooser");
   await id("quick-photo").click();
   const wide = await page.evaluate(() => {
@@ -593,12 +592,45 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await expect(id("draft-photo")).toBeHidden();
   await captures.filter({ hasText: "#прогулка" }).click();
   await capture(page, info, "capture-details");
+  // Hold the first image delivery inside the frame. Checking the dimensions
+  // alone misses an opaque browser canvas covering the preview in dark mode.
+  const delayPhoto = await page.addInitScript(() => {
+    if (window === window.parent) return;
+    const pending: MessageEventInit[] = [];
+    const hold = (event: MessageEvent) => {
+      if (event.source !== window.parent || event.data?.type !== "media-state" ||
+          !document.documentElement?.hasAttribute("data-opening-photo")) return;
+      // A stopped event can remain stopped when dispatched again in Chromium.
+      pending.push({ data: event.data, origin: event.origin, source: event.source });
+      document.documentElement.dataset.held = "true";
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener("message", hold, true);
+    window.addEventListener("deliver-photo", () => {
+      window.removeEventListener("message", hold, true);
+      for (const message of pending) window.dispatchEvent(new MessageEvent("message", message));
+      delete document.documentElement.dataset.held;
+    }, { once: true });
+  });
   await observeOpening(page);
   await id("promote-capture").click();
   await expect(page.locator("body")).toHaveAttribute("data-opening", /Утренний маршрут #прогулка/);
+  const frame = page.locator('iframe[title="Редактор заметки"]:visible');
+  const root = editorFrame(page).locator("html");
+  await expect(root).toHaveAttribute("data-held", "true");
+  await expect(root).toHaveAttribute("data-opening-photo", "");
+  await expect(frame).toHaveCSS("opacity", "0");
+  await expect(id("opening-text").locator("img")).toBeInViewport();
+  await root.evaluate(() => window.dispatchEvent(new Event("deliver-photo")));
+  await expect(root).not.toHaveAttribute("data-held", "true");
+  await expect(root).not.toHaveAttribute("data-opening-photo", "");
+  await expect(frame).toHaveCSS("opacity", "1");
+  await delayPhoto.dispose();
   const figure = editorFrame(page).locator(".photo-block img");
   await expect(figure).toHaveAttribute("src", /^data:image\/png;base64,/);
   await expect(figure).toBeVisible();
+  await expect(editorFrame(page).locator(".editor-scroll")).toHaveCSS("opacity", "1");
+  await expect(id("opening-text")).toHaveCount(0);
   await capture(page, info, "photo-note");
   await back(page, info);
   await expect(captures.filter({ hasText: "#прогулка" })).toHaveCount(1);

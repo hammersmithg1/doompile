@@ -36,7 +36,10 @@ export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean,
   const replace = () => {
     const renderRevision = state.current.renderRevision + 1;
     const documentToken = uuid();
-    const html = `${editorDocument(document, dark, autoFocus && state.current.id !== note.id, readOnly, options, documentToken)}\n<!-- doompile-editor-render:${renderRevision} -->`;
+    // Only the first full-page load has an opening layer. Never conceal
+    // an embedded editor, a restore or a replacement under the caret.
+    const openingPhoto = !state.current.id && !opened && document.content?.[0]?.type === 'photo';
+    const html = `${editorDocument(document, dark, autoFocus && state.current.id !== note.id, readOnly, openingPhoto ? { ...options, openingPhoto } : options, documentToken)}\n<!-- doompile-editor-render:${renderRevision} -->`;
     state.current = { id: note.id, readOnly, options: optionsKey, content, html, renderRevision, resetKey, documentToken,
       lastSequence: 0, mediaRevision: 0, raw: document, patches: [] };
   };

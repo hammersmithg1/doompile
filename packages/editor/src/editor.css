@@ -76,6 +76,12 @@
 }
 @media(max-width:450px){.meeting-record span{display:none}.meeting-card .meeting-title,.meeting-card .meeting-header:after{font-size:17px}}
 @media(max-width:370px){.meeting-card .meeting-header{grid-template-columns:18px minmax(0,1fr) auto;padding:10px}.meeting-card .meeting-title,.meeting-card .meeting-header:after{font-size:16px}.meeting-card[data-recording=true] .meeting-header{column-gap:5px}.meeting-glyph svg{width:18px;height:18px}}
+/* The photo behind the transparent host stays in place while the same
+   pixels cross the media bridge. A different root color-scheme can cause
+   a browser to paint its own opaque backdrop even with transparent CSS. */
+:root[data-opening-photo]{color-scheme:normal}
+:root[data-opening-photo],:root[data-opening-photo] body{background:transparent}
+:root[data-opening-photo] .editor-scroll{opacity:0}
 .photo-block{margin:14px 0;max-width:100%;border-radius:13px;overflow:hidden}
 .photo-block img{max-width:100%;max-height:70vh;object-fit:contain;vertical-align:middle;border-radius:12px}
 .photo-block span{color:var(--muted);font-size:14px}

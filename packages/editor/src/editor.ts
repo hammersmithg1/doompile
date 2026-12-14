@@ -219,7 +219,36 @@ if (!readOnly && window.__DOOMPILE_AUTOFOCUS__) requestAnimationFrame(() => {
   view.focus();
 });
 applyDocumentPatch(window.__DOOMPILE_DOCUMENT_PATCH__);
-send({ type: 'ready', documentToken });
+// An editor can become interactive before it has received the local
+// image from the host. Keep the existing picture visible until the first
+// media update and decode. Network downloads never block the document.
+function presentOpeningPhoto() {
+  const root = document.documentElement;
+  if (!root.hasAttribute('data-opening-photo')) return false;
+  const image = editor.view.dom.querySelector<HTMLImageElement>('.photo-block img');
+  if (!image) {
+    root.removeAttribute('data-opening-photo');
+    return false;
+  }
+  const listeners = new AbortController();
+  const options = { signal: listeners.signal };
+  const show = () => {
+    listeners.abort();
+    root.removeAttribute('data-opening-photo');
+    if (!window.ReactNativeWebView) send({ type: 'photo-ready', documentToken });
+  };
+  window.addEventListener('doompile-media-state', () => {
+    // When the host has no local copy yet, show the live loading or
+    // unavailable state. This also covers a photo removed during launch.
+    if (!image.isConnected || image.hidden || image.complete) show();
+  }, options);
+  image.addEventListener('load', show, options);
+  image.addEventListener('error', show, options);
+  for (const type of ['pointerdown', 'keydown', 'beforeinput', 'wheel'])
+    window.addEventListener(type, show, { ...options, capture: true });
+  return true;
+}
+send({ type: 'ready', documentToken, waitingForPhoto: presentOpeningPhoto() });
 if (options.embedded) {
   // The parent handles extra effort only at its boundary; default scrolling
   // continues to chain normally through this document.

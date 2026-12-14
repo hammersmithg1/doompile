@@ -51,6 +51,43 @@ test('a filed message is in view before the first editor frame and later links s
   await expect(page.locator('.tiptap')).not.toBeFocused();
 });
 
+test('a photo stays on its opening layer until the local image is ready, without blocking input or downloads', async ({ page }) => {
+  const id = 'fd1cde22-cd99-4c08-8a58-2bc84fd8a436';
+  const picture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFgAI/ScL1owAAAABJRU5ErkJggg==';
+  const html = editorDocument({ type: 'doc', content: [
+    { type: 'photo', attrs: { photoId: id } }, { type: 'paragraph' },
+  ] }, true, false, false, { openingPhoto: true });
+  const scroll = page.locator('.editor-scroll');
+  const deliver = (photo: string | null | undefined) => page.evaluate(({ id, photo }) => {
+    Object.assign(window, { __DOOMPILE_MEDIA_STATE__: { photos: { [id]: photo } } });
+    window.dispatchEvent(new Event('doompile-media-state'));
+  }, { id, photo });
+
+  await page.setContent(html);
+  await settleFocus(page);
+  await expect(scroll).toHaveCSS('opacity', '0');
+  await expect(page.locator('html')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await deliver(picture);
+  await expect(scroll).toHaveCSS('opacity', '1');
+  await expect(page.locator('.photo-block img')).toHaveJSProperty('naturalWidth', 1);
+  await expect(page.getByText('Загружаем фото…')).toBeHidden();
+
+  for (const [value, status] of [[undefined, 'Загружаем фото…'], [null, 'Фотография пока недоступна']] as const) {
+    await page.setContent(html);
+    await deliver(value);
+    await expect(scroll).toHaveCSS('opacity', '1');
+    await expect(page.getByText(status)).toBeVisible();
+  }
+  await page.setContent(html);
+  const caption = page.getByRole('textbox', { name: 'Подпись к фото' });
+  await caption.click();
+  await page.keyboard.insertText('Карта');
+  await expect(scroll).toHaveCSS('opacity', '1');
+  await deliver(picture);
+  await expect(caption).toHaveValue('Карта');
+  await expect(caption).toBeFocused();
+});
+
 test('an editor loaded inactive restores its placeholder without a document edit', async ({ page }, info) => {
   for (const dark of [false, true]) {
     const theme = dark ? 'dark' : 'light';
