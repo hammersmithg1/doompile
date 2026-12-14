@@ -96,26 +96,28 @@ class MacOSRuntimePatchTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), patch["patched"])
         self.assertFalse(patcher.patch_macos_runtime(self.root))
 
-    def test_image_changes_are_atomic_when_recycling_a_tinted_view(self):
-        image = self.root / "node_modules/react-native-macos/ReactApple/Libraries/RCTUIKit/RCTUIImageView.m"
-        # Start with the exact previous install as well as clean npm files.
-        old = self.originals[image].replace(patcher.IMAGE_IMPLEMENTATION, patcher.TINT_IMPLEMENTATION, 1)
-        old = old.replace(patcher.IMAGE_SETTER, patcher.REFRESHING_IMAGE_SETTER, 1)
-        self.assertEqual(hashlib.sha256(old).hexdigest(),
-                         "68dd587c6a69ec98dcc71688e8bd01b668c6943736de375ead978bf6e5ce9bec")
-        image.write_bytes(old)
+    def test_recycled_controls_get_a_fresh_image_view_with_the_same_style(self):
+        view = self.root / "node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/Image/RCTImageComponentView.mm"
         self.assertTrue(patcher.patch_macos_runtime(self.root))
-        result = image.read_bytes()
-        setter = result.split(b"- (void)setImage:(RCTPlatformImage *)image", 1)[1].split(b"\n}", 1)[0]
-        self.assertEqual(setter.count(b"[CATransaction begin]"), 1)
-        self.assertEqual(setter.count(b"[CATransaction commit]"), 1)
-        start = setter.index(b"[CATransaction setDisableActions:YES]")
-        end = setter.index(b"[CATransaction commit]")
-        self.assertLess(setter.index(b"[CATransaction begin]"), start)
-        for action in (b"[self _updateTintColor]", b"[layer setContents:image]", b"[layer setContents:nil]"):
-            self.assertLess(start, setter.index(action))
-            self.assertLess(setter.index(action), end)
-        self.assertIn(b"[self _updateTintColor]", result.split(b"- (void)setTintColor:", 1)[1].split(b"\n}", 1)[0])
+        self.assertTrue(view.exists(), "Cover the Fabric component that reuses the NSImageView")
+        patched = view.read_bytes()
+        body = patched.split(b"- (void)prepareForRecycle", 1)[1].split(b"\n}", 1)[0]
+        calls = [
+            b"[super prepareForRecycle]",
+            b"[self _setStateAndResubscribeImageResponseObserver:nullptr]",
+            b"_imageView.image = nil",
+            b"if (_imageView.tintColor)",
+            b"[RCTUIImageViewAnimated new]",
+            b"replacement.tintColor = _imageView.tintColor",
+            b"_imageView = replacement",
+            b"self.contentView = _imageView",
+        ]
+        positions = [body.index(call) for call in calls]
+        self.assertEqual(positions, sorted(positions))
+        for prop in (b"contentMode", b"clipsToBounds", b"layer.minificationFilter", b"layer.magnificationFilter"):
+            self.assertIn(b"replacement." + prop + b" = _imageView." + prop, body)
+        self.assertEqual(patched.count(b"_imageView.image = image;"), 1)
+        self.assertNotIn(b"shouldBeRecycled", patched)
         self.assertFalse(patcher.patch_macos_runtime(self.root))
 
     def test_modified_previous_patch_is_rejected(self):

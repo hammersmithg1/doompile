@@ -13,8 +13,8 @@ Synchronize actual editability and AX enabled state after backing-view changes.
 Report measured glyph bounds when text changes, including padding and the final
 empty line, so a height-controlled composer can grow and shrink. Refresh native
 image tint layers when tintColor changes without replacing the source image.
-Disable implicit Core Animation actions for image replacement so recycled
-views cannot cross-fade an unrelated glyph into the new control.
+When Fabric recycles a tinted control, discard its old AppKit image surface.
+Otherwise one control can briefly display a different control's previous icon.
 Remove this compatibility patch when the pinned runtime supports the behavior.
 """
 
@@ -264,16 +264,24 @@ REFRESHING_IMAGE_SETTER = b"""- (void)setTintColor:(RCTPlatformColor *)tintColor
     }
   }
 }"""
-# Keep the old replacement intact to recognize and upgrade existing installs.
-IMAGE_METHOD = b"- (void)setImage:(RCTPlatformImage *)image\n{"
-ATOMIC_IMAGE_SETTER = REFRESHING_IMAGE_SETTER.replace(
-    IMAGE_METHOD,
-    IMAGE_METHOD + b"""
-  // Fabric reuses this layer for unrelated controls, e.g. a checkmark and a close button.
-  [CATransaction begin];
-  [CATransaction setDisableActions:YES];""",
-    1,
-).removesuffix(b"}") + b"  [CATransaction commit];\n}"
+RECYCLE_IMAGE = b"""  [self _setStateAndResubscribeImageResponseObserver:nullptr];
+  _imageView.image = nil;"""
+RECYCLE_ICON = RECYCLE_IMAGE + b"""
+#if TARGET_OS_OSX
+  // Clearing the image does not clear the presentation of a reused NSImageView.
+  // Keep the Fabric host and the image cache. Preserve style because updateProps
+  // only writes properties that differ from those of the previous control.
+  if (_imageView.tintColor) {
+    RCTUIImageViewAnimated *replacement = [RCTUIImageViewAnimated new];
+    replacement.contentMode = _imageView.contentMode;
+    replacement.clipsToBounds = _imageView.clipsToBounds;
+    replacement.layer.minificationFilter = _imageView.layer.minificationFilter;
+    replacement.layer.magnificationFilter = _imageView.layer.magnificationFilter;
+    replacement.tintColor = _imageView.tintColor;
+    _imageView = replacement;
+    self.contentView = _imageView;
+  }
+#endif"""
 
 PATCHES = (
     {
@@ -332,18 +340,17 @@ PATCHES = (
     {
         "path": Path("ReactApple/Libraries/RCTUIKit/RCTUIImageView.m"),
         "upstream": "fa28fbb2b3e6211ea40368e20a9438cc2fd7369ec4397d0fe65921a4cdeda7e9",
-        "patched": "7c9eee849ec4ec53c37cc76313cfa2520c2d851e81cf6b4562c7fffe16e19bf8",
-        "previous": {
-            "68dd587c6a69ec98dcc71688e8bd01b668c6943736de375ead978bf6e5ce9bec": (
-                (REFRESHING_IMAGE_SETTER, IMAGE_SETTER),
-                (TINT_IMPLEMENTATION, IMAGE_IMPLEMENTATION),
-            ),
-        },
+        "patched": "68dd587c6a69ec98dcc71688e8bd01b668c6943736de375ead978bf6e5ce9bec",
         "replacements": (
-            (b"#import <CoreImage/CIFilter.h>", b"#import <CoreImage/CIFilter.h>\n#import <QuartzCore/CATransaction.h>"),
             (IMAGE_IMPLEMENTATION, TINT_IMPLEMENTATION),
-            (IMAGE_SETTER, ATOMIC_IMAGE_SETTER),
+            (IMAGE_SETTER, REFRESHING_IMAGE_SETTER),
         ),
+    },
+    {
+        "path": Path("React/Fabric/Mounting/ComponentViews/Image/RCTImageComponentView.mm"),
+        "upstream": "e6ee2fdef9b65ece5b9d31f7f617f24650673b1fe1a6079c0ab6259dec2e4cec",
+        "patched": "daabc12323c59b3080fccdb6a72a17300a207308fd92d30b6981c9e8827eb840",
+        "replacements": ((RECYCLE_IMAGE, RECYCLE_ICON),),
     },
 )
 
