@@ -104,6 +104,7 @@ export function IconButton({
   colors,
   iconColor,
   testID,
+  keepTextFocus,
   active,
   disabled,
   style,
@@ -114,6 +115,7 @@ export function IconButton({
   colors: AppColors;
   iconColor?: string;
   testID?: string;
+  keepTextFocus?: boolean;
   active?: boolean;
   disabled?: boolean;
   style?: ViewStyle;
@@ -127,6 +129,15 @@ export function IconButton({
         selected: Boolean(active),
       }}
       {...webA11y({ disabled: Boolean(disabled), pressed: active })}
+      // Only suppress the browser's focus transfer. Cancelling pointerdown
+      // would also suppress the tap that activates the button in WebKit.
+      {...(Platform.OS === "web" && keepTextFocus
+        ? {
+            onMouseDown: (event: { button: number; preventDefault(): void }) => {
+              if (event.button === 0) event.preventDefault();
+            },
+          }
+        : {})}
       testID={testID}
       disabled={disabled}
       onPress={onPress}

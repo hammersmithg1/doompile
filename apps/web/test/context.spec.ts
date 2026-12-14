@@ -164,6 +164,42 @@ test("A long draft is visible through editor startup without a second editable c
   await expect(page.getByTestId("opening-text")).toHaveCount(0);
 });
 
+test("Inbox accepts the next line without a second touch or focus change", async ({ workspace: page }, info) => {
+  const box = page.getByTestId("daily-composer");
+  const send = page.getByTestId("send-capture");
+  const messages = page.locator('[data-testid^="daily-capture-"]');
+  const labels = () => messages.evaluateAll((rows) => rows.map((row) => row.getAttribute("aria-label")));
+  const first = "Взять билет вечером";
+  const second = "Проверить рейс 🧳";
+  const draft = "Уточнить терминал";
+  await box.fill(first);
+  await box.evaluate((field) => {
+    field.addEventListener("blur", () => field.setAttribute("data-lost-focus", "yes"), { once: true });
+  });
+  if (info.project.name === "iphone") await send.tap();
+  else await send.click();
+  // No fill, click or locator.press here. Any of them could refocus the field.
+  await page.keyboard.insertText(second);
+  await expect(box).toHaveValue(second);
+  await expect(box).toBeFocused();
+  await expect(box).not.toHaveAttribute("data-lost-focus", "yes");
+  await expect.poll(labels).toEqual([first]);
+  await page.keyboard.press("Control+Enter");
+  await page.keyboard.insertText(draft);
+  await expect(box).toHaveValue(draft);
+  await expect.poll(labels).toEqual([second, first]);
+  await expect(box).not.toHaveAttribute("data-lost-focus", "yes");
+  await capture(page, info, "consecutive-messages");
+
+  // When the user already left the field, sending must not summon a keyboard.
+  await box.blur();
+  if (info.project.name === "iphone") await send.tap();
+  else await send.click();
+  await expect.poll(labels).toEqual([draft, second, first]);
+  await expect(box).not.toBeFocused();
+  await expect(box).toHaveValue("");
+});
+
 test("The first inbox row stays in reach when a draft fills the phone keyboard viewport", async ({
   workspace: page,
 }, info) => {
@@ -175,6 +211,10 @@ test("The first inbox row stays in reach when a draft fills the phone keyboard v
   const recent = "Проверить время поезда";
   const draft = Array.from({ length: 10 }, (_, i) => `Пункт ${i + 1}`).join("\n");
   await expect(hint).toBeVisible();
+  await input.fill("П");
+  await expect(hint).toBeHidden();
+  await input.clear();
+  await expect(hint).toBeVisible();
   await input.focus();
   if (mobile) await page.setViewportSize({ width: 402, height: 484 });
   await input.fill(draft);
@@ -184,6 +224,7 @@ test("The first inbox row stays in reach when a draft fills the phone keyboard v
   await input.fill(recent);
   await id("send-capture").click();
   await expect(input).toHaveValue("");
+  await expect(hint).toBeHidden();
   await input.fill(draft);
   await expect(page.getByRole("button", { name: recent, exact: true })).toBeInViewport({ ratio: 1 });
   await expect(id("send-capture")).toBeInViewport({ ratio: 1 });
@@ -419,6 +460,7 @@ test("Quick photos use their own footprint and a caption shares the row with the
     await id("quick-photo").click();
     await (await choosing).setFiles(resolve("apps/web/public/brand/app-192.png"));
     await expect(id("draft-photo")).toBeVisible();
+    await expect(page.getByText("Напиши, добавь фото или запиши голосовое.")).toBeHidden();
     if (caption) await id("daily-composer").fill(caption);
     await id("send-capture").click();
     await expect(id("draft-photo")).toBeHidden();

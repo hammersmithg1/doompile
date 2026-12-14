@@ -59,6 +59,7 @@ import type { RecordingController, RecordingSnapshot } from "./recordings";
 import { InboxMessage, type MessageAction } from "./InboxMessage";
 import { fragmentText, resolveCapture } from "./trash";
 
+const composerMinHeight = 44;
 const idleAudio: RecordingSnapshot = {
   active: null,
   phase: "idle",
@@ -573,6 +574,22 @@ function InboxCount({ count, waiting, colors }: { count: number; waiting?: boole
   );
 }
 
+// The empty-state copy is the only part of the feed that depends on a
+// message draft. Subscribe only while the current inbox is actually empty.
+function InboxHint({ store, colors }: { store: DailySessionStore; colors: AppColors }) {
+  const empty = () => {
+    const { date, drafts, photoDrafts } = store.getSnapshot();
+    return !drafts[date] && !photoDrafts[date];
+  };
+  const visible = useSyncExternalStore(store.subscribe, empty, empty);
+  if (!visible) return null;
+  return (
+    <Text style={[s.emptyText, { color: colors.muted }]}>
+      Напиши, добавь фото или запиши голосовое.
+    </Text>
+  );
+}
+
 function Day({
   date,
   note,
@@ -594,7 +611,7 @@ function Day({
   active = true,
   previous = false,
   waitingForSync,
-  showInboxHint,
+  hintStore,
   recordings,
   recordingState,
   allNotes = [],
@@ -637,7 +654,7 @@ function Day({
   active?: boolean;
   previous?: boolean;
   waitingForSync?: boolean;
-  showInboxHint: boolean;
+  hintStore?: DailySessionStore;
   recordings?: RecordingController | null;
   recordingState?: RecordingSnapshot;
   allNotes?: Note[];
@@ -970,10 +987,8 @@ function Day({
               )}
             </View>
           )}
-          {!captures.length && !previous && showInboxHint && (
-            <Text style={[s.emptyText, { color: colors.muted }]}>
-              Напиши, добавь фото или запиши голосовое.
-            </Text>
+          {!captures.length && !previous && hintStore && (
+            <InboxHint store={hintStore} colors={colors} />
           )}
           {visibleMessages.map((item) => {
             const playback =
@@ -1061,7 +1076,7 @@ export function DailyInbox(props: DailyInboxProps) {
   const inFlight = useRef(false);
   const [error, setError] = useState("");
   const [receipt, setReceipt] = useState("");
-  const [inputHeight, setInputHeight] = useState(44);
+  const [inputHeight, setInputHeight] = useState(composerMinHeight);
   useEffect(() => {
     if (!receipt) return;
     const timeout = setTimeout(() => setReceipt(""), 1850);
@@ -1102,19 +1117,23 @@ export function DailyInbox(props: DailyInboxProps) {
   const compactCalendar = !desktop && shortViewport && (Platform.OS === "web" || composerFocused);
   // Five 22 pt lines and bottom padding keep the last line legible at the scroll limit.
   const composerLimit = compactCalendar ? 120 : 140;
-  const showInboxHint = !compactCalendar && !draft && !photo && !holding && !transport;
+  const hintStore = compactCalendar || holding || transport ? undefined : store;
   useLayoutEffect(() => {
     if (Platform.OS !== "web" || !active) return;
     const input = composerRef.current as unknown as HTMLTextAreaElement | null;
     if (!input) return;
+    // A one-line draft already fits. Switching to auto and back would force
+    // the browser to lay out the field twice on each keystroke.
+    if (input.style.height === `${composerMinHeight}px` && input.scrollHeight <= composerMinHeight) return;
     const previousScroll = input.scrollTop;
     const caretAtEnd = document.activeElement === input && input.selectionEnd === draft.length;
     // Measuring auto height also shrinks after deletion; scrollHeight on a
     // fixed-height textarea can only grow. Keep the active caret in view.
     input.style.height = "auto";
-    const height = Math.max(44, Math.min(composerLimit, input.scrollHeight));
+    const naturalHeight = input.scrollHeight;
+    const height = Math.max(composerMinHeight, Math.min(composerLimit, naturalHeight));
     input.style.height = `${height}px`;
-    input.scrollTop = caretAtEnd ? input.scrollHeight : previousScroll;
+    if (naturalHeight > height) input.scrollTop = caretAtEnd ? naturalHeight : previousScroll;
     setInputHeight(height);
   }, [draft, viewportWidth, composerWidth, composerLimit, active, transport, photo]);
   const setDate = (value: string) => setSession((old) => ({ ...old, date: value }));
@@ -1554,7 +1573,7 @@ export function DailyInbox(props: DailyInboxProps) {
         [date]: old.photoDrafts[date] === photo ? "" : old.photoDrafts[date],
       },
     }));
-    setInputHeight(44);
+    setInputHeight(composerMinHeight);
     haptic();
   }
   async function send(
@@ -1590,7 +1609,7 @@ export function DailyInbox(props: DailyInboxProps) {
           const current = store.getSnapshot();
           if (current.date === date && !current.drafts[date]) {
             if (Platform.OS !== "web") composerRef.current?.clear();
-            setInputHeight(44);
+            setInputHeight(composerMinHeight);
           }
           haptic();
         },
@@ -1647,6 +1666,7 @@ export function DailyInbox(props: DailyInboxProps) {
         name="arrow-up"
         label="Отправить заметку"
         testID="send-capture"
+        keepTextFocus={composerFocused && !photo}
         colors={colors}
         iconColor={colors.onLime}
         disabled={loading || !active || sending}
@@ -1816,7 +1836,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 wide={desktop && feedWidth >= 720}
                 previous={day !== days[0]}
                 waitingForSync={day === days[0] && props.waitingForSync}
-                showInboxHint={showInboxHint}
+                hintStore={hintStore}
                 task={session.taskDrafts[day] ?? ""}
                 taskInput={session.taskInputs[day] ?? false}
                 onTask={(value) =>
@@ -1898,7 +1918,7 @@ export function DailyInbox(props: DailyInboxProps) {
       session.taskInputs,
       marked,
       compactCalendar,
-      showInboxHint,
+      hintStore,
       feedWidth,
       feedHeight,
       layoutDay,
@@ -2021,10 +2041,14 @@ export function DailyInbox(props: DailyInboxProps) {
                 placeholderTextColor={colors.muted}
                 multiline
                 numberOfLines={Platform.OS === "web" ? 1 : undefined}
-                onContentSizeChange={(event) => {
-                  if (Platform.OS !== "web")
-                    setInputHeight(Math.max(44, Math.min(140, event.nativeEvent.contentSize.height)));
-                }}
+                onContentSizeChange={
+                  Platform.OS === "web"
+                    ? undefined
+                    : (event) =>
+                        setInputHeight(
+                          Math.max(composerMinHeight, Math.min(140, event.nativeEvent.contentSize.height)),
+                        )
+                }
                 value={draft}
                 editable={!loading && active && !sending}
                 onChangeText={setDraft}
@@ -2472,7 +2496,7 @@ const s = StyleSheet.create({
     flex: 1,
     width: 0,
     minWidth: 0,
-    minHeight: 44,
+    minHeight: composerMinHeight,
     maxHeight: 140,
     borderWidth: 0,
     paddingHorizontal: 3,
