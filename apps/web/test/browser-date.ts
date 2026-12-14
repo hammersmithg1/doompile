@@ -7,7 +7,7 @@ import type { Page } from '@playwright/test';
 export async function setBrowserDate(page: Page, date: Date) {
   const target = date.getTime();
   if (!Number.isFinite(target)) throw new Error('The browser date must be valid');
-  await page.addInitScript(({ target }) => {
+  return page.addInitScript(({ target }) => {
     const NativeDate = Date;
     const offset = target - NativeDate.now();
     globalThis.Date = new Proxy(NativeDate, {

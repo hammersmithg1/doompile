@@ -1,5 +1,7 @@
 import { test, expect, type Page, type TestInfo } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { addDays, dailyNoteDate, dateFromKey } from "../../../packages/app/src/daily";
+import { setBrowserDate } from "./browser-date";
 import type { Note } from "../../../packages/app/src/model";
 
 // A deterministic microphone input exercises the real browser encoder, local
@@ -71,6 +73,8 @@ for (const width of [390, 1440])
     page,
   }, info) => {
     await microphone(page);
+    const day = "2026-12-13"; // Sunday, the next day also changes the calendar week.
+    const clock = await setBrowserDate(page, dateFromKey(day));
     await page.setViewportSize({ width, height: width < 900 ? 844 : 1000 });
     await page.request.post(`/api/auth/development?fixture=${randomUUID()}`);
     const previous = new Set(
@@ -173,13 +177,11 @@ for (const width of [390, 1440])
           ),
         )
         .toBe(true);
-      const voiceId = (await currentNotes(page))
-        .find(
-          (note) =>
-            !note.deletedAt &&
-            note.content.content?.some((node) => node.type === "audio"),
-        )!
-        .content.content!.find((node) => node.type === "audio")!.attrs!.audioId;
+      const daily = (await currentNotes(page)).find(
+        (note) => !note.deletedAt && note.content.content?.some((node) => node.type === "audio"),
+      )!;
+      expect(dailyNoteDate(daily)).toBe(day);
+      const voiceId = daily.content.content!.find((node) => node.type === "audio")!.attrs!.audioId;
       await expect
         .poll(async () =>
           (await page.request.get(`/api/v2/media/${voiceId}`)).status(),
@@ -275,10 +277,24 @@ for (const width of [390, 1440])
       await expect(frame.locator("html")).toHaveAttribute("data-theme", "dark");
       await expect(notes).toContainText("следующий шаг записан вручную");
       await capture(page, info, "meeting-notes-dark");
+      // A new Daily opens at today's date. Exercise returning the next morning
+      // on a phone and reopening on the same day on desktop, even in a midnight run.
+      const reopenDay = width === 390 ? addDays(day, 1) : day;
+      if (reopenDay !== day) {
+        await clock.dispose();
+        await setBrowserDate(page, dateFromKey(reopenDay));
+      }
       await page.reload();
-      await page
-        .getByRole("button", { name: /^Встреча/ })
-        .first()
+      await expect(page.getByTestId(`daily-day-${reopenDay}`)).toBeVisible();
+      if (reopenDay !== day) {
+        await expect(page.getByTestId(/^daily-capture-/)).toHaveCount(0);
+        await page.getByTestId("previous-day").click();
+      }
+      const inbox = page.getByTestId(`daily-day-${day}`);
+      await expect(inbox.getByTestId(/^daily-capture-/)).toHaveCount(2);
+      await inbox
+        .getByTestId(/^daily-capture-/)
+        .and(page.getByRole("button", { name: /^Встреча/ }))
         .click();
       await expect(
         page

@@ -164,6 +164,12 @@ async function open(page: Page, realRecorder = false) {
             this.state = "recording";
             if (w.disposeOnStart) w.disposal = w.driver.dispose();
           }
+          pause() {
+            this.state = "paused";
+          }
+          resume() {
+            this.state = "recording";
+          }
           emit(blob = w.makeWave()) {
             this.ondataavailable?.({ data: blob });
           }
@@ -201,6 +207,47 @@ async function open(page: Page, realRecorder = false) {
     await (window as unknown as Harness).driverReady;
   });
 }
+
+test("voice and meeting durations ignore clock corrections and exclude pauses", async ({ page }) => {
+  await open(page);
+  const result = await page.evaluate(async ([voice, meeting]) => {
+    const { driver } = window as unknown as Harness;
+    const wall = Date.now;
+    let tick = 0;
+    performance.now = () => tick;
+    const duration = async () => (await driver.getState()).recording?.durationMs;
+    const first = await driver.start(voice);
+    tick += 3200;
+    Date.now = () => wall() - 70_000;
+    const playing = await duration();
+    const saved = await driver.stop();
+    Date.now = wall;
+
+    await driver.start(meeting);
+    tick += 1500;
+    await driver.setPaused(meeting.id, true);
+    tick += 9000;
+    Date.now = () => wall() + 70_000;
+    const paused = await duration();
+    await driver.setPaused(meeting.id, false);
+    tick += 2800;
+    const resumed = await duration();
+    await driver.setPaused(meeting.id, true);
+    tick += 5000;
+    const last = await driver.stop();
+    const persisted = (await driver.listPending()).map((clip) => clip.durationMs).sort((a, b) => a - b);
+    await driver.discard(voice.id);
+    await driver.discard(meeting.id);
+    return {
+      playing, paused, resumed, voice: saved.durationMs, meeting: last.durationMs,
+      sameStart: first.startedAt === saved.startedAt, persisted,
+    };
+  }, [recording(), recording(secondId, "meeting")]);
+  expect(result).toEqual({
+    playing: 3200, paused: 1500, resumed: 4300, voice: 3200, meeting: 4300,
+    sameStart: true, persisted: [3200, 4300],
+  });
+});
 
 // Real IndexedDB and Web Locks; deterministic recorder event ordering exposes
 // metadata and finalization races without depending on a physical microphone.

@@ -66,7 +66,7 @@ export class RecordingController {
   private committing = new Set<string>();
   private imported = new Set<string>();
   private discarded = new Set<string>();
-  private lastRecovery = 0;
+  private lastRecovery = Number.NEGATIVE_INFINITY;
   private pendingStartId?: string;
   private revision = 0;
   private lifecycle = 0;
@@ -174,7 +174,7 @@ export class RecordingController {
         !this.starting &&
         !this.stopping &&
         !this.cancelling &&
-        Date.now() - this.lastRecovery > 2000
+        performance.now() - this.lastRecovery > 2000
       )
         void this.recover();
     } catch (error) {
@@ -481,7 +481,7 @@ export class RecordingController {
   recover(): Promise<void> {
     if (this.disposed) return Promise.resolve();
     if (this.recovering) return this.recovering;
-    this.lastRecovery = Date.now();
+    this.lastRecovery = performance.now();
     this.recovering = (async () => {
       await this.configure();
       const pending = await this.driver.listPending();

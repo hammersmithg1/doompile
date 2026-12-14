@@ -21,10 +21,11 @@ type Session = {
   stream: MediaStream;
   chunks: number;
   bytes: number;
-  started: boolean;
+  // Wall time labels the recording. Only monotonic timestamps measure captured audio.
+  startTick?: number;
   finalizing: boolean;
-  stoppedAt?: number;
-  pausedAt?: number;
+  stopTick?: number;
+  pauseTick?: number;
   pausedMs: number;
   meter?: { context: AudioContext; analyser: AnalyserNode; samples: Uint8Array<ArrayBuffer> } | null;
   failure?: unknown;
@@ -35,8 +36,9 @@ type Session = {
   reject: (error: unknown) => void;
 };
 function elapsed(session: Session) {
-  return Math.max(0, (session.pausedAt ?? session.stoppedAt ?? Date.now()) -
-    Date.parse(session.recording.startedAt) - session.pausedMs);
+  if (session.startTick === undefined) return 0;
+  const end = session.pauseTick ?? session.stopTick ?? performance.now();
+  return Math.max(0, Math.round(end - session.startTick - session.pausedMs));
 }
 let database: Promise<IDBDatabase> | undefined;
 function openDatabase(): Promise<IDBDatabase> {
@@ -376,7 +378,6 @@ export class BrowserRecordingDriver implements RecordingDriver {
         stream,
         chunks: 0,
         bytes: 0,
-        started: false,
         pausedMs: 0,
         finalizing: false,
         finished,
@@ -459,7 +460,7 @@ export class BrowserRecordingDriver implements RecordingDriver {
       recorder.onstop = () => {
         if (current.finalizing) return;
         current.finalizing = true;
-        current.stoppedAt ??= Date.now();
+        current.stopTick ??= performance.now();
         current.stream.getTracks().forEach((track) => track.stop());
         void this.finalize(current).then(current.resolve, current.reject);
       };
@@ -469,7 +470,7 @@ export class BrowserRecordingDriver implements RecordingDriver {
         startedAt: new Date().toISOString(),
       };
       recorder.start(2000);
-      current.started = true;
+      current.startTick = performance.now();
       await this.enqueue(async () => {
         await changeStored(this.key(current.recording.id), (saved) => {
           if (!saved)
@@ -494,7 +495,7 @@ export class BrowserRecordingDriver implements RecordingDriver {
       this.emit();
       return { ...current.recording };
     } catch (error) {
-      if (session?.started) {
+      if (session?.startTick !== undefined) {
         session.failure = error;
         if (session.recorder.state !== "inactive") session.recorder.stop();
         await session.finished.catch(() => {});
@@ -576,21 +577,21 @@ export class BrowserRecordingDriver implements RecordingDriver {
   }
   async setPaused(id: string, paused: boolean) {
     const session = this.session;
-    if (!session || session.recording.id !== id || !session.started || session.finalizing ||
+    if (!session || session.recording.id !== id || session.startTick === undefined || session.finalizing ||
         session.recorder.state === "inactive") throw new Error("Запись не идёт.");
-    if (paused && session.pausedAt === undefined) {
+    if (paused && session.pauseTick === undefined) {
       session.recorder.pause();
-      session.pausedAt = Date.now();
-    } else if (!paused && session.pausedAt !== undefined) {
+      session.pauseTick = performance.now();
+    } else if (!paused && session.pauseTick !== undefined) {
       session.recorder.resume();
-      session.pausedMs += Math.max(0, Date.now() - session.pausedAt);
-      session.pausedAt = undefined;
+      session.pausedMs += Math.max(0, performance.now() - session.pauseTick);
+      session.pauseTick = undefined;
     }
     this.emit();
   }
   async level(id: string) {
     const session = this.session;
-    if (!session || session.recording.id !== id || session.pausedAt !== undefined || session.finalizing) return 0;
+    if (!session || session.recording.id !== id || session.pauseTick !== undefined || session.finalizing) return 0;
     if (session.meter === undefined) {
       session.meter = null;
       let context: AudioContext | undefined;
@@ -638,7 +639,7 @@ export class BrowserRecordingDriver implements RecordingDriver {
       if (this.lastFinished) return this.lastFinished;
       throw new Error("Запись не началась.");
     }
-    session.stoppedAt ??= Date.now();
+    session.stopTick ??= performance.now();
     if (session.recorder.state !== "inactive") session.recorder.stop();
     return session.finished;
   }
@@ -684,7 +685,7 @@ export class BrowserRecordingDriver implements RecordingDriver {
         ? {
             ...session.recording,
             durationMs: elapsed(session),
-            paused: session.pausedAt !== undefined,
+            paused: session.pauseTick !== undefined,
           }
         : null,
       playback: this.playback,

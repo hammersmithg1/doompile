@@ -37,8 +37,8 @@ export function RecordingMicrophone({
     y: number;
     cancelled: boolean;
     pressedAt?: number;
-    pressedWall?: number;
-  }>({ holding: false, x: 0, y: 0, cancelled: false });
+    pressedTick: number;
+  }>({ holding: false, x: 0, y: 0, cancelled: false, pressedTick: 0 });
   const [translate] = useState(() => new Animated.ValueXY());
   const [holding, setHolding] = useState(false);
   const statusId = useId();
@@ -66,7 +66,7 @@ export function RecordingMicrophone({
       y,
       cancelled: false,
       pressedAt: timestamp,
-      pressedWall: Date.now(),
+      pressedTick: performance.now(),
     };
     setHolding(true);
     void value.controller.start({ kind: "voice", dailyDate: value.date }, true).then(() => {
@@ -87,11 +87,10 @@ export function RecordingMicrophone({
         stiffness: 260,
       }).start();
     if (g.cancelled) return;
-    if (
-      (timestamp === undefined
-        ? Date.now() - (g.pressedWall ?? Date.now())
-        : timestamp - (g.pressedAt ?? timestamp)) < minimumVoiceDuration
-    ) {
+    const heldFor = timestamp !== undefined && g.pressedAt !== undefined
+      ? timestamp - g.pressedAt
+      : performance.now() - g.pressedTick;
+    if (heldFor < minimumVoiceDuration) {
       // A quick physical tap stays accidental even when permission or durable
       // recorder startup takes longer than the audio-duration threshold.
       void current.current.controller?.cancel();
