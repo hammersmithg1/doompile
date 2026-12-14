@@ -308,10 +308,21 @@ final class WatchUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(finish.frame.minY, viewport.minY)
         XCTAssertLessThanOrEqual(finish.frame.maxY, viewport.maxY, "The complete Stop button must stay inside the visible Watch viewport.")
         capture("watch-recording", app: app)
+        let hint = app.staticTexts["Можно опустить руку"]
+        XCTAssertTrue(hint.exists)
+        XCTAssertTrue(viewport.contains(hint.frame))
+        XCTAssertLessThanOrEqual(hint.frame.maxY, finish.frame.minY)
         Thread.sleep(forTimeInterval: 2)
         finish.tap()
         XCTAssertTrue(start.waitForExistence(timeout: 15)); assertSavedCapture(app)
         capture("watch-recording-saved", app: app)
+        let status = app.staticTexts["watch-queue-status"]
+        let retry = app.buttons["watch-retry-transfer"]
+        XCTAssertTrue(status.exists && retry.isHittable)
+        XCTAssertTrue(viewport.contains(status.frame) && viewport.contains(retry.frame))
+        XCTAssertGreaterThanOrEqual(retry.frame.height, 44)
+        XCTAssertLessThanOrEqual(start.frame.maxY, status.frame.minY)
+        XCTAssertLessThanOrEqual(status.frame.maxY, retry.frame.minY)
         app.terminate(); app.launch()
         XCTAssertTrue(start.waitForExistence(timeout: 20)); assertSavedCapture(app)
         capture("watch-recording-persisted", app: app)

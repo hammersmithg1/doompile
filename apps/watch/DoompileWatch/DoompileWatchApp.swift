@@ -27,39 +27,91 @@ private struct RecordingView: View {
     @ObservedObject var model: WatchRecordingModel
     @Environment(\.isLuminanceReduced) private var dimmed
     private let lime = Color("RecordingAccent")
+    private var hasPending: Bool { !model.pending.isEmpty }
+
+    private var header: some View {
+        HStack(spacing: 5) {
+            if model.recording != nil {
+                Image(systemName: "mic.fill").foregroundStyle(lime).accessibilityHidden(true)
+            } else {
+                Image(systemName: "calendar").accessibilityHidden(true)
+            }
+            Text("Встреча").font(.headline)
+        }
+        .foregroundStyle(.secondary)
+    }
+
+    private var start: some View {
+        Button(action: model.begin) {
+            VStack(spacing: 5) {
+                if !hasPending {
+                    Image(systemName: "mic.fill").font(.system(size: 29)).accessibilityHidden(true)
+                }
+                Text(model.starting ? "Подключение…" : "Записать встречу")
+                    .font(.headline).multilineTextAlignment(.center)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, hasPending ? 6 : 12)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .foregroundStyle(.black)
+            .background(lime, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.starting)
+        .accessibilityIdentifier("watch-start-recording")
+    }
+
+    @ViewBuilder private var queue: some View {
+        if model.hasUnfinishedFiles {
+            Text("Незавершённые файлы останутся на часах.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        if let status = model.transferStatus {
+            Text(status)
+                .font(.caption2).foregroundStyle(.secondary)
+                .accessibilityIdentifier("watch-queue-status")
+            Button(action: model.retryTransfers) {
+                Text("Повторить передачу")
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color.white.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("watch-retry-transfer")
+        }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(spacing: model.recording == nil ? 12 : 8) {
-                HStack(spacing: 5) { Image(systemName: "calendar"); Text("Встреча").font(.headline) }
-                    .foregroundStyle(.secondary)
+            VStack(spacing: model.recording == nil && hasPending ? 5 : 8) {
                 if let recording = model.recording {
-                    Image(systemName: "mic.fill").font(.system(size: 29)).foregroundStyle(lime)
+                    header
                     if dimmed {
                         Text("Запись идёт").font(.title3.bold())
                     } else if let string = recording["startedAt"] as? String, let date = AudioRecordingStore.parseTimestamp(string) {
-                        Text(date, style: .timer).font(.system(size: 32, weight: .semibold, design: .rounded)).monospacedDigit()
+                        Text(date, style: .timer)
+                            .font(.system(size: 34, weight: .semibold, design: .rounded)).monospacedDigit()
                             .accessibilityLabel("Длительность записи")
                     }
                     Text("Можно опустить руку").font(.footnote).foregroundStyle(.secondary)
+                } else if hasPending {
+                    Text("На часах: \(model.pending.count)")
+                        .font(.headline)
+                        .accessibilityValue(model.lastSavedDescription)
+                    start
+                    queue
                 } else {
-                    Button(action: model.begin) {
-                        VStack(spacing: 8) { Image(systemName: "mic.fill").font(.system(size: 35)); Text(model.starting ? "Подключение…" : "Записать встречу").font(.headline).multilineTextAlignment(.center) }
-                            .frame(maxWidth: .infinity).padding(.vertical, 13)
-                    }
-                    .tint(lime).foregroundStyle(.black).buttonStyle(.borderedProminent).disabled(model.starting)
-                    .accessibilityIdentifier("watch-start-recording")
-                    if !model.pending.isEmpty {
-                        Text("На часах: \(model.pending.count)").font(.footnote).foregroundStyle(.secondary).accessibilityValue(model.lastSavedDescription)
-                        Text("Записи сохранятся здесь до подтверждения iPhone.").font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        Button("Повторить передачу", action: model.retryTransfers).font(.footnote)
-                    } else {
-                        Text("Запись сохранится на часах. iPhone может быть не рядом.")
-                            .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }
-                    if model.hasUnassigned { Text("Аккаунт для записи можно выбрать на iPhone.").font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+                    header
+                    start
+                    Text("Запись сохранится на часах. iPhone может быть не рядом.")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
-                if let error = model.error { Text(error).font(.caption2).foregroundStyle(.red).multilineTextAlignment(.center) }
+                if let error = model.error {
+                    Text(error).font(.caption2).foregroundStyle(.red)
+                }
             }
+            .multilineTextAlignment(.center)
             .padding(.horizontal, 5)
         }
         .background(Color.black)

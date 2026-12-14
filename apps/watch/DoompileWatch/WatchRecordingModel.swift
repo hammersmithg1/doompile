@@ -80,7 +80,21 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
         guard item["playable"] as? Bool != false else { return "Файл не завершён" }
         return "\(max(0, item["durationMs"] as? Int ?? 0) / 1000) с, готово"
     }
-    var hasUnassigned: Bool { pending.contains { ($0["userId"] as? String ?? "").isEmpty } }
+    var hasUnfinishedFiles: Bool { pending.contains { $0["playable"] as? Bool == false } }
+
+    var transferStatus: String? {
+        // Only files accepted by queueFinished can be retried or assigned.
+        let playable = pending.filter { $0["playable"] as? Bool != false }
+        guard !playable.isEmpty else { return nil }
+        if playable.contains(where: { $0["deliveryState"] as? String == "failed" }) {
+            return "Не удалось передать на iPhone"
+        }
+        if playable.contains(where: { ($0["userId"] as? String ?? "").isEmpty }) {
+            return "Выбери аккаунт на iPhone"
+        }
+        return "Ждём подтверждения iPhone"
+    }
+
     private func queueFinished(force: Bool = false) {
         #if !targetEnvironment(simulator)
         guard let session, session.activationState == .activated else { return }
