@@ -19,6 +19,10 @@ export function PUT(request: Request, context: Context) {
     if (!noteID.test(id) || !noteID.test(version)) throw new RequestError("Некорректный адрес версии.");
     const body = await readJSON(request) as { note?: unknown } | null;
     const note = { ...parseNote(body?.note, id), revision: 0 };
-    return Response.json({ version: notes(user.id).archive(note, version) });
+    const archived = notes(user.id).archive(note, version);
+    // App clients bind the account and only check response.ok. Echoing the
+    // document leaves a large unread stream open until the page is gone.
+    if (request.headers.has("X-Doompile-User-ID")) return new Response(null, { status: 204 });
+    return Response.json({ version: archived });
   });
 }

@@ -8,7 +8,7 @@ import { GET as get, PUT as put } from "../../app/api/v2/notes/[id]/route";
 import { GET as history } from "../../app/api/v2/notes/[id]/history/route";
 import { GET as version, PUT as archive } from "../../app/api/v2/notes/[id]/history/[version]/route";
 import { dailyNoteId, dailyTasks, emptyDailyDocument } from "../../../../packages/app/src/daily";
-import { documentText } from "../../../../packages/app/src/model";
+import { documentText, noteApiVersion } from "../../../../packages/app/src/model";
 import { pageDocument } from "../../../../packages/app/src/task-pages";
 
 const origin = "https://notes.example.test";
@@ -158,9 +158,47 @@ test("history is private, paginated, append-only and restoring creates another r
     const offlineID = randomUUID();
     const archived = await archive(new Request(`${origin}${path}/${offlineID}`, { method: "PUT", headers: { Authorization: `Bearer ${alice.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ note: offline }) }), { params: Promise.resolve({ id: saved.id, version: offlineID }) });
     assert.equal(archived.status, 200);
+    assert.equal((await archived.json()).version.note.title, offline.title);
     assert.equal(store.get(saved.id)?.title, original.title, "archiving a branch cannot replace the active note");
     assert.equal(store.version(saved.id, offlineID).note.title, offline.title);
     assert.equal((await history(authorized(alice.token, `${path}?before=NaN`), context(saved.id))).status, 400);
+  } finally { fixture.cleanup(); }
+});
+
+test("history acknowledges a large app upload without echoing the snapshot, including retries", async () => {
+  const fixture = testEnvironment(), alice = fixture.account("alice"), bob = fixture.account("bob");
+  try {
+    const original = draft();
+    const { id } = original;
+    assert.equal((await put(request(alice.token, original, 0), context(id))).status, 200);
+    const text = "Собрать чемодан. ".repeat(3000);
+    const snapshot = { ...original, content: lines(text) };
+    const versionID = randomUUID();
+    const path = `/api/v2/notes/${id}/history/${versionID}`;
+    const params = { params: Promise.resolve({ id, version: versionID }) };
+    const upload = (accountId: string) => archive(new Request(origin + path, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${alice.token}`,
+        "Content-Type": "application/json",
+        "X-Doompile-User-ID": accountId,
+        "X-Doompile-API-Version": noteApiVersion,
+      },
+      body: JSON.stringify({ note: snapshot }),
+    }), params);
+    assert.equal((await upload(bob.user.id)).status, 401);
+    assert.equal((await version(authorized(alice.token, path), params)).status, 404);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const ack = await upload(alice.user.id);
+      assert.equal(ack.status, 204);
+      assert.equal(ack.body, null);
+    }
+    const saved = await version(authorized(alice.token, path), params);
+    assert.equal((await saved.json()).version.note.content.content[0].content[0].text, text);
+    const store = notes(alice.user.id);
+    assert.equal(store.history(id).versions.length, 2);
+    assert.equal(store.get(id)?.revision, 1);
+    assert.equal((await version(authorized(bob.token, path), params)).status, 404);
   } finally { fixture.cleanup(); }
 });
 
