@@ -1,7 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { Platform, StyleSheet, Text, View, useWindowDimensions, type TextStyle } from "react-native";
-import { openingBlocks } from "./opening-content";
+import { openingBlocks, opensAtEnd } from "./opening-content";
 import { NaturalPhoto } from "./PhotoViews";
 import { audioTime, type EditorMediaState } from "./recording-types";
 import { appColors, type AppColors } from "./theme";
@@ -283,14 +283,7 @@ export function OpeningText(props: OpeningProps) {
   const pane = useContext(DocumentPaneSize);
   const [{ width, height }, setArea] = useState(pane ?? { width: viewport.width, height: viewport.height });
   const phone = width <= 600;
-  const blocks = content.content ?? [];
-  // A filed message ends the note, usually followed by the editor's
-  // empty paragraph. Keep that line under the real reveal without taking
-  // focus, including when a link to this fragment is opened again.
-  const tail = blocks.at(-1);
-  const last = blocks.length - (tail?.type === "paragraph" && !tail.content?.length ? 2 : 1);
-  const filed = revealPath?.length === 1 && revealPath[0] === last ? blocks[last] : undefined;
-  const followEnd = continuing || (!!filed?.attrs?.captureId && ["paragraph", "audio", "photo"].includes(filed.type ?? ""));
+  const followEnd = opensAtEnd(content, continuing, revealPath);
   const lines = useMemo(
     () => openingLines({ content, continuing, dark, recordingId, photos, noteLinks }, width, height, followEnd),
     [content, continuing, dark, recordingId, photos, noteLinks, width, height, followEnd],

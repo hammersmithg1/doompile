@@ -23,9 +23,11 @@ export async function pastedMacPhoto(uri: string) {
 type PhotoSize = { width: number; height: number };
 type Preview = { id: string; data: string; size?: PhotoSize };
 
-// Carry one inspected picture from the actions sheet to its own page.
-// Stores belong to a single workspace. Never key a cache by a global photo ID.
-const inspected = new WeakMap<Photos, Preview>();
+// A swipe can open a picture straight from the feed. A tap opens it
+// via the actions sheet. Keep the bytes already on screen available
+// to either transition, only within the same account's media store.
+type VisiblePhoto = Preview & { views: number };
+const visible = new WeakMap<Photos, Map<string, VisiblePhoto>>();
 const InspectedPhoto = createContext<Preview | undefined>(undefined);
 
 function useImages(store: Photos, ids: string[], active: boolean, initial?: Preview) {
@@ -37,7 +39,8 @@ function useImages(store: Photos, ids: string[], active: boolean, initial?: Prev
     if (!active || !keys) return;
     const load = async () => {
       for (const id of keys.split(",")) {
-        const value = await store.get(id).catch(() => null);
+        // Photo IDs are immutable, including across a sync refresh.
+        const value = initial?.id === id ? initial.data : await store.get(id).catch(() => null);
         if (!alive) return;
         set((old) => (old[id] === value ? old : { ...old, [id]: value }));
       }
@@ -46,7 +49,7 @@ function useImages(store: Photos, ids: string[], active: boolean, initial?: Prev
     return () => {
       alive = false;
     };
-  }, [store, keys, active, generation]);
+  }, [store, keys, active, generation, initial]);
   return values;
 }
 
@@ -61,9 +64,8 @@ export function PhotoEditor({
 }) {
   const ids = useMemo(() => photoIds(editor.note.content), [editor.note.content]);
   const [preview] = useState(() => {
-    if (Platform.OS !== "macos" || editor.embedded || editor.readOnly || editor.active === false) return;
-    const saved = inspected.get(store);
-    return saved && saved.id === ids[0] ? saved : undefined;
+    if (editor.embedded || editor.readOnly || editor.active === false) return;
+    return visible.get(store)?.get(ids[0]);
   });
   const values = useImages(store, ids, editor.active !== false, preview);
   const output = render(
@@ -152,17 +154,26 @@ export function PhotoPreview({
   full?: boolean;
   thumbnail?: boolean;
 }) {
-  const data = useImages(store, [id], active)[id];
+  const initial = active ? visible.get(store)?.get(id) : undefined;
+  const data = useImages(store, [id], active, initial)[id];
   useEffect(() => {
-    if (Platform.OS !== "macos" || !active || !full || !data) return;
-    // Measure the original while it is already visible. Resizing an NSImageView
-    // after it paints cross-fades two differently sized copies of the picture.
-    const preview: Preview = { id, data };
-    inspected.set(store, preview);
-    void Image.getSize(data).then(({ width, height }) => {
-      if (width > 0 && height > 0) preview.size = { width, height };
-    }).catch(() => { /* The editor can measure the image again on demand. */ });
-    return () => { if (inspected.get(store) === preview) inspected.delete(store); };
+    if (!active || !data) return;
+    let photos = visible.get(store);
+    if (!photos) {
+      photos = new Map();
+      visible.set(store, photos);
+    }
+    const preview: VisiblePhoto = photos.get(id) ?? { id, data, views: 0 };
+    preview.views++;
+    photos.set(id, preview);
+    // Only the Mac inspector needs the original size up front. Resizing
+    // an NSImageView after its first paint cross-fades two copies.
+    if (full && Platform.OS === "macos" && !preview.size) {
+      void Image.getSize(data).then(({ width, height }) => {
+        if (width > 0 && height > 0) preview.size = { width, height };
+      }).catch(() => { /* The editor can measure the image again on demand. */ });
+    }
+    return () => { if (--preview.views === 0) photos.delete(id); };
   }, [active, full, data, id, store]);
   const size = full ? 350 : 66;
   if (!data)

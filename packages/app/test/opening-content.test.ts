@@ -1,11 +1,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { JSONContent } from "@tiptap/core";
-import { openingBlocks } from "../src/opening-content";
+import { openingBlocks, opensAtEnd } from "../src/opening-content";
 import { documentText } from "../../editor/src/content";
 
 const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
 const day = (content: JSONContent[]) => ({ type: "doc", content });
+
+test("a swipe or link to a single photo starts at the top, a filed message at the bottom", () => {
+  const picture = { type: "photo", attrs: { photoId: "image", captureId: "saved" } };
+  const blank = { type: "paragraph" };
+  assert.equal(opensAtEnd(day([picture, blank]), false, [0]), false);
+  assert.equal(opensAtEnd(day([picture]), false, [0]), false);
+  const filed = day([paragraph("Вводная"), picture, blank]);
+  assert.equal(opensAtEnd(filed, false, [1]), true);
+  assert.equal(opensAtEnd(filed, false, [1, 0]), false);
+  assert.equal(opensAtEnd(filed, false), false);
+  assert.equal(opensAtEnd(day([paragraph("Черновик"), blank]), true, [0]), true);
+});
 
 test("opening a checklist keeps the task metadata, rich text and line breaks in document order", () => {
   const doc = day([

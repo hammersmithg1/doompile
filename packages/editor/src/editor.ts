@@ -233,16 +233,23 @@ function presentOpeningPhoto() {
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
   const show = () => {
+    if (listeners.signal.aborted) return;
     listeners.abort();
     root.removeAttribute('data-opening-photo');
     if (!window.ReactNativeWebView) send({ type: 'photo-ready', documentToken });
   };
-  window.addEventListener('doompile-media-state', () => {
-    // When the host has no local copy yet, show the live loading or
-    // unavailable state. This also covers a photo removed during launch.
-    if (!image.isConnected || image.hidden || image.complete) show();
-  }, options);
-  image.addEventListener('load', show, options);
+  let decoding = false;
+  const present = () => {
+    // An absent local file must not block editing while it downloads.
+    if (!image.isConnected || image.hidden) return show();
+    // WebKit can paint the caption and reserve the image's full area
+    // before it has decoded a pixel, even after load and complete.
+    if (decoding) return;
+    decoding = true;
+    void image.decode().then(show, show);
+  };
+  window.addEventListener('doompile-media-state', present, options);
+  image.addEventListener('load', present, options);
   image.addEventListener('error', show, options);
   for (const type of ['pointerdown', 'keydown', 'beforeinput', 'wheel'])
     window.addEventListener(type, show, { ...options, capture: true });

@@ -1,5 +1,18 @@
 import type { JSONContent } from "@tiptap/core";
 
+// A link to the first block stays at the top even if the only thing
+// after it is an empty editing line. Only a resumed draft has a caret
+// at the end of that first block.
+export function opensAtEnd(doc: JSONContent, continuing?: boolean, revealPath?: readonly number[]) {
+  if (continuing) return true;
+  if (revealPath?.length !== 1 || revealPath[0] < 1) return false;
+  const blocks = doc.content ?? [];
+  const tail = blocks.at(-1);
+  const last = blocks.length - (tail?.type === "paragraph" && !tail.content?.length ? 2 : 1);
+  const filed = blocks[last];
+  return revealPath[0] === last && !!filed?.attrs?.captureId && ["paragraph", "audio", "photo"].includes(filed.type ?? "");
+}
+
 // Only the part visible before the editor paints. Walk from the caret for a
 // long draft, including within a single large paragraph or nested list. Keep
 // the source tree, capture IDs and task metadata untouched.

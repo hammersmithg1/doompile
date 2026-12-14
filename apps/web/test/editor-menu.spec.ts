@@ -53,7 +53,7 @@ test('a filed message is in view before the first editor frame and later links s
 
 test('a photo stays on its opening layer until the local image is ready, without blocking input or downloads', async ({ page }) => {
   const id = 'fd1cde22-cd99-4c08-8a58-2bc84fd8a436';
-  const picture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFgAI/ScL1owAAAABJRU5ErkJggg==';
+  const picture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWO4ZMsGAAL6ARaU8b5mAAAAAElFTkSuQmCC';
   const html = editorDocument({ type: 'doc', content: [
     { type: 'photo', attrs: { photoId: id } }, { type: 'paragraph' },
   ] }, true, false, false, { openingPhoto: true });
@@ -67,9 +67,22 @@ test('a photo stays on its opening layer until the local image is ready, without
   await settleFocus(page);
   await expect(scroll).toHaveCSS('opacity', '0');
   await expect(page.locator('html')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  const image = page.locator('.photo-block img');
+  // A load event can precede WebKit's first decoded frame. Hold just
+  // this image, with the original decode still in the path.
+  await image.evaluate((img: HTMLImageElement) => {
+    const decode = img.decode.bind(img);
+    const held = new Promise<void>(resolve => img.addEventListener('release', () => resolve(), { once: true }));
+    img.decode = async () => { await decode(); img.dataset.decoded = 'true'; await held; };
+  });
   await deliver(picture);
+  await expect(image).toHaveJSProperty('naturalWidth', 1);
+  await expect(image).toHaveJSProperty('complete', true);
+  await expect(image).toHaveAttribute('data-decoded', 'true');
+  await settleFocus(page);
+  await expect(scroll).toHaveCSS('opacity', '0');
+  await image.dispatchEvent('release');
   await expect(scroll).toHaveCSS('opacity', '1');
-  await expect(page.locator('.photo-block img')).toHaveJSProperty('naturalWidth', 1);
   await expect(page.getByText('Загружаем фото…')).toBeHidden();
 
   for (const [value, status] of [[undefined, 'Загружаем фото…'], [null, 'Фотография пока недоступна']] as const) {
@@ -78,6 +91,9 @@ test('a photo stays on its opening layer until the local image is ready, without
     await expect(scroll).toHaveCSS('opacity', '1');
     await expect(page.getByText(status)).toBeVisible();
   }
+  await page.setContent(html);
+  await deliver('data:image/png;base64,AAAA');
+  await expect(scroll).toHaveCSS('opacity', '1');
   await page.setContent(html);
   const caption = page.getByRole('textbox', { name: 'Подпись к фото' });
   await caption.click();
