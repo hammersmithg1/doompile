@@ -627,7 +627,7 @@ export function DesktopShell({
                     onPress={() => selectNote(document.noteId)}
                     style={styles.tabSelect}
                   >
-                    <Icon name="file" size={18} color={colors.text} />
+                    <Icon name={document.daily ? "calendar" : "file"} size={18} color={colors.text} />
                     <Text numberOfLines={1} style={[styles.tabTitle, { color: colors.text }]}>
                       {title}
                     </Text>

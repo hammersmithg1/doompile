@@ -25,11 +25,11 @@ import { DesktopShell } from "./DesktopShell";
 import { MobileNavigation } from "./MobileNavigation";
 import { MobilePageTransition } from "./MobilePageTransition";
 import { AgenticSearchSettings } from "./AgenticSearchSettings";
-import { libraryOutline, noteTree, normalize } from "./library";
+import { dayLabel, libraryOutline, noteTree, normalize } from "./library";
 import { Choice, controls, Field, SheetHost } from "./Controls";
 import { agenticSearchProviderLabel } from "./agentic-search";
 
-const title = (note: NoteSummary) => note.title.trim() || "Без названия";
+const title = (note: NoteSummary) => note.dailyDate ? dayLabel(note.dailyDate) : note.title.trim() || "Без названия";
 function statusText(status?: SaveStatus, label?: string) {
   return (
     label ??
@@ -707,6 +707,12 @@ export function DoompileApp(props: DoompileAppProps) {
               testID="back-to-notes"
               onPress={() => changePage(page)}
             />
+            {selected.dailyDate && (
+              <Text testID="document-day" accessibilityRole="header" numberOfLines={1}
+                style={{ color: colors.text, flexShrink: 1, fontWeight: "600", fontSize: 16, lineHeight: 22 }}>
+                {title(selected)}
+              </Text>
+            )}
             <View style={s.editorStatus}>{noteActions}</View>
           </View>
           {noteContext}
@@ -763,7 +769,7 @@ export function DoompileApp(props: DoompileAppProps) {
             notes={props.notes}
             activePage={selected ? (selected.dailyDate ? "daily" : selected.task ? "tasks" : "notes") : page}
             selectedNoteId={selected?.id ?? null}
-            documents={openNotes.map((note) => ({ noteId: note.id, title: title(note) }))}
+            documents={openNotes.map((note) => ({ noteId: note.id, title: title(note), daily: !!note.dailyDate }))}
             onSelectPage={changePage}
             onSelectNote={select}
             onCloseNote={closeDocument}

@@ -130,6 +130,8 @@ export function RichEditor({
         continuing={autoFocus}
         revealPath={mediaState?.reveal?.path}
         recordingId={mediaState?.recording?.meetingId}
+        photos={mediaState?.photos}
+        noteLinks={mediaState?.noteLinks}
       />
     )}
     <iframe

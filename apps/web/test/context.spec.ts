@@ -118,6 +118,43 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await expect(noteEditor(page)).toContainText("Идея для поездки");
 });
 
+test("A Daily with a checklist opens with the task and its message visible together", async ({ workspace: page }, info) => {
+  const id = (name: string) => page.getByTestId(name);
+  const title = "Забрать ключи";
+  const message = "Кафе у воды\nРядом с остановкой";
+  await id("add-task-" + day).click();
+  await id("daily-task-input").fill(title);
+  await id("save-daily-task").click();
+  const task = page.getByRole("checkbox", { name: title, exact: true });
+  await task.click();
+  await expect(task).toBeChecked();
+  await id("daily-composer").fill(message);
+  await id("send-capture").click();
+  await expect(page.locator('[data-testid^="daily-capture-"]')).toHaveCount(1);
+
+  await observeOpening(page);
+  await id("daily-open-note-" + day).click();
+  const editor = noteEditor(page);
+  await expect(editor.locator('li[data-checked="true"] p')).toHaveText(title);
+  await expect(editor.locator("p").last()).toHaveText(message, { useInnerText: true });
+  await expect(page.locator("body")).toHaveAttribute("data-opening", /Забрать ключи\s*Кафе у воды\nРядом с остановкой/);
+  await expect(id("opening-text")).toHaveCount(0);
+  await expect(editor).not.toBeFocused();
+  const date = info.project.name === "desktop" ? page.getByRole("tab", { selected: true }) : id("document-day");
+  await expect(date).toHaveText(/15 мая.*2030/);
+  await capture(page, info, "daily-checklist-and-message");
+  // The empty Daily body remains an editable line between tasks and captures.
+  // Show writing guidance there only after the user touches that line.
+  const body = editor.locator(":scope > p").first();
+  const prompt = () => body.evaluate((el) => getComputedStyle(el, "::before").content);
+  await expect.poll(prompt).not.toContain("для команд");
+  await body.click();
+  await expect.poll(prompt).toContain("для команд");
+  await page.keyboard.insertText("Встретиться в 12");
+  await expect(body).toHaveText("Встретиться в 12");
+  await expect(editor.locator("p").last()).toHaveText(message, { useInnerText: true });
+});
+
 test("A long draft is visible through editor startup without a second editable copy", async ({ workspace: page }, info) => {
   const title = "План поездки";
   const body = [...Array.from({ length: 43 }, (_, i) => "День " + (i + 1)), "Смета"];
@@ -474,7 +511,34 @@ test("Quick photos use their own footprint and a caption shares the row with the
   await expect.poll(async () => (await image.boundingBox())!.width).toBeLessThan(140);
   await expect.poll(async () => (await captioned.boundingBox())!.height).toBeLessThan(96);
   await capture(page, info, "photos-together");
-  await thumbnail.click();
+  // RN Web reports the original size on the loaded image, Apple hosts on
+  // nativeEvent.source. A wide shot should not get a square inbox frame.
+  const choosing = page.waitForEvent("filechooser");
+  await id("quick-photo").click();
+  const wide = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 480;
+    canvas.height = 240;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#b1d5ca";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  await (await choosing).setFiles({ name: "wide.png", mimeType: "image/png", buffer: Buffer.from(wide, "base64") });
+  await expect(id("draft-photo")).toBeVisible();
+  await id("send-capture").click();
+  await expect(rows).toHaveCount(3);
+  const wideRow = rows.first();
+  const widePhoto = wideRow.locator('[data-testid^="photo-"]');
+  await expect.poll(async () => {
+    const rect = await widePhoto.boundingBox();
+    if (!rect) return false;
+    const frame = await wideRow.boundingBox();
+    return frame && rect.width > 220 && Math.abs(rect.width - rect.height * 2) <= 1 &&
+      Math.abs(frame.width - rect.width) <= 1 && Math.abs(frame.height - rect.height) <= 1;
+  }).toBe(true);
+  await capture(page, info, "photos-wide");
+  await widePhoto.click();
   await expect(id("promote-capture")).toBeVisible();
 });
 
@@ -529,7 +593,9 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await expect(id("draft-photo")).toBeHidden();
   await captures.filter({ hasText: "#прогулка" }).click();
   await capture(page, info, "capture-details");
+  await observeOpening(page);
   await id("promote-capture").click();
+  await expect(page.locator("body")).toHaveAttribute("data-opening", /Утренний маршрут #прогулка/);
   const figure = editorFrame(page).locator(".photo-block img");
   await expect(figure).toHaveAttribute("src", /^data:image\/png;base64,/);
   await expect(figure).toBeVisible();

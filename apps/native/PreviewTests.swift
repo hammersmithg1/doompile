@@ -1115,11 +1115,17 @@ final class PreviewTests: XCTestCase {
         assertDocumentValue(text, in: field, file: file, line: line)
     }
 
-    private func assertDocumentValue(_ text: String, in field: XCUIElement,
+    private func assertDocumentValue(_ text: String, in field: XCUIElement, taskLabel: String? = nil,
                                      file: StaticString = #filePath, line: UInt = #line) {
         let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard let value = field.value as? String else { return false }
-            return self.normalized(value) == self.normalized(text)
+            // WKWebView can add a separate line with the checkbox's AX
+            // label. Remove only that exact label and compare all body text.
+            let body = value.components(separatedBy: .newlines).filter { line in
+                guard let taskLabel else { return true }
+                return line.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespaces) != "Выполнено: \(taskLabel)"
+            }.joined(separator: "\n")
+            return self.normalized(body) == self.normalized(text)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [exact], timeout: 8), .completed,
                        "Expected preview document: \(text); actual: \(String(describing: field.value))",
@@ -2427,6 +2433,24 @@ final class PreviewTests: XCTestCase {
         let day = dayKey()
         capture("preview-daily-empty-light")
 
+        // A task is the first block in this day's document. Keep both that
+        // block and the later inbox message in view through the cold open.
+        let task = "Забрать ключи"
+        app.buttons["add-task-\(day)"].tap()
+#if os(iOS)
+        let taskField = app.textFields["daily-task-input"]
+        require(taskField, "the native task input")
+        enter(task, in: taskField)
+        dismissKeyboardIntroduction()
+        assertNativeDraftValue("daily-task-input", equals: task, "The task must be complete before saving")
+#else
+        let taskField = control("daily-task-input")
+        require(taskField, "the inline task input")
+        taskField.tap()
+        enter(task, in: taskField)
+#endif
+        app.buttons["save-daily-task"].tap()
+
         let composer = control("daily-composer")
         require(composer, "the quick capture input")
         composer.tap()
@@ -2463,7 +2487,8 @@ final class PreviewTests: XCTestCase {
         capture("preview-daily-light")
         reveal(dailyHeader, in: feed)
         dailyHeader.tap()
-        assertDocument(thought)
+        let document = requireDocument("the complete Daily note")
+        assertDocumentValue(task + "\n" + thought, in: document, taskLabel: task)
         require(command("Добавить блок"), "the full note toolbar")
         waitForSaved()
         capture("preview-daily-document-light")

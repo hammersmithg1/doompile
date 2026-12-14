@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createElement, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Image, NativeModules, Platform, Pressable, Text, View } from "react-native";
 import { chooseBrowserPhoto, photoIds, photoMime, type Photos } from "./photos";
 import type { EditorProps } from "./Workspace";
@@ -66,6 +66,47 @@ export function PhotoEditor({
   );
 }
 
+// The inbox and the opening editor both show the full image. Use the
+// browser's intrinsic size directly. An off-DOM load event can lose its
+// image target by the time React Native Web finishes decoding.
+export function NaturalPhoto({ data, colors, id, maxHeight }: {
+  data: string; colors: AppColors; id?: string; maxHeight?: number;
+}) {
+  const inbox = !!id;
+  const [dimensions, setDimensions] = useState({ width: 128, height: 128 });
+  const [area, setArea] = useState(0);
+  if (Platform.OS === "web") {
+    return createElement("img", {
+      src: data, alt: inbox ? "Фотография" : "", draggable: false,
+      "data-testid": id ? "photo-" + id : undefined,
+      style: {
+        display: "block", alignSelf: "flex-start", borderRadius: 12, objectFit: "contain",
+        ...(inbox ? {
+          maxWidth: 244, maxHeight: 128, minWidth: 96, minHeight: 72, flexShrink: 1, backgroundColor: colors.tool,
+        } : { maxWidth: "100%", maxHeight }),
+      },
+    });
+  }
+  const scale = inbox ? Math.min(244 / dimensions.width, 128 / dimensions.height) :
+    Math.min(1, (area || 128) / dimensions.width, (maxHeight ?? 128) / dimensions.height);
+  const width = Math.max(inbox ? 96 : 1, Math.round(dimensions.width * scale));
+  const height = Math.max(inbox ? 72 : 1, Math.round(dimensions.height * scale));
+  return (
+    <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      collapsable={false} onLayout={inbox ? undefined : (e) => setArea(e.nativeEvent.layout.width)}>
+      <Image
+        accessible={false}
+        source={{ uri: data }}
+        resizeMode="contain"
+        style={{ width, height, maxWidth: "100%", borderRadius: 12, backgroundColor: colors.tool }}
+        onLoad={({ nativeEvent: { source } }) => {
+          if (source?.width && source?.height) setDimensions({ width: source.width, height: source.height });
+        }}
+      />
+    </View>
+  );
+}
+
 export function PhotoPreview({
   store,
   id,
@@ -82,8 +123,7 @@ export function PhotoPreview({
   thumbnail?: boolean;
 }) {
   const data = useImages(store, [id], active)[id];
-  const [aspect, setAspect] = useState(1);
-  const size = full ? 350 : thumbnail ? 66 : 128;
+  const size = full ? 350 : 66;
   if (!data)
     return (
       <View
@@ -106,6 +146,7 @@ export function PhotoPreview({
         )}
       </View>
     );
+  if (!full && !thumbnail) return <NaturalPhoto data={data} colors={colors} id={id} />;
   // A native inbox photo fills its button edge to edge. Expose one target,
   // with the caption and actions on the button, including for VoiceOver.
   const decorative = !full && Platform.OS !== "web";
@@ -116,19 +157,12 @@ export function PhotoPreview({
       testID={decorative ? undefined : "photo-" + id}
       source={{ uri: data }}
       style={{
-        width: full ? "100%" : thumbnail ? 66 : Math.min(244, Math.max(108, Math.round(size * aspect))),
+        width: full ? "100%" : size,
         maxWidth: "100%",
         height: size,
         borderRadius: 12,
         backgroundColor: colors.tool,
       }}
-      onLoad={
-        full || thumbnail
-          ? undefined
-          : ({ nativeEvent: { source } }) => {
-              if (source?.height && source.width) setAspect(source.width / source.height);
-            }
-      }
       resizeMode="contain"
     />
   );
