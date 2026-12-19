@@ -118,7 +118,8 @@ export function fitsDocumentTree(doc: DocumentNode): boolean {
   return visit(doc, 0);
 }
 
-export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
+export const inboxHint = 'Удалить сообщение можно в инбоксе дня.';
+export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?: () => void }>({
   name: 'blockDocument',
   priority: 1100,
   addProseMirrorPlugins() {
@@ -141,14 +142,20 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
       },
       filterTransaction: (transaction, state) => {
         if (!transaction.docChanged) return true;
-        if (!preservesInbox(state.doc, transaction.doc)) return false;
+        if (!preservesInbox(state.doc, transaction.doc)) {
+          this.options.onProtect?.();
+          return false;
+        }
         // Some soft keyboards perform joins via beforeinput instead of
         // Backspace. Never let a join place the caret *inside* the message.
         const { $from, empty } = state.selection;
         if (state.doc.attrs.dailyDate && empty && !$from.parentOffset && $from.depth === 1 && $from.index(0)) {
           const previous = state.doc.child($from.index(0) - 1).attrs.captureId;
           if (previous && transaction.selection.$from.parent.attrs.captureId === previous &&
-              transaction.doc.childCount < state.doc.childCount) return false;
+              transaction.doc.childCount < state.doc.childCount) {
+            this.options.onProtect?.();
+            return false;
+          }
         }
         if (fitsDocumentTree(transaction.doc)) return true;
         this.options.onLimit?.();
@@ -171,7 +178,9 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
           const decorations: Decoration[] = [];
           if (state.doc.attrs.dailyDate) state.doc.forEach((block, pos) => {
             if (block.type.name === 'paragraph' && block.attrs.captureId)
-              decorations.push(Decoration.node(pos, pos + block.nodeSize, { class: 'inbox-message' }));
+              decorations.push(Decoration.node(pos, pos + block.nodeSize, {
+                class: 'inbox-message', title: inboxHint, 'aria-description': inboxHint,
+              }));
           });
           // Managed decorations survive DOM reconciliation and never enter the
           // saved document. Direct styles on editable nodes would be reset.
@@ -222,12 +231,17 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
       Delete: () => {
         const { empty, $from } = this.editor.state.selection;
         if (!empty || !$from.doc.attrs.dailyDate || $from.depth !== 1 || $from.parentOffset < $from.parent.content.size) return false;
-        return Boolean($from.parent.attrs.captureId || $from.doc.maybeChild($from.index(0) + 1)?.attrs.captureId);
+        const protectedRow = Boolean($from.parent.attrs.captureId || $from.doc.maybeChild($from.index(0) + 1)?.attrs.captureId);
+        if (protectedRow) this.options.onProtect?.();
+        return protectedRow;
       },
       Backspace: () => {
         const { empty, $from } = this.editor.state.selection;
         if (empty && !$from.parentOffset && $from.depth === 1 && $from.doc.attrs.dailyDate &&
-            ($from.parent.attrs.captureId || $from.index(0) && $from.doc.child($from.index(0) - 1).attrs.captureId)) return true;
+            ($from.parent.attrs.captureId || $from.index(0) && $from.doc.child($from.index(0) - 1).attrs.captureId)) {
+          this.options.onProtect?.();
+          return true;
+        }
         return empty && $from.parentOffset === 0 && $from.parent.type.name === 'heading' ? this.editor.commands.setParagraph() : false;
       },
       Tab: () => this.editor.isActive('codeBlock') ? this.editor.commands.insertContent('\t') : indentBlocks(this.editor, 1),

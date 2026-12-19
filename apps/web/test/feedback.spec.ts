@@ -132,11 +132,21 @@ test("Backspacing across a message does not erase it and a legacy empty row can 
   await expect(editor.locator("p").last()).toHaveText("тест");
   for (let i = 0; i < 10; i++) await editor.press("Backspace");
   await expect(editor.locator(".inbox-message")).toHaveText(title);
+  const hint = "Удалить сообщение можно в инбоксе дня.";
+  await expect(editor.locator(".inbox-message")).toHaveAttribute("aria-description", hint);
+  await expect(editorFrame(page).locator("#indent-feedback")).toHaveText(hint);
   await page.keyboard.insertText("Отдельная строка");
   await expect(editor.locator("p").last()).toHaveText("Отдельная строка");
   await editor.press("ControlOrMeta+z");
   await expect(editor.locator(".inbox-message")).toHaveText(title);
   await shot(page, info, "daily-boundary");
+  await selectText(page, title);
+  await editor.press("Backspace");
+  await expect(editor.locator(".inbox-message")).toHaveText(title);
+  await editorFrame(page).getByRole("button", { name: "Блок: " + title, exact: true }).click();
+  await expect(editorFrame(page).locator(".inbox-hint")).toHaveText(hint);
+  await shot(page, info, "inbox-removal-hint");
+  await page.keyboard.press("Escape");
   await id(info.project.name === "desktop" ? "nav-daily" : "back-to-notes").click();
   await expect(messages).toHaveCount(1);
   await expect(messages).toContainText(title);
@@ -147,14 +157,21 @@ test("Backspacing across a message does not erase it and a legacy empty row can 
   await page.goto("about:blank");
   const [day] = await notes(page);
   const old = "8b41f052-7f6d-4c6f-9bea-4d69eca37aec";
+  const marked = randomUUID();
   day.content.content!.push({ type: "paragraph", attrs: { captureId: old, capturedAt: new Date().toISOString() } });
+  day.content.content!.push({
+    type: "paragraph", attrs: { captureId: marked, capturedAt: new Date().toISOString() },
+    content: [{ type: "text", text: "  ", marks: [{ type: "bold" }] }],
+  });
   const result = await page.request.put("/api/v2/notes/" + day.id, {
     data: { baseRevision: day.revision, note: { ...day, updatedAt: new Date().toISOString() } },
   });
   expect(result.ok()).toBe(true);
   await page.goto("/doompile");
   const repair = id("daily-capture-" + old);
+  const spaces = id("daily-capture-" + marked);
   await expect(repair).toContainText("Пустое сообщение", { timeout: 30000 });
+  await expect(spaces).toContainText("Пустое сообщение");
   await shot(page, info, "empty-legacy-message");
   await repair.click();
   await expect(id("capture-task")).toHaveCount(0);
@@ -164,7 +181,14 @@ test("Backspacing across a message does not erase it and a legacy empty row can 
   await expect(repair).toContainText("Восстановлено");
   await expect.poll(async () => (await notes(page))[0]?.content.content?.filter(n => n.attrs?.captureId)
     .map(n => [n.attrs?.captureId, n.content?.[0]?.text]), { timeout: 30000 })
-    .toEqual([[expect.any(String), title], [old, "Восстановлено"]]);
+    .toEqual([[expect.any(String), title], [old, "Восстановлено"], [marked, "  "]]);
+  await spaces.click();
+  await id("edit-capture").click();
+  await id("capture-edit-text").fill("Вторая строка");
+  await id("capture-save").click();
+  await expect(spaces).toContainText("Вторая строка");
+  await expect.poll(async () => (await notes(page))[0]?.content.content?.find(n => n.attrs?.captureId === marked)
+    ?.content?.[0]?.text).toBe("Вторая строка");
 });
 
 test("The date strip snaps across a year and does not navigate on a short pull or reversal", async ({ page }, info) => {
@@ -195,6 +219,18 @@ test("The date strip snaps across a year and does not navigate on a short pull o
   expect((await strip.boundingBox())!.height).toBeLessThanOrEqual(50);
   await expect(id("daily-date")).toHaveCount(0);
   await id("daily-composer").fill("Купить билеты");
+  // Open search when lifting the finger to start the snap. Returning to the
+  // mounted page must leave an operable strip, centered on the same day.
+  await page.evaluate(() => {
+    window.addEventListener("pointerup", () =>
+      document.querySelector<HTMLElement>('[data-testid="nav-search"]')!.click(), { once: true });
+  });
+  await drag(1);
+  await expect(id("search-close")).toBeVisible();
+  await expect(id("date-" + today)).toHaveCount(0);
+  await id("search-close").click();
+  await select(today);
+  await expect(id("daily-composer")).toHaveValue("Купить билеты");
   await drag(.25);
   await select(today);
   await drag(1.7, true, "date-reverse");
@@ -402,6 +438,13 @@ test("A horizontal row drag keeps its axis through drift and cancellation across
   await id("nav-daily").click();
   await expect(message(note)).toHaveCount(1);
   await expect(task).toBeChecked();
+  await expect.poll(async () => {
+    const server = await notes(page);
+    const day = server.find(n => n.content.attrs?.dailyDate === today);
+    const restored = server.find(n => n.content.attrs?.inboxOriginId && !n.content.attrs?.trashedAt);
+    return day?.content.content?.filter(b => b.type === "noteLink" && b.attrs?.noteId === restored?.id &&
+      b.attrs?.captureId === restored?.content.attrs?.inboxOriginId).length;
+  }, { timeout: 20000 }).toBe(1);
 });
 
 test("The active profile retains its icon on rapid search close, rotation and reduced motion", async ({ page }, info) => {

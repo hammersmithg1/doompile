@@ -304,8 +304,16 @@ test('command taps commit once, cancel safely and leave a caret inside the meeti
   await expect(page.locator('.meeting-card')).toHaveCount(1);
   await page.keyboard.insertText('Быстрый ввод');
   await expect(page.locator('.meeting-card')).toContainText('Быстрый ввод');
-  const scrolled = await tools.locator('.toolbar-actions').evaluate(el => el.scrollLeft = el.scrollWidth);
-  if (info.project.name === 'iphone') expect(scrolled).toBeGreaterThan(0);
+  if (info.project.name === 'iphone') {
+    const actions = tools.locator('.toolbar-actions');
+    const before = await actions.evaluate(el => el.scrollLeft);
+    await actions.evaluate(el => el.scrollTo(el.scrollWidth, 0));
+    await expect.poll(() => actions.evaluate(el => el.scrollLeft)).toBeGreaterThan(before);
+    expect(await keyboard.boundingBox()).toEqual(bounds);
+    await page.screenshot({ path: info.outputPath('toolbar-end.png'), scale: 'css' });
+    await actions.evaluate(el => el.scrollTo(0, 0));
+    await expect.poll(() => actions.evaluate(el => el.scrollLeft)).toBe(0);
+  }
   await expect.poll(() => keyboard.boundingBox()).toEqual(bounds);
   await activate(keyboard);
   await expect(page.locator('.tiptap')).not.toBeFocused();

@@ -1,7 +1,7 @@
 import type { Editor } from '@tiptap/core';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import type { Node as DocumentNode } from '@tiptap/pm/model';
-import { indentBlocks, selectBlock, previewBlock, moveBlock, movableBlock, maxIndent } from './blocks';
+import { indentBlocks, selectBlock, previewBlock, moveBlock, movableBlock, maxIndent, inboxHint } from './blocks';
 import { createMeetingBlock, duplicateBlock } from './media';
 import { editorIcon } from './icons';
 
@@ -353,7 +353,8 @@ export class EditorControls {
     const selection = this.editor.state.selection;
     const entity = this.mode === 'block' && selection instanceof NodeSelection && ['meeting', 'audio', 'meetingLink', 'noteLink', 'photo'].includes(selection.node.type.name);
     const signature = `${this.mode}:${query}`;
-    if (signature !== this.signature) {
+    const opening = this.menu.hidden || signature !== this.signature;
+    if (opening) {
       this.signature = signature;
       this.selected = 0;
       const inbox = this.mode === 'block' && this.editor.state.doc.attrs.dailyDate &&
@@ -361,6 +362,12 @@ export class EditorControls {
       const actions = inbox ? blockActions.filter(action => ['moveUp', 'moveDown', 'indent', 'outdent'].includes(action.id)) : blockActions;
       this.filtered = this.mode === 'slash' ? commands.filter(command => `${command.label} ${command.aliases}`.toLocaleLowerCase().includes(query)) : this.mode === 'insert' ? commands : [...(entity || inbox ? [] : commands), ...actions];
       this.options.replaceChildren();
+      if (inbox) {
+        const hint = document.createElement('p');
+        hint.className = 'inbox-hint';
+        hint.textContent = inboxHint;
+        this.options.append(hint);
+      }
       for (const command of this.filtered) {
         const button = document.createElement('button');
         button.type = 'button';
@@ -388,9 +395,9 @@ export class EditorControls {
         const empty = document.createElement('p'); empty.className = 'no-commands'; empty.textContent = 'Команд не найдено'; this.options.append(empty);
       }
       this.selectOption(0);
-      this.options.scrollTop = 0;
     }
     this.menu.hidden = false;
+    if (opening) this.options.scrollTop = 0;
     this.menu.querySelector('.menu-heading')!.firstChild!.textContent = this.mode === 'insert' ? 'Добавить блок ' : entity ? 'Действия блока ' : 'Тип блока ';
     this.editor.view.dom.setAttribute('aria-controls', 'block-menu');
     if (this.mode === 'insert') {
@@ -418,7 +425,7 @@ export class EditorControls {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (this.filtered.length) {
         this.selectOption((this.selected + (event.key === 'ArrowDown' ? 1 : this.filtered.length - 1)) % this.filtered.length);
-        this.options.children[this.selected]?.scrollIntoView({ block: 'nearest' });
+        this.options.querySelectorAll('button')[this.selected]?.scrollIntoView({ block: 'nearest' });
       }
       return true;
     }

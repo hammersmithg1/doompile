@@ -158,7 +158,7 @@ export const InboxMessage = memo(function InboxMessage({
                 disabled={interactionDisabled}
                 accessibilityRole="button"
                 accessibilityLabel={`${playing ? "Приостановить" : "Воспроизвести"} голосовое сообщение, ${audioTime(duration)}`}
-                accessibilityHint={status}
+                accessibilityHint={status + ". " + control.accessibilityHint}
                 style={({ pressed }) => [styles.playTarget, { opacity: pressed ? 0.6 : 1 }]}
               >
                 <View style={[styles.play, { backgroundColor: colors.limeSoft }]}>
@@ -185,7 +185,7 @@ export const InboxMessage = memo(function InboxMessage({
               disabled={interactionDisabled}
               accessibilityRole="button"
               accessibilityLabel={label}
-              accessibilityHint={status}
+              accessibilityHint={status + ". " + control.accessibilityHint}
               style={({ pressed }) => [
                 styles.row,
                 {

@@ -2800,6 +2800,25 @@ final class PreviewTests: XCTestCase {
             XCTAssertEqual(toolbar.frame.midY, y, accuracy: 2)
             capture("preview-keyboard-drag-\(index)-light")
         }
+        let calendar = command("Вставить встречу")
+        require(calendar, "direct meeting shortcut without scrolling")
+        let anchor = hide.frame
+        let origin = calendar.frame
+        for (index, dx) in [CGFloat(-84), CGFloat(84)].enumerated() {
+            let target = calendar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            target.press(forDuration: 0.08, thenDragTo: target.withOffset(CGVector(dx: dx, dy: 1)),
+                         withVelocity: .slow, thenHoldForDuration: 0.2)
+            let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                index == 0 ? calendar.frame.midX < origin.midX - 2 : abs(calendar.frame.midX - origin.midX) < 2
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 8), .completed)
+            XCTAssertEqual(hide.frame.midX, anchor.midX, accuracy: 1)
+            XCTAssertEqual(hide.frame.midY, anchor.midY, accuracy: 1)
+            XCTAssertTrue(keyboard.exists)
+            XCTAssertFalse(command("Заметки встречи").exists)
+            assertDocument("")
+            capture("preview-keyboard-commands-\(index)-light")
+        }
         for (index, dx) in [CGFloat(21), CGFloat(76)].enumerated() {
             field.typeText("/вст")
             let meeting = command("Встреча")

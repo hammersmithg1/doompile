@@ -2,7 +2,7 @@ import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import Placeholder from '@tiptap/extension-placeholder';
-import { BlockDocument } from './blocks';
+import { BlockDocument, inboxHint } from './blocks';
 import { TextSelection } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
 import { blocksFromText, createBlockDocument } from './content';
@@ -94,7 +94,12 @@ const editor = new Editor({
   content: window.__DOOMPILE_DOCUMENT__ ?? createBlockDocument(),
   extensions: [
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true } }),
-    TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }), BlockDocument.configure({ onLimit: explainLimit }), Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard, PlainLinks,
+    TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }),
+    BlockDocument.configure({
+      onLimit: explainLimit,
+      onProtect: () => { document.getElementById('indent-feedback')!.textContent = inboxHint; },
+    }),
+    Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard, PlainLinks,
     Placeholder.configure({
       includeChildren: true,
       // A retained native editor can load while inactive (e.g. a background tab).

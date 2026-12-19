@@ -176,6 +176,7 @@ const CalendarDays = memo(function CalendarDays({
 
 function DateHeader({
   date,
+  active,
   onSelect,
   colors,
   marked,
@@ -185,6 +186,7 @@ function DateHeader({
   desktop = false,
 }: {
   date: string;
+  active: boolean;
   onSelect: (day: string) => void;
   colors: AppColors;
   marked: Set<string>;
@@ -508,7 +510,7 @@ function DateHeader({
           importantForAccessibility={expanded ? "no-hide-descendants" : "auto"}
         >
           <DateStrip date={date} markers={dots(addDays(date, -10), 21)} colors={colors}
-            height={stripHeight} enabled={!expanded && !compact} reduce={reduce} onSelect={switchDay} />
+            height={stripHeight} enabled={active && !expanded && !compact} reduce={reduce} onSelect={switchDay} />
         </Animated.View>
         <Animated.View
           testID="calendar-month-view"
@@ -1807,6 +1809,7 @@ export function DailyInbox(props: DailyInboxProps) {
       <>
         <DateHeader
           date={date}
+          active={active}
           onSelect={select}
           colors={colors}
           marked={marked}

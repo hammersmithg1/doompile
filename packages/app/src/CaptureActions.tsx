@@ -78,9 +78,10 @@ export function CaptureActions({
   };
   const links = documentLinks(fragment ?? item.node);
   const empty = item.kind === "text" && !item.text.trim();
-  const plain =
+  const canEdit =
     item.node.type === "paragraph" &&
-    (item.node.content ?? []).every((n) => n.type === "hardBreak" || (n.type === "text" && !n.marks?.length));
+    (item.node.content ?? []).every((n) =>
+      n.type === "hardBreak" || (n.type === "text" && (!n.marks?.length || (empty && !n.text?.trim()))));
   const done = (ok: boolean) => {
     if (ok) {
       Keyboard.dismiss();
@@ -243,7 +244,7 @@ export function CaptureActions({
               onPress={() => done(repository.captureToTask(day, item.id, item.node))}
             />
           )}
-          {plain && (
+          {canEdit && (
             <Action
               label="Редактировать"
               colors={colors}

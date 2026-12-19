@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps, type ReactNode } from "react";
-import { Animated, Pressable, Platform, StyleSheet, Text, View, type PressableProps } from "react-native";
+import { Animated, Pressable, Platform, StyleSheet, View, type PressableProps } from "react-native";
 import { haptic, Icon, IconButton, useListAction } from "./Ui";
 import { useHorizontalDrag } from "./horizontal";
 import { useReducedMotion } from "./useReducedMotion";
@@ -252,20 +252,26 @@ export function SwipeActions({
               size={hot ? 22 : 19}
               color={action.danger ? colors.danger : hot ? colors.onLime : colors.text}
             />
-            <Text
+            <Animated.Text
               numberOfLines={1}
               style={{
+                opacity: offset.interpolate({
+                  inputRange: [-width, 12 - width, width - 12, width],
+                  outputRange: [1, 0, 0, 1],
+                  extrapolate: "clamp",
+                }),
                 fontSize: 11,
                 fontWeight: "600",
                 color: action.danger ? colors.danger : hot ? colors.onLime : colors.text,
               }}
             >
               {action.hint}
-            </Text>
+            </Animated.Text>
           </Pressable>
         </Animated.View>
       )}
-      <Animated.View style={{ transform: [{ translateX: offset }] }}>
+      <Animated.View style={{ transform: [{ translateX: offset }],
+        backgroundColor: side ? colors.background : undefined }}>
         {children(control, canTap)}
       </Animated.View>
       {tray && (
