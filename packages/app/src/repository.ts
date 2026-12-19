@@ -93,7 +93,7 @@ const writeError = "Не удалось сохранить на устройст
 // only use a snapshot whose exact generation has already reached local storage.
 export class NotesRepository {
   private notes = new Map<string, Note>();
-  private taskPagesBySource = new Map<string, Note[]>();
+  private index?: { generation: number; notes: Note[]; trash: Note[]; taskPagesBySource: Map<string, Note[]> };
   private pending = new Map<string, Pending>();
   private versions: CachedVersion[] = [];
   private checkpointAt = new Map<string, number>();
@@ -113,7 +113,6 @@ export class NotesRepository {
   // Only use a cursor for snapshots this process has received and persisted.
   private cursor?: string;
   private committedText: string | null = null;
-  private emittedGeneration = -1;
   private blocked = new Map<string, { operation: Pending; error: RemoteError }>();
   private draftIds = new Map<string, string>();
   private undoOriginal: { id: string; note: Note } | null = null;
@@ -183,7 +182,7 @@ export class NotesRepository {
     };
   }
   private install(cache: Cache) {
-    this.emittedGeneration = -1;
+    this.index = undefined;
     this.notes = new Map(cache.notes.map((n) => [n.id, n]));
     this.pending = new Map(cache.pending.map((p) => [p.note.id, p]));
     this.versions = cache.history ?? [];
@@ -237,6 +236,32 @@ export class NotesRepository {
       });
     return this.refreshing;
   }
+  /** A server acknowledgement can be newer than the last published snapshot
+   * while its disk write is completing. Edits must use both its content and
+   * revision, without exposing a download to the UI before it is durable. */
+  private currentIndex() {
+    if (this.index?.generation === this.generation) return this.index;
+    const notes: Note[] = [];
+    const trash: Note[] = [];
+    const taskPagesBySource = new Map<string, Note[]>();
+    for (const note of this.notes.values()) {
+      if (note.deletedAt) continue;
+      if (inTrash(note)) {
+        trash.push(note);
+        continue;
+      }
+      notes.push(note);
+      const source = note.content.attrs?.taskSourceId;
+      if (!source) continue;
+      const pages = taskPagesBySource.get(source) ?? [];
+      pages.push(note);
+      taskPagesBySource.set(source, pages);
+    }
+    notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    trash.sort((a, b) => String(b.content.attrs?.trashedAt).localeCompare(String(a.content.attrs?.trashedAt)));
+    this.index = { generation: this.generation, notes, trash, taskPagesBySource };
+    return this.index;
+  }
   private emit(status = this.snapshot.status, error = this.snapshot.error, force = false) {
     for (const [id, failure] of this.blocked)
       if (!sameMutation(this.pending.get(id), failure.operation)) this.blocked.delete(id);
@@ -245,28 +270,7 @@ export class NotesRepository {
       error = blocked.error.message;
       if (status === "saved" || status === "offline") status = "error";
     }
-    let { notes, trash } = this.snapshot;
-    if (this.emittedGeneration !== this.generation) {
-      notes = [];
-      trash = [];
-      this.taskPagesBySource.clear();
-      for (const note of this.notes.values()) {
-        if (note.deletedAt) continue;
-        if (inTrash(note)) {
-          trash.push(note);
-          continue;
-        }
-        notes.push(note);
-        const source = note.content.attrs?.taskSourceId;
-        if (!source) continue;
-        const pages = this.taskPagesBySource.get(source) ?? [];
-        pages.push(note);
-        this.taskPagesBySource.set(source, pages);
-      }
-      notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      trash.sort((a, b) => String(b.content.attrs?.trashedAt).localeCompare(String(a.content.attrs?.trashedAt)));
-    }
-    this.emittedGeneration = this.generation;
+    const { notes, trash } = this.currentIndex();
     if (
       !force && notes === this.snapshot.notes &&
       status === this.snapshot.status &&
@@ -416,7 +420,7 @@ export class NotesRepository {
   /** A day backup keeps dailyDate for restoration. It must never become
    * the target of an editor, capture, shared item or arriving voice memo. */
   private activeDay(date: string) {
-    return this.snapshot.notes.find((note) => dailyNoteDate(note) === date);
+    return this.currentIndex().notes.find((note) => dailyNoteDate(note) === date);
   }
   ensureDaily(date: string): string {
     if (!this.writable) {
@@ -650,7 +654,7 @@ export class NotesRepository {
       } };
       return this.archiveWithTasks(note, backup, { ...note, updatedAt: now, deletedAt: now });
     }
-    for (const day of this.snapshot.notes) {
+    for (const day of this.currentIndex().notes) {
       const date = dailyNoteDate(day);
       if (!date) continue;
       for (const item of dailyCaptures(day)) {
@@ -670,7 +674,7 @@ export class NotesRepository {
   /** Materialize any unopened checkboxes before their source leaves the index.
    * Keep the original day ID on links, even when the backup has another ID. */
   private archiveWithTasks(source: Note, archive: Note, ...others: Note[]) {
-    const linked = new Set(this.snapshot.notes.map(taskOriginKey));
+    const linked = new Set(this.currentIndex().notes.map(taskOriginKey));
     const pages: Note[] = [];
     const used = new Set<string>();
     for (const task of library([source]).tasks) {
@@ -693,7 +697,7 @@ export class NotesRepository {
    * parent was in Trash. Rejoin by stable item ID, never by title or index. */
   private rejoinTasks(source: Note): Note {
     const pages = new Map<string, Task>();
-    for (const note of this.taskPagesBySource.get(source.id) ?? []) {
+    for (const note of this.currentIndex().taskPagesBySource.get(source.id) ?? []) {
       const task = pageTask(note);
       const key = taskOriginKey(note);
       if (task && key) pages.set(key, task);
@@ -763,7 +767,7 @@ export class NotesRepository {
       let page: Note = { ...note, updatedAt: now, content: withoutTrash(note.content) };
       const key = taskOriginKey(page);
       if (key) {
-        const owner = this.snapshot.notes.find((n) => taskOriginKey(n) === key);
+        const owner = this.currentIndex().notes.find((n) => taskOriginKey(n) === key);
         if (owner) {
           // A new rich page now owns this same checkbox. Restore the earlier
           // document as a separate note, leaving both documents untouched.
@@ -771,7 +775,7 @@ export class NotesRepository {
           for (const field of ["taskOnly", "taskStatus", "taskPinned", "taskDeadline", "taskSourceId", "taskSourceItem"]) delete attrs[field];
           page.content = { ...page.content, attrs };
         } else {
-          const linked = library(this.snapshot.notes).tasks.find((task) => task.key === key);
+          const linked = library(this.currentIndex().notes).tasks.find((task) => task.key === key);
           if (linked) {
             const content = pageChanges(page, {
               date: linked.date, pinned: linked.pinned, status: linked.status,
@@ -824,7 +828,7 @@ export class NotesRepository {
     }
     const source = this.notes.get(task.noteId);
     if (!source || !task.path) return "";
-    const existing = task.taskId && this.taskPagesBySource.get(source.id)?.find((n) => taskOriginKey(n) === task.key);
+    const existing = task.taskId && this.currentIndex().taskPagesBySource.get(source.id)?.find((n) => taskOriginKey(n) === task.key);
     if (existing) return existing.id;
     const proposed = task.taskId || legacyItemId(task);
     const id = !task.taskId && this.notes.has(proposed) ? uuid() : proposed;
@@ -850,7 +854,7 @@ export class NotesRepository {
     const edits = [this.changedDocument(note, content)];
     if (task.path) {
       const page = task.pageId ? this.notes.get(task.pageId)
-        : task.taskId ? this.taskPagesBySource.get(task.noteId)?.find((n) => taskOriginKey(n) === task.key) : undefined;
+        : task.taskId ? this.currentIndex().taskPagesBySource.get(task.noteId)?.find((n) => taskOriginKey(n) === task.key) : undefined;
       if (page) {
         if (page.deletedAt || inTrash(page) || taskOriginKey(page) !== task.key ||
             (page.content.attrs?.taskUrl ?? undefined) !== task.sourceUrl) return false;
@@ -884,7 +888,7 @@ export class NotesRepository {
         }
       }
     }
-    const links = this.taskPagesBySource.get(after.id);
+    const links = this.currentIndex().taskPagesBySource.get(after.id);
     if (!links?.length) return edits;
     const old = new Map(library([before]).tasks.map((item) => [item.key, item]));
     const tasks = new Map(library([after]).tasks.map((item) => [item.key, item]));
@@ -945,7 +949,7 @@ export class NotesRepository {
 
   openOccurrence(event: Event): string {
     if (!event.virtual) return this.notes.get(event.note.id)?.deletedAt === null ? event.note.id : "";
-    const index = agendaIndex(this.snapshot.notes);
+    const index = agendaIndex(this.currentIndex().notes);
     const slot = index
       .on(event.date)
       .find((item) => item.rootId === event.rootId && item.occurrence === event.occurrence);

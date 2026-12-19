@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dailyNoteId } from "../src/daily";
+import { dailyCaptures, dailyNoteId, quickCaptureNode } from "../src/daily";
+import { mergeNotes } from "../src/merge";
 import { assets, messageDelivery, transferState, workspaceDelivery } from "../src/delivery";
 import { MediaChecks } from "../src/media-checks";
 import { newNote, uuid, type Note, type Storage } from "../src/model";
@@ -98,6 +99,79 @@ test("an older daily ACK confirms only unchanged rows and never a later edit", a
   assert.equal(status(second), "confirmed");
   assert.equal(status(third), "failed");
 });
+
+for (const action of ["undo", "append"] as const) {
+  test(`${action} during deletion ACK persistence keeps the merged day and receipt identities on both clients`, async () => {
+    const { storage, remote, repo, note } = await fixture();
+    const target = repo.createFromDraft(date, "План");
+    const other = repo.appendDailyCapture(date, "Позвонить");
+    await repo.flush();
+    await repo.sync();
+    const original = note();
+    const [receipt] = dailyCaptures(original);
+    const writing = gate(), release = gate();
+    const save = storage.setItem;
+    const put = remote.put;
+    let deletion: Note | undefined;
+    const incoming = uuid();
+    const revisions: number[] = [];
+    remote.put = async (item, base) => {
+      if (item.id !== original.id) return put(item, base);
+      revisions.push(base);
+      if (!deletion) {
+        // The deleting client receives another client's new message with its ACK.
+        const at = new Date(Date.parse(original.updatedAt) + 1).toISOString();
+        const extra = quickCaptureNode(incoming, "Изменение с ноутбука", at);
+        const merged = mergeNotes(original, item, {
+          ...original, content: { ...original.content, content: [...original.content.content!, extra] },
+        });
+        const ack = await put(merged, base);
+        assert.ok("note" in ack);
+        deletion = ack.note;
+        return ack;
+      }
+      // The real API three-way merges a stale write against its base revision.
+      const changed = base === deletion.revision ? item : mergeNotes(original, item, deletion);
+      return put(changed, deletion.revision);
+    };
+    storage.setItem = async (key, value) => {
+      if (deletion && !JSON.parse(value).pending.length) {
+        writing.open();
+        await release.wait;
+      }
+      await save(key, value);
+    };
+    assert.ok(repo.trashNote(target));
+    await writing.wait;
+    // Publication waits for disk even though the next edit needs the newer base.
+    assert.deepEqual(dailyCaptures(note()).map(item => item.id), [other]);
+    const expected = [other, incoming];
+    try {
+      if (action === "undo") {
+        assert.ok(repo.restoreTrash(target));
+        expected.unshift(receipt.id);
+      } else {
+        expected.push(repo.appendDailyCapture(date, "Следующее"));
+      }
+      assert.deepEqual(dailyCaptures(note()).map(item => item.id), expected);
+    } finally {
+      release.open();
+    }
+    await repo.flush();
+    await repo.sync();
+    const second = new NotesRepository({ async getItem() { return null; }, async setItem() {} }, "other", remote);
+    await second.load();
+    await second.sync();
+    for (const client of [repo, second]) {
+      const current = client.getSnapshot();
+      const day = current.notes.find(item => item.id === original.id)!;
+      assert.deepEqual(dailyCaptures(day).map(item => item.id), expected);
+      assert.equal(current.trash.some(item => item.id === target), action === "append");
+      if (action === "undo") assert.equal(dailyCaptures(day)[0].noteId, target);
+    }
+    assert.deepEqual(revisions, [original.revision, original.revision + 1]);
+  });
+}
 
 test("a meeting link needs its document and every required file, independent of other messages", async () => {
   const { note, repo, remote } = await fixture();
