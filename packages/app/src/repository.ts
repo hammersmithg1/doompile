@@ -441,7 +441,7 @@ export class NotesRepository {
     return this.saveDraftNotes(next) ? captureId : "";
   }
 
-  createFromDraft(date: string, text: string, photoId?: string) {
+  createFromDraft(date: string, text: string, photoId?: string, document?: JSONContent) {
     if (!this.writable || (photoId && !uuidPattern.test(photoId))) return "";
     const note = newNote();
     const captureId = uuid();
@@ -450,9 +450,9 @@ export class NotesRepository {
       type: "doc",
       attrs: { editorVersion: 2, sourceDate: date, inboxOriginId: captureId },
       content: [
-        ...(body || !photoId ? blocksFromText(body) : []),
+        ...(document?.content ?? (body || !photoId ? blocksFromText(body) : [])),
         ...(photoId ? [{ type: "photo", attrs: { photoId, caption: "" } }] : []),
-        paragraph(),
+        ...(document && !photoId && document.content?.at(-1)?.type === "paragraph" ? [] : [paragraph()]),
       ],
     };
     const daily = this.recordingDaily(date);

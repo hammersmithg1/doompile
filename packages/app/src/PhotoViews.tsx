@@ -13,6 +13,9 @@ export async function choosePhoto() {
   if (value) photoMime(value);
   return value;
 }
+export function cancelPhotoChoice() {
+  if (Platform.OS === "ios") NativeModules.DPPhotos.cancelPick();
+}
 
 export async function pastedMacPhoto(uri: string) {
   const value = (await NativeModules.DPPhotos.pastedImage(uri)) as string;

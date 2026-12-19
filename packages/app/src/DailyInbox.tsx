@@ -44,13 +44,15 @@ import { DayAgenda, MeetingSheet, Upcoming, WeekAgenda } from "./MeetingViews";
 import { Action, Choice, controls, DraftInput, Sheet } from "./Controls";
 import type { OpenSource } from "./library";
 import { CaptureActions } from "./CaptureActions";
-import { draftMessage, PendingWrite, sendDraft, type DailySessionStore } from "./drafts";
+import { clearLocalDraft, draftMessage, PendingWrite, sendDraft, type DailySession, type DailySessionStore } from "./drafts";
+import { ExpandedDraft } from "./ExpandedDraft";
+import type { EditorMediaAction } from "./recording-types";
 import { type AgendaIndex, type Event } from "./agenda";
 import { TaskCheck, TaskSheet } from "./TaskProperties";
 import { type Task, taskOrder } from "./library";
 import { browserPhoto, type Photos } from "./photos";
 import type { InboxCommand } from "./reminders";
-import { choosePhoto, pastedMacPhoto } from "./PhotoViews";
+import { cancelPhotoChoice, choosePhoto, pastedMacPhoto } from "./PhotoViews";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
 import { haptic, Icon, IconButton, Rule, useListAction, webA11y } from "./Ui";
@@ -1030,6 +1032,7 @@ type DailyInboxProps = {
   tasks: Task[];
   repository: NotesRepository;
   renderEditor: (props: EditorProps) => ReactNode;
+  renderDraft: (props: EditorProps) => ReactNode;
   colors: AppColors;
   dark: boolean;
   onOpen: OpenSource;
@@ -1065,7 +1068,24 @@ export function DailyInbox(props: DailyInboxProps) {
   const setSession = store.update;
   const { date, days } = session;
   const draft = session.drafts[date] ?? "";
+  const structured = session.documents?.[date];
   const photo = session.photoDrafts[date] || "";
+  const [expandedDay, setExpandedDay] = useState<string>();
+  const [discarded, setDiscarded] = useState<{
+    date: string;
+    text: string;
+    photo: string;
+    document: typeof structured;
+  }>();
+  useEffect(() => {
+    if (!discarded) return;
+    if (date !== discarded.date || draft || structured || photo) { setDiscarded(undefined); return; }
+    const timer = setTimeout(() => setDiscarded(undefined), 15000);
+    return () => clearTimeout(timer);
+  }, [discarded, date, draft, structured, photo]);
+  useEffect(() => {
+    if (!active || command || date !== expandedDay) setExpandedDay(undefined);
+  }, [active, command, date, expandedDay]);
   const [options, setOptions] = useState(false);
   const [week, setWeek] = useState(false);
   const [meetingDay, setMeetingDay] = useState<string | null>(null);
@@ -1100,7 +1120,8 @@ export function DailyInbox(props: DailyInboxProps) {
   const transport = hasTransport(recordingState);
   const holding = !!recordingState.held && recordingState.phase !== "idle";
   const [composerFocused, setComposerFocused] = useState(false);
-  const [shortViewport, setShortViewport] = useState(false);
+  const [availableHeight, setAvailableHeight] = useState(0);
+  const shortViewport = availableHeight > 0 && availableHeight < 490;
   const [composerWidth, setComposerWidth] = useState(0);
   const [feedWidth, setFeedWidth] = useState(0);
   const [feedHeight, setFeedHeight] = useState(0);
@@ -1108,15 +1129,18 @@ export function DailyInbox(props: DailyInboxProps) {
   const isActive = useRef(active);
   isActive.current = active;
   const { width: viewportWidth } = useWindowDimensions();
-  const longDraft = draft.length > 90 || draft.includes("\n");
+  const longDraft = !!structured || draft.length > 90 || draft.includes("\n");
   // Keep the text column and the send button in place when a long caption
   // gets a second action. The side controls share the existing height.
-  const stacked = !desktop && viewportWidth < 430 && longDraft;
+  const stacked = !structured && !desktop && viewportWidth < 430 && longDraft;
   // In a browser, pressing a feed action blurs the field before the click.
   // Expanding the week on blur would move that action out from under the pointer.
   const compactCalendar = !desktop && shortViewport && (Platform.OS === "web" || composerFocused);
-  // Five 22 pt lines and bottom padding keep the last line legible at the scroll limit.
-  const composerLimit = compactCalendar ? 120 : 140;
+  // Keep the first inbox row in reach above the keyboard. Grow further when
+  // we have the space, including on a phone with an external keyboard.
+  const composerLimit = desktop || !availableHeight ? 180 : compactCalendar
+    ? Math.max(88, Math.min(196, availableHeight - 266))
+    : Math.max(132, Math.min(242, Math.round(availableHeight * .35)));
   const hintStore = compactCalendar || holding || transport ? undefined : store;
   useLayoutEffect(() => {
     if (Platform.OS !== "web" || !active) return;
@@ -1135,10 +1159,12 @@ export function DailyInbox(props: DailyInboxProps) {
     input.style.height = `${height}px`;
     if (naturalHeight > height) input.scrollTop = caretAtEnd ? naturalHeight : previousScroll;
     setInputHeight(height);
-  }, [draft, viewportWidth, composerWidth, composerLimit, active, transport, photo]);
+  }, [draft, viewportWidth, composerWidth, composerLimit, active, transport, photo, expandedDay, structured]);
   const setDate = (value: string) => setSession((old) => ({ ...old, date: value }));
-  const setDraft = (value: string) =>
+  const setDraft = (value: string) => {
+    if (!value) setInputHeight(composerMinHeight);
     setSession((old) => ({ ...old, drafts: { ...old.drafts, [date]: value } }));
+  };
   const scroll = useRef<ScrollView>(null);
   const viewportHeight = useRef(0);
   const contentHeight = useRef(0);
@@ -1496,14 +1522,28 @@ export function DailyInbox(props: DailyInboxProps) {
   function setPhoto(value: string) {
     setSession((old) => ({ ...old, photoDrafts: { ...old.photoDrafts, [date]: value } }));
   }
-  const choosingPhoto = useRef(false);
+  const choosingPhoto = useRef<symbol | null>(null);
+  const [picking, setPicking] = useState(false);
+  function cancelPick() {
+    if (!choosingPhoto.current) return;
+    choosingPhoto.current = null;
+    setPicking(false);
+    cancelPhotoChoice();
+  }
+  useEffect(() => () => {
+    if (choosingPhoto.current) {
+      choosingPhoto.current = null;
+      cancelPhotoChoice();
+    }
+  }, []);
   async function pick(file?: File | string, replace = false) {
     if (inFlight.current || choosingPhoto.current) return;
     if (photo && !replace) {
       setError("Сначала отправь или убери выбранное фото.");
       return;
     }
-    choosingPhoto.current = true;
+    const choice = choosingPhoto.current = Symbol();
+    setPicking(true);
     setOptions(false);
     setError("");
     try {
@@ -1512,11 +1552,15 @@ export function DailyInbox(props: DailyInboxProps) {
         : file
           ? browserPhoto(file)
           : choosePhoto());
-      if (value) setPhoto(value);
+      if (value && choosingPhoto.current === choice && (store.getSnapshot().photoDrafts[date] || "") === photo)
+        setPhoto(value);
     } catch {
-      setError("Не удалось открыть фото. Попробуй другое изображение.");
+      if (choosingPhoto.current === choice) setError("Не удалось открыть фото. Попробуй другое изображение.");
     } finally {
-      choosingPhoto.current = false;
+      if (choosingPhoto.current === choice) {
+        choosingPhoto.current = null;
+        setPicking(false);
+      }
     }
   }
   useEffect(() => {
@@ -1541,7 +1585,7 @@ export function DailyInbox(props: DailyInboxProps) {
       node?.removeEventListener("drop", paste);
       node?.removeEventListener("dragover", drag);
     };
-  }, [active, date, photo, recordingState.phase]);
+  }, [active, date, photo, recordingState.phase, expandedDay, structured]);
   useEffect(() => {
     if (!active || loading || !command || date !== command.date) return;
     const frame = requestAnimationFrame(() => {
@@ -1562,24 +1606,50 @@ export function DailyInbox(props: DailyInboxProps) {
     });
     return () => cancelAnimationFrame(frame);
   }, [active, loading, command, date, photo]);
-  function clearDraft(submitted: string) {
+  function expand() {
+    if (loading || !isActive.current || choosingPhoto.current || inFlight.current) return;
+    setOptions(false);
+    setError("");
+    setExpandedDay(date);
+  }
+  function discard() {
+    const { drafts, documents, photoDrafts } = store.getSnapshot();
+    const text = drafts[date] ?? "";
+    const image = photoDrafts[date] ?? "";
+    const document = documents?.[date];
+    if (text || document || image) setDiscarded({ date, text, photo: image, document });
+    setSession((old) => clearLocalDraft(old, date));
+    setExpandedDay(undefined);
+    setInputHeight(composerMinHeight);
+    setError("");
+  }
+  function restore() {
+    if (!discarded || date !== discarded.date) return;
+    setSession((old) => old.drafts[date] || old.documents?.[date] || old.photoDrafts[date] ? old : {
+      ...old,
+      drafts: { ...old.drafts, [date]: discarded.text },
+      photoDrafts: { ...old.photoDrafts, [date]: discarded.photo },
+      documents: discarded.document ? { ...old.documents, [date]: discarded.document } : old.documents,
+      draftVersion: (old.draftVersion ?? 0) + 1,
+    });
+    setDiscarded(undefined);
+  }
+  function clearDraft(submitted: string, document: DailySession["documents"]) {
     if (Platform.OS !== "web" && latest.current.date === date && latest.current.draft === submitted)
       composerRef.current?.clear();
-    setSession((old) => ({
-      ...old,
-      drafts: { ...old.drafts, [date]: old.drafts[date] === submitted ? "" : old.drafts[date] },
-      photoDrafts: {
-        ...old.photoDrafts,
-        [date]: old.photoDrafts[date] === photo ? "" : old.photoDrafts[date],
-      },
-    }));
+    setSession((old) => (old.drafts[date] ?? "") === submitted && old.documents?.[date] === document?.[date] &&
+      (old.photoDrafts[date] ?? "") === photo ? clearLocalDraft(old, date) : old);
     setInputHeight(composerMinHeight);
     haptic();
   }
   async function send(
     as: "message" | "note" | "task" = "message",
     submitted = store.getSnapshot().drafts[date] ?? "",
+    record?: EditorMediaAction,
   ) {
+    const documents = store.getSnapshot().documents;
+    const document = documents?.[date];
+    if (document && as !== "note") { expand(); return; }
     const value = submitted.trim();
     if (
       loading ||
@@ -1597,12 +1667,12 @@ export function DailyInbox(props: DailyInboxProps) {
     }
     const quick = as === "message" && !photo;
     if (!quick) inFlight.current = true;
-    if (photo) setSending(true);
+    if (!quick) setSending(true);
     try {
       const id = await sendDraft(
         repository,
         photos,
-        { date, text: value, photo, kind: as },
+        { date, text: value, photo, kind: as, document },
         (captureId) => {
           revealId.current = captureId;
           if (!quick) return;
@@ -1615,13 +1685,20 @@ export function DailyInbox(props: DailyInboxProps) {
         },
         quick ? store : undefined,
       );
-      if (!quick) clearDraft(submitted);
+      if (!quick) clearDraft(submitted, documents);
       if (as === "note" && isActive.current) {
+        setExpandedDay(undefined);
         props.onOpenDraft(id);
+        const note = record && repository.getSnapshot().notes.find((n) => n.id === id);
+        if (record && note) void recordings?.editorAction(record, note);
       } else if (isActive.current && as === "task") setReceipt("Задача добавлена");
       else if (isActive.current) AccessibilityInfo.announceForAccessibility("В инбоксе");
     } catch (error) {
-      if (!(error instanceof PendingWrite)) setError(draftMessage(error));
+      if (error instanceof PendingWrite) {
+        // The global save alert can finish this write and clear this exact draft.
+        // Leave the draft visible in its compact view until the retry succeeds.
+        if (as === "note") setExpandedDay(undefined);
+      } else setError(draftMessage(error));
     } finally {
       if (!quick) {
         inFlight.current = false;
@@ -1651,7 +1728,7 @@ export function DailyInbox(props: DailyInboxProps) {
       label="Добавить фото, заметку или встречу"
       testID="capture-options"
       colors={colors}
-      disabled={loading || !active || sending || recordingState.active?.kind === "voice"}
+      disabled={loading || !active || sending || picking || recordingState.active?.kind === "voice"}
       onPress={() => {
         Keyboard.dismiss();
         setOptions(true);
@@ -1660,16 +1737,16 @@ export function DailyInbox(props: DailyInboxProps) {
       style={{ width: 44, height: 44 }}
     />
   );
-  const sendButton =
+  const sendButton = structured ? null :
     draft.trim() || photo ? (
       <IconButton
         name="arrow-up"
-        label="Отправить заметку"
+        label="Отправить сообщение"
         testID="send-capture"
         keepTextFocus={composerFocused && !photo}
         colors={colors}
         iconColor={colors.onLime}
-        disabled={loading || !active || sending}
+        disabled={loading || !active || sending || picking}
         onPress={() => void send()}
         style={{
           backgroundColor: colors.lime,
@@ -1933,6 +2010,13 @@ export function DailyInbox(props: DailyInboxProps) {
       setSession,
     ],
   );
+  if (expandedDay === date) return (
+    <ExpandedDraft key={date} {...{ date, store, colors, dark, desktop, active, sending, error, recordings, discard }}
+      render={props.renderDraft}
+      collapse={() => { if (!inFlight.current) setExpandedDay(undefined); }}
+      create={(record) => void send("note", undefined, record)}
+    />
+  );
   return (
     <View
       style={[s.root, desktop && s.desktopRoot]}
@@ -1944,7 +2028,7 @@ export function DailyInbox(props: DailyInboxProps) {
               // Keep a full message visible above a growing draft. Reserve
               // the space as soon as the keyboard opens, so the calendar
               // does not jump when the text wraps or the message is sent.
-              if (height > 0) setShortViewport(height < 490);
+              if (height > 0) setAvailableHeight(Math.round(height));
             }
       }
       pointerEvents={active ? "auto" : "none"}
@@ -1953,6 +2037,18 @@ export function DailyInbox(props: DailyInboxProps) {
       {...webA11y({ hidden: !active })}
     >
       {feed}
+      {picking && (
+        <View testID="picking-photo" style={[controls.row, { paddingHorizontal: 16 }]}>
+          <Text accessibilityLiveRegion="polite" style={{ color: colors.muted, flex: 1 }}>Открываем фото…</Text>
+          <IconButton name="x" colors={colors} label="Отменить выбор фото" testID="cancel-photo" onPress={cancelPick} />
+        </View>
+      )}
+      {discarded && !draft && !structured && !photo && (
+        <Pressable testID="restore-draft" accessibilityRole="button" onPress={restore}
+          style={{ minHeight: 44, alignSelf: "center", justifyContent: "center", paddingHorizontal: 16 }}>
+          <Text accessibilityLiveRegion="polite" style={{ color: colors.accent }}>Вернуть черновик</Text>
+        </Pressable>
+      )}
       {tip && !transport && !holding && !draft && !photo && !recordingState.error && (
         <Pressable
           testID="hands-free"
@@ -1996,7 +2092,7 @@ export function DailyInbox(props: DailyInboxProps) {
               <Pressable
                 onPress={() => setPhoto("")}
                 testID="discard-photo"
-                disabled={sending}
+                disabled={sending || picking}
                 accessibilityLabel="Убрать фото"
                 accessibilityRole="button"
                 style={[s.thumb, stacked && { position: "absolute", left: 5, top: 5, width: 44 }]}
@@ -2014,6 +2110,12 @@ export function DailyInbox(props: DailyInboxProps) {
             )}
             {holding ? (
               <VoiceRecordingHint state={recordingState} controller={recordings} colors={colors} />
+            ) : structured ? (
+              <Pressable accessibilityRole="button" testID="structured-draft" onPress={expand}
+                style={{ flex: 1, minHeight: 44, padding: 6, justifyContent: "center" }}>
+                <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 13 }}>Черновик заметки</Text>
+                <Text numberOfLines={2} style={{ color: colors.text, fontSize: 16 }}>{draft || "Продолжить"}</Text>
+              </Pressable>
             ) : (
               <DraftInput
                 // UIKit retains the foreground attributes of native-owned text.
@@ -2044,10 +2146,13 @@ export function DailyInbox(props: DailyInboxProps) {
                 onContentSizeChange={
                   Platform.OS === "web"
                     ? undefined
-                    : (event) =>
-                        setInputHeight(
-                          Math.max(composerMinHeight, Math.min(140, event.nativeEvent.contentSize.height)),
-                        )
+                    : (event) => {
+                        const live = store.getSnapshot();
+                        // UIKit can report the previous multiline size after
+                        // clearing, switching days or returning from a sheet.
+                        if (live.date === date && live.drafts[date])
+                          setInputHeight(Math.max(composerMinHeight, event.nativeEvent.contentSize.height));
+                      }
                 }
                 value={draft}
                 editable={!loading && active && !sending}
@@ -2112,7 +2217,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 }}
                 style={[
                   s.composerInput,
-                  { height: Math.min(inputHeight, composerLimit) },
+                  { height: draft ? Math.min(inputHeight, composerLimit) : composerMinHeight },
                   stacked && !!photo && { paddingLeft: 8 },
                   {
                     color: colors.text,
@@ -2125,10 +2230,10 @@ export function DailyInbox(props: DailyInboxProps) {
               <IconButton
                 name="maximize2"
                 colors={colors}
-                label="Продолжить в заметке"
+                label="Развернуть черновик"
                 testID="expand-draft"
-                onPress={() => void send("note")}
-                disabled={sending}
+                onPress={expand}
+                disabled={sending || picking}
                 style={{
                   width: desktop ? 36 : 44,
                   height: 44,
@@ -2136,14 +2241,14 @@ export function DailyInbox(props: DailyInboxProps) {
                 }}
               />
             )}
-            {!holding && !photo && !draft && (
+            {desktop && !holding && !photo && !draft && !structured && (
               <IconButton
                 name="image"
                 label="Добавить фото"
                 testID="quick-photo"
                 colors={colors}
                 iconColor={colors.muted}
-                disabled={loading || !active || sending}
+                disabled={loading || !active || sending || picking}
                 onPress={() => void pick()}
               />
             )}
@@ -2183,14 +2288,14 @@ export function DailyInbox(props: DailyInboxProps) {
             onPress={() => void pick(undefined, !!photo)}
           />
           <Action
-            label={draft.trim() || photo ? "Продолжить в заметке" : "Длинная заметка"}
+            label={draft.trim() || photo || structured ? "Развернуть черновик" : "Длинная заметка"}
             colors={colors}
             icon="file-text"
-            detail="В инбоксе останется ссылка"
+            detail="Можно свернуть и продолжить позже"
             testID="draft-to-note"
-            onPress={() => void send("note")}
+            onPress={expand}
           />
-          {!photo && Boolean(draft.trim()) && (
+          {!photo && !structured && Boolean(draft.trim()) && (
             <Action
               label="Задача на день"
               icon="list-checks"
@@ -2483,7 +2588,6 @@ const s = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     minHeight: 54,
-    maxHeight: 154,
     padding: 5,
     borderWidth: 1,
     borderRadius: 27,
@@ -2497,7 +2601,6 @@ const s = StyleSheet.create({
     width: 0,
     minWidth: 0,
     minHeight: composerMinHeight,
-    maxHeight: 140,
     borderWidth: 0,
     paddingHorizontal: 3,
     paddingTop: 11,

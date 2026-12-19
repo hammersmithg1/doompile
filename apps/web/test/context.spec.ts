@@ -33,6 +33,14 @@ async function back(page: Page, info: TestInfo) {
   await page.getByTestId(info.project.name === "desktop" ? "nav-daily" : "back-to-notes").click();
   await expect(page.getByTestId("daily-composer")).toBeEditable();
 }
+async function choosePhoto(page: Page) {
+  const quick = page.getByTestId("quick-photo");
+  if (await quick.isVisible()) await quick.click();
+  else {
+    await page.getByTestId("capture-options").click();
+    await page.getByTestId("pick-photo").click();
+  }
+}
 
 test("Inbox gestures act on the intended item and trash restores the actual note", async ({ workspace: page }, info) => {
   const id = (value: string) => page.getByTestId(value);
@@ -181,6 +189,10 @@ test("A long draft is visible through editor startup without a second editable c
   await page.keyboard.insertText(" на неделю");
   await expect(last).toHaveText("Смета на неделю");
   await expect(editor.locator("h1")).toHaveText(title);
+  expect(await notes(page)).toEqual([]);
+  await page.getByTestId("create-draft-note").click();
+  await expect(page.getByTestId("collapse-draft")).toHaveCount(0);
+  await expect(last).toHaveText("Смета на неделю");
 
   // Close the pane so the cold path also runs on desktop. A 45-line note
   // is longer than the opening preview. Its end should appear before the
@@ -447,7 +459,7 @@ test("Queued photos keep the draft usable offline, retry a refused upload and se
   await page.context().setOffline(true);
   try {
     const choosing = page.waitForEvent("filechooser");
-    await page.getByTestId("quick-photo").click();
+    await choosePhoto(page);
     await (await choosing).setFiles(resolve("apps/web/public/brand/app-192.png"));
     await expect(page.getByTestId("draft-photo")).toBeVisible();
     await page.getByTestId("send-capture").click();
@@ -494,7 +506,7 @@ test("Quick photos use their own footprint and a caption shares the row with the
   const rows = page.locator('[data-testid^="daily-capture-"]');
   for (const caption of ["", "Кафе у воды"]) {
     const choosing = page.waitForEvent("filechooser");
-    await id("quick-photo").click();
+    await choosePhoto(page);
     await (await choosing).setFiles(resolve("apps/web/public/brand/app-192.png"));
     await expect(id("draft-photo")).toBeVisible();
     await expect(page.getByText("Напиши, добавь фото или запиши голосовое.")).toBeHidden();
@@ -513,7 +525,7 @@ test("Quick photos use their own footprint and a caption shares the row with the
   await capture(page, info, "photos-together");
   // A wide shot should not get a square inbox frame.
   const choosing = page.waitForEvent("filechooser");
-  await id("quick-photo").click();
+  await choosePhoto(page);
   const wide = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = 480;

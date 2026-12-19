@@ -11,14 +11,14 @@ import { PhotoEditor, choosePhoto } from "./PhotoViews";
 import { DoompileApp } from "./DoompileApp";
 import { NotesRepository } from "./repository";
 import { uuid, type Note } from "./model";
-import { confirmRecoveredDrafts, DailyDrafts, DailySessionStore, draftPrefix } from "./drafts";
+import { confirmRecoveredDrafts, DailyDrafts, DailySessionStore, draftPrefix, updateDraft } from "./drafts";
 import { TaskContext } from "./TaskProperties";
 import { isTaskNote } from "./task-pages";
 import { TrashButton } from "./NoteActions";
 import { DailyInbox } from "./DailyInbox";
 import { appColors } from "./theme";
 import { dailyNoteDate, dailyBodyDocument, localDateKey, noteParentId, noteIsFavorite } from "./daily";
-import { noteDocument } from "../../editor/src/content";
+import { blocksFromText, noteDocument } from "../../editor/src/content";
 import { HistoryPanel } from "./HistoryPanel";
 import type { EditorMediaAction, EditorMediaState, RecordingEnvironment } from "./recording-types";
 import { useRecordings } from "./useRecordings";
@@ -298,7 +298,7 @@ export function Workspace({
       if (current !== today) {
         setToday(current);
         setDailySession((old) =>
-          old.date === today && !old.drafts[today] && !old.taskDrafts[today] && !old.photoDrafts[today]
+          old.date === today && !old.drafts[today] && !old.taskDrafts[today] && !old.photoDrafts[today] && !old.documents?.[today]
             ? { ...old, date: current, days: [current], scrollOffset: 0 }
             : old,
         );
@@ -362,15 +362,23 @@ export function Workspace({
       shortcutsReady={state.ready && draftState === "ready"}
       onShortcut={(action) => {
         openDay(action.date);
-        if (action.text)
-          setDailySession((old) => ({
-            ...old,
-            draftVersion: (old.draftVersion ?? 0) + 1,
-            drafts: {
-              ...old.drafts,
-              [action.date]: [old.drafts[action.date], action.text].filter(Boolean).join("\n\n"),
-            },
-          }));
+        if (action.text) {
+          const text = action.text;
+          setDailySession((old) => {
+            const rich = old.documents?.[action.date];
+            if (rich) return updateDraft(old, action.date, {
+              ...rich, content: [...(rich.content ?? []), ...blocksFromText("\n" + text)],
+            });
+            return {
+              ...old,
+              draftVersion: (old.draftVersion ?? 0) + 1,
+              drafts: {
+                ...old.drafts,
+                [action.date]: [old.drafts[action.date], text].filter(Boolean).join("\n\n"),
+              },
+            };
+          });
+        }
         setCommand(action);
       }}
       renderReminders={({ dark }) => reminders(appColors(dark))}
@@ -499,6 +507,7 @@ export function Workspace({
           photos={photos}
           repository={repository}
           renderEditor={editorWithMedia}
+          renderDraft={renderEditor}
           recordings={recordings}
           recordingState={audio}
           colors={appColors(dark)}
