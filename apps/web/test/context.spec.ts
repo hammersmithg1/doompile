@@ -1032,6 +1032,7 @@ test("Scheduled meetings share the previous brief while keeping separate editabl
   await back(page, info);
   await expect(page.locator('[data-testid^="event-"]').first()).toContainText("Планирование недели");
   await capture(page, info, "agenda-dark");
+  if (info.project.name === "iphone") await id("calendar-toggle").click();
   await id("open-week").click();
   await expect(id("week-day-" + day)).toBeVisible();
   await capture(page, info, "week-schedule-dark");

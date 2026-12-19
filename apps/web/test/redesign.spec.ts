@@ -77,8 +77,8 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
     await expect(page.getByTestId('nav-profile')).not.toBeFocused();
   }
   if (mobile) {
-    const weekEnd = addDays(day, 6 - ((date.getDay() + 6) % 7));
-    await page.getByTestId(`date-${weekEnd}`).focus();
+    const lastVisible = addDays(day, 3);
+    await page.getByTestId(`date-${lastVisible}`).focus();
     let reachedDocument = false;
     // The day's agenda and task controls come before the document link.
     for (let index = 0; index < 8; index++) {
@@ -124,7 +124,9 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await page.getByRole('checkbox', { name: 'Собрать идеи для главного экрана' }).check();
   const multilineDraft = Array.from({ length: 8 }, (_, index) => `Строка ${index + 1}: сохранить мысль`).join('\n');
   await composer.fill(multilineDraft);
-  await expect(composer).toHaveCSS('height', '140px');
+  await expect.poll(async () => (await composer.boundingBox())!.height).toBeGreaterThan(170);
+  const expandedHeight = (await composer.boundingBox())!.height;
+  expect(expandedHeight).toBeLessThanOrEqual(mobile ? 242 : 180);
   const box = await composer.boundingBox();
   const expand = await page.getByTestId('expand-draft').boundingBox();
   expect(expand!.x).toBeGreaterThanOrEqual(box!.x + box!.width - 1);
@@ -133,7 +135,7 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await composer.fill('Короткая мысль');
   await expect(composer).toHaveCSS('height', '44px');
   await composer.fill(multilineDraft);
-  await expect(composer).toHaveCSS('height', '140px');
+  await expect.poll(async () => (await composer.boundingBox())!.height).toBe(expandedHeight);
   await composer.fill('');
   await expect(composer).toHaveCSS('height', '44px');
   await expect(page.getByTestId('record-microphone')).toBeVisible();
@@ -166,7 +168,7 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(composer).toHaveValue('Черновик сегодняшней мысли');
   await page.getByTestId('calendar-toggle').click();
   await capture(page, info, 'calendar-expanding');
-  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', mobile ? '294px' : '342px');
+  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', mobile ? '317px' : '342px');
   await capture(page, info, 'calendar-expanded-dark');
   const month = await page.getByTestId('calendar-month').innerText();
   await page.getByTestId('next-month').click();
@@ -175,7 +177,7 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(page.getByTestId('calendar-month')).toHaveText(month);
   await page.getByTestId(`date-${day}`).click();
   if (mobile) await page.getByTestId('calendar-toggle').click();
-  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', mobile ? '42px' : '0px');
+  await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', mobile ? '48px' : '0px');
   const feed = page.getByTestId('daily-scroll');
   const boundary = page.getByTestId('previous-day');
   // RN Web's host replaces scrollTo with the native {x,y} API. Scroll the

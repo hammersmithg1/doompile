@@ -40,12 +40,13 @@ import {
   emptyDailyDocument,
   localDateKey,
 } from "./daily";
-import { DayAgenda, MeetingSheet, Upcoming, WeekAgenda } from "./MeetingViews";
+import { DayActions, DayAgenda, MeetingSheet, Upcoming, WeekAgenda } from "./MeetingViews";
 import { Action, Choice, controls, DraftInput, Sheet } from "./Controls";
 import type { OpenSource } from "./library";
 import { CaptureActions } from "./CaptureActions";
 import { clearLocalDraft, draftMessage, PendingWrite, sendDraft, type DailySession, type DailySessionStore } from "./drafts";
 import { ExpandedDraft } from "./ExpandedDraft";
+import { DateStrip } from "./DateStrip";
 import type { EditorMediaAction } from "./recording-types";
 import { type AgendaIndex, type Event } from "./agenda";
 import { TaskCheck, TaskSheet } from "./TaskProperties";
@@ -90,7 +91,6 @@ const titleCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 const CalendarDays = memo(function CalendarDays({
   start,
-  count,
   date,
   currentDate,
   month,
@@ -100,7 +100,6 @@ const CalendarDays = memo(function CalendarDays({
   onSelect,
 }: {
   start: string;
-  count: number;
   date: string;
   currentDate: string;
   month: string;
@@ -109,12 +108,11 @@ const CalendarDays = memo(function CalendarDays({
   colors: AppColors;
   onSelect: (date: string) => void;
 }) {
-  return Array.from({ length: count }, (_, index) => {
+  return Array.from({ length: 42 }, (_, index) => {
     const day = addDays(start, index);
     const selected = date === day;
     const today = currentDate === day;
-    const monthView = count === 42;
-    const hidden = monthView ? !expanded : expanded;
+    const hidden = !expanded;
     return (
       <Pressable
         key={day}
@@ -143,7 +141,7 @@ const CalendarDays = memo(function CalendarDays({
             style={{
               color: selected
                 ? colors.onLime
-                : monthView && day.slice(0, 7) !== month
+                : day.slice(0, 7) !== month
                   ? colors.muted
                   : colors.text,
               fontSize: 17,
@@ -195,6 +193,7 @@ function DateHeader({
   const [expanded, setExpanded] = useState(false);
   const { width, fontScale } = useWindowDimensions();
   const slim = width < 360 * fontScale;
+  const stripHeight = Math.round(48 * Math.max(1, Math.min(1.2, fontScale)));
   const compact = typing && !expanded;
   const scheduleButton = (
     <IconButton
@@ -279,15 +278,18 @@ function DateHeader({
     [onSelect, desktop],
   );
   const currentDate = localDateKey();
-  const row = (start: string, count: number) => {
+  const dots = (start: string, count: number) => {
     // Only the visible dates' three dot states can change on an inbox save.
-    const markers = Array.from({ length: count }, (_, i) => {
+    return Array.from({ length: count }, (_, i) => {
       const day = addDays(start, i);
       return agenda.on(day).length ? "2" : marked.has(day) ? "1" : "0";
     }).join("");
+  };
+  const monthGrid = (start: string) => {
+    const markers = dots(start, 42);
     return (
       <CalendarDays
-        {...{ start, count, date, currentDate, month, expanded, markers, colors }}
+        {...{ start, date, currentDate, month, expanded, markers, colors }}
         onSelect={switchDay}
       />
     );
@@ -417,7 +419,7 @@ function DateHeader({
               testID="calendar-month-view"
               style={[s.monthGrid, { transform: [{ translateX: monthOffset }] }]}
             >
-              {row(first, 42)}
+              {monthGrid(first)}
             </Animated.View>
           </View>
         </Animated.View>
@@ -439,7 +441,6 @@ function DateHeader({
           }}
           style={[s.monthButton, slim && { gap: 5 }]}
         >
-          {!slim && <Icon name="calendar" color={colors.text} />}
           <Text
             testID="calendar-month"
             numberOfLines={1}
@@ -458,7 +459,7 @@ function DateHeader({
           <Icon name="chevron-right" color={colors.muted} size={17} rotate={expanded ? -90 : 90} />
         </Pressable>
         <View style={controls.row}>
-          {scheduleButton}
+          {expanded && scheduleButton}
           <Pressable
             accessibilityRole="button"
             testID="calendar-today"
@@ -473,13 +474,6 @@ function DateHeader({
           </Pressable>
         </View>
       </View>
-      <View style={[s.weekLabels, compact && { display: "none" }]}>
-        {weekDays.map((day) => (
-          <Text key={day} style={[s.weekLabel, { color: colors.muted }]}>
-            {day}
-          </Text>
-        ))}
-      </View>
       <Animated.View
         testID="calendar-panel"
         style={[
@@ -488,7 +482,7 @@ function DateHeader({
           {
             height: height.interpolate({
               inputRange: [0, 1],
-              outputRange: [42, 294],
+              outputRange: [stripHeight, 317],
             }),
           },
         ]}
@@ -509,7 +503,8 @@ function DateHeader({
           {...webA11y({ hidden: expanded })}
           importantForAccessibility={expanded ? "no-hide-descendants" : "auto"}
         >
-          <View style={s.weekRow}>{row(weekStart(date), 7)}</View>
+          <DateStrip date={date} markers={dots(addDays(date, -10), 21)} colors={colors}
+            height={stripHeight} enabled={!expanded && !compact} reduce={reduce} onSelect={switchDay} />
         </Animated.View>
         <Animated.View
           testID="calendar-month-view"
@@ -547,8 +542,11 @@ function DateHeader({
                 onPress={() => shiftMonth(1)}
               />
             </View>
+            <View style={s.weekLabels}>
+              {weekDays.map((day) => <Text key={day} style={[s.weekLabel, { color: colors.muted }]}>{day}</Text>)}
+            </View>
             <Animated.View style={[s.monthGrid, { transform: [{ translateX: monthOffset }] }]}>
-              {row(first, 42)}
+              {monthGrid(first)}
             </Animated.View>
           </View>
         </Animated.View>
@@ -685,9 +683,15 @@ function Day({
   const editingTask = taskKey ? tasks.find((task) => task.key === taskKey) : undefined;
   const taskLimit = wide ? 5 : 3;
   const visibleTasks = allVisible ? tasks : tasks.slice(0, taskLimit);
-  const overdue =
-    date === localDateKey() ? allTasks.filter((t) => t.date && t.date < date && !t.checked).length : 0;
-  const compactPlan = !wide && !tasks.length && !taskInput && !overdue;
+  const [showOverdue, setShowOverdue] = useState(false);
+  const overdue = date === localDateKey()
+    ? allTasks.filter(t => t.date && t.date < date && !t.checked).sort(taskOrder)
+    : [];
+  const compactPlan = !wide && !tasks.length && !taskInput;
+  const inlineActions = !desktop && !events.length ? (
+    <DayActions colors={colors} date={date} disabled={interactionDisabled}
+      quickTask={() => onTaskInput(!taskInput)} onCreate={() => onMeeting(date)} />
+  ) : null;
   const trash = repository.getSnapshot().trash;
   const captures = useMemo(() => {
     const hidden = new Set(trash.map((note) => note.id));
@@ -782,15 +786,8 @@ function Day({
       )}
       <View style={wide && { flexDirection: "row", gap: 32, alignItems: "flex-start" }}>
         <View style={wide && { width: "39%", minWidth: 276 }}>
-          <DayAgenda
+          {!inlineActions && <DayAgenda
             date={date}
-            label={
-              !desktop && !previous
-                ? compactPlan
-                  ? compactDate.format(dateFromKey(date))
-                  : titleCase(dayFormat.format(dateFromKey(date)))
-                : undefined
-            }
             quickTask={compactPlan ? () => onTaskInput(true) : undefined}
             colors={colors}
             events={events}
@@ -799,11 +796,11 @@ function Day({
             onCreate={() => onMeeting(date)}
             showEmpty={wide && !previous}
             limit={wide ? 3 : 2}
-          />
+          />}
           {!compactPlan && (
             <View style={s.sectionHeading}>
               <Text style={[s.sectionTitle, { color: colors.text }]}>Задачи</Text>
-              <View style={s.taskTools}>
+              {inlineActions || <View style={s.taskTools}>
                 {tasks.length > 0 && (
                   <Text style={{ color: colors.muted, fontSize: 13 }}>
                     {tasks.filter((t) => t.checked).length} из {tasks.length}
@@ -817,7 +814,7 @@ function Day({
                   disabled={interactionDisabled}
                   onPress={() => onTaskInput(!taskInput)}
                 />
-              </View>
+              </View>}
             </View>
           )}
           {visibleTasks.map((task) => (
@@ -879,17 +876,32 @@ function Day({
               />
             </View>
           )}
-          {overdue > 0 && (
-            <Pressable
-              onPress={onTasks}
-              accessibilityRole="button"
-              disabled={interactionDisabled}
-              testID="overdue-tasks"
-              style={[controls.row, { minHeight: 40 }]}
-            >
-              <Text style={{ color: colors.accent, fontSize: 14 }}>Просрочено · {overdue}</Text>
-              <Icon name="chevron-right" color={colors.accent} size={15} />
-            </Pressable>
+          {overdue.length > 0 && (
+            <View>
+              <Pressable onPress={() => setShowOverdue(value => !value)} accessibilityRole="button"
+                accessibilityState={{ expanded: showOverdue }} {...webA11y({ expanded: showOverdue })}
+                disabled={interactionDisabled} testID="overdue-tasks" style={[controls.row, { minHeight: 44 }]}>
+                <Text style={{ color: colors.muted, fontSize: 14 }}>Просрочено · {overdue.length}</Text>
+                <Icon name="chevron-right" color={colors.muted} size={15} rotate={showOverdue ? 90 : 0} />
+              </Pressable>
+              {showOverdue && <View testID="overdue-list">
+                {overdue.slice(0, 3).map(task => (
+                  <View key={task.key} style={s.taskRow}>
+                    <TaskCheck task={task} colors={colors} disabled={interactionDisabled}
+                      onPress={() => repository.patchTask(task, { checked: true })} />
+                    <Pressable style={s.taskLink} accessibilityRole="button" disabled={interactionDisabled}
+                      onPress={() => { const id = repository.openTask(task); if (id) onOpen(id); }}>
+                      <Text numberOfLines={3} style={[s.taskText, { color: colors.text }]}>
+                        {task.text} <Text style={{ fontSize: 13, color: colors.muted }}>
+                          {compactDate.format(dateFromKey(task.date!))}
+                        </Text>
+                      </Text>
+                    </Pressable>
+                  </View>
+                ))}
+                <Choice colors={colors} label="Все просроченные" onPress={onTasks} />
+              </View>}
+            </View>
           )}
           {wide && !previous && !tasks.length && !taskInput && (
             <Pressable
@@ -979,14 +991,13 @@ function Day({
           <View style={wide && s.sectionRule}>
             <Rule colors={colors} />
           </View>
-          {(captures.length > 0 || !previous) && (
+          {(captures.length > 0 || !previous || (compactPlan && inlineActions)) && (
             <View style={s.sectionHeading}>
-              <Text accessibilityRole="header" style={[s.sectionTitle, { color: colors.text }]}>
-                Инбокс
-              </Text>
-              {captures.length > 0 && (
-                <InboxCount count={captures.length} waiting={waitingForSync} colors={colors} />
-              )}
+              <View style={[controls.row, { gap: 7 }]}>
+                <Text accessibilityRole="header" style={[s.sectionTitle, { color: colors.text }]}>Инбокс</Text>
+                {captures.length > 0 && <InboxCount count={captures.length} waiting={waitingForSync} colors={colors} />}
+              </View>
+              {compactPlan && inlineActions}
             </View>
           )}
           {!captures.length && !previous && hintStore && (
@@ -1171,6 +1182,7 @@ export function DailyInbox(props: DailyInboxProps) {
   const positions = useRef<Record<string, number>>({});
   const offset = useRef(session.scrollOffset);
   const restoreOffset = useRef(session.scrollOffset);
+  const draftAnchor = useRef<{ day: string; within: number } | null>(null);
   const restoreTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const atBottom = useRef(false);
   const [reduce, setReduce] = useState(false);
@@ -1187,6 +1199,15 @@ export function DailyInbox(props: DailyInboxProps) {
   // not a guessed delay that can expire before its embedded editor mounts.
   const layoutDay = useListAction((day: string, top: number) => {
     positions.current[day] = top;
+    const anchor = draftAnchor.current;
+    if (anchor?.day === day && day === date && !expandedDay && isActive.current) {
+      // The feed remounts after the full draft. Preceding embedded editors
+      // can grow again after their first layout, especially on cold startup.
+      const y = Math.max(0, top + anchor.within);
+      if (restoreOffset.current > 0) restoreOffset.current = y;
+      offset.current = y;
+      scroll.current?.scrollTo({ y, animated: false });
+    }
     if (pendingDay.current !== day || top <= 0 || !isActive.current) return;
     if (revealDayFrame.current != null) cancelAnimationFrame(revealDayFrame.current);
     revealDayFrame.current = requestAnimationFrame(() => {
@@ -1370,6 +1391,7 @@ export function DailyInbox(props: DailyInboxProps) {
       nativePull.current.active = false;
       setReady(false);
       drag.setValue(0);
+      draftAnchor.current = null;
       restoreOffset.current = 0;
       offset.current = 0;
       setSession((old) => ({ ...old, date: day, days: [day], scrollOffset: 0 }));
@@ -1388,6 +1410,7 @@ export function DailyInbox(props: DailyInboxProps) {
     setEditorViewport(null);
     nativePull.current.active = false;
     busy.current = true;
+    draftAnchor.current = null;
     haptic();
     const previous = addDays(latest.current.days.at(-1)!, -1);
     pendingDay.current = previous;
@@ -1433,6 +1456,7 @@ export function DailyInbox(props: DailyInboxProps) {
     if (!isActive.current) return;
     const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
     if (restoreOffset.current > 0) return;
+    if (Math.abs(offset.current - contentOffset.y) > 1) draftAnchor.current = null;
     offset.current = contentOffset.y;
     if (Platform.OS === "ios" && activeCaret.current) requestCaretLayout(false);
     const max = Math.max(0, contentSize.height - layoutMeasurement.height);
@@ -1610,6 +1634,12 @@ export function DailyInbox(props: DailyInboxProps) {
     if (loading || !isActive.current || choosingPhoto.current || inFlight.current) return;
     setOptions(false);
     setError("");
+    if (restoreTimer.current) clearTimeout(restoreTimer.current);
+    cancelRevealDay();
+    const first = positions.current[date] ?? 0;
+    const y = Math.max(0, offset.current, first - 12);
+    draftAnchor.current = { day: date, within: y - first };
+    restoreOffset.current = y;
     setExpandedDay(date);
   }
   function discard() {
@@ -1787,7 +1817,10 @@ export function DailyInbox(props: DailyInboxProps) {
           onLayout={(e) => {
             if (!isActive.current) return;
             if (desktop) setFeedWidth(e.nativeEvent.layout.width);
-            setFeedHeight(e.nativeEvent.layout.height);
+            // A keyboard or growing composer changes available space. Do
+            // not reflow all the preceding empty days below the cursor.
+            const measured = e.nativeEvent.layout.height;
+            setFeedHeight(old => Math.max(old, measured));
             viewportHeight.current = e.nativeEvent.layout.height;
             atBottom.current = contentHeight.current <= viewportHeight.current + offset.current + 8;
             requestCaretLayout(true);
@@ -1811,6 +1844,8 @@ export function DailyInbox(props: DailyInboxProps) {
           }}
           onScroll={handleScroll}
           onTouchStart={() => {
+            draftAnchor.current = null;
+            restoreOffset.current = 0;
             if (!busy.current && pendingDay.current) cancelRevealDay();
           }}
           {...(Platform.OS === "ios"
@@ -1869,9 +1904,7 @@ export function DailyInbox(props: DailyInboxProps) {
             <View
               key={day}
               testID={`daily-day-${day}`}
-              // Keep the last date selectable even for an empty day on a tall display.
-              // Only this last wrapper grows. Earlier days keep their natural height.
-              style={days.length > 1 && day === days.at(-1) && { minHeight: Math.max(0, feedHeight - 120) }}
+              style={days.length > 1 && { minHeight: Math.max(240, feedHeight - 112) }}
               onLayout={(e) => {
                 layoutDay(day, e.nativeEvent.layout.y);
               }}
@@ -2476,7 +2509,6 @@ const s = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 3,
   },
   monthButton: {
     flexShrink: 1,
@@ -2494,9 +2526,8 @@ const s = StyleSheet.create({
     fontSize: 11,
     lineHeight: 23,
   },
-  calendarPanel: { overflow: "hidden", marginBottom: 6 },
+  calendarPanel: { overflow: "hidden", marginBottom: 4 },
   calendarLayer: { position: "absolute", top: 0, left: 0, right: 0 },
-  weekRow: { flexDirection: "row" },
   dateCell: { width: "14.2857%", alignItems: "center", height: 42 },
   dateNumber: {
     width: 36,
@@ -2515,7 +2546,7 @@ const s = StyleSheet.create({
   },
   feed: { paddingHorizontal: 20, paddingBottom: 8 },
   day: { paddingBottom: 20 },
-  dayHeading: { flexDirection: "row", alignItems: "center", gap: 16, paddingTop: 32, paddingBottom: 22 },
+  dayHeading: { flexDirection: "row", alignItems: "center", gap: 16, paddingTop: 42, paddingBottom: 16 },
   dayRule: { height: 1, flex: 1 },
   dayLabel: { fontSize: 18, fontWeight: "700", letterSpacing: -0.35, flexShrink: 1, textAlign: "center" },
   sectionHeading: {
