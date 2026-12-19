@@ -64,7 +64,7 @@ export interface DoompileAppProps {
   onPhoto?: (id: string) => void;
   onScheduleNote?:()=>void;
   onDay?: (date: string) => void;
-  onDelete: (id: string) => void;
+  onDelete: (id: string) => void | boolean;
   onMakeTask?: (id: string) => void;
   renderTrash?: (props: { dark: boolean }) => ReactNode;
   onHistory?: () => void;
@@ -72,6 +72,7 @@ export interface DoompileAppProps {
   renderRecording?: (props: { dark: boolean }) => ReactNode;
   onRetry?: () => void;
   onUndo?: () => void;
+  onDismissUndo?: () => void;
   canUndo?: boolean;
   undoMessage?: string;
   brandImageSource?: ImageSourcePropType;

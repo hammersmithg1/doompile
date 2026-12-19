@@ -18,6 +18,9 @@ import { useDeviceActions } from "./useDeviceActions";
 import { localDateKey, validDateKey } from "./daily";
 import { brandCopy } from "../../design/copy";
 import { NoteActions, type NoteCommands } from "./NoteActions";
+import { SwipeGroup } from "./SwipeActions";
+import { CollapsingRows } from "./CollapsingRows";
+import { ListUndo, UndoSlot, UndoDeletion } from "./UndoDeletion";
 import { Icon, IconButton, useListAction, webA11y } from "./Ui";
 import type { DoompileAppProps, NoteSummary, SaveStatus } from "./types";
 import type { AppPage } from "./navigation";
@@ -170,9 +173,10 @@ function Notes({
   );
   return (
     <View style={s.notesPage}>
-      <ScrollView testID="note-list" contentContainerStyle={s.noteContent}>
+      <ScrollView directionalLockEnabled testID="note-list" contentContainerStyle={s.noteContent}>
         <View style={[controls.row, { minHeight: 44, marginBottom: 8 }]}>
           <Text style={[controls.pageTitle, { color: colors.text, flex: 1 }]}>Заметки</Text>
+          <ListUndo />
           {trash}
         </View>
         {props.loading ? (
@@ -205,11 +209,11 @@ function Notes({
               {!closed.has(section.id) &&
                 (section.notes.length ? (
                   <>
-                    {section.notes
+                    <CollapsingRows>{section.notes
                       .slice(0, limit)
                       .map((n, i) =>
                         row(n, section.id === "all" ? entries[i].depth : 0, section.id === "all"),
-                      )}
+                      )}</CollapsingRows>
                     {section.notes.length > limit && (
                       <Choice colors={colors} label="Показать ещё" onPress={() => setLimit((n) => n + 60)} />
                     )}
@@ -293,6 +297,7 @@ export function DoompileApp(props: DoompileAppProps) {
     props.onThemeChange?.(value);
   };
   const changePage = (next: AppPage) => {
+    if (page !== next) props.onDismissUndo?.();
     Keyboard.dismiss();
     props.onSelect(null);
     setPage(next);
@@ -322,6 +327,7 @@ export function DoompileApp(props: DoompileAppProps) {
     return () => subscription.remove();
   }, []);
   const select = (id: string | null) => {
+    if (id !== selected?.id) props.onDismissUndo?.();
     Keyboard.dismiss();
     setFresh(false);
     setMenu(false);
@@ -329,6 +335,7 @@ export function DoompileApp(props: DoompileAppProps) {
     props.onSelect(id);
   };
   const create = (parentId?: string) => {
+    props.onDismissUndo?.();
     setFresh(true);
     setSearchOpen(false);
     setMenu(false);
@@ -352,7 +359,7 @@ export function DoompileApp(props: DoompileAppProps) {
   const deleteNote = (id: string) => {
     const index = visibleIds.indexOf(id);
     const remaining = visibleIds.filter((value) => value !== id);
-    props.onDelete(id);
+    if (props.onDelete(id) === false) return;
     setOpenIds(remaining);
     setMenu(false);
     if (desktop && selected?.id === id) {
@@ -362,10 +369,12 @@ export function DoompileApp(props: DoompileAppProps) {
     }
   };
   const openSearch = () => {
+    props.onDismissUndo?.();
     setMenu(false);
     setSearchOpen(true);
   };
   const closeSearch = () => {
+    props.onDismissUndo?.();
     Keyboard.dismiss();
     setSearchOpen(false);
   };
@@ -394,8 +403,11 @@ export function DoompileApp(props: DoompileAppProps) {
     remove: removeRow, pin: pinRow, child, asTask: props.onMakeTask ? makeTask : undefined,
   }), [removeRow, pinRow, child, makeTask, Boolean(props.onMakeTask)]);
   const pageProps = { ...props, onSelect: select, onCreate: create };
+  const undo = props.canUndo ? (
+    <UndoDeletion colors={colors} onUndo={props.onUndo} message={props.undoMessage ?? "Заметка удалена"} />
+  ) : null;
   const searchResults = searchOpen
-    ? props.renderSearch?.({ dark, query: searchQuery, onOpen: select, commands })
+    ? <UndoSlot value={undo}>{props.renderSearch?.({ dark, query: searchQuery, onOpen: select, commands })}</UndoSlot>
     : null;
   const noteContext =
     selected && !props.renderHistory
@@ -453,7 +465,10 @@ export function DoompileApp(props: DoompileAppProps) {
       );
     return (
       <ScrollView contentContainerStyle={s.profile}>
-        <Text style={[s.pageTitle, { color: colors.text }]}>Профиль</Text>
+        <View style={[controls.row, { justifyContent: "space-between" }]}>
+          <Text style={[s.pageTitle, { color: colors.text }]}>Профиль</Text>
+          <ListUndo />
+        </View>
         <Text style={[s.profileLabel, { color: colors.muted }]}>Оформление</Text>
         <View style={s.setting}>
           <View style={s.settingName}>
@@ -728,9 +743,8 @@ export function DoompileApp(props: DoompileAppProps) {
         </View>
       )
     ) : null;
-  const feedback = (props.error || props.canUndo) && (
+  const feedback = !!props.error && (
     <View style={[s.banners, desktop && s.desktopBanners]} pointerEvents="box-none">
-      {props.error && (
         <View
           testID="save-error"
           accessibilityRole="alert"
@@ -741,25 +755,11 @@ export function DoompileApp(props: DoompileAppProps) {
             <Text style={{ color: colors.danger }}>Повторить</Text>
           </Pressable>
         </View>
-      )}
-      {props.canUndo && (
-        <View style={[s.banner, { backgroundColor: colors.text, borderColor: colors.text }]}>
-          <Text style={{ color: colors.background, flex: 1 }}>{props.undoMessage ?? "Заметка удалена"}</Text>
-          <Pressable
-            testID="undo-delete"
-            accessibilityRole="button"
-            accessibilityLabel="Отменить удаление"
-            onPress={props.onUndo}
-            style={s.bannerAction}
-          >
-            <Text style={{ color: colors.background, fontWeight: "600" }}>Отменить</Text>
-          </Pressable>
-        </View>
-      )}
     </View>
   );
   return (
     <View testID="doompile-app" style={[s.root, { backgroundColor: colors.background }]}>
+      <SwipeGroup route={searchOpen ? "search" : selected?.id ?? page}>
       <SheetHost>
         {desktop ? (
           <DesktopShell
@@ -779,7 +779,7 @@ export function DoompileApp(props: DoompileAppProps) {
             onSearchOpen={openSearch}
             onSearchClose={closeSearch}
             onSearchChange={setSearchQuery}
-            headerActions={noteActions}
+            headerActions={undo ? <>{undo}{noteActions}</> : noteActions}
             footerStatus={<Status colors={colors} status={props.saveStatus} label={props.statusLabel} />}
             searchOverlay={searchResults}
             loading={props.loading}
@@ -840,7 +840,10 @@ export function DoompileApp(props: DoompileAppProps) {
               />
             </View>
             <View style={s.document}>
-              <MobilePageTransition page={page} renderPage={renderPage} interactive={!searchOpen} />
+              <MobilePageTransition page={page} interactive={!searchOpen}
+                renderPage={(which, active) => (
+                  <UndoSlot value={active && !searchOpen ? undo : null}>{renderPage(which, active)}</UndoSlot>
+                )} />
               {searchOpen && (
                 <View testID="search-page" style={[s.searchOverlay, { backgroundColor: colors.background }]}>
                   {searchResults}
@@ -866,6 +869,7 @@ export function DoompileApp(props: DoompileAppProps) {
         {props.renderOverlay?.({ dark })}
         {capturePrompt(colors)}
       </SheetHost>
+      </SwipeGroup>
     </View>
   );
 }

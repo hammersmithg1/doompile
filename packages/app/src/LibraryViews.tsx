@@ -2,6 +2,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { addDays, dailyNoteDate, localDateKey } from "./daily";
 import { SwipeActions } from "./SwipeActions";
+import { ListUndo } from "./UndoDeletion";
 import { deadline, Segment, TaskCheck, TaskSheet } from "./TaskProperties";
 import { Action, Choice, controls, Field, Sheet } from "./Controls";
 import { Icon, IconButton, webA11y } from "./Ui";
@@ -92,6 +93,7 @@ export function SearchResults({
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
+        directionalLockEnabled
         testID={browse ? "notes-overview" : "search-results"}
         contentContainerStyle={styles.content}
       >
@@ -99,6 +101,7 @@ export function SearchResults({
           <Text style={[controls.pageTitle, { color: colors.text }]}>
             {scope === "tasks" ? "Задачи" : browse ? "Заметки" : query.trim() ? "Результаты" : "Недавние"}
           </Text>
+          <ListUndo />
           {browse && onCreate && scope !== "tasks" ? (
             <View style={controls.row}>
               {trash}
@@ -515,11 +518,13 @@ export function TaskPanel({
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
+        directionalLockEnabled
         testID="tasks-list"
         contentContainerStyle={styles.content}
       >
         <View style={[controls.row, { marginBottom: 14 }]}>
           <Text style={[controls.pageTitle, { color: colors.text, flex: 1 }]}>Задачи</Text>
+          <ListUndo />
           <IconButton
             name="search"
             label="Поиск по задачам"

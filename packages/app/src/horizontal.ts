@@ -72,18 +72,24 @@ export function useHorizontalDrag({
       } as unknown as ComponentProps<typeof View>;
     }
     if (Platform.OS !== "ios") return {};
+    // PanResponder zeroes dx on grant, even when the row claimed an
+    // in-progress movement. Keep the distance that resolved the direction.
+    let claimed = 0;
     return PanResponder.create({
       onStartShouldSetPanResponderCapture: (_, g) => {
         if (g.numberActiveTouches === 1) axis.current = undefined;
         return false;
       },
-      onMoveShouldSetPanResponderCapture: (_, g) =>
-        g.numberActiveTouches === 1 && choose(g.dx, g.dy),
-      onPanResponderGrant: (_, g) => drag(g.dx),
+      onMoveShouldSetPanResponderCapture: (_, g) => {
+        if (g.numberActiveTouches !== 1 || !choose(g.dx, g.dy)) return false;
+        claimed = g.dx;
+        return true;
+      },
+      onPanResponderGrant: () => drag(claimed),
       onPanResponderTerminationRequest: () => axis.current !== "row",
       onPanResponderMove: (_, g) => {
         if (g.numberActiveTouches > 1) end(false);
-        else if (axis.current === "row") drag(g.dx);
+        else if (axis.current === "row") drag(claimed + g.dx);
       },
       onPanResponderRelease: (_, g) => end(true, g.vx),
       onPanResponderTerminate: () => end(false),

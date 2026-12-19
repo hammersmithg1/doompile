@@ -226,7 +226,7 @@ export function Workspace({
   const [deleted, setDeleted] = useState<{ id: string; reopen?: string } | null>(null);
   const onDeleted = (id: string) => setDeleted({ id });
   const remove = (id: string) => {
-    if (!repository.trashNote(id)) return;
+    if (!repository.trashNote(id)) return false;
     const saved = repository.getSnapshot().trash.find((n) => n.id === id || n.content.attrs?.trashDayId === id);
     if (selectedId === id) setSelectedId(null);
     if (saved) setDeleted({ id: saved.id, reopen: selectedId === id ? id : undefined });
@@ -238,6 +238,9 @@ export function Workspace({
     recordingEnvironment,
     setSelectedId,
   );
+  useEffect(() => {
+    if (audio.active) setDeleted(null);
+  }, [audio.active?.id]);
   const agenticSearch = useAgenticSearch();
   const editorWithMedia = (props: EditorProps) => (
     <PhotoEditor
@@ -560,6 +563,7 @@ export function Workspace({
         <RecordingStatus controller={recordings} state={audio} selectedId={selectedId} colors={appColors(dark)} />
       )}
       canUndo={!!deleted && state.trash.some((note) => note.id === deleted.id)}
+      onDismissUndo={deleted ? () => setDeleted(current => current === deleted ? null : current) : undefined}
       undoMessage="Перемещено в корзину"
       onUndo={() => {
         if (deleted && repository.restoreTrash(deleted.id)) {

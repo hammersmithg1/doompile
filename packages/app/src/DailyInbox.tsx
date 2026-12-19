@@ -28,6 +28,8 @@ import {
 } from "react-native";
 import type { EditorProps, EditorCaret, EditorViewport } from "./Workspace";
 import type { Note } from "./model";
+import { ListUndo } from "./UndoDeletion";
+import { CollapsingRows } from "./CollapsingRows";
 import {
   addDays,
   dailyBodyDocument,
@@ -459,6 +461,7 @@ function DateHeader({
           <Icon name="chevron-right" color={colors.muted} size={17} rotate={expanded ? -90 : 90} />
         </Pressable>
         <View style={controls.row}>
+          <ListUndo />
           {expanded && scheduleButton}
           <Pressable
             accessibilityRole="button"
@@ -740,7 +743,7 @@ function Day({
       const target = repository.promoteCapture(date, id, capture.node);
       if (target) return onOpen(target, { captureId: id });
     }
-    Keyboard.dismiss();
+    if (action !== "delete" || capture.noteId) Keyboard.dismiss();
     onCapture(date, capture, action === "delete");
   });
   const bodyNote: Note = {
@@ -1003,7 +1006,7 @@ function Day({
           {!captures.length && !previous && hintStore && (
             <InboxHint store={hintStore} colors={colors} />
           )}
-          {visibleMessages.map((item) => {
+          <CollapsingRows>{visibleMessages.map((item) => {
             const playback =
               item.audioId && item.audioId === recordingState?.playback?.id
                 ? recordingState.playback
@@ -1020,7 +1023,7 @@ function Day({
                 recording={item.kind === "audio" && Boolean(recordingState?.active)}
               />
             );
-          })}
+          })}</CollapsingRows>
           {captures.length > messageLimit && (
             <Choice colors={colors} label="Показать ещё" onPress={() => setMessageLimit((n) => n + 30)} />
           )}
@@ -1813,6 +1816,7 @@ export function DailyInbox(props: DailyInboxProps) {
         />
         <ScrollView
           ref={scroll}
+          directionalLockEnabled
           testID="daily-scroll"
           onLayout={(e) => {
             if (!isActive.current) return;
