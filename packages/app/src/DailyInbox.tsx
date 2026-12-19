@@ -1017,6 +1017,7 @@ function Day({
                 {...item}
                 delivery={item.missing || !note ? "failed" :
                   messageDelivery(repository, note, item.id, delivery, files, target, item.fragment !== undefined)}
+                deviceIcon={delivery ? undefined : wide ? "monitor" : "smartphone"}
                 act={openCapture}
                 seek={seek}
                 {...{ reveal, colors, active, photos, interactionDisabled }}
@@ -1155,8 +1156,9 @@ export function DailyInbox(props: DailyInboxProps) {
   const compactCalendar = !desktop && shortViewport && (Platform.OS === "web" || composerFocused);
   // Keep the first inbox row in reach above the keyboard. Grow further when
   // we have the space, including on a phone with an external keyboard.
+  const fiveLines = 5 * 22 + 11 + 10;
   const composerLimit = desktop || !availableHeight ? 180 : compactCalendar
-    ? Math.max(88, Math.min(196, availableHeight - 266))
+    ? Math.max(Math.min(fiveLines, Math.floor(availableHeight * .42)), Math.min(196, availableHeight - 266))
     : Math.max(132, Math.min(242, Math.round(availableHeight * .35)));
   const hintStore = compactCalendar || holding || transport ? undefined : store;
   useLayoutEffect(() => {
@@ -1996,14 +1998,15 @@ export function DailyInbox(props: DailyInboxProps) {
           ))}
           <View {...(Platform.OS === "ios" ? {} : pan.panHandlers)}>
             <Animated.View
-              style={[s.boundary, { transform: [{ translateY: Animated.multiply(drag, -0.3) }] }]}
+              style={[s.boundary, compactCalendar && { minHeight: 56 },
+                { transform: [{ translateY: Animated.multiply(drag, -0.3) }] }]}
             >
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Показать предыдущий день"
                 testID="previous-day"
                 onPress={append}
-                style={[s.boundaryButton, compactCalendar && { flexDirection: "row" }]}
+                style={[s.boundaryButton, compactCalendar && { flexDirection: "row", minHeight: 56 }]}
               >
                 <Icon
                   name="chevron-right"
@@ -2185,11 +2188,11 @@ export function DailyInbox(props: DailyInboxProps) {
                 multiline
                 numberOfLines={Platform.OS === "web" ? 1 : undefined}
                 onContentSizeChange={
-                  Platform.OS === "web"
+                  Platform.OS !== "macos"
                     ? undefined
                     : (event) => {
                         const live = store.getSnapshot();
-                        // UIKit can report the previous multiline size after
+                        // AppKit can report the previous multiline size after
                         // clearing, switching days or returning from a sheet.
                         if (live.date === date && live.drafts[date])
                           setInputHeight(Math.max(composerMinHeight, event.nativeEvent.contentSize.height));
@@ -2258,7 +2261,12 @@ export function DailyInbox(props: DailyInboxProps) {
                 }}
                 style={[
                   s.composerInput,
-                  { height: draft ? Math.min(inputHeight, composerLimit) : composerMinHeight },
+                  // Fabric measures the current native text when layout is
+                  // unconstrained. With a fixed height, iOS can stop emitting
+                  // size changes as soon as the first wrapped line scrolls.
+                  Platform.OS === "ios"
+                    ? { maxHeight: draft ? composerLimit : composerMinHeight }
+                    : { height: draft ? Math.min(inputHeight, composerLimit) : composerMinHeight },
                   stacked && !!photo && { paddingLeft: 8 },
                   {
                     color: colors.text,

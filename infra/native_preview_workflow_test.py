@@ -14,7 +14,9 @@ WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/native-previ
 CASES = {
     ('ios', 'daily'): ['testDailyPreview'],
     ('ios', 'both'): ['testDailyPreview', 'testEditorPreview'],
-    ('ios', 'editor'): ['testEditorPreview', 'testKeyboardCommandsPreview'],
+    ('ios', 'editor'): ['testEditorPreview'],
+    ('ios', 'keyboard'): ['testKeyboardCommandsPreview'],
+    ('ios', 'gestures'): ['testBlockGesturesPreview'],
     ('ios', 'history'): ['testHistoryPreview'],
     ('ios', 'navigation'): ['testNavigationPreview'],
     ('ios', 'task'): ['testNativeTaskInputPreview'],
@@ -418,7 +420,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
 
     def test_ios_only_scenarios_reject_other_platforms_before_native_cache_access(self):
         self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@'))
-        for scenario in ('history', 'share', 'safari', 'safari-recovery'):
+        for scenario in ('keyboard', 'gestures', 'history', 'share', 'safari', 'safari-recovery'):
             for requested, actual in (('macos', 'macos'), ('both', 'ios'), ('both', 'macos'), ('ios', 'macos')):
                 with self.subTest(scenario=scenario, requested=requested, actual=actual):
                     result = self.check_options(requested, actual, scenario)

@@ -58,16 +58,18 @@ final class DPPhotos: NSObject {
         let picker = PHPickerViewController(configuration: config)
         presentedPicker = picker
         picker.delegate = self
-        picker.presentationController?.delegate = self
-        presenter.present(picker, animated: true)
-        picker.presentationController?.delegate = self
-        // UIKit can decline presentation without invoking the completion.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.presentedPicker === picker,
-                  picker.presentingViewController == nil, !picker.isBeingPresented else { return }
-            self.presentedPicker = nil
-            self.completion?(nil, CocoaError(.fileReadUnknown))
+        // PHPicker can still be waiting for its remote UI on the next main
+        // queue turn. Keep the request until a real dismissal or cancellation.
+        // Daily also exposes Cancel while waiting for a presentation or file.
+        presenter.present(picker, animated: true) { [weak self, weak picker] in
+            guard let picker else { return }
+            guard let self, self.presentedPicker === picker else {
+                if !picker.isBeingDismissed { picker.dismiss(animated: false) }
+                return
+            }
+            picker.presentationController?.delegate = self
         }
+        picker.presentationController?.delegate = self
         #else
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]

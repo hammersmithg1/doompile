@@ -448,6 +448,7 @@ export function MobileNavigation({
         </Animated.View>
         {searchMounted && (
           <Animated.View
+            testID="search-overlay"
             {...hidden(!searchOpen)}
             pointerEvents={searchOpen ? "auto" : "none"}
             style={[
@@ -458,7 +459,7 @@ export function MobileNavigation({
                   48,
                   Animated.multiply(Math.max(0, barWidth - 48), search),
                 ),
-                left: Animated.multiply(pull, opacity),
+                left: Animated.multiply(profileWidth, opacity),
               },
             ]}
           >

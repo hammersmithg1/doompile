@@ -70,6 +70,7 @@ export const CircleCheck = glyph("circle-check");
 export const SquarePen = glyph("square-pen");
 export const Folder = glyph("folder");
 export const User = glyph("user");
+export const Smartphone = glyph("smartphone");
 export const Cloud = glyph("cloud");
 export const CloudUpload = glyph("cloud-upload");
 export const CircleAlert = glyph("circle-alert");

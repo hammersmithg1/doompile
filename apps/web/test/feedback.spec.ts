@@ -85,6 +85,17 @@ test("Cancel a photo, clear a growing field, attach a photo and continue a local
     return event;
   };
   await (await choose()).setFiles([]);
+  const boundary = "Проверить ".repeat(9);
+  expect(boundary).toHaveLength(90);
+  await composer.fill(boundary);
+  await expect(id("expand-draft")).toHaveCount(0);
+  await composer.fill(boundary + "я");
+  await expect(id("expand-draft")).toBeVisible();
+  await expect(composer).toHaveValue(boundary + "я");
+  if (info.project.name === "iphone") await expect.poll(height).toBeGreaterThan(baseline);
+  await composer.fill("");
+  await expect(id("expand-draft")).toHaveCount(0);
+  await expect.poll(height).toBe(baseline);
   const text = "Первый\nВторой\nТретий\nЧетвёртый\nПятый";
   await composer.fill(text);
   await expect.poll(height).toBeGreaterThanOrEqual(110);
@@ -480,6 +491,25 @@ test("The active profile retains its icon on rapid search close, rotation and re
   await page.getByRole("button", { name: "Закрыть", exact: true }).last().click();
   await expect(page.getByText("Корзина пуста")).toHaveCount(0);
   await shot(page, info, "profile-empty-trash");
+  await id("nav-search").click();
+  await expect(id("search-input")).toBeFocused();
+  // At every width the search pill shrinks back to the real magnifier.
+  // Using only the reveal distance puts it over the active profile label.
+  const errors = await id("search-overlay").evaluate(async overlay => {
+    const full = overlay.getBoundingClientRect();
+    const icon = document.querySelector('[data-testid="nav-search"]')!.getBoundingClientRect();
+    const samples: number[] = [];
+    (overlay.querySelector('[data-testid="search-close"]') as HTMLElement).click();
+    while (overlay.isConnected && samples.length < 45) {
+      const current = overlay.getBoundingClientRect();
+      const closing = (full.width - current.width) / (full.width - icon.width);
+      samples.push(Math.abs(current.left - full.left - closing * (icon.left - full.left)));
+      await new Promise(requestAnimationFrame);
+    }
+    return samples;
+  });
+  expect(Math.max(...errors)).toBeLessThan(2);
+  await assertActive();
   for (const [index, width] of [390, 320, 740, 402].entries()) {
     await page.setViewportSize({ width, height: width > 500 ? 370 : 750 });
     if (index === 2) await setAppTheme(page, "dark");
@@ -815,4 +845,40 @@ test("An unsent original stays queued and recoverable from the profile while its
   await expect(row.getByTestId("photo-" + asset)).toBeVisible();
   await expect(row.getByTestId(/^capture-status-/)).toHaveAccessibleName("Синхронизировано");
   await expect(id("inbox-count")).toHaveText("1");
+});
+
+test("Profile finds a former note in a long Trash and restores only that result", async ({ page }, info) => {
+  const id = (value: string) => page.getByTestId(value);
+  const started = today + "T10:50:00Z";
+  const labels = Array.from({ length: 12 }, (_, i) => i === 6 ? "Билеты в Тулу" : "Билет " + i);
+  for (const title of labels) {
+    const key = randomUUID();
+    const response = await page.request.put("/api/v2/notes/" + key, { data: {
+      baseRevision: 0,
+      note: { id: key, title, preview: "", revision: 0, createdAt: started, updatedAt: started, deletedAt: null,
+        content: { type: "doc", attrs: { editorVersion: 2, trashedAt: started, trashKind: "note" },
+          content: [{ type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: title }] }] } },
+    } });
+    expect(response.ok()).toBe(true);
+  }
+  await page.reload();
+  await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
+  if (info.project.name === "iphone") {
+    await id("nav-search").click({ delay: 620 });
+    await expectSettledMobilePage(page, "profile");
+  } else await id("nav-profile").click();
+  await expect(id("trash")).toContainText("12");
+  await id("trash").click();
+  const matches = page.locator('[data-testid^="restore-trash-"]');
+  await expect(matches).toHaveCount(12);
+  const input = page.getByPlaceholder("Найти в корзине");
+  await input.fill("Тулу");
+  await expect(matches).toHaveCount(1);
+  await expect(matches).toHaveAccessibleName("Восстановить Билеты в Тулу");
+  await shot(page, info, "trash-search");
+  await matches.click();
+  await expect(matches).toHaveCount(0);
+  await expect(id("trash")).toContainText("11");
+  await expect.poll(async () => (await notes(page)).filter(n => !n.content.attrs?.trashedAt).map(n => n.title))
+    .toEqual(["Билеты в Тулу"]);
 });

@@ -278,14 +278,17 @@ function Meter({
 
 function Timer({ state, colors }: { state: RecordingSnapshot; colors: AppColors }) {
   const paused = state.active?.paused;
+  const duration = audioTime(state.active?.durationMs ?? 0);
   return (
     <View style={styles.time}>
       <View style={[styles.dot, { backgroundColor: paused ? colors.muted : colors.danger }]} />
       <Text
+        accessible
+        accessibilityLabel={duration}
         testID="meeting-duration"
         style={{ color: colors.text, fontSize: 15, fontWeight: "500", fontVariant: ["tabular-nums"] }}
       >
-        {audioTime(state.active?.durationMs ?? 0)}
+        {duration}
       </Text>
     </View>
   );
@@ -337,12 +340,12 @@ function Transport({
   const busy = state.phase !== "recording" || !!state.changing;
   const saving = state.phase === "saving";
   const stacked = (narrow && !inMeeting) || fontScale > 1.18;
-  const mode = meeting ? "Встреча" : "Голосовое";
+  const mode = (meeting ? "Встреча" : "Голосовое") + (paused ? "\nПауза" : "");
   const clock = (
     <View style={styles.clock}>
-      <Text testID="recording-mode" accessibilityLiveRegion="polite"
+      <Text testID="recording-mode" accessible accessibilityLabel={mode} accessibilityLiveRegion="polite"
         style={{ color: colors.muted, fontSize: 12, fontWeight: "500" }}>
-        {paused ? mode + "\nПауза" : mode}
+        {mode}
       </Text>
       <Timer state={state} colors={colors} />
     </View>

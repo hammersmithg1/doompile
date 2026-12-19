@@ -70,21 +70,25 @@ export function ExpandedDraft({
         </Pressable>
       </View>
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.danger, padding: 8 }}>{error}</Text>}
-      {render({
-        note: { ...note, content: current.current }, dark, desktop, active: active && !sending && !confirm,
-        autoFocus: true,
-        getCurrentDocument: () => ({ content: current.current, resetKey: 0 }),
-        onChange: (content) => {
-          current.current = content;
-          store.update((session) => updateDraft(session, date, content));
-        },
-        ...(recordings ? {
-          mediaState: recordings.editorState(note),
-          onMediaAction: (action: EditorMediaAction) => {
-            if (action.type === "meeting-record" && action.action === "start") setConfirm(action);
+      {/* The native opening preview fills its nearest pane. Bound both the
+          preview and WebView below the header, even while following the tail. */}
+      <View style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+        {render({
+          note: { ...note, content: current.current }, dark, desktop, active: active && !sending && !confirm,
+          autoFocus: true,
+          getCurrentDocument: () => ({ content: current.current, resetKey: 0 }),
+          onChange: (content) => {
+            current.current = content;
+            store.update((session) => updateDraft(session, date, content));
           },
-        } : {}),
-      })}
+          ...(recordings ? {
+            mediaState: recordings.editorState(note),
+            onMediaAction: (action: EditorMediaAction) => {
+              if (action.type === "meeting-record" && action.action === "start") setConfirm(action);
+            },
+          } : {}),
+        })}
+      </View>
       {confirm && (
         <Sheet colors={colors} title={confirm === "discard" ? "Убрать черновик?" : "Создать заметку для записи?"}
           close={() => setConfirm(null)}>

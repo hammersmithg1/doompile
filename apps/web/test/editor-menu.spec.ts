@@ -317,6 +317,29 @@ test('command taps commit once, cancel safely and leave a caret inside the meeti
   await expect.poll(() => keyboard.boundingBox()).toEqual(bounds);
   await activate(keyboard);
   await expect(page.locator('.tiptap')).not.toBeFocused();
+  if (info.project.name === 'iphone') {
+    const rail = tools.locator('.toolbar-actions');
+    for (const width of [320, 350, 355, 360, 375, 390, 402, 430]) {
+      await page.setViewportSize({ width, height: 760 });
+      for (const end of [false, true]) {
+        const visible = await rail.evaluate(async (row, end) => {
+          row.scrollLeft = end ? row.scrollWidth : 0;
+          await new Promise(requestAnimationFrame);
+          const box = row.getBoundingClientRect();
+          return [...row.querySelectorAll('button')].map(button => {
+            const rect = button.firstElementChild!.getBoundingClientRect();
+            return Math.max(0, Math.min(box.right, rect.right) - Math.max(box.left, rect.left)) / rect.width;
+          });
+        }, end);
+        expect(visible.filter(ratio => ratio > .99).length).toBeGreaterThanOrEqual(width < 355 ? 5 : 6);
+        expect(visible.every(ratio => ratio <= .01 || ratio >= .99), 'whole icons at ' + width).toBe(true);
+      }
+      if (width === 320 || width === 402) {
+        await rail.evaluate(row => row.scrollTo(0, 0));
+        await page.screenshot({ path: info.outputPath('toolbar-' + width + '.png'), scale: 'css' });
+      }
+    }
+  }
 });
 
 test('one vertical drag moves siblings with descendants and is undone as one change', async ({ page }, info) => {

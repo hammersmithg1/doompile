@@ -42,6 +42,7 @@ export const InboxMessage = memo(function InboxMessage({
   fragment,
   fragmentImage,
   delivery,
+  deviceIcon,
   ...item
 }: Omit<DailyCapture, "node"> & {
   reveal: (id: string, view: View | null) => void;
@@ -57,6 +58,7 @@ export const InboxMessage = memo(function InboxMessage({
   fragment?: string;
   fragmentImage?: string;
   delivery: Delivery;
+  deviceIcon?: "monitor" | "smartphone";
   position?: number;
   seek: (id: string, milliseconds: number) => void;
   act: (id: string, action: MessageAction) => void;
@@ -89,7 +91,7 @@ export const InboxMessage = memo(function InboxMessage({
         accessibilityLabel={status}
         accessibilityRole="image"
       >
-        <Icon name={deliveryIcons[delivery]} size={15}
+        <Icon name={delivery === "local" && deviceIcon ? deviceIcon : deliveryIcons[delivery]} size={15}
           color={photoOnly ? "#fff" : delivery === "failed" ? colors.danger : colors.muted} />
       </View>
     </View>
