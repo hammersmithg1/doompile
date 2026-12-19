@@ -86,15 +86,16 @@ function media(context: DeliveryContext, kind: "photo" | "audio", targets: Map<s
 function Group({ section, colors, onOpen }: { section: Section; colors: AppColors; onOpen: OpenSource }) {
   const [limit, setLimit] = useState(3);
   const { kind, state, detail, links, label, lastConfirmed } = section;
+  const last = lastConfirmed !== undefined ? "Последнее подтверждение · " + time.format(lastConfirmed) : "";
   return (
     <View testID={"sync-" + kind} style={styles.group}>
       <Icon name={deliveryIcons[state]} color={state === "failed" ? colors.danger : colors.muted} size={19} />
       <View style={styles.body}>
-        <Text style={{ color: colors.text, fontSize: 16, fontWeight: "500" }}>{label}</Text>
-        <Text style={[styles.info, { color: colors.muted }]}>{detail}</Text>
-        {lastConfirmed !== undefined && (
-          <Text style={[styles.info, { color: colors.muted }]}>Последнее подтверждение · {time.format(lastConfirmed)}</Text>
-        )}
+        <View accessible accessibilityLabel={[label, detail, last].filter(Boolean).join("\n")} style={{ gap: 3 }}>
+          <Text style={{ color: colors.text, fontSize: 16, fontWeight: "500" }}>{label}</Text>
+          <Text style={[styles.info, { color: colors.muted }]}>{detail}</Text>
+          {!!last && <Text style={[styles.info, { color: colors.muted }]}>{last}</Text>}
+        </View>
         {links.slice(0, limit).map(({ id, target: { note, assetId }, detail }) => (
           <Pressable key={id} accessibilityRole="button"
             testID={"sync-open-" + kind}
@@ -154,8 +155,9 @@ export function SyncProfile({ repository, context, colors, onRetry, retrying, on
     allDone ? "Синхронизировано" : "Синхронизация не завершена";
   return (
     <View>
-      <Text testID="profile-save-status" accessibilityLabel={heading} accessibilityLiveRegion="polite"
-        style={[styles.info, { color: colors.muted }]}>{heading}</Text>
+      <View testID="profile-save-status" accessible accessibilityLabel={heading} accessibilityLiveRegion="polite">
+        <Text style={[styles.info, { color: colors.muted }]}>{heading}</Text>
+      </View>
       {sections.map(section => <Group key={section.kind} section={section} colors={colors} onOpen={onOpen} />)}
       {(context || status === "error") && (
         <Action testID="sync-retry" icon="refresh-cw" colors={colors} disabled={retrying}

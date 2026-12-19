@@ -230,9 +230,14 @@ export function MobileNavigation({
     Keyboard.dismiss();
     onSearchClose();
   };
-  const opacity = search.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1, 0],
+  const closed = Animated.subtract(1, search);
+  // Fade the labels before the moving magnifier would clip them. Keep
+  // the icons visible until the expanding field reaches their positions.
+  const labelOpacity = search.interpolate({
+    inputRange: [0, 0.13], outputRange: [1, 0], extrapolate: "clamp",
+  });
+  const inputOpacity = search.interpolate({
+    inputRange: [0.7, 1], outputRange: [0, 1], extrapolate: "clamp",
   });
   // While the profile is revealed, make room for the selected title before
   // its pill shrinks. Keep 48-point targets even on the narrowest phones.
@@ -270,7 +275,7 @@ export function MobileNavigation({
           {...pan.panHandlers}
           {...hidden(searchOpen)}
           pointerEvents={searchOpen ? "none" : "auto"}
-          style={[styles.row, { opacity }]}
+          style={[styles.row, { opacity: closed }]}
         >
           <Animated.View
             {...hidden(!revealed || searchOpen)}
@@ -315,7 +320,7 @@ export function MobileNavigation({
             >
               <Icon name="user" color={colors.text} />
               {barWidth >= 260 + profileLabelWidth && page === "profile" &&
-                <Animated.View style={{ opacity: profileProgress, overflow: "hidden",
+                <Animated.View style={{ opacity: Animated.multiply(profileProgress, labelOpacity), overflow: "hidden",
                   width: Animated.multiply(profileProgress, profileLabelWidth) }}>
                   <Text accessible={false} numberOfLines={1} style={[styles.labelText, {
                     color: colors.text, width: profileLabelWidth, paddingLeft: 8,
@@ -430,7 +435,7 @@ export function MobileNavigation({
                     style={[
                       styles.label,
                       compact ? styles.compactLabel : { left: titleInset, right: titleRight },
-                      { opacity: titleOpacity },
+                      { opacity: Animated.multiply(titleOpacity, labelOpacity) },
                     ]}
                   >
                     <Text
@@ -459,14 +464,14 @@ export function MobileNavigation({
                   48,
                   Animated.multiply(Math.max(0, barWidth - 48), search),
                 ),
-                left: Animated.multiply(profileWidth, opacity),
+                left: Animated.multiply(profileWidth, closed),
               },
             ]}
           >
             <View style={styles.searchIcon}>
               <Icon name="search" color={colors.text} size={23} />
             </View>
-            <Animated.View style={[styles.searchContent, { opacity: search }]}>
+            <Animated.View style={[styles.searchContent, { opacity: inputOpacity }]}>
               <TextInput
                 ref={input}
                 testID="search-input"

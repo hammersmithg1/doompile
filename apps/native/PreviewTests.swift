@@ -1492,7 +1492,7 @@ final class PreviewTests: XCTestCase {
         XCTAssertTrue(keyboard.exists)
         XCTAssertTrue(line.exists)
         XCTAssertTrue(viewport.contains(line.frame))
-        XCTAssertGreaterThanOrEqual(tools.frame.minY - line.frame.minY, 62, "Space for at least three lines")
+        XCTAssertGreaterThanOrEqual(tools.frame.minY - line.frame.minY, 84, "Space for at least three lines")
         XCTAssertLessThanOrEqual(tools.frame.maxY, stop.frame.minY + 1)
         XCTAssertLessThanOrEqual(stop.frame.maxY, keyboard.frame.minY + 1)
         capture("preview-meeting-live-keyboard-light")
@@ -2447,14 +2447,16 @@ final class PreviewTests: XCTestCase {
         // The app underneath and the privacy tip each have another close
         // button. Target PHPicker's own control by identifier.
         let close = app.buttons.matching(identifier: "Cancel").firstMatch
-        func pick() {
-            tapControl("capture-options")
+        let options = control("capture-options")
+        func pick(alreadyReady: Bool = false) {
+            if !alreadyReady { require(options, "the capture options") }
+            options.tap()
             tapControl("pick-photo")
         }
         func cancelled() {
             let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !close.exists }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 12), .completed, "PHPicker must really disappear")
-            require(control("capture-options"), "the photo chooser was released")
+            require(options, "the photo chooser was released")
             XCTAssertFalse(control("cancel-photo").exists)
             XCTAssertFalse(control("draft-photo").exists)
             XCTAssertEqual(rows.count, 0)
@@ -2478,8 +2480,9 @@ final class PreviewTests: XCTestCase {
         require(close, "cancel in PHPicker", timeout: 55)
         close.tap()
         cancelled()
+        XCTAssertGreaterThanOrEqual(composer.frame.height, 2 * 22 + 11 + 10)
         capture("preview-picker-cancelled-light")
-        pick()
+        pick(alreadyReady: true)
         require(close, "a second presentation of PHPicker")
         XCUIDevice.shared.press(.home)
         app.activate()
@@ -2498,16 +2501,17 @@ final class PreviewTests: XCTestCase {
         tapControl("collapse-draft")
         assertInput("daily-composer", equals: draft)
         tapControl("send-capture")
-        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10))
-        XCTAssertEqual(rows.count, 1)
+        let sent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in rows.count == 1 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [sent], timeout: 10), .completed, "Send once after cancelling twice")
         capture("preview-picker-recovered-text-light")
         pick()
         guard let point = photoCenter(cell, in: app, timeout: 30) else {
             return XCTFail("No full photo after cancelling twice")
         }
         point.tap()
-        require(control("send-capture"), "sending a photo after cancelling twice")
-        tapControl("send-capture")
+        let send = control("send-capture")
+        require(send, "sending a photo after cancelling twice")
+        send.tap()
         let added = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in rows.count == 2 }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 10), .completed)
         capture("preview-picker-recovered-photo-light")
@@ -2608,6 +2612,26 @@ final class PreviewTests: XCTestCase {
         let composer = control("daily-composer")
         require(composer, "the quick capture input")
         composer.tap()
+#if os(iOS)
+        let single = composer.frame.height
+        XCTAssertLessThanOrEqual(single, 46)
+        let wrapped = String(repeating: "День ", count: 17) + "Планы"
+        enter(wrapped, in: composer)
+        assertNativeDraftValue("daily-composer", equals: wrapped, "Text must wrap at the field width")
+        XCTAssertFalse(control("expand-draft").exists)
+        XCTAssertGreaterThanOrEqual(composer.frame.height, single + 20)
+        let leftEdge = composer.frame.minX
+        app.typeText("!")
+        assertNativeDraftValue("daily-composer", equals: wrapped + "!", "The 91st character must survive")
+        require(control("expand-draft"), "the expansion action above the send button")
+        XCTAssertEqual(leftEdge, composer.frame.minX, accuracy: 1)
+        capture("preview-daily-wrapped-light")
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: wrapped.count + 1))
+        assertNativeDraftValue("daily-composer", equals: "", "Manual deletion must clear the field")
+        XCTAssertEqual(composer.frame.height, single, accuracy: 1)
+        XCTAssertFalse(control("expand-draft").exists)
+        capture("preview-daily-cleared-light")
+#endif
         enter(thought, in: composer)
 #if os(iOS)
         assertNativeDraftValue("daily-composer", equals: thought,
@@ -2696,6 +2720,11 @@ final class PreviewTests: XCTestCase {
         control("nav-profile").tap()
         let themeToggle = control("theme-toggle")
         require(themeToggle, "the dark appearance switch")
+        let storage = control("profile-save-status")
+        XCTAssertTrue(storage.waitForExistence(timeout: 8))
+        let status = storage.label + (storage.value as? String ?? "")
+        XCTAssertTrue(status.contains("Сохранено на устройстве"))
+        XCTAssertTrue(status.contains("Облако не подключено"))
         capture("preview-profile-before-hot-light")
         themeToggle.tap()
         waitForLightAppearance(themeToggle)

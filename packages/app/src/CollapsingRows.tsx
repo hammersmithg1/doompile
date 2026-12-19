@@ -1,5 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactElement } from "react";
-import { Animated, Easing } from "react-native";
+import { Animated, Easing, type View } from "react-native";
 import { useListAction, webA11y } from "./Ui";
 import { SwipeScope } from "./SwipeActions";
 
@@ -41,33 +41,54 @@ function Row({ children, exiting, finish }: {
   exiting: boolean;
   finish: (child: ReactElement) => void;
 }) {
-  const height = useRef(0);
+  const row = useRef<View>(null);
+  const [height, setHeight] = useState(0);
   const fraction = useRef(new Animated.Value(1)).current;
   useLayoutEffect(() => {
-    if (!exiting) return;
-    if (!height.current) {
-      finish(children);
+    if (!exiting) {
+      if (height) setHeight(0);
       return;
     }
+    if (!height) {
+      // Measure just the departing row, while its old content still takes up
+      // space. A fast swipe can precede the first asynchronous onLayout.
+      let current = true;
+      const view = row.current;
+      if (!view) finish(children);
+      else view.measure((_x, _y, _width, full) => {
+        if (!current) return;
+        if (full > 0) setHeight(full);
+        else finish(children);
+      });
+      return () => { current = false; };
+    }
+    // A long list update can block the first paint for longer than the
+    // animation. Begin on that frame, one frame into the same cubic curve.
+    const duration = 180, step = 1000 / 60;
     const animation = Animated.timing(fraction, {
-      toValue: 0, easing: Easing.out(Easing.cubic), duration: 180, useNativeDriver: false,
+      toValue: 0, easing: Easing.out(Easing.cubic), duration: duration - step, useNativeDriver: false,
     });
-    animation.start(({ finished }) => { if (finished) finish(children); });
+    const frame = requestAnimationFrame(() => {
+      fraction.setValue((1 - step / duration) ** 3);
+      animation.start(({ finished }) => { if (finished) finish(children); });
+    });
     return () => {
+      cancelAnimationFrame(frame);
       animation.stop();
       fraction.setValue(1);
     };
-  }, [exiting, children, finish, fraction]);
+  }, [exiting, children, finish, fraction, height]);
   return (
     <Animated.View
+      ref={row}
+      collapsable={false}
       pointerEvents={exiting ? "none" : "auto"}
       accessibilityElementsHidden={exiting}
       importantForAccessibility={exiting ? "no-hide-descendants" : "auto"}
       {...webA11y({ hidden: exiting })}
-      onLayout={({ nativeEvent }) => { if (!exiting) height.current = nativeEvent.layout.height; }}
-      style={exiting ? {
+      style={exiting && height > 0 ? {
         overflow: "hidden", opacity: fraction,
-        height: fraction.interpolate({ inputRange: [0, 1], outputRange: [0, height.current] }),
+        height: fraction.interpolate({ inputRange: [0, 1], outputRange: [0, height] }),
       } : undefined}
     >
       {children}

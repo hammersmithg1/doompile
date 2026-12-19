@@ -1,4 +1,5 @@
 import {
+  forwardRef,
   memo,
   useCallback,
   useEffect,
@@ -23,6 +24,7 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  type TextInputProps,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from "react-native";
@@ -67,6 +69,30 @@ import { fragmentText, resolveCapture } from "./trash";
 import { assets, messageDelivery, type DeliveryContext } from "./delivery";
 
 const composerMinHeight = 44;
+
+// UIKit owns the draft while typing. Fabric can still measure its initial
+// defaultValue and only emits contentSize when the input frame changes.
+// Let the same text and insets size the column, without writing back into
+// the active field or exposing a second copy to VoiceOver.
+const ComposerInput = Platform.OS !== "ios" ? DraftInput : forwardRef<TextInput, TextInputProps>(
+  function ComposerInput({ style, ...props }, ref) {
+    const value = props.value ?? "";
+    return (
+      <View style={s.composerSlot}>
+        <Text
+          accessible={false}
+          accessibilityElementsHidden
+          pointerEvents="none"
+          style={[style, { opacity: 0 }]}
+        >
+          {value.endsWith("\n") ? value + "\u200b" : value}
+        </Text>
+        <DraftInput ref={ref} {...props} style={[style, StyleSheet.absoluteFill]} />
+      </View>
+    );
+  },
+);
+
 const idleAudio: RecordingSnapshot = {
   active: null,
   phase: "idle",
@@ -2161,7 +2187,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 <Text numberOfLines={2} style={{ color: colors.text, fontSize: 16 }}>{draft || "Продолжить"}</Text>
               </Pressable>
             ) : (
-              <DraftInput
+              <ComposerInput
                 // UIKit retains the foreground attributes of native-owned text.
                 // Recreate only this field on a theme change using the saved draft.
                 key={
@@ -2261,12 +2287,9 @@ export function DailyInbox(props: DailyInboxProps) {
                 }}
                 style={[
                   s.composerInput,
-                  // Fabric measures the current native text when layout is
-                  // unconstrained. With a fixed height, iOS can stop emitting
-                  // size changes as soon as the first wrapped line scrolls.
                   Platform.OS === "ios"
                     ? { maxHeight: draft ? composerLimit : composerMinHeight }
-                    : { height: draft ? Math.min(inputHeight, composerLimit) : composerMinHeight },
+                    : [s.composerSlot, { height: draft ? Math.min(inputHeight, composerLimit) : composerMinHeight }],
                   stacked && !!photo && { paddingLeft: 8 },
                   {
                     color: colors.text,
@@ -2645,10 +2668,8 @@ const s = StyleSheet.create({
     shadowRadius: 9,
     shadowOffset: { width: 0, height: 2 },
   },
+  composerSlot: { flex: 1, width: 0, minWidth: 0 },
   composerInput: {
-    flex: 1,
-    width: 0,
-    minWidth: 0,
     minHeight: composerMinHeight,
     borderWidth: 0,
     paddingHorizontal: 3,
