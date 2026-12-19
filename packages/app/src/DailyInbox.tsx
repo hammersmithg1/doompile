@@ -1257,9 +1257,9 @@ export function DailyInbox(props: DailyInboxProps) {
           const targetBottom = bodyY + (caret.menuBottom ?? caret.bottom);
           const margin = Math.min(10, feedHeight / 8);
           let delta = 0;
-          if (targetBottom > feedY + feedHeight - margin)
+          if (targetBottom > feedY + feedHeight)
             delta = targetBottom - (feedY + feedHeight - margin);
-          else if (targetTop < feedY + margin) delta = targetTop - (feedY + margin);
+          else if (targetTop < feedY) delta = targetTop - (feedY + margin);
           const next = Math.max(
             0,
             Math.min(Math.max(0, contentHeight.current - feedHeight), offset.current + delta),

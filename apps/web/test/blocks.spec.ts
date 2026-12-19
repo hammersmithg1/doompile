@@ -74,6 +74,7 @@ test('slash blocks, Markdown, removable H1, swipe indentation and undo retain on
   await editor.press('Enter'); await expect(editor.locator('h2')).toHaveText(''); await page.keyboard.insertText('Планы на неделю');
   await expect(editor.locator('h2')).toHaveText('Планы на неделю');
   await enterParagraph(page); await editor.pressSequentially('/');
+  await expect(menu).toBeVisible();
   await capture('slash-all-light');
   await editor.press('Escape');
   await expect(menu).toBeHidden();

@@ -67,7 +67,11 @@ function reportHeight() {
   if (!options.embedded) return;
   const menuOpen = !document.getElementById('block-menu')!.hidden;
   const toolsOpen = !document.getElementById('selection-tools')!.hidden;
-  const height = Math.max(Math.ceil(document.querySelector('.editor-stage')!.getBoundingClientRect().height), menuOpen ? 440 : toolsOpen ? 180 : 60);
+  const body = Math.max(60, Math.ceil(document.querySelector('.editor-stage')!.getBoundingClientRect().height));
+  // A one-result slash query should not push the entire inbox off screen.
+  const menuHeight = menuOpen ? document.getElementById('block-options')!.scrollHeight +
+    (matchMedia('(max-width:600px)').matches ? 20 : 88) : 0;
+  const height = Math.max(body, menuOpen ? Math.min(440, body + menuHeight) : toolsOpen ? 180 : 60);
   if (height !== lastHeight) { lastHeight = height; send({ type: 'height', height }); }
   scheduleCaret(false);
 }
@@ -128,7 +132,7 @@ const editor = new Editor({
     },
     handleKeyDown: (_view, event) => controls?.keyDown(event) ?? false,
   },
-  onUpdate: ({ editor }) => { reportChange(editor); controls?.update(); scheduleCaret(); },
+  onUpdate: ({ editor }) => { reportChange(editor); controls?.update(true); scheduleCaret(); },
   onSelectionUpdate: () => { controls?.update(); scheduleCaret(); },
   onTransaction: () => { controls?.update(); scheduleCaret(); },
   onFocus: () => { controls?.update(); scheduleCaret(); },
@@ -271,6 +275,7 @@ if (options.embedded) {
     if (changes.some(change => change.target === document.getElementById('block-menu') && change.attributeName === 'hidden' && change.oldValue !== (change.target as Element).getAttribute('hidden'))) scheduleCaret();
   });
   overlays.observe(document.getElementById('block-menu')!, { attributes: true, attributeFilter: ['hidden'], attributeOldValue: true });
+  overlays.observe(document.getElementById('block-options')!, { childList: true });
   overlays.observe(document.getElementById('selection-tools')!, { attributes: true, attributeFilter: ['hidden'], attributeOldValue: true });
   requestAnimationFrame(reportHeight);
   if (options.trackCaret) {
@@ -279,7 +284,7 @@ if (options.embedded) {
     });
     menuSelection.observe(document.getElementById('block-options')!, { subtree: true, attributes: true, attributeFilter: ['data-selected'], attributeOldValue: true });
     window.addEventListener('resize', () => scheduleCaret(false));
-    window.addEventListener('doompile-viewport', () => { controls?.update(); scheduleCaret(false); });
+    window.addEventListener('doompile-viewport', () => { controls?.update(true); scheduleCaret(false); });
     document.addEventListener('focusin', () => scheduleCaret());
     document.addEventListener('focusout', () => scheduleCaret());
   }

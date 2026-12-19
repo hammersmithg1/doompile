@@ -112,3 +112,55 @@ test("Cancel a photo, clear a growing field, attach a photo and continue a local
   await expect(editorFrame(page).locator(".photo-block img")).toBeVisible();
   await expect.poll(async () => (await notes(page)).length, { timeout: 30000 }).toBe(2);
 });
+
+test("Backspacing across a message does not erase it and a legacy empty row can be repaired", async ({ page }, info) => {
+  const id = (value: string) => page.getByTestId(value);
+  const title = "Связаться с редакцией";
+  const messages = page.locator('[data-testid^="daily-capture-"]');
+  await id("daily-composer").fill(title);
+  await id("send-capture").click();
+  await expect(messages).toHaveText(new RegExp(title));
+  await id("daily-open-note-" + today).click();
+  const editor = noteEditor(page);
+  await expect(editor.locator(".inbox-message")).toHaveText(title);
+  await selectText(page, title);
+  await editor.press("ArrowRight");
+  await editor.press("Enter");
+  await page.keyboard.insertText("тест");
+  await expect(editor.locator("p").last()).toHaveText("тест");
+  for (let i = 0; i < 10; i++) await editor.press("Backspace");
+  await expect(editor.locator(".inbox-message")).toHaveText(title);
+  await page.keyboard.insertText("Отдельная строка");
+  await expect(editor.locator("p").last()).toHaveText("Отдельная строка");
+  await editor.press("ControlOrMeta+z");
+  await expect(editor.locator(".inbox-message")).toHaveText(title);
+  await shot(page, info, "daily-boundary");
+  await id(info.project.name === "desktop" ? "nav-daily" : "back-to-notes").click();
+  await expect(messages).toHaveCount(1);
+  await expect(messages).toContainText(title);
+  await expect.poll(async () => (await notes(page))[0]?.content.content?.find(n => n.attrs?.captureId)?.content?.[0]?.text,
+    { timeout: 30000 }).toBe(title);
+  await page.reload();
+  await expect(messages).toContainText(title, { timeout: 30000 });
+  await page.goto("about:blank");
+  const [day] = await notes(page);
+  const old = "8b41f052-7f6d-4c6f-9bea-4d69eca37aec";
+  day.content.content!.push({ type: "paragraph", attrs: { captureId: old, capturedAt: new Date().toISOString() } });
+  const result = await page.request.put("/api/v2/notes/" + day.id, {
+    data: { baseRevision: day.revision, note: { ...day, updatedAt: new Date().toISOString() } },
+  });
+  expect(result.ok()).toBe(true);
+  await page.goto("/doompile");
+  const repair = id("daily-capture-" + old);
+  await expect(repair).toContainText("Пустое сообщение", { timeout: 30000 });
+  await shot(page, info, "empty-legacy-message");
+  await repair.click();
+  await expect(id("capture-task")).toHaveCount(0);
+  await id("edit-capture").click();
+  await id("capture-edit-text").fill("Восстановлено");
+  await id("capture-save").click();
+  await expect(repair).toContainText("Восстановлено");
+  await expect.poll(async () => (await notes(page))[0]?.content.content?.filter(n => n.attrs?.captureId)
+    .map(n => [n.attrs?.captureId, n.content?.[0]?.text]), { timeout: 30000 })
+    .toEqual([[expect.any(String), title], [old, "Восстановлено"]]);
+});

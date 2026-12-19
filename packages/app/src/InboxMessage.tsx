@@ -66,11 +66,13 @@ export const InboxMessage = memo(function InboxMessage({
     if (scrubbable) seek(item.audioId!, Math.min(duration, Math.max(0, ms)));
   };
   const image = item.photoId || fragmentImage;
-  const text = image ? caption : fragment ?? item.text;
+  const empty = item.kind === "text" && !item.text.trim();
+  const repair = "Пустое сообщение · Редактировать";
+  const text = empty ? repair : image ? caption : fragment ?? item.text;
   const photoOnly = !!item.photoId && !text;
   const label = fragment
     ? `${fragment}${/[.!?…]$/.test(fragment) ? "" : "."} В заметке «${item.text}»`
-    : item.text;
+    : empty ? repair : item.text;
   const url = item.kind === "text" && /^https?:\/\/[^\s]+$/i.test(item.text);
   const pin = favorite ? "Открепить" : "Закрепить";
   const time = item.capturedAt ? captureTime.format(new Date(item.capturedAt)) : "";
@@ -85,7 +87,7 @@ export const InboxMessage = memo(function InboxMessage({
         open={() => act(item.id, missing || (voice && recording) ? "menu" : "open")}
         menu={() => act(item.id, "menu")}
         right={
-          missing || scrubbable
+          missing || scrubbable || empty
             ? undefined
             : item.noteId
               ? {
@@ -194,7 +196,7 @@ export const InboxMessage = memo(function InboxMessage({
                     style={[
                       styles.text,
                       {
-                        color: url ? colors.link : colors.text,
+                        color: empty ? colors.muted : url ? colors.link : colors.text,
                         fontWeight: item.noteId && !fragment ? "600" : "400",
                       },
                     ]}

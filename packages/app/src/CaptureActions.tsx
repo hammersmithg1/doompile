@@ -65,9 +65,10 @@ export function CaptureActions({
     onOpen(id, targetId ? { captureId: item.id } : undefined);
   };
   const links = documentLinks(fragment ?? item.node);
+  const empty = item.kind === "text" && !item.text.trim();
   const plain =
     item.node.type === "paragraph" &&
-    item.node.content?.every((n) => n.type === "hardBreak" || (n.type === "text" && !n.marks?.length));
+    (item.node.content ?? []).every((n) => n.type === "hardBreak" || (n.type === "text" && !n.marks?.length));
   const done = (ok: boolean) => {
     if (ok) {
       Keyboard.dismiss();
@@ -163,7 +164,7 @@ export function CaptureActions({
           selectable
           numberOfLines={mode === "delete" ? 3 : undefined}
         >
-          {fragment ? fragmentText(fragment) : target?.title || item.text}
+          {empty ? "Пустое сообщение" : fragment ? fragmentText(fragment) : target?.title || item.text}
         </Text>
       )}
       {Boolean(error) && (
@@ -196,7 +197,7 @@ export function CaptureActions({
               />
             </>
           )}
-          {!item.noteId && (
+          {!empty && !item.noteId && (
             <Action
               label="Продолжить в заметке"
               detail="В инбоксе останется ссылка"
@@ -206,7 +207,7 @@ export function CaptureActions({
               onPress={() => move()}
             />
           )}
-          {!item.noteId && targets.length > 0 && (
+          {!empty && !item.noteId && targets.length > 0 && (
             <Action
               label="Добавить в заметку"
               colors={colors}
@@ -215,7 +216,7 @@ export function CaptureActions({
               onPress={() => setMode("file")}
             />
           )}
-          {item.node.type === "paragraph" && (
+          {!empty && item.node.type === "paragraph" && (
             <Action
               label="Перенести в задачи дня"
               colors={colors}

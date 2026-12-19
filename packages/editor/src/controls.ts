@@ -1,6 +1,7 @@
 import type { Editor } from '@tiptap/core';
-import { NodeSelection } from '@tiptap/pm/state';
-import { indentBlocks, selectBlock, previewBlock } from './blocks';
+import { NodeSelection, TextSelection } from '@tiptap/pm/state';
+import type { Node as DocumentNode } from '@tiptap/pm/model';
+import { indentBlocks, selectBlock, previewBlock, moveBlock, movableBlock, maxIndent } from './blocks';
 import { createMeetingBlock, duplicateBlock } from './media';
 import { editorIcon } from './icons';
 
@@ -15,12 +16,14 @@ const commands: BlockCommand[] = [
   { id: 'bulletList', label: 'Маркированный список', detail: 'Пункты с маркерами', icon: '•', aliases: 'bullet list ul список маркеры' },
   { id: 'orderedList', label: 'Нумерованный список', detail: 'Пункты по порядку', icon: '1.', aliases: 'number ordered list ol список номера' },
   { id: 'taskList', label: 'Чек-лист', detail: 'Задачи с галочками', icon: '☑', aliases: 'todo task check checklist задачи чек лист' },
-  { id: 'meeting', label: 'Встреча', detail: 'Запись и заметки в одном блоке', icon: 'calendar', aliases: 'meeting record audio встреча совещание запись' },
+  { id: 'meeting', label: 'Встреча', detail: 'Голосовая запись с заметками', icon: 'calendar', aliases: 'meeting record audio voice встреча совещание запись голосовое диктофон' },
   { id: 'blockquote', label: 'Цитата', detail: 'Выделить важную мысль', icon: '❝', aliases: 'quote blockquote цитата' },
   { id: 'codeBlock', label: 'Блок кода', detail: 'Моноширинный текст', icon: '</>', aliases: 'code pre код' },
   { id: 'horizontalRule', label: 'Разделитель', detail: 'Горизонтальная линия', icon: '—', aliases: 'divider rule hr разделитель линия' },
 ];
 const blockActions: BlockCommand[] = [
+  { id: 'moveUp', label: 'Переместить выше', detail: 'Вместе с вложенными пунктами', icon: '↑', aliases: '' },
+  { id: 'moveDown', label: 'Переместить ниже', detail: 'Вместе с вложенными пунктами', icon: '↓', aliases: '' },
   { id: 'indent', label: 'Увеличить отступ', detail: 'Tab · свайп якоря вправо', icon: '→', aliases: '' },
   { id: 'outdent', label: 'Уменьшить отступ', detail: 'Shift+Tab · свайп влево', icon: '←', aliases: '' },
   { id: 'duplicate', label: 'Дублировать блок', detail: 'Копия под этой строкой', icon: '⧉', aliases: '' },
@@ -41,7 +44,11 @@ export class EditorControls {
   private linkInput = element<HTMLInputElement>('link-url');
   private feedback = element<HTMLDivElement>('indent-feedback');
   private toolbar = element<HTMLDivElement>('editor-toolbar');
-  private feedbackTimer?: ReturnType<typeof setTimeout>;
+  private toolbarActions = this.toolbar.querySelector<HTMLElement>('.toolbar-actions')!;
+  private drop = document.createElement('div');
+  private autoScroll = 0;
+  private tap?: { pointer: number; x: number; y: number; scroll: number; toolbar: boolean; id: string; doc: DocumentNode;
+    from: number; to: number; slash: Slash | null; button: HTMLButtonElement };
   private scheduled = false;
   private movingUntil = 0;
   private mode: 'slash' | 'block' | 'insert' | null = null;
@@ -53,11 +60,15 @@ export class EditorControls {
   private signature = '';
   private blockPos = 0;
   private selectedRange: Range | null = null;
-  private gesture: { pointerId: number; x: number; y: number; dx: number; dy: number; pos: number; handle: HTMLButtonElement } | null = null;
+  private gesture: { pointerId: number; x: number; y: number; dx: number; dy: number; pos: number; handle: HTMLButtonElement;
+    doc: DocumentNode; initialScroll: number; axis?: 'horizontal' | 'vertical'; destination?: number } | null = null;
 
   constructor(private editor: Editor) {
-    this.toolbar.addEventListener('pointerdown', event => event.preventDefault());
+    this.drop.className = 'block-drop';
+    this.drop.hidden = true;
+    this.stage.append(this.drop);
     this.toolbar.addEventListener('click', event => {
+      if (event.detail !== 0) return;
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-editor-action]');
       if (button) this.toolbarAction(button.dataset.editorAction!);
     });
@@ -68,9 +79,47 @@ export class EditorControls {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-command]');
       if (button) this.format(button.dataset.command!);
     });
-    this.menu.addEventListener('pointerdown', event => event.preventDefault());
+    // WKWebView can blur contenteditable between touchdown and click. Keep
+    // the menu alive only for this exact gesture and document selection.
+    const startTap = (event: PointerEvent) => {
+      if (!event.isPrimary || event.button) return;
+      event.preventDefault();
+      const toolbar = event.currentTarget === this.toolbar;
+      const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-block-command],[data-editor-action]');
+      if (!button || button.disabled) return;
+      const { selection, doc } = editor.state;
+      this.tap = { pointer: event.pointerId, x: event.clientX, y: event.clientY,
+        scroll: toolbar ? this.toolbarActions.scrollLeft : this.options.scrollTop,
+        button, toolbar, id: (toolbar ? button.dataset.editorAction : button.dataset.blockCommand)!, doc,
+        from: selection.from, to: selection.to, slash: this.slash };
+    };
+    this.menu.addEventListener('pointerdown', startTap);
+    this.toolbar.addEventListener('pointerdown', startTap);
+    document.addEventListener('pointermove', event => {
+      const tap = this.tap;
+      if (tap?.pointer === event.pointerId && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10)
+        this.tap = undefined;
+    }, true);
+    document.addEventListener('pointercancel', () => { this.tap = undefined; this.update(); }, true);
+    document.addEventListener('pointerup', event => {
+      const tap = this.tap;
+      if (!tap || tap.pointer !== event.pointerId) return;
+      this.tap = undefined;
+      const { selection, doc } = editor.state;
+      const target = document.elementFromPoint(event.clientX, event.clientY);
+      if (doc !== tap.doc || selection.from !== tap.from || selection.to !== tap.to ||
+          !tap.button.contains(target) || tap.button.disabled || !editor.isEditable ||
+          Math.abs((tap.toolbar ? this.toolbarActions.scrollLeft : this.options.scrollTop) - tap.scroll) > 2 ||
+          Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10 ||
+          (tap.slash && (tap.slash.from !== this.slash?.from || tap.slash.to !== this.slash.to ||
+             tap.slash.query !== this.slash.query))) { this.update(); return; }
+      event.preventDefault();
+      if (tap.toolbar) this.toolbarAction(tap.id, true);
+      else this.apply(tap.id, true);
+    }, true);
     this.menu.addEventListener('focusout', () => this.update());
     this.options.addEventListener('click', event => {
+      if (event.detail !== 0) return; // Real pointers commit on pointerup. Keep keyboard and assistive activation.
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-block-command]');
       if (button) this.apply(button.dataset.blockCommand!);
     });
@@ -118,7 +167,9 @@ export class EditorControls {
     window.addEventListener('resize', () => this.update());
     window.visualViewport?.addEventListener('resize', () => this.update());
     window.visualViewport?.addEventListener('scroll', () => this.update());
-    window.addEventListener('blur', () => { this.tools.hidden = true; this.formatOpen = false; this.closeMenu(); });
+    window.addEventListener('blur', () => {
+      this.tap = undefined; this.cancelGesture(); this.tools.hidden = true; this.formatOpen = false; this.closeMenu();
+    });
     document.addEventListener('selectionchange', () => this.update());
     this.editor.view.dom.addEventListener('pointermove', event => {
       if (event.pointerType !== 'mouse' || this.gesture) return;
@@ -131,7 +182,10 @@ export class EditorControls {
     this.update();
   }
 
-  update() {
+  update(refreshMenu = false) {
+    // Keep an open menu in sync with the input and the host's visible area
+    // even while WebKit is waiting for the next composited frame.
+    if (refreshMenu && (!this.menu.hidden || this.currentSlash())) this.renderMenu();
     if (this.scheduled) return;
     this.scheduled = true;
     requestAnimationFrame(() => {
@@ -148,6 +202,10 @@ export class EditorControls {
     const viewport = window.visualViewport;
     const bounds = { top: viewport?.offsetTop ?? 0, left: viewport?.offsetLeft ?? 0, width: viewport?.width ?? window.innerWidth, height: viewport?.height ?? window.innerHeight, constrained: false };
     const visible = window.__DOOMPILE_VISIBLE_VIEWPORT__;
+    if (!window.__DOOMPILE_OPTIONS__?.embedded && !this.toolbar.hidden) {
+      const top = this.toolbar.getBoundingClientRect().top;
+      if (top > bounds.top) bounds.height = Math.min(bounds.height, top - bounds.top);
+    }
     if (window.__DOOMPILE_OPTIONS__?.embedded && visible && Number.isFinite(visible.top) && Number.isFinite(visible.height) && visible.height > 0) {
       const top = Math.max(bounds.top, visible.top);
       const bottom = Math.min(bounds.top + bounds.height, visible.top + visible.height);
@@ -169,7 +227,8 @@ export class EditorControls {
     const size = popover.getBoundingClientRect();
     const below = viewport.top + viewport.height - rect.bottom - margin;
     const above = rect.top - viewport.top - margin;
-    const useAbove = preferAbove ? above >= size.height + margin || above > below : below < Math.min(size.height, 200) && above > below;
+    const mobileMenu = popover === this.menu && viewport.width <= 600;
+    const useAbove = preferAbove || mobileMenu ? above >= size.height + margin || above > below : below < Math.min(size.height, 200) && above > below;
     const available = Math.max(Math.min(80, maxHeight), useAbove ? above - margin : below - margin);
     popover.style.maxHeight = `${Math.min(maxHeight, available)}px`;
     const height = Math.min(size.height, available, maxHeight);
@@ -208,7 +267,13 @@ export class EditorControls {
     this.toolbar.querySelector('[data-editor-action=insert]')!.setAttribute('aria-expanded', String(this.mode === 'insert'));
   }
 
-  private toolbarAction(action: string) {
+  private toolbarAction(action: string, trustedTap = false) {
+    if (action === 'meeting') {
+      this.formatOpen = false;
+      if (this.mode !== 'slash') this.mode = 'insert';
+      this.apply('meeting', trustedTap);
+      return;
+    }
     if (action === 'keyboard') {
       this.formatOpen = false;
       this.closeMenu();
@@ -254,9 +319,9 @@ export class EditorControls {
     this.update();
   }
 
-  private currentSlash(): Slash | null {
+  private currentSlash(trustedTap = false): Slash | null {
     const { $from, empty } = this.editor.state.selection;
-    const focused = this.editor.isFocused || this.menu.contains(document.activeElement);
+    const focused = trustedTap || this.editor.isFocused || this.menu.contains(document.activeElement);
     if (!empty || !$from.parent.isTextblock || this.editor.isActive('codeBlock') || !focused) return null;
     const text = $from.parent.textBetween(0, $from.parentOffset, '\n');
     const match = /^\/([^/\n]{0,50})$/.exec(text);
@@ -264,6 +329,7 @@ export class EditorControls {
   }
 
   private closeMenu() {
+    this.tap = undefined;
     if (this.slash) this.dismissed = `${this.slash.from}:${this.slash.query}`;
     this.mode = null;
     this.slash = null;
@@ -274,6 +340,7 @@ export class EditorControls {
   }
 
   private renderMenu() {
+    if (this.tap) return;
     const slash = this.currentSlash();
     if (this.mode !== 'block' && this.mode !== 'insert') {
       const key = slash ? `${slash.from}:${slash.query}` : '';
@@ -289,7 +356,10 @@ export class EditorControls {
     if (signature !== this.signature) {
       this.signature = signature;
       this.selected = 0;
-      this.filtered = this.mode === 'slash' ? commands.filter(command => `${command.label} ${command.aliases}`.toLocaleLowerCase().includes(query)) : this.mode === 'insert' ? commands : [...(entity ? [] : commands), ...blockActions];
+      const inbox = this.mode === 'block' && this.editor.state.doc.attrs.dailyDate &&
+        this.editor.state.doc.nodeAt(this.blockPos)?.attrs.captureId;
+      const actions = inbox ? blockActions.filter(action => ['moveUp', 'moveDown', 'indent', 'outdent'].includes(action.id)) : blockActions;
+      this.filtered = this.mode === 'slash' ? commands.filter(command => `${command.label} ${command.aliases}`.toLocaleLowerCase().includes(query)) : this.mode === 'insert' ? commands : [...(entity || inbox ? [] : commands), ...actions];
       this.options.replaceChildren();
       for (const command of this.filtered) {
         const button = document.createElement('button');
@@ -298,7 +368,11 @@ export class EditorControls {
         button.dataset.blockCommand = command.id;
         button.setAttribute('role', 'menuitem');
         button.setAttribute('aria-label', command.label);
-        if (command.id === 'indent') button.classList.add('menu-action-start');
+        if (command.id === 'moveUp') button.classList.add('menu-action-start');
+        if (command.id === 'moveUp' || command.id === 'moveDown') {
+          const { siblings, index } = movableBlock(this.editor.state.doc, this.blockPos);
+          button.disabled = command.id === 'moveUp' ? index === 0 : index === siblings.length - 1;
+        }
         if (command.id === 'delete') button.classList.add('danger');
         const icon = document.createElement('span');
         icon.className = 'command-icon';
@@ -353,9 +427,9 @@ export class EditorControls {
     return false;
   }
 
-  private apply(id: string) {
+  private apply(id: string, trustedTap = false) {
     if (!this.mode) return;
-    const slash = this.mode === 'slash' ? this.currentSlash() : null;
+    const slash = this.mode === 'slash' ? this.currentSlash(trustedTap) : null;
     // A menu can receive accessibility focus before activation. Keep its
     // context only while the live document and selection still match it.
     if (this.mode === 'slash' && (!slash || !this.slash || slash.from !== this.slash.from || slash.to !== this.slash.to || slash.query !== this.slash.query)) {
@@ -368,6 +442,12 @@ export class EditorControls {
     if (this.mode === 'block') selectBlock(this.editor, this.blockPos);
     this.closeMenu();
     this.tools.hidden = true;
+    if (id === 'moveUp' || id === 'moveDown') {
+      const { index } = movableBlock(this.editor.state.doc, this.blockPos);
+      moveBlock(this.editor, this.blockPos, index + (id === 'moveUp' ? -1 : 1));
+      this.editor.view.focus();
+      return;
+    }
     if (insert) {
       const { $from } = this.editor.state.selection;
       // Reuse an empty paragraph; otherwise create a sibling at the top level.
@@ -412,8 +492,17 @@ export class EditorControls {
         chain.insertContentAt({ from: pos, to: pos + original.nodeSize }, meeting);
       }
       else chain.insertContent(meeting);
-      chain.run();
+      const applied = chain.command(({ tr }) => {
+        let body = -1;
+        tr.doc.descendants((node, pos) => {
+          if (node.type.name === 'meeting' && node.attrs.id === meeting.attrs?.id) body = pos + 1;
+        });
+        if (body < 0) return false;
+        tr.setSelection(TextSelection.near(tr.doc.resolve(body), 1)).scrollIntoView();
+        return true;
+      }).run();
       this.editor.view.focus();
+      if (!applied) this.dismissed = '';
       this.update();
       return;
     }
@@ -456,13 +545,16 @@ export class EditorControls {
       if (!handle) {
         handle = document.createElement('button');
         handle.type = 'button'; handle.className = 'block-handle'; handle.dataset.pos = String(pos);
-        handle.innerHTML = '<span aria-hidden="true">⠿</span>';
+        handle.innerHTML = editorIcon('grip-vertical');
         handle.setAttribute('aria-haspopup', 'menu');
-        handle.title = 'Тип блока · свайп влево или вправо — отступ';
+        handle.title = 'Меню блока · вверх и вниз — перенос · влево и вправо — отступ';
         handle.addEventListener('pointerdown', event => this.startGesture(event, handle!));
         handle.addEventListener('pointermove', event => this.moveGesture(event));
         handle.addEventListener('pointerup', event => this.endGesture(event));
         handle.addEventListener('pointercancel', () => this.cancelGesture());
+        handle.addEventListener('lostpointercapture', () => {
+          if (this.gesture?.handle === handle) this.cancelGesture();
+        });
         handle.addEventListener('click', event => { if (event.detail === 0) this.openBlock(Number(handle!.dataset.pos)); });
         this.handles.append(handle);
       }
@@ -470,10 +562,16 @@ export class EditorControls {
       handle.setAttribute('aria-label', `Блок: ${label}`);
       const item = dom.closest('li');
       const quote = dom.closest('blockquote');
-      const left = item ? item.getBoundingClientRect().left - 24 : quote ? quote.getBoundingClientRect().left : rect.left;
-      const gutter = matchMedia('(pointer:coarse), (max-width:600px)').matches ? 48 : 36;
-      handle.style.left = `${Math.max(0, left - stageRect.left - gutter)}px`;
-      handle.style.top = `${rect.top - stageRect.top - 5}px`;
+      const left = item ? item.getBoundingClientRect().left - (item.hasAttribute('data-checked') ? 0 : 24)
+        : quote ? quote.getBoundingClientRect().left : rect.left;
+      const caret = node.isTextblock ? this.editor.view.coordsAtPos(pos + 1) : null;
+      const center = caret && caret.bottom > caret.top ? (caret.top + caret.bottom) / 2
+        : rect.top + Math.min(rect.height / 2, 22);
+      const standard = parseFloat(getComputedStyle(handle).getPropertyValue('--handle-width')) || 32;
+      const width = Math.max(20, Math.min(standard, left - stageRect.left - 2));
+      handle.style.width = `${width}px`;
+      handle.style.left = `${Math.max(0, left - stageRect.left - width - 2)}px`;
+      handle.style.top = `${center - stageRect.top - handle.offsetHeight / 2}px`;
       handle.dataset.active = String(pos === selected);
       return false;
     });
@@ -498,8 +596,8 @@ export class EditorControls {
     if (!(node instanceof HTMLElement)) return;
     selectBlock(this.editor, pos);
     handle.setPointerCapture(event.pointerId);
-    this.gesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0, pos, handle };
-    previewBlock(this.editor, { pos, offset: 0 });
+    this.gesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0,
+      doc: this.editor.state.doc, initialScroll: this.scroll.scrollTop, pos, handle };
     handle.dataset.dragging = 'true';
   }
 
@@ -507,23 +605,77 @@ export class EditorControls {
     const gesture = this.gesture;
     if (!gesture || event.pointerId !== gesture.pointerId) return;
     gesture.dx = event.clientX - gesture.x; gesture.dy = event.clientY - gesture.y;
-    if (Math.abs(gesture.dx) < Math.abs(gesture.dy) * 1.25) return;
-    const dx = clamp(gesture.dx * 0.6, -42, 42);
+    if (gesture.doc !== this.editor.state.doc) { this.cancelGesture(); return; }
+    if (!gesture.axis && Math.max(Math.abs(gesture.dx), Math.abs(gesture.dy)) < 7) return;
+    gesture.axis ??= Math.abs(gesture.dx) > Math.abs(gesture.dy) ? 'horizontal' : 'vertical';
+    if (gesture.axis === 'vertical') {
+      this.placement();
+      return;
+    }
+    const item = this.editor.isActive('taskItem') ? 'taskItem' : this.editor.isActive('listItem') ? 'listItem' : null;
+    const width = item === 'taskItem' ? 34 : item ? 27 :
+      parseFloat(getComputedStyle(this.stage).getPropertyValue('--indent-step'));
+    const dx = this.canIndent(gesture.pos, gesture.dx > 0 ? 1 : -1) ?
+      clamp(gesture.dx / 28, -1, 1) * width : 0;
     previewBlock(this.editor, { pos: gesture.pos, offset: dx });
     gesture.handle.style.transform = `translateX(${dx}px)`;
-    if (Math.abs(gesture.dx) >= 16) {
-      this.feedback.hidden = false;
-      this.feedback.textContent = gesture.dx > 0 ? '→ Увеличить отступ' : '← Уменьшить отступ';
-      this.feedback.dataset.ready = String(Math.abs(gesture.dx) >= 32);
+  }
+
+  private canIndent(pos: number, direction: 1 | -1) {
+    const { doc } = this.editor.state;
+    const resolved = doc.resolve(pos);
+    for (let depth = resolved.depth; depth > 0; depth--) {
+      const type = resolved.node(depth).type.name;
+      if (type !== 'listItem' && type !== 'taskItem') continue;
+      if (direction > 0) return this.editor.can().sinkListItem(type);
+      // Outdenting a top-level checklist would turn it into plain text.
+      return depth > 2 && this.editor.can().liftListItem(type);
+    }
+    const current = Number(doc.nodeAt(pos)?.attrs.indent) || 0;
+    return direction > 0 ? current < maxIndent : current > 0;
+  }
+
+  private placement() {
+    const gesture = this.gesture;
+    if (!gesture || gesture.axis !== 'vertical' || gesture.doc !== this.editor.state.doc) return;
+    cancelAnimationFrame(this.autoScroll);
+    const y = gesture.y + gesture.dy;
+    const { siblings, index } = movableBlock(gesture.doc, gesture.pos);
+    const stage = this.stage.getBoundingClientRect();
+    const bounds = this.scroll.getBoundingClientRect();
+    let destination = 0;
+    let edge = 0;
+    for (let i = 0; i < siblings.length; i++) {
+      const node = this.editor.view.nodeDOM(siblings[i]);
+      if (!(node instanceof HTMLElement)) continue;
+      const rect = node.getBoundingClientRect();
+      if (i === index) continue;
+      if (y < (rect.top + rect.bottom) / 2) { edge = rect.top; break; }
+      destination++;
+      edge = rect.bottom;
+    }
+    gesture.destination = destination;
+    this.drop.hidden = index === destination;
+    this.drop.style.top = `${edge - stage.top - 1}px`;
+    gesture.handle.style.transform = `translateY(${gesture.dy + this.scroll.scrollTop - gesture.initialScroll}px)`;
+    const speed = y < bounds.top + 44 ? -1 : y > bounds.bottom - 44 ? 1 : 0;
+    if (speed && !window.__DOOMPILE_OPTIONS__?.embedded) {
+      this.autoScroll = requestAnimationFrame(() => {
+        const before = this.scroll.scrollTop;
+        this.scroll.scrollTop += speed * 10;
+        if (this.scroll.scrollTop !== before) this.placement();
+      });
     }
   }
 
   private cancelGesture() {
     const gesture = this.gesture;
     if (!gesture) return;
-    previewBlock(this.editor, null);
+    cancelAnimationFrame(this.autoScroll);
+    this.drop.hidden = true;
+    if (gesture.axis === 'horizontal') previewBlock(this.editor, null);
     gesture.handle.style.transform = ''; delete gesture.handle.dataset.dragging;
-    this.gesture = null; this.feedback.hidden = true;
+    this.gesture = null;
     this.renderHandles();
     this.update();
   }
@@ -531,15 +683,22 @@ export class EditorControls {
   private endGesture(event: PointerEvent) {
     const gesture = this.gesture;
     if (!gesture || event.pointerId !== gesture.pointerId) return;
-    const swipe = Math.abs(gesture.dx) >= 32 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.25;
-    this.cancelGesture();
+    const swipe = gesture.axis === 'horizontal' && Math.abs(gesture.dx) >= 28;
     if (swipe) {
+      // The preview has already moved the block to its destination.
+      this.stage.classList.add('applying-indent');
+      requestAnimationFrame(() => requestAnimationFrame(() => this.stage.classList.remove('applying-indent')));
+    }
+    this.cancelGesture();
+    if (gesture.doc !== this.editor.state.doc || !this.editor.isEditable) return;
+    if (gesture.axis === 'vertical') {
+      if (gesture.destination !== undefined && moveBlock(this.editor, gesture.pos, gesture.destination))
+        this.feedback.textContent = 'Блок перемещён';
+    } else if (swipe) {
       selectBlock(this.editor, gesture.pos);
-      const changed = indentBlocks(this.editor, gesture.dx > 0 ? 1 : -1);
+      const direction = gesture.dx > 0 ? 1 : -1;
+      const changed = this.canIndent(gesture.pos, direction) && indentBlocks(this.editor, direction);
       this.feedback.textContent = changed ? gesture.dx > 0 ? 'Отступ увеличен' : 'Отступ уменьшен' : 'Блок уже у границы отступа';
-      this.feedback.dataset.ready = 'true'; this.feedback.hidden = false;
-      clearTimeout(this.feedbackTimer);
-      this.feedbackTimer = setTimeout(() => { this.feedback.hidden = true; }, 1300);
-    } else if (Math.abs(gesture.dx) < 8 && Math.abs(gesture.dy) < 8) this.openBlock(gesture.pos);
+    } else if (!gesture.axis) this.openBlock(gesture.pos);
   }
 }
