@@ -616,3 +616,160 @@ test("Removing a row from thirty visible messages animates its own slot and pres
   await id("undo-delete").click();
   await expect(results.getByRole("button", { name: /^Отпуск / })).toHaveCount(16);
 });
+
+test("An independent client waits for the file while neighbouring text stays confirmed through a retry", async ({ page, browser }, info) => {
+  const box = page.getByTestId("daily-composer");
+  const text = "Соседнее сообщение";
+  const caption = "Утренний город";
+  const picture = resolve("apps/web/public/brand/app-192.png");
+  const send = async (label: string) => {
+    await box.fill(label);
+    await page.getByTestId("send-capture").click();
+  };
+  const status = (client: Page, label: string) =>
+    client.getByTestId(/^daily-capture-/).filter({ hasText: label }).getByTestId(/^capture-status-/);
+  await send(text);
+  await expect(status(page, text)).toHaveAccessibleName("Синхронизировано");
+  let allow = false;
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  let uploads = 0;
+  await page.exposeFunction("allowUpload", async () => {
+    if (!allow) return false;
+    uploads++;
+    await delayed;
+    return true;
+  });
+  const inject = () => {
+    const original = window.fetch;
+    window.fetch = async function (input, init) {
+      if (init?.method === "PUT" && String(input).includes("/api/v2/media/") &&
+          !await (window as Window & typeof globalThis & { allowUpload(): Promise<boolean> }).allowUpload())
+        return new Response(null, { status: 403 });
+      return original.call(this, input instanceof URL ? input.href : input, init);
+    };
+  };
+  await page.addInitScript(inject);
+  await page.evaluate(inject);
+  await page.getByTestId("capture-options").click();
+  const pick = page.waitForEvent("filechooser");
+  await page.getByTestId("pick-photo").click();
+  await (await pick).setFiles(picture);
+  await expect(page.getByTestId("draft-photo")).toBeVisible();
+  await send(caption);
+  await expect(status(page, caption)).toHaveAccessibleName("Нужен повтор");
+  await expect(status(page, text)).toHaveAccessibleName("Синхронизировано");
+  await expect.poll(async () => JSON.stringify((await notes(page))[0]?.content)).toContain(caption);
+  await page.reload();
+  await expect(status(page, caption)).toHaveAccessibleName("Нужен повтор", { timeout: 30000 });
+  await expect(status(page, text)).toHaveAccessibleName("Синхронизировано");
+  const mobile = info.project.name === "iphone";
+  const profile = async () => {
+    if (mobile) {
+      await page.getByTestId("nav-search").click({ delay: 620 });
+      await expectSettledMobilePage(page, "profile");
+    } else await page.getByTestId("nav-profile").click();
+  };
+  await profile();
+  await expect(page.getByTestId("sync-photo")).toContainText("Нет доступа");
+  await page.getByTestId("sync-open-photo").click();
+  await expect(noteEditor(page)).toContainText(text);
+  await page.getByTestId(mobile ? "back-to-notes" : "nav-profile").click();
+  await expect(page.getByTestId("sync-retry")).toBeVisible();
+  const other = await browser.newContext({
+    storageState: { cookies: await page.context().cookies(), origins: [] },
+    viewport: page.viewportSize()!, colorScheme: "dark",
+  });
+  try {
+    const client = await other.newPage();
+    const invalidMarkup: string[] = [];
+    client.on("console", msg => {
+      if (msg.type() === "error" && msg.text().includes("In HTML")) invalidMarkup.push("invalid nesting");
+    });
+    await setBrowserDate(client, new Date(today + "T11:00:00"));
+    const url = new URL("/doompile", page.url()).href;
+    await client.goto(url);
+    await expect(status(client, caption)).toHaveAccessibleName("Нужен повтор", { timeout: 30000 });
+    await expect(status(client, text)).toHaveAccessibleName("Синхронизировано");
+    await expect(client.getByTestId("inbox-count")).toHaveText("2");
+    await expect(client.getByText("Нет фото", { exact: true })).toBeVisible();
+    expect(invalidMarkup).toEqual([]);
+    await shot(client, info, "receipt-missing");
+    allow = true;
+    const retry = page.getByTestId("sync-retry");
+    await retry.evaluate((button: HTMLElement) => { button.click(); button.click(); });
+    await expect(retry).toBeDisabled();
+    await expect.poll(() => uploads).toBe(1);
+    await expect(page.getByTestId("sync-photo")).toContainText("Отправляется");
+    await retry.scrollIntoViewIfNeeded();
+    await shot(page, info, "retry-photo-sending");
+    release();
+    await expect(retry).toBeEnabled();
+    await expect(page.getByTestId("sync-photo")).toContainText("Последнее подтверждение");
+    await expect(page.getByTestId("profile-save-status")).toHaveText("Синхронизировано");
+    expect(uploads).toBe(1);
+    await client.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(status(client, caption)).toHaveAccessibleName("Синхронизировано", { timeout: 30000 });
+    await expect(status(client, text)).toHaveAccessibleName("Синхронизировано");
+    await expect(client.getByTestId(/^daily-capture-/).filter({ hasText: caption }).getByTestId(/^photo-/)).toBeVisible();
+    await shot(client, info, "receipt-present");
+    await page.getByTestId("nav-daily").click();
+    await expect(status(page, caption)).toHaveAccessibleName("Синхронизировано");
+    await expect(page.getByTestId("inbox-count")).toHaveText("2");
+  } finally {
+    release();
+    await other.close();
+  }
+});
+
+test("An unsent original stays queued and recoverable from the profile while its message is in Trash", async ({ page }, info) => {
+  const id = (value: string) => page.getByTestId(value);
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = function (input, init) {
+      if (init?.method === "PUT" && String(input).includes("/api/v2/media/") &&
+          !sessionStorage.getItem("test-allow-photo"))
+        return Promise.resolve(new Response(null, { status: 503 }));
+      return original.call(this, input instanceof URL ? input.href : input, init);
+    };
+  });
+  const title = "Снимок в дороге";
+  const row = page.getByTestId(/^daily-capture-/).filter({ hasText: title });
+  await id("capture-options").click();
+  const pick = page.waitForEvent("filechooser");
+  await id("pick-photo").click();
+  await (await pick).setFiles(resolve("apps/web/public/brand/app-192.png"));
+  await expect(id("draft-photo")).toBeVisible();
+  await id("daily-composer").fill(title);
+  await id("send-capture").click();
+  await expect(row.getByTestId(/^capture-status-/)).toHaveAccessibleName("Нужен повтор");
+  const box = (await row.boundingBox())!;
+  const start = box.x + box.width * .7, y = box.y + 21;
+  await page.mouse.move(start, y);
+  await page.mouse.down();
+  await page.mouse.move(start - 154, y + 3, { steps: 7 });
+  await page.mouse.up();
+  await expect(row).toHaveCount(0);
+  if (info.project.name === "iphone") {
+    await id("nav-search").click({ delay: 620 });
+    await expectSettledMobilePage(page, "profile");
+  } else await id("nav-profile").click();
+  await expect(id("sync-photo")).toContainText("В корзине · 1");
+  await expect(id("sync-open-photo")).toHaveCount(0);
+  await id("sync-retry").scrollIntoViewIfNeeded();
+  await shot(page, info, "unsent-trash");
+  await id("trash").click();
+  await page.getByTestId(/^restore-trash-/).click();
+  await expect(id("sync-photo")).not.toContainText("В корзине");
+  await expect(id("sync-open-photo")).toHaveCount(1);
+  await page.evaluate(() => sessionStorage.setItem("test-allow-photo", "true"));
+  const uploaded = page.waitForResponse(response => response.url().includes("/api/v2/media/") &&
+    response.request().method() === "PUT" && response.ok());
+  await id("sync-retry").click();
+  const asset = (await uploaded).url().split("/").at(-1)!;
+  await expect(id("profile-save-status")).toHaveText("Синхронизировано", { timeout: 15000 });
+  await id("nav-daily").click();
+  await expect(row.getByTestId("photo-" + asset)).toBeVisible();
+  await expect(row.getByTestId(/^capture-status-/)).toHaveAccessibleName("Синхронизировано");
+  await expect(id("inbox-count")).toHaveText("1");
+});

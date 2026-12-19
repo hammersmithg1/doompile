@@ -494,14 +494,13 @@ export function DoompileApp(props: DoompileAppProps) {
         )}
         {props.renderReminders?.({ dark })}
         <Text style={[s.profileLabel, { color: colors.muted }]}>Хранение заметок</Text>
-        <Status
-          status={props.saveStatus}
-          label={props.statusLabel}
-          colors={colors}
-          testID="profile-save-status"
-        />
-        {props.onRetry && (
-          <MenuItem colors={colors} icon="refresh-cw" label="Синхронизировать" onPress={props.onRetry} />
+        {props.renderSync?.({ dark, onOpen: select }) ?? (
+          <>
+            <Status status={props.saveStatus} label={props.statusLabel} colors={colors} testID="profile-save-status" />
+            {props.onRetry && (
+              <MenuItem colors={colors} icon="refresh-cw" label="Синхронизировать" onPress={props.onRetry} />
+            )}
+          </>
         )}
         {props.renderTrash?.({ dark })}
         {props.renderTransfers?.({ dark })}

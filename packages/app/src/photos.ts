@@ -3,7 +3,8 @@ import { byteLength, toByteArray } from "base64-js";
 import { uuidPattern } from "./daily";
 import { uuid, type Storage } from "./model";
 import type { RecordingEnvironment } from "./recording-types";
-import { deviceOffline, disconnectedDuringUpload, fetchWithTimeout } from "./network";
+import { deviceOffline, fetchWithTimeout } from "./network";
+import { changeUpload, emptyUploads, interruptedUpload, isUploadIssue, uploadIssue, uploadList, verifyUpload, type Uploads } from "./uploads";
 
 const maxBytes = 4 * 1024 * 1024;
 export const photoMime = (data: string) => {
@@ -104,7 +105,7 @@ export class Photos {
   private saving = Promise.resolve();
   private syncing: Promise<void> | null = null;
   private listeners = new Set<() => void>();
-  private state = { pending: 0, error: false, generation: 0 };
+  private state = { pending: 0, error: false, generation: 0, uploads: emptyUploads };
   constructor(
     private storage: Storage,
     private env: RecordingEnvironment,
@@ -118,10 +119,15 @@ export class Photos {
     };
   };
   snapshot = () => this.state;
-  private set(pending: number, error: boolean, refresh = false) {
-    if (pending === this.state.pending && error === this.state.error && !refresh) return;
-    this.state = { pending, error, generation: this.state.generation + (refresh ? 1 : 0) };
-    this.listeners.forEach((fn) => fn());
+  private set(uploads: Uploads, refresh = false) {
+    const pending = uploads.items.size;
+    const error = uploads.unreadable || [...uploads.items.values()].some(isUploadIssue);
+    if (!refresh && uploads.checked === this.state.uploads.checked &&
+        uploads.unreadable === this.state.uploads.unreadable &&
+        uploads.lastConfirmed === this.state.uploads.lastConfirmed && pending === this.state.pending &&
+        [...uploads.items].every(([id, state]) => this.state.uploads.items.get(id) === state)) return;
+    this.state = { uploads, pending, error, generation: this.state.generation + (refresh ? 1 : 0) };
+    this.listeners.forEach(fn => fn());
   }
   private maintain(change: (ids: Set<string>) => void) {
     const key = this.prefix + "pending";
@@ -137,8 +143,7 @@ export class Photos {
         result = update(await this.storage.getItem(key));
         await this.storage.setItem(key, result);
       }
-      const pending = queue(result).size;
-      this.set(pending, pending > 0 && this.state.error);
+      this.set(uploadList(this.state.uploads, queue(result)));
     });
     this.saving = work.catch(() => {});
     return work;
@@ -202,61 +207,53 @@ export class Photos {
   }
 
   sync(refresh = false): Promise<void> {
-    if (refresh) this.set(this.state.pending, this.state.error, true);
+    if (refresh) this.set(this.state.uploads, true);
     if (this.env.offline) return Promise.resolve();
     if (this.syncing) return this.syncing;
     const work = async () => {
-      let failed = false;
       const seen = new Set<string>();
       for (;;) {
         await this.saving;
+        const previous = this.state.uploads;
         const ids = queue(await this.storage.getItem(this.prefix + "pending"));
-        if (deviceOffline()) {
-          this.set(ids.size, ids.size > 0 && (failed || this.state.error));
-          return;
-        }
-        const id = [...ids].find((id) => !seen.has(id));
-        if (!id) {
-          this.set(ids.size, failed && ids.size > 0);
-          return;
-        }
-        // Keep the existing action stable while an automatic retry is running.
-        this.set(ids.size, failed || this.state.error);
+        if (previous !== this.state.uploads) continue;
+        this.set(uploadList(previous, ids));
+        if (deviceOffline()) return;
+        const id = [...ids].find(id => !seen.has(id));
+        if (!id) return;
         seen.add(id);
         const data = await this.storage.getItem(this.prefix + id);
         if (!data) {
-          failed = true;
+          this.set(changeUpload(this.state.uploads, id, "missing"));
           continue;
         }
-        let response: Response;
+        this.set(changeUpload(this.state.uploads, id, "sending"));
         try {
-          response = await this.request(id, "PUT", data);
+          const response = await this.request(id, "PUT", data);
+          if (!response.ok) {
+            this.set(changeUpload(this.state.uploads, id, uploadIssue(response.status)));
+            if (response.status === 401 || response.status === 403 || response.status >= 500) return;
+            continue;
+          }
+          verifyUpload(await response.json(), id, photoMime(data), byteLength(data.slice(data.indexOf(",") + 1)));
         } catch (error) {
-          if (disconnectedDuringUpload(error)) return;
-          throw error;
+          const issue = interruptedUpload(error);
+          this.set(changeUpload(this.state.uploads, id, issue));
+          if (issue === "receipt") continue;
+          return;
         }
-        if (!response.ok) {
-          failed = true;
-          if (response.status >= 500 || response.status === 401) throw new Error();
-          continue;
+        try {
+          await this.maintain(items => items.delete(id));
+          this.set(changeUpload(this.state.uploads, id, "confirmed"));
+        } catch {
+          this.set(changeUpload(this.state.uploads, id, "journal"));
+          return;
         }
-        const saved = (await response.json()) as { asset?: { id: string; mimeType: string; size: number } };
-        if (
-          saved?.asset?.id !== id ||
-          saved.asset.mimeType !== photoMime(data) ||
-          saved.asset.size !== byteLength(data.slice(data.indexOf(",") + 1))
-        ) {
-          failed = true;
-          continue;
-        }
-        await this.maintain((items) => items.delete(id));
       }
     };
     this.syncing = work()
-      .catch(() => this.set(this.state.pending, true))
-      .finally(() => {
-        this.syncing = null;
-      });
+      .catch(() => this.set({ ...this.state.uploads, unreadable: true }))
+      .finally(() => { this.syncing = null; });
     return this.syncing;
   }
 }

@@ -460,14 +460,16 @@ test("Queued photos keep the draft usable offline, retry a refused upload and se
   const box = page.getByTestId("daily-composer");
   const rows = page.locator('[data-testid^="daily-capture-"]');
   const alert = page.getByTestId("save-error");
-  // Let the notebook sync normally but refuse the first media upload.
+  const status = page.locator('[data-testid^="capture-status-"]');
+  const count = page.getByTestId("inbox-count");
+  const input = (await box.boundingBox())!;
+  // Continue syncing the day while the media endpoint refuses uploads.
   await page.evaluate(() => {
     const original = window.fetch;
     window.fetch = function (input, init) {
-      if (init?.method === "PUT" && String(input).includes("/api/v2/media/")) {
-        window.fetch = original;
+      if (init?.method === "PUT" && String(input).includes("/api/v2/media/") &&
+          !sessionStorage.getItem("test-allow-photo"))
         return Promise.resolve(new Response(null, { status: 503 }));
-      }
       return original.call(this, input instanceof URL ? input.href : input, init);
     };
   });
@@ -482,31 +484,45 @@ test("Queued photos keep the draft usable offline, retry a refused upload and se
     await expect(rows).toHaveCount(1);
     await expect(rows.locator('[data-testid^="photo-"]')).toBeVisible();
     await box.fill(draft);
-    if (info.project.name === "iphone")
-      await expect(page.getByTestId("daily-day-" + day).getByText("Ожидает синхронизации")).toBeVisible();
-    else await expect(page.getByTestId("save-status")).toContainText("ожидает отправки");
+    await expect(status).toHaveAccessibleName("На устройстве");
+    await expect(count).toHaveText("1");
     await expect(alert).toHaveCount(0);
     await capture(page, info, "photo-queued");
   } finally {
     await page.context().setOffline(false);
   }
-  await expect(alert).toContainText("Не удалось отправить фото");
+  await expect(status).toHaveAccessibleName("Нужен повтор");
+  await expect(alert).toHaveCount(0);
+  await expect(count).toHaveText("1");
   await box.click();
   await page.keyboard.press("End");
   await page.keyboard.insertText("!");
   await expect(box).toHaveValue(draft + "!");
   await expect(page.getByTestId("send-capture")).toBeInViewport({ ratio: 1 });
-  const input = (await box.boundingBox())!;
-  const warning = (await alert.boundingBox())!;
-  expect(input.y + input.height).toBeLessThan(warning.y);
-  const composer = (await page.getByTestId("composer-shell").boundingBox())!;
-  expect(Math.abs(composer.x + composer.width / 2 - warning.x - warning.width / 2)).toBeLessThan(2);
+  expect(Math.abs((await box.boundingBox())!.y - input.y)).toBeLessThan(3);
   await capture(page, info, "photo-retry");
-  const uploaded = page.waitForResponse((response) =>
+  if (info.project.name === "iphone") {
+    await page.getByTestId("nav-search").click({ delay: 620 });
+    await expectSettledMobilePage(page, "profile");
+  } else await page.getByTestId("nav-profile").click();
+  await expect(page.getByTestId("sync-photo")).toContainText("Сервер не принял файл");
+  await expect(page.getByTestId("sync-open-photo")).toHaveCount(1);
+  await expect(page.getByTestId("sync-notes")).toContainText("Синхронизировано");
+  await expect(page.getByTestId("sync-audio")).toContainText("Очередь пуста");
+  await page.getByTestId("sync-retry").scrollIntoViewIfNeeded();
+  await capture(page, info, "photo-profile");
+  const uploaded = page.waitForResponse(response =>
     response.url().includes("/api/v2/media/") && response.request().method() === "PUT" && response.ok(),
   );
-  await alert.getByRole("button", { name: "Повторить" }).click();
+  await page.evaluate(() => sessionStorage.setItem("test-allow-photo", "true"));
+  await page.getByTestId("sync-retry").click();
   const id = (await uploaded).url().split("/").at(-1)!;
+  await expect(page.getByTestId("sync-photo")).toContainText("Последнее подтверждение");
+  await expect(page.getByTestId("profile-save-status")).toHaveText("Синхронизировано");
+  await capture(page, info, "photo-profile-confirmed");
+  await page.getByTestId("nav-daily").click();
+  if (info.project.name === "iphone") await expectSettledMobilePage(page, "daily");
+  await expect(status).toHaveAccessibleName("Синхронизировано");
   await expect(alert).toHaveCount(0);
   await expect(rows).toHaveCount(1);
   await expect(box).toHaveValue(draft + "!");

@@ -598,17 +598,51 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     #endif
     func pause() { invalidatePlaybackDownload(); player?.pause(); deactivate(); notify() }
     static func allowedURL(_ url: URL) -> Bool { url.scheme == "https" || (url.scheme == "http" && ["127.0.0.1", "localhost", "::1"].contains(url.host ?? "")) }
-    func upload(_ id: String, url: URL, headers: [String: String], completion: @escaping (Result<Any, Error>) -> Void) {
-        guard Self.validID(id), ownedByCurrentAccount(id), Self.allowedURL(url), metadata(id)?["status"] as? String != "recording", files.fileExists(atPath: fileURL(id).path) else { completion(.failure(failure("Запись недоступна для загрузки"))); return }
-        var request = URLRequest(url: url); request.httpMethod = "PUT"; request.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+    #if !os(watchOS)
+    enum UploadFailure: Error {
+        case missing, offline, connection, http(Int), receipt
+        var code: String {
+            switch self {
+            case .missing: return "media_missing"
+            case .offline: return "media_offline"
+            case .connection: return "media_connection"
+            case .http(let status): return "media_http_\(status)"
+            case .receipt: return "media_receipt"
+            }
+        }
+    }
+
+    func upload(_ id: String, url: URL, headers: [String: String], completion: @escaping (Result<Any, UploadFailure>) -> Void) {
+        guard Self.validID(id), ownedByCurrentAccount(id), Self.allowedURL(url),
+              headers["X-Doompile-User-ID"] == account["userId"],
+              let item = metadata(id), item["status"] as? String != "recording",
+              let bytes = item["bytes"] as? NSNumber, bytes.int64Value > 0,
+              let info = try? files.attributesOfItem(atPath: fileURL(id).path),
+              (info[.size] as? NSNumber)?.int64Value == bytes.int64Value else {
+            completion(.failure(.missing))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
         headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
+        request.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
         network.uploadTask(with: request, fromFile: fileURL(id)) { data, response, error in
             DispatchQueue.main.async {
-                guard error == nil, let response = response as? HTTPURLResponse, (200...299).contains(response.statusCode), let data else { completion(.failure(error ?? self.failure("Не удалось синхронизировать аудио"))); return }
-                do { completion(.success(try JSONSerialization.jsonObject(with: data))) } catch { completion(.failure(error)) }
+                if let error {
+                    completion(.failure((error as? URLError)?.code == .notConnectedToInternet ? .offline : .connection))
+                    return
+                }
+                guard let response = response as? HTTPURLResponse else { completion(.failure(.connection)); return }
+                guard (200...299).contains(response.statusCode) else { completion(.failure(.http(response.statusCode))); return }
+                guard let data, let receipt = try? JSONSerialization.jsonObject(with: data) else {
+                    completion(.failure(.receipt))
+                    return
+                }
+                completion(.success(receipt))
             }
         }.resume()
     }
+    #endif
     private func deactivate() {
         guard current == nil, !preparing else { return }
         #if os(iOS) || os(watchOS)

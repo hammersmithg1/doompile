@@ -14,7 +14,7 @@ export type EditorMediaState = {
   dark?: boolean;
   reveal?: { key: string; path: number[] };
   photos?: Record<string, string | null>;
-  recording?: { meetingId?: string; id: string; status: 'recording' | 'interrupted'; paused?: boolean; durationMs: number } | null;
+  recording?: { meetingId?: string; id: string; status: 'recording' | 'interrupted'; paused?: boolean; externalControls?: boolean; durationMs: number } | null;
   playback?: { id: string; status: 'playing' | 'paused' | 'stopped'; durationMs: number; positionMs: number } | null;
   error?: string | null;
   noteLinks?: Record<string, { title: string; available: boolean }>;
@@ -225,7 +225,8 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     const isPlaying = playing?.status === 'playing';
     const currentDuration = recording?.durationMs ?? current.attrs.durationMs;
     dom.dataset.id = meetingId ?? '';
-    dom.dataset.recording = String(recording?.status === 'recording');
+    const external = recording?.externalControls && recording.status === 'recording';
+    dom.dataset.recording = String(recording?.status === 'recording' && !external);
     dom.dataset.paused = String(!!recording?.paused);
     dom.dataset.audio = String(!!audioId);
     dom.dataset.interrupted = String(current.attrs.status === 'interrupted');
@@ -255,7 +256,9 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     record.title = !enabled || !meetingId ? 'Запись недоступна в этом просмотре' : record.disabled ? 'Сначала заверши текущую запись' : record.getAttribute('aria-label')!;
     recordingStatus.textContent = stop ? recording?.paused ? 'Пауза' : 'Запись' : '';
     recordingStatus.hidden = !stop;
-    controls.hidden = !recording && readOnly;
+    // The global transport remains in reach when this card scrolls away.
+    // Standalone editor hosts without a transport still need these controls.
+    controls.hidden = !!external || (!recording && readOnly);
     player.hidden = !audioId;
     play.disabled = !enabled || !audioId || Boolean(state.recording);
     const playIcon = isPlaying ? 'pause' : 'play';

@@ -57,7 +57,7 @@ const ownText = (node: JSONContent) =>
     ...node,
     content: node.content?.filter((child) => child.type !== "taskList"),
   }).trim();
-export type Source = { task: Pick<Task, "path" | "text" | "taskId"> } | { query: string } | { captureId: string };
+export type Source = { task: Pick<Task, "path" | "text" | "taskId"> } | { query: string } | { captureId: string } | { assetId: string };
 export type OpenSource = (id: string, source?: Source) => void;
 
 /** Locate blocks against the document that the editor actually opens. For
@@ -86,8 +86,9 @@ export function sourcePath(note: Note, source: Source): number[] | undefined {
   let found: number[] | undefined;
   let score = 0;
   function walk(node: JSONContent, path: number[]) {
-    if ("captureId" in source) {
-      if (node.attrs?.captureId === source.captureId) {
+    if ("captureId" in source || "assetId" in source) {
+      if ("captureId" in source ? node.attrs?.captureId === source.captureId :
+        node.attrs?.photoId === source.assetId || node.attrs?.audioId === source.assetId) {
         found = path;
         return;
       }

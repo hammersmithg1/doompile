@@ -20,7 +20,8 @@ import {
 } from "./agenda";
 import { library, patchTask, type Task, type TaskPatch } from "./library";
 import { currentTask, isTaskNote, legacyItemId, pageChanges, pageDocument, pageTask, taskOriginKey } from "./task-pages";
-import { RemoteError } from "./network";
+import { RemoteError, SyncUnavailable } from "./network";
+import { samePart, type Delivery, type RowPart } from "./delivery";
 import {
   dailyCaptures,
   dailyNoteDate,
@@ -104,6 +105,10 @@ export class NotesRepository {
   private generation = 0;
   private durableGeneration = 0;
   private committed = emptyCache();
+  private diskIndex?: { cache: Cache; notes: Map<string, Note> };
+  private sending = new Map<string, Pending>();
+  private lastConfirmed?: number;
+  private responseStatus?: number;
   private submitted = emptyCache();
   // Only use a cursor for snapshots this process has received and persisted.
   private cursor?: string;
@@ -129,6 +134,32 @@ export class NotesRepository {
     private remote?: Remote,
   ) {}
   getSnapshot = () => this.snapshot;
+  transferSummary() {
+    return {
+      pending: [...this.pending.keys()],
+      sending: this.sending.size,
+      responseStatus: this.blocked.values().next().value?.error.status ?? this.responseStatus,
+      lastConfirmed: this.lastConfirmed,
+    };
+  }
+  delivery(note: Note, part?: RowPart): Delivery {
+    const operation = this.pending.get(note.id);
+    if (this.durableGeneration !== this.generation) {
+      if (this.diskIndex?.cache !== this.committed)
+        this.diskIndex = { cache: this.committed, notes: new Map(this.committed.notes.map(n => [n.id, n])) };
+      if (!samePart(note, this.diskIndex.notes.get(note.id), part))
+        return this.snapshot.status === "error" ? "failed" : "saving";
+    }
+    if (!this.remote) return "local";
+    // Revision zero can be the previous *local* edit of an unsent day.
+    // Only the accepted base can vouch for an unchanged sibling.
+    if (!operation && note.revision > 0) return "confirmed";
+    if (operation && operation.baseRevision > 0 && operation.baseRevision === operation.baseNote?.revision &&
+      samePart(note, operation.baseNote, part)) return "confirmed";
+    if (this.blocked.has(note.id) || this.responseStatus) return "failed";
+    const active = this.sending.get(note.id);
+    return active && samePart(note, active.note, part) ? "sending" : "local";
+  }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     if (!this.stopStorage && this.storage.subscribe)
@@ -206,7 +237,7 @@ export class NotesRepository {
       });
     return this.refreshing;
   }
-  private emit(status = this.snapshot.status, error = this.snapshot.error) {
+  private emit(status = this.snapshot.status, error = this.snapshot.error, force = false) {
     for (const [id, failure] of this.blocked)
       if (!sameMutation(this.pending.get(id), failure.operation)) this.blocked.delete(id);
     const blocked = this.blocked.values().next().value;
@@ -237,7 +268,7 @@ export class NotesRepository {
     }
     this.emittedGeneration = this.generation;
     if (
-      notes === this.snapshot.notes &&
+      !force && notes === this.snapshot.notes &&
       status === this.snapshot.status &&
       error === this.snapshot.error &&
       this.snapshot.ready === this.writable
@@ -302,7 +333,10 @@ export class NotesRepository {
               this.submitted === local ? stored : mergeCache(local, this.submitted, stored).cache;
             this.install(merged.cache);
           }
-        } else await this.storage.setItem(this.key, JSON.stringify(local));
+        } else {
+          await this.storage.setItem(this.key, JSON.stringify(local));
+          this.committed = local;
+        }
         this.durableGeneration = Math.max(this.durableGeneration, generation);
       });
     this.disk = result;
@@ -1508,6 +1542,8 @@ export class NotesRepository {
       const incoming = page.notes;
       if (!Array.isArray(incoming) || !incoming.every(validNote))
         throw new Error("invalid remote collection");
+      const recovering = this.responseStatus !== undefined;
+      this.responseStatus = undefined;
       let changed = false;
       for (const server of incoming) {
         if (this.pending.has(server.id) || equal(this.notes.get(server.id), server)) continue;
@@ -1522,7 +1558,7 @@ export class NotesRepository {
         typeof page.cursor === "string" && /^[a-f0-9]{32}$/.test(page.cursor) ? page.cursor : undefined;
       // Downloaded notes become visible as soon as their local save completes.
       if (this.durableGeneration === this.generation)
-        this.emit(this.pending.size ? "offline" : "saved", null);
+        this.emit(this.pending.size ? "offline" : "saved", null, recovering);
       for (;;) {
         await this.settledDisk();
         const batch = this.nextBatch(rejected);
@@ -1531,8 +1567,13 @@ export class NotesRepository {
         let failed: { error: unknown } | undefined;
         // Limit concurrency, and stop sending new groups after a network failure.
         for (let i = 0; i < batch.length && !failed; i += 4) {
+          const group = batch.slice(i, i + 4);
+          for (const operation of group)
+            if (sameMutation(this.pending.get(operation.note.id), operation))
+              this.sending.set(operation.note.id, operation);
+          this.emit(undefined, undefined, true);
           await Promise.all(
-            batch.slice(i, i + 4).map(async (operation) => {
+            group.map(async (operation) => {
               if (!sameMutation(this.pending.get(operation.note.id), operation)) return;
               try {
                 const result = await remote.put(operation.note, operation.baseRevision, operation.baseNote);
@@ -1558,8 +1599,13 @@ export class NotesRepository {
           this.versions = mergeHistory(this.versions, history);
           ++this.generation;
           await this.persist();
+          if (accepted.some(({ result }) => "note" in result && result.note.revision > 0))
+            this.lastConfirmed = Date.now();
         }
+        this.sending.clear();
         if (failed) throw failed.error;
+        if (this.durableGeneration === this.generation)
+          this.emit(this.pending.size ? "offline" : "saved", null, true);
       }
       if (remote.archive)
         for (const version of this.versions.filter(
@@ -1582,10 +1628,12 @@ export class NotesRepository {
         rejections[0]?.message ?? null,
       );
     } catch (error) {
+      this.sending.clear();
+      this.responseStatus = error instanceof RemoteError || error instanceof SyncUnavailable ? error.status : undefined;
       if (error instanceof MergeLimitError) this.emit("error", error.message);
       else if (this.durableGeneration !== this.generation) this.emit("error", writeError);
       else if (error instanceof RemoteError) this.emit("error", error.message);
-      else this.emit("offline", null);
+      else this.emit("offline", null, true);
     }
   }
 }

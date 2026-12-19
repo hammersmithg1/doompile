@@ -1,3 +1,4 @@
+import { UploadError, uploadIssue } from "./uploads";
 import type {
   AudioPlayback,
   AudioRecording,
@@ -814,13 +815,9 @@ export class BrowserRecordingDriver implements RecordingDriver {
   }
   async upload(id: string, url: string, headers: Record<string, string>) {
     const saved = await read<Stored>("recordings", this.key(id));
-    if (!saved || saved.cancelled)
-      throw new Error("Аудиозапись не найдена на устройстве.");
+    if (!saved || saved.cancelled) throw new UploadError("missing");
     const blob = await this.audioBlob(saved);
-    if (!blob.size)
-      throw new Error(
-        "Аудиозапись пуста. Сохранившиеся фрагменты можно скачать.",
-      );
+    if (!blob.size || blob.size !== saved.recording.bytes) throw new UploadError("missing");
     const response = await fetch(url, {
       method: "PUT",
       headers: { ...headers, "Content-Type": saved.recording.mimeType },
@@ -828,12 +825,8 @@ export class BrowserRecordingDriver implements RecordingDriver {
       credentials: "same-origin",
       signal: AbortSignal.timeout(300000),
     });
-    if (!response.ok)
-      throw new Error(
-        response.status === 413
-          ? "Запись слишком большая для синхронизации. Оригинал сохранён на устройстве."
-          : "Запись сохранена на устройстве. Синхронизация пока недоступна.",
-      );
+    if (!response.ok) throw new UploadError(uploadIssue(response.status));
+    return await response.json() as unknown;
   }
   async exportRecording(id: string) {
     const saved = await read<Stored>("recordings", this.key(id));

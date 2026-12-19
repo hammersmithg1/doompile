@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { AppState, Platform } from "react-native";
 import { BrowserRecordingDriver } from "./browser-recording";
+import { emptyUploads } from "./uploads";
 import { nativeRecordingDriver } from "./native-recording";
 import { RecordingController, type RecordingSnapshot } from "./recordings";
 import type { RecordingDriver, RecordingEnvironment } from "./recording-types";
@@ -10,8 +11,7 @@ const idle: RecordingSnapshot = {
   active: null,
   phase: "idle",
   error: null,
-  uploadError: null,
-  pendingUploads: 0,
+  uploads: emptyUploads,
   unassigned: [],
 };
 const emptySnapshot = () => idle;

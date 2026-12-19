@@ -330,12 +330,34 @@ function Transport({
 }) {
   const [confirm, setConfirm] = useState(false);
   const { width, fontScale } = useWindowDimensions();
-  const compact = width < 370 || fontScale > 1.16;
+  const narrow = width < 390 || fontScale > 1.1;
   const recording = state.active;
   const meeting = (recording?.kind ?? state.startingKind) === "meeting";
   const paused = recording?.paused;
   const busy = state.phase !== "recording" || !!state.changing;
   const saving = state.phase === "saving";
+  const stacked = (narrow && !inMeeting) || fontScale > 1.18;
+  const mode = meeting ? "Встреча" : "Голосовое";
+  const clock = (
+    <View style={styles.clock}>
+      <Text testID="recording-mode" accessibilityLiveRegion="polite"
+        style={{ color: colors.muted, fontSize: 12, fontWeight: "500" }}>
+        {paused ? mode + "\nПауза" : mode}
+      </Text>
+      <Timer state={state} colors={colors} />
+    </View>
+  );
+  const pause = (
+    <IconButton
+      name={paused ? "play" : "pause"}
+      colors={colors}
+      label={paused ? "Продолжить запись" : "Приостановить запись"}
+      testID={paused ? "resume-recording" : "pause-recording"}
+      disabled={busy}
+      onPress={() => void controller.setPaused(!paused)}
+    />
+  );
+  const meter = <Meter controller={controller} state={state} colors={colors} />;
   return (
     <View style={styles.transportWrap}>
       <View
@@ -351,65 +373,66 @@ function Transport({
           </Text>
         ) : (
           <>
-            <IconButton
-              name="trash2"
-              colors={colors}
-              iconColor={colors.danger}
-              label={meeting ? "Отменить запись встречи" : "Отменить голосовое сообщение"}
-              testID={meeting ? "cancel-meeting" : "cancel-voice"}
-              disabled={busy}
-              onPress={() =>
-                meeting || recording.durationMs >= 30000 ? setConfirm(true) : void controller.cancel()
-              }
-            />
-            <Timer state={state} colors={colors} />
-            <Meter controller={controller} state={state} colors={colors} />
-            {!inMeeting && (
-              <Pressable
-                testID={meeting ? "open-live-meeting" : "voice-to-meeting"}
-                accessibilityRole="button"
-                accessibilityLabel={meeting ? "К заметкам встречи" : "Продолжить как запись встречи"}
-                disabled={busy}
-                style={({ pressed }) => [styles.modeButton, { opacity: pressed || busy ? 0.65 : 1 }]}
-                onPress={() => (meeting ? controller.openActiveMeeting() : void controller.lockMeeting())}
-              >
-                <View
-                  style={[
-                    styles.modeChip,
-                    { backgroundColor: colors.tool },
-                    compact && { width: 40, justifyContent: "center" },
-                  ]}
-                >
-                  <Icon name={meeting ? "square-pen" : "calendar"} color={colors.text} size={16} />
-                  {!compact && (
-                    <Text numberOfLines={1} style={[styles.mode, { color: colors.text }]}>
-                      {meeting ? "Заметки" : "Встреча"}
-                    </Text>
-                  )}
-                </View>
-              </Pressable>
+            {stacked && (
+              <View style={[styles.transportRow, styles.transportStack]}>
+                {clock}
+                {meter}
+                {pause}
+              </View>
             )}
-            <IconButton
-              name={paused ? "play" : "pause"}
-              colors={colors}
-              label={paused ? "Продолжить запись" : "Приостановить запись"}
-              testID={paused ? "resume-recording" : "pause-recording"}
-              disabled={busy}
-              onPress={() => void controller.setPaused(!paused)}
-            />
-            <IconButton
-              name={meeting ? "square" : "arrow-up"}
-              label={meeting ? "Остановить и сохранить встречу" : "Отправить голосовое сообщение"}
-              testID={meeting ? "stop-meeting" : "send-voice"}
-              disabled={busy}
-              colors={colors}
-              iconColor={colors.onLime}
-              style={{ backgroundColor: colors.lime, borderRadius: 22 }}
-              onPress={() => {
-                haptic();
-                void controller.finish();
-              }}
-            />
+            <View style={styles.transportRow}>
+              <IconButton
+                name="trash2"
+                colors={colors}
+                iconColor={colors.danger}
+                label={meeting ? "Отменить запись встречи" : "Отменить голосовое сообщение"}
+                testID={meeting ? "cancel-meeting" : "cancel-voice"}
+                disabled={busy}
+                onPress={() =>
+                  meeting || recording.durationMs >= 30000 ? setConfirm(true) : void controller.cancel()
+                }
+              />
+              {!stacked && clock}
+              {!stacked && meter}
+              {!inMeeting && (
+                <Pressable
+                  testID={meeting ? "open-live-meeting" : "voice-to-meeting"}
+                  accessibilityRole="button"
+                  accessibilityLabel={meeting ? "К заметкам встречи" : "Сделать встречей"}
+                  disabled={busy}
+                  style={({ pressed }) => [styles.modeButton, { opacity: pressed || busy ? 0.65 : 1 }]}
+                  onPress={() => (meeting ? controller.openActiveMeeting() : void controller.lockMeeting())}
+                >
+                  <View
+                    style={[
+                      styles.modeChip,
+                      { backgroundColor: colors.tool },
+                      { justifyContent: "center" },
+                    ]}
+                  >
+                    {width >= 475 && <Icon name={meeting ? "square-pen" : "calendar"} color={colors.text} size={16} />}
+                    <Text style={[styles.mode, { color: colors.text }]}>
+                      {meeting ? "Заметки" : "Сделать встречей"}
+                    </Text>
+                  </View>
+                </Pressable>
+              )}
+              {!stacked && pause}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={meeting ? "Остановить и сохранить встречу" : "Отправить голосовое сообщение"}
+                testID={meeting ? "stop-meeting" : "send-voice"}
+                disabled={busy}
+                style={({ pressed }) => [styles.finish, { backgroundColor: colors.lime, opacity: pressed || busy ? 0.6 : 1 }]}
+                onPress={() => {
+                  haptic();
+                  void controller.finish();
+                }}
+              >
+                <Icon name={meeting ? "square" : "arrow-up"} size={meeting ? 15 : 21} color={colors.onLime} />
+                {meeting && <Text style={[styles.mode, { color: colors.onLime }]}>Сохранить</Text>}
+              </Pressable>
+            </View>
           </>
         )}
       </View>
@@ -465,7 +488,7 @@ export function RecordingStatus({
       />
     );
   const unassigned = state.unassigned[0];
-  const error = state.error || state.recoveryError || state.uploadError;
+  const error = state.error || state.recoveryError;
   if (!error && !unassigned && !state.recentNoteId) return null;
   return (
     <View
@@ -563,16 +586,22 @@ const styles = StyleSheet.create({
     paddingRight: 22,
   },
   direction: { flexDirection: "row", alignItems: "center", gap: 1 },
-  modeButton: { flexShrink: 1, minWidth: 42, minHeight: 44, justifyContent: "center" },
+  clock: { alignItems: "flex-start", gap: 1, paddingLeft: 2, paddingRight: 4, maxWidth: 96 },
+  modeButton: { flexShrink: 1, minWidth: 66, minHeight: 44, justifyContent: "center" },
   modeChip: {
     flexDirection: "row",
-    height: 34,
-    paddingHorizontal: 10,
+    minHeight: 34,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
     borderRadius: 18,
     alignItems: "center",
     gap: 5,
   },
-  mode: { fontSize: 13, fontWeight: "500", flexShrink: 1 },
+  mode: { fontSize: 13, fontWeight: "500", flexShrink: 1, textAlign: "center" },
+  finish: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", minHeight: 44, minWidth: 44,
+    borderRadius: 22, paddingHorizontal: 9, gap: 4,
+  },
   transportWrap: {
     width: "100%",
     alignSelf: "center",
@@ -585,11 +614,16 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 28,
     padding: 5,
+    minHeight: 56,
+    justifyContent: "center",
+  },
+  transportRow: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 56,
+    justifyContent: "space-between",
     gap: 3,
   },
+  transportStack: { paddingLeft: 12, gap: 12 },
   result: {
     borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",

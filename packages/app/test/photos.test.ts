@@ -427,3 +427,33 @@ test("Share retains queued content when local storage fails or the account chang
   await assert.rejects(receiveSharedItems(bridge, repo, photos, () => true));
   assert.equal(ack, 0);
 });
+
+test("a wrong photo receipt or a failed local ACK keeps only the affected photo pending", async (t) => {
+  const { storage } = fixture();
+  const photos = new Photos(storage, { userId: uuid(), apiOrigin: "https://example.test" });
+  const first = await photos.store(photo);
+  const second = await photos.store(photo);
+  const status = () => photos.snapshot().uploads;
+  const calls: string[] = [];
+  let wrong = true;
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    const id = url.split("/").pop()!;
+    calls.push(id);
+    const size = (options.body as ArrayBuffer).byteLength;
+    return Response.json({ asset: { id: wrong ? second : id, mimeType: "image/png", size } });
+  });
+  await photos.sync();
+  assert.deepEqual([...status().items], [[first, "receipt"]]);
+  assert.deepEqual([...status().confirmed], [second]);
+  wrong = false;
+  const update = storage.updateItem!;
+  storage.updateItem = async () => { throw new Error("Quota"); };
+  await photos.sync(true);
+  assert.deepEqual([...status().items], [[first, "journal"]]);
+  assert.equal(await photos.get(first), photo);
+  storage.updateItem = update;
+  await Promise.all([photos.sync(), photos.sync()]);
+  assert.deepEqual([...status().confirmed], [second, first]);
+  assert.equal(status().items.size, 0);
+  assert.deepEqual(calls, [first, second, first, first]);
+});

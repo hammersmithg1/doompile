@@ -163,10 +163,12 @@ class Driver implements RecordingDriver {
   async markUploaded(id: string) {
     this.pending.set(id, { ...this.pending.get(id)!, uploaded: true });
   }
-  async upload(id: string) {
+  async upload(id: string): Promise<unknown> {
     this.uploadCalls.push(id);
     if (this.uploadFailures.has(id))
       throw new Error("too large; original retained");
+    const row = this.pending.get(id)!;
+    return { asset: { id, mimeType: row.mimeType, size: row.bytes } };
   }
   async play(id: string) {
     this.playCalls.push(id);
@@ -436,35 +438,35 @@ test("one failed upload does not starve a later recording", async () => {
   await until(() => driver.pending.get(second)?.uploaded === true);
   assert.deepEqual(driver.uploadCalls, [first, second]);
   assert.notEqual(driver.pending.get(first)?.uploaded, true);
-  assert.equal(controller.getSnapshot().pendingUploads, 1);
-  assert.equal(controller.getSnapshot().uploadError, "Не удалось отправить аудио. Запись на устройстве.");
+  assert.equal(controller.getSnapshot().uploads.items.size, 1);
+  assert.equal(controller.getSnapshot().uploads.items.get(first), "unavailable");
   driver.uploadFailures.clear();
   await controller.retry();
-  await until(() => controller.getSnapshot().pendingUploads === 0);
+  await until(() => controller.getSnapshot().uploads.items.size === 0);
   assert.deepEqual(driver.uploadCalls, [first, second, first]);
-  assert.equal(controller.getSnapshot().uploadError, null);
 });
 
 test("URLSession network loss defers audio after local ACK and retry keeps one note", async () => {
   const { controller, driver, repository } = await setup({ offline: false });
   driver.pending.set(first, recording(first, { kind: "voice" }));
   let attempts = 0;
-  driver.upload = async () => {
+  const upload = driver.upload.bind(driver);
+  driver.upload = async (id) => {
     if (++attempts === 1)
       throw Object.assign(new Error("The Internet connection appears to be offline."), {
         domain: "NSURLErrorDomain",
         code: "recording_error",
         userInfo: { NSUnderlyingError: { code: "-1009" } },
       });
+    return upload(id);
   };
   await controller.recover();
   await until(() => attempts === 1);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(driver.acknowledged, [first]);
-  assert.equal(controller.getSnapshot().uploadError, null);
-  assert.equal(controller.getSnapshot().pendingUploads, 1);
+  assert.equal(controller.getSnapshot().uploads.items.size, 1);
   await controller.recover();
-  await until(() => controller.getSnapshot().pendingUploads === 0);
+  await until(() => controller.getSnapshot().uploads.items.size === 0);
   assert.equal(attempts, 2);
   assert.equal(repository.getSnapshot().notes.length, 1);
   assert.deepEqual(driver.acknowledged, [first]);
@@ -638,4 +640,129 @@ test("a full day keeps the original audio pending until the entire document fits
   assert.equal(driver.acknowledged.length, 1);
   assert.equal(repository.getSnapshot().notes.length, 2);
   assert.equal(JSON.parse(storage.value!).notes.length, 2);
+});
+
+test("each receipt must match this recording before marking it uploaded, even after automatic recovery", async () => {
+  const { driver, controller, repository } = await setup({ offline: false });
+  driver.pending.set(first, recording(first, { kind: "voice", mimeType: "audio/x-m4a" }));
+  driver.pending.set(second, recording(second));
+  const result = () => controller.getSnapshot().uploads;
+  const good = { id: first, mimeType: "audio/mp4", size: 1024 };
+  const upload = driver.upload.bind(driver);
+  let asset: unknown;
+  driver.upload = async (id) => {
+    if (id === second) return upload(id);
+    driver.uploadCalls.push(id);
+    if (asset instanceof Error) throw asset;
+    return { asset };
+  };
+  for (const [invalid, reason] of [
+    [undefined, "receipt"],
+    [{ ...good, id: second }, "receipt"],
+    [{ ...good, size: 1023 }, "receipt"],
+    [{ ...good, mimeType: "image/png" }, "receipt"],
+    [Object.assign(new Error("ignored"), { code: "media_http_401" }), "access"],
+    [Object.assign(new Error("ignored"), { code: "media_http_413" }), "large"],
+    [Object.assign(new Error("ignored"), { code: "media_http_500" }), "server"],
+    [Object.assign(new Error("ignored"), { code: "media_offline" }), "queued"],
+  ] as const) {
+    asset = invalid;
+    await controller.retry();
+    assert.deepEqual([...result().items], [[first, reason]]);
+    assert.deepEqual([...result().confirmed], [second]);
+    assert.notEqual(driver.pending.get(first)?.uploaded, true);
+    assert.deepEqual(driver.acknowledged, [first, second]);
+    assert.equal(controller.getSnapshot().error, null);
+  }
+  asset = good;
+  const mark = driver.markUploaded.bind(driver);
+  driver.markUploaded = async () => { throw new Error("Quota"); };
+  await controller.retry();
+  assert.equal(result().items.get(first), "journal");
+  assert.deepEqual([...result().confirmed], [second]);
+  const release = deferred<void>();
+  let writing = false;
+  driver.markUploaded = async id => { writing = true; await release.promise; await mark(id); };
+  const retried = controller.retry();
+  assert.equal(controller.retry(), retried);
+  await until(() => writing);
+  assert.equal(result().items.get(first), "sending");
+  assert.deepEqual([...result().confirmed], [second]);
+  let resolved = false;
+  void retried.then(() => { resolved = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(resolved, false);
+  release.resolve();
+  await retried;
+  assert.equal(result().items.size, 0);
+  assert.deepEqual([...result().confirmed], [second, first]);
+  assert.ok(result().lastConfirmed);
+  assert.deepEqual(driver.acknowledged, [first, second]);
+  assert.equal(driver.uploadCalls.filter(id => id === second).length, 1);
+  assert.equal(repository.getSnapshot().notes.length, 2);
+});
+
+test("a detached controller never acknowledges an upload after changing accounts", async () => {
+  const { driver, controller } = await setup({ offline: false });
+  driver.pending.set(first, recording(first));
+  const release = deferred<void>();
+  const upload = driver.upload.bind(driver);
+  driver.upload = async id => { const receipt = await upload(id); await release.promise; return receipt; };
+  const retry = controller.retry();
+  await until(() => driver.uploadCalls.length === 1);
+  controller.dispose();
+  release.resolve();
+  await retry;
+  assert.notEqual(driver.pending.get(first)?.uploaded, true);
+  assert.equal(controller.getSnapshot().uploads.confirmed.size, 0);
+});
+
+test("the recorder retains independent errors while a failed media queue recovers in the background", async () => {
+  const { driver, controller } = await setup({ offline: false });
+  const read = driver.listPending.bind(driver);
+  driver.listPending = async () => { throw new Error("private journal path"); };
+  await controller.recover();
+  assert.equal(controller.getSnapshot().uploads.unreadable, true);
+  assert.equal(controller.getSnapshot().error, null);
+  driver.listPending = read;
+  driver.pending.set(first, recording(first, { status: "interrupted" }));
+  driver.uploadFailures.add(first);
+  await controller.retry();
+  assert.match(controller.getSnapshot().error!, /прервана/);
+  assert.equal(controller.getSnapshot().uploads.items.get(first), "unavailable");
+  controller.dismissError();
+  for (let i = 0; i < 2; i++) {
+    await controller.recover();
+    await until(() => driver.uploadCalls.length === i + 2);
+    await until(() => controller.getSnapshot().uploads.items.get(first) === "unavailable");
+    assert.equal(controller.getSnapshot().error, null);
+  }
+  assert.deepEqual(driver.acknowledged, [first]);
+});
+
+test("failed conversion keeps the original voice, successful conversion uses the same paused session", async () => {
+  const { driver, controller, repository } = await setup();
+  await controller.start({ kind: "voice", dailyDate: "2026-11-29" });
+  controller.lockVoice();
+  const id = driver.active!.id;
+  await controller.setPaused(true);
+  const original = driver.setMode.bind(driver);
+  driver.setMode = async () => { throw new Error("Сбой перехода"); };
+  assert.equal(await controller.lockMeeting(), false);
+  assert.equal(controller.getSnapshot().active?.kind, "voice");
+  assert.equal(controller.getSnapshot().active?.paused, true);
+  assert.equal(controller.getSnapshot().active?.id, id);
+  assert.equal(repository.getSnapshot().notes.length, 0);
+  driver.setMode = original;
+  assert.equal(await controller.lockMeeting(), true);
+  assert.equal(controller.getSnapshot().active?.id, id);
+  assert.equal(controller.getSnapshot().active?.paused, true);
+  assert.equal(controller.editorState(id).recording?.externalControls, true);
+  controller.openActiveMeeting();
+  await controller.setPaused(false);
+  await Promise.all([controller.finish(), controller.finish()]);
+  assert.equal(driver.startCalls, 1);
+  assert.equal(driver.stopCalls, 1);
+  assert.deepEqual(driver.acknowledged, [id]);
+  assert.equal(repository.getSnapshot().notes.length, 2);
 });

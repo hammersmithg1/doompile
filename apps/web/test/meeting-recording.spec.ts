@@ -215,6 +215,8 @@ for (const width of [390, 1440])
       await capture(page, info, "meeting-lock-intermediate");
       await page.mouse.move(meeting.x, meeting.y - 110, { steps: 8 });
       await expect(page.getByTestId("locked-voice")).toBeVisible();
+      await expect(page.getByTestId("recording-mode")).toHaveText("Голосовое");
+      await expect(page.getByTestId("voice-to-meeting")).toHaveText("Сделать встречей");
       await page.mouse.up();
       await expect(page.getByTestId("send-voice")).toBeVisible();
       await expect(page.getByTestId("meeting-recording-bar")).toHaveCount(0);
@@ -222,12 +224,22 @@ for (const width of [390, 1440])
       await page.getByTestId("pause-recording").click();
       await expect(page.getByTestId("resume-recording")).toBeEnabled();
       const elapsed = await page.getByTestId("meeting-duration").innerText();
+      await expect(page.getByTestId("recording-mode")).toContainText("Пауза");
       await capture(page, info, "voice-locked-paused");
       await page.waitForTimeout(1100);
       await expect(page.getByTestId("meeting-duration")).toHaveText(elapsed);
       await page.getByTestId("resume-recording").click();
       await expect(page.getByTestId("meeting-duration")).not.toHaveText(elapsed);
       await page.getByTestId("voice-to-meeting").click();
+      await expect(page.getByTestId("recording-mode")).toHaveText("Встреча");
+      await expect(page.getByTestId("stop-meeting")).toHaveText("Сохранить");
+      for (const widthCheck of width === 390 ? [320, 390] : [width]) {
+        await page.setViewportSize({ width: widthCheck, height: widthCheck < 900 ? 844 : 1000 });
+        const bar = page.getByTestId("meeting-recording-bar");
+        await expect(page.getByTestId("stop-meeting")).toBeInViewport({ ratio: 1 });
+        expect(await bar.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await capture(page, info, "meeting-mode-" + widthCheck);
+      }
       await expect(page.getByTestId("meeting-recording-bar")).toBeVisible();
       await page.getByTestId("nav-notes").click();
       await expect(page.getByTestId("meeting-recording-bar")).toBeVisible();
@@ -244,6 +256,11 @@ for (const width of [390, 1440])
       await page.keyboard.insertText("Во время разговора. ");
       await expect(body).toContainText("Во время разговора.");
       await expect(page.getByTestId("open-live-meeting")).toHaveCount(0);
+      await expect(live.locator(".meeting-controls")).toBeHidden();
+      await expect(live.locator(".meeting-timer:visible")).toHaveCount(0);
+      await expect(live.locator(".meeting-record:visible")).toHaveCount(0);
+      await expect(page.getByTestId("meeting-duration")).toHaveCount(1);
+      await expect(page.getByTestId("stop-meeting")).toHaveCount(1);
       await capture(page, info, "meeting-live-edit");
       await page.getByTestId(width < 900 ? "back-to-notes" : "nav-daily").click();
       await page.getByTestId("stop-meeting").click();
@@ -296,6 +313,8 @@ for (const width of [390, 1440])
       }
       const inbox = page.getByTestId(`daily-day-${day}`);
       await expect(inbox.getByTestId(/^daily-capture-/)).toHaveCount(2);
+      await expect(inbox.getByTestId(/^capture-status-/).and(
+        page.getByLabel("Синхронизировано", { exact: true }))).toHaveCount(2, { timeout: 15000 });
       await inbox
         .getByTestId(/^daily-capture-/)
         .and(page.getByRole("button", { name: /^Встреча/ }))
@@ -333,4 +352,151 @@ test("a browser without an encoder reports the limitation and leaves its note in
     (await currentNotes(page)).filter((note) => !note.deletedAt).length,
   ).toBe(before);
   await capture(page, info, "unsupported-recorder");
+});
+
+test("Uploaded audio needs two receipts, remains playable across retries, Trash, restart and a second client", async ({
+  page, browser, browserName,
+}, info) => {
+  test.skip(browserName !== "chromium", "Requires MediaRecorder and WebM playback");
+  const fixture = randomUUID();
+  await page.request.post("/api/auth/development?fixture=" + fixture);
+  expect(await currentNotes(page)).toEqual([]);
+  const day = "2030-05-15";
+  await setBrowserDate(page, dateFromKey(day));
+  await microphone(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const control = (key: string) => page.getByTestId(key);
+  const statuses = (client: Page) => client.getByTestId(/^capture-status-/);
+  const voice = (client: Page) => client.getByRole("button", { name: /^Воспроизвести голосовое сообщение,/ });
+  const pause = (client: Page) => client.getByRole("button", { name: /^Приостановить голосовое сообщение,/ });
+  const playVoice = async (client: Page) => {
+    await voice(client).click();
+    await expect(pause(client)).toBeVisible();
+    await expect.poll(async () => Number(await client.getByTestId(/^voice-progress-/).getAttribute("aria-valuenow")))
+      .toBeGreaterThan(0);
+    await pause(client).click();
+    await expect(voice(client)).toBeVisible();
+  };
+  let refused = "", calls = 0, accepted = 0;
+  let allow = false;
+  await page.route("**/api/v2/media/*", async route => {
+    const req = route.request();
+    if (req.method() !== "PUT") return route.continue();
+    refused ||= req.url();
+    if (req.url() === refused && !allow) {
+      if (++calls === 1) return route.abort("connectionreset");
+      return route.fulfill({ status: 503 });
+    }
+    accepted++;
+    return route.continue();
+  });
+  const start = async () => {
+    await expect(control("record-microphone")).toBeEnabled();
+    const point = await position(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect(control("voice-recording-state")).toBeVisible();
+    return point;
+  };
+  const again = async () => {
+    const previous = calls;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect.poll(() => calls).toBeGreaterThan(previous);
+    await expect(statuses(page).last()).toHaveAccessibleName("Нужен повтор");
+    await expect(control("recording-result")).toHaveCount(0);
+  };
+  try {
+    await page.goto("/doompile");
+    await expect(control("daily-composer")).toBeEditable({ timeout: 45000 });
+    await start();
+    await page.waitForTimeout(5000);
+    await page.mouse.up();
+    await expect(statuses(page)).toHaveAccessibleName("Нужен повтор");
+    await expect(control("recording-result")).toHaveCount(0);
+    await playVoice(page);
+    await again();
+    await again();
+    await capture(page, info, "voice-local-after-retries");
+    await page.reload();
+    await expect(statuses(page)).toHaveAccessibleName("Нужен повтор", { timeout: 20000 });
+    await expect(control("recording-result")).toHaveCount(0);
+    const row = await statuses(page).boundingBox();
+    const x = row!.x - 6, y = row!.y + row!.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 118, y - 2, { steps: 10 });
+    await page.mouse.up();
+    await expect(voice(page)).toHaveCount(0);
+    await control("undo-delete").click();
+    await expect(voice(page)).toHaveCount(1);
+    await expect(statuses(page)).toHaveAccessibleName("Нужен повтор");
+    const point = await start();
+    await page.mouse.move(point.x, point.y - 115, { steps: 6 });
+    await page.mouse.up();
+    await control("voice-to-meeting").click();
+    await expect(control("recording-mode")).toHaveText("Встреча");
+    await page.waitForTimeout(4000);
+    await control("stop-meeting").click();
+    await page.getByRole("button", { name: "Закрыть уведомление о записи" }).click();
+    await expect(statuses(page)).toHaveCount(2);
+    await expect(statuses(page).first()).toHaveAccessibleName("Синхронизировано");
+    await expect(statuses(page).last()).toHaveAccessibleName("Нужен повтор");
+    await expect(control("inbox-count")).toHaveText("2");
+    await capture(page, info, "independent-voice-and-meeting");
+    await control("nav-tasks").click();
+    await expect(control("recording-result")).toHaveCount(0);
+    await control("nav-notes").click();
+    await expect(control("recording-result")).toHaveCount(0);
+    await control("nav-search").click({ delay: 620 });
+    await expect(control("sync-audio")).toContainText("Сервер не принял файл");
+    await expect(control("sync-notes")).toContainText("Синхронизировано");
+    await expect(control("sync-open-audio")).toHaveCount(1);
+    await control("sync-retry").scrollIntoViewIfNeeded();
+    await capture(page, info, "audio-profile");
+    await control("sync-open-audio").click();
+    await expect(page.frameLocator('iframe[title="Редактор заметки"]:visible').locator(".audio-card")).toBeVisible();
+    await control("back-to-notes").click();
+    await expect(control("sync-retry")).toBeVisible();
+    allow = true;
+    await control("sync-retry").click();
+    await expect(control("profile-save-status")).toHaveText("Синхронизировано");
+    await expect(control("sync-audio")).toContainText("Последнее подтверждение");
+    expect(accepted).toBe(2);
+    // Detach the fault injector before an ordinary warm start. Interception
+    // disables the browser HTTP cache for every asset on the page.
+    await page.unroute("**/api/v2/media/*");
+    await page.reload();
+    await expect(statuses(page)).toHaveCount(2, { timeout: 20000 });
+    for (const element of await statuses(page).all()) await expect(element).toHaveAccessibleName("Синхронизировано", { timeout: 15000 });
+    await playVoice(page);
+    const other = await browser.newContext({
+      storageState: { cookies: await page.context().cookies(), origins: [] },
+      colorScheme: "dark",
+    });
+    try {
+      const client = await other.newPage();
+      await setBrowserDate(client, dateFromKey(day));
+      await client.goto(new URL("/doompile", page.url()).href);
+      await expect(statuses(client)).toHaveCount(2, { timeout: 20000 });
+      for (const element of await statuses(client).all()) await expect(element).toHaveAccessibleName("Синхронизировано", { timeout: 15000 });
+      await playVoice(client);
+      await capture(client, info, "second-client-voice");
+      await client.getByTestId(/^daily-capture-/).and(client.getByRole("button", { name: /^Встреча/ })).click();
+      const frame = client.frameLocator('iframe[title="Редактор заметки"]:visible');
+      const play = frame.getByRole("button", { name: "Воспроизвести запись встречи" });
+      await play.click();
+      const stop = frame.getByRole("button", { name: "Приостановить запись встречи" });
+      await expect(stop).toBeVisible();
+      await expect.poll(async () => Number(await frame.locator(".audio-progress").getAttribute("aria-valuenow")))
+        .toBeGreaterThan(0);
+      await stop.click();
+      await capture(client, info, "second-client-meeting");
+      const [daily] = (await currentNotes(client)).filter(note => !note.deletedAt && dailyNoteDate(note) === day);
+      expect(daily.content.content!.filter(node => node.attrs?.captureId)).toHaveLength(2);
+    } finally { await other.close(); }
+  } finally {
+    await page.mouse.up().catch(() => {});
+    await page.goto("about:blank");
+    await cleanup(page, new Set());
+  }
 });

@@ -67,6 +67,7 @@ export interface DoompileAppProps {
   onDelete: (id: string) => void | boolean;
   onMakeTask?: (id: string) => void;
   renderTrash?: (props: { dark: boolean }) => ReactNode;
+  renderSync?: (props: { dark: boolean; onOpen: (id: string) => void }) => ReactNode;
   onHistory?: () => void;
   renderHistory?: (props: { dark: boolean }) => ReactNode;
   renderRecording?: (props: { dark: boolean }) => ReactNode;

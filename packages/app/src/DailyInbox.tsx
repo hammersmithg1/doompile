@@ -29,6 +29,7 @@ import {
 import type { EditorProps, EditorCaret, EditorViewport } from "./Workspace";
 import type { Note } from "./model";
 import { ListUndo } from "./UndoDeletion";
+import { emptyUploads } from "./uploads";
 import { CollapsingRows } from "./CollapsingRows";
 import {
   addDays,
@@ -63,14 +64,14 @@ import { hasTransport, RecordingMicrophone, VoiceRecordingHint } from "./Recordi
 import type { RecordingController, RecordingSnapshot } from "./recordings";
 import { InboxMessage, type MessageAction } from "./InboxMessage";
 import { fragmentText, resolveCapture } from "./trash";
+import { assets, messageDelivery, type DeliveryContext } from "./delivery";
 
 const composerMinHeight = 44;
 const idleAudio: RecordingSnapshot = {
   active: null,
   phase: "idle",
   error: null,
-  uploadError: null,
-  pendingUploads: 0,
+  uploads: emptyUploads,
   unassigned: [],
 };
 
@@ -560,19 +561,10 @@ function DateHeader({
 }
 
 // Don't flash an offline indicator on every short local write.
-function InboxCount({ count, waiting, colors }: { count: number; waiting?: boolean; colors: AppColors }) {
-  const [delayed, setDelayed] = useState(false);
-  useEffect(() => {
-    if (!waiting) {
-      setDelayed(false);
-      return;
-    }
-    const timer = setTimeout(() => setDelayed(true), 1500);
-    return () => clearTimeout(timer);
-  }, [waiting]);
+function InboxCount({ count, colors }: { count: number; colors: AppColors }) {
   return (
-    <Text style={{ color: colors.muted, fontVariant: ["tabular-nums"], fontSize: 13, flexShrink: 1 }}>
-      {waiting && delayed ? "Ожидает синхронизации" : count}
+    <Text testID="inbox-count" style={{ color: colors.muted, fontVariant: ["tabular-nums"], fontSize: 13, flexShrink: 1 }}>
+      {count}
     </Text>
   );
 }
@@ -613,7 +605,7 @@ function Day({
   desktop = false,
   active = true,
   previous = false,
-  waitingForSync,
+  delivery,
   hintStore,
   recordings,
   recordingState,
@@ -656,7 +648,7 @@ function Day({
   desktop?: boolean;
   active?: boolean;
   previous?: boolean;
-  waitingForSync?: boolean;
+  delivery?: DeliveryContext;
   hintStore?: DailySessionStore;
   recordings?: RecordingController | null;
   recordingState?: RecordingSnapshot;
@@ -708,6 +700,8 @@ function Day({
       const fragment = target && resolveCapture(capture, date, target).fragment;
       return {
         ...item,
+        target,
+        files: assets(fragment ?? target?.content ?? node),
         text: target
           ? target.title.trim() || (item.kind === "meeting" ? "Встреча" : "Без названия")
           : item.text,
@@ -720,6 +714,10 @@ function Day({
     }),
     [captures, date, messageLimit, targets],
   );
+  useEffect(() => {
+    if (active && delivery)
+      void delivery.checks.check(visibleMessages.flatMap(message => message.files), delivery);
+  }, [active, delivery, visibleMessages]);
   const seek = useListAction((id: string, milliseconds: number) => {
     if (!interactionDisabled) void recordings?.seek(id, milliseconds);
   });
@@ -998,7 +996,7 @@ function Day({
             <View style={s.sectionHeading}>
               <View style={[controls.row, { gap: 7 }]}>
                 <Text accessibilityRole="header" style={[s.sectionTitle, { color: colors.text }]}>Инбокс</Text>
-                {captures.length > 0 && <InboxCount count={captures.length} waiting={waitingForSync} colors={colors} />}
+                {captures.length > 0 && <InboxCount count={captures.length} colors={colors} />}
               </View>
               {compactPlan && inlineActions}
             </View>
@@ -1006,7 +1004,7 @@ function Day({
           {!captures.length && !previous && hintStore && (
             <InboxHint store={hintStore} colors={colors} />
           )}
-          <CollapsingRows>{visibleMessages.map((item) => {
+          <CollapsingRows>{visibleMessages.map(({ target, files, ...item }) => {
             const playback =
               item.audioId && item.audioId === recordingState?.playback?.id
                 ? recordingState.playback
@@ -1015,6 +1013,8 @@ function Day({
               <InboxMessage
                 key={item.id}
                 {...item}
+                delivery={item.missing || !note ? "failed" :
+                  messageDelivery(repository, note, item.id, delivery, files, target, item.fragment !== undefined)}
                 act={openCapture}
                 seek={seek}
                 {...{ reveal, colors, active, photos, interactionDisabled }}
@@ -1034,7 +1034,8 @@ function Day({
 }
 
 type DailyInboxProps = {
-  waitingForSync?: boolean;
+  delivery?: DeliveryContext;
+  onRetry?: () => void;
   onDeleted: (id: string) => void;
   notes: Note[];
   onTasks: () => void;
@@ -1949,7 +1950,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 }}
                 wide={desktop && feedWidth >= 720}
                 previous={day !== days[0]}
-                waitingForSync={day === days[0] && props.waitingForSync}
+                delivery={props.delivery}
                 hintStore={hintStore}
                 task={session.taskDrafts[day] ?? ""}
                 taskInput={session.taskInputs[day] ?? false}
@@ -2422,6 +2423,8 @@ export function DailyInbox(props: DailyInboxProps) {
       {capture && (
         <CaptureActions
           {...capture}
+          delivery={props.delivery}
+          onRetry={props.onRetry}
           onDeleted={props.onDeleted}
           close={() => setCapture(null)}
           photos={photos}

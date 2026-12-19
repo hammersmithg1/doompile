@@ -12,6 +12,7 @@ import { PhotoPreview } from "./PhotoViews";
 import { SwipeActions } from "./SwipeActions";
 import { Icon } from "./Ui";
 import type { DailyCapture } from "./daily";
+import { deliveryIcons, deliveryLabels, type Delivery } from "./delivery";
 import type { Photos } from "./photos";
 import type { AppColors } from "./theme";
 import { audioTime } from "./recording-types";
@@ -40,6 +41,7 @@ export const InboxMessage = memo(function InboxMessage({
   caption,
   fragment,
   fragmentImage,
+  delivery,
   ...item
 }: Omit<DailyCapture, "node"> & {
   reveal: (id: string, view: View | null) => void;
@@ -54,6 +56,7 @@ export const InboxMessage = memo(function InboxMessage({
   caption?: string;
   fragment?: string;
   fragmentImage?: string;
+  delivery: Delivery;
   position?: number;
   seek: (id: string, milliseconds: number) => void;
   act: (id: string, action: MessageAction) => void;
@@ -76,6 +79,21 @@ export const InboxMessage = memo(function InboxMessage({
   const url = item.kind === "text" && /^https?:\/\/[^\s]+$/i.test(item.text);
   const pin = favorite ? "Открепить" : "Закрепить";
   const time = item.capturedAt ? captureTime.format(new Date(item.capturedAt)) : "";
+  const status = deliveryLabels[delivery];
+  const stamp = (
+    <View pointerEvents="none" style={[styles.stamp, photoOnly && styles.photoTime]}>
+      {!!time && <Text style={[styles.time, { color: photoOnly ? "#fff" : colors.muted }]}>{time}</Text>}
+      <View
+        testID={"capture-status-" + item.id}
+        accessible
+        accessibilityLabel={status}
+        accessibilityRole="image"
+      >
+        <Icon name={deliveryIcons[delivery]} size={15}
+          color={photoOnly ? "#fff" : delivery === "failed" ? colors.danger : colors.muted} />
+      </View>
+    </View>
+  );
   return (
     <View ref={(view) => reveal(item.id, view)} collapsable={false} style={[styles.wrapper, photoOnly && styles.photoOnly]}>
       <SwipeActions
@@ -140,6 +158,7 @@ export const InboxMessage = memo(function InboxMessage({
                 disabled={interactionDisabled}
                 accessibilityRole="button"
                 accessibilityLabel={`${playing ? "Приостановить" : "Воспроизвести"} голосовое сообщение, ${audioTime(duration)}`}
+                accessibilityHint={status}
                 style={({ pressed }) => [styles.playTarget, { opacity: pressed ? 0.6 : 1 }]}
               >
                 <View style={[styles.play, { backgroundColor: colors.limeSoft }]}>
@@ -157,7 +176,7 @@ export const InboxMessage = memo(function InboxMessage({
                 canTap={canTap}
                 jump={jump}
               />
-              {!!time && <Text style={[styles.time, { color: colors.muted }]}>{time}</Text>}
+              {stamp}
             </View>
           ) : (
             <Pressable
@@ -166,6 +185,7 @@ export const InboxMessage = memo(function InboxMessage({
               disabled={interactionDisabled}
               accessibilityRole="button"
               accessibilityLabel={label}
+              accessibilityHint={status}
               style={({ pressed }) => [
                 styles.row,
                 {
@@ -186,7 +206,7 @@ export const InboxMessage = memo(function InboxMessage({
                 />
               )}
               {!!image && (
-                <PhotoPreview store={photos} id={image} active={active} colors={colors}
+                <PhotoPreview store={photos} id={image} active={active} colors={colors} confirmed={delivery === "confirmed"}
                   thumbnail={!photoOnly} />
               )}
               {!photoOnly && <View style={[styles.content, !!fragment && styles.filedContent]}>
@@ -219,7 +239,7 @@ export const InboxMessage = memo(function InboxMessage({
                 )}
               </View>}
               {favorite && <Icon name="pin" color={colors.accent} size={14} />}
-              {!!time && <Text pointerEvents="none" style={[styles.time, { color: colors.muted }, photoOnly && styles.photoTime]}>{time}</Text>}
+              {stamp}
             </Pressable>
           )
         }
@@ -433,7 +453,7 @@ const styles = StyleSheet.create({
   photoTime: {
     position: "absolute", bottom: 6, right: 6,
     paddingHorizontal: 7, borderRadius: 10, overflow: "hidden",
-    color: "#fff", backgroundColor: "rgba(0,0,0,0.6)",
+    backgroundColor: "rgba(0,0,0,0.6)",
   },
   row: {
     minHeight: 46,
@@ -446,8 +466,14 @@ const styles = StyleSheet.create({
   },
   content: { flex: 1, minWidth: 0, gap: 5 },
   text: { fontSize: 16, lineHeight: 22, letterSpacing: -0.12 },
-  time: {
+  stamp: {
     alignSelf: "flex-end",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    minHeight: 20,
+  },
+  time: {
     lineHeight: 20,
     fontSize: 12,
     fontVariant: ["tabular-nums"],

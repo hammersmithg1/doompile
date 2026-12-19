@@ -6,6 +6,7 @@ import { Keyboard, Text } from "react-native";
 import { Action, Field, Sheet } from "./Controls";
 import { PhotoPreview } from "./PhotoViews";
 import { dailyNoteDate, noteIsFavorite, type DailyCapture } from "./daily";
+import { assets, deliveryLabels, messageDelivery, type DeliveryContext } from "./delivery";
 import { normalize, sourceLabel, type OpenSource } from "./library";
 import type { Photos } from "./photos";
 import type { NotesRepository } from "./repository";
@@ -21,6 +22,8 @@ export function CaptureActions({
   repository,
   photos,
   onOpen,
+  delivery,
+  onRetry,
 }: {
   item: DailyCapture;
   deleting?: boolean;
@@ -31,6 +34,8 @@ export function CaptureActions({
   repository: NotesRepository;
   photos: Photos;
   onOpen: OpenSource;
+  delivery?: DeliveryContext;
+  onRetry?: () => void;
 }) {
   const [mode, setMode] = useState<"read" | "edit" | "delete" | "file">(deleting ? "delete" : "read");
   const [query, setQuery] = useState("");
@@ -40,6 +45,13 @@ export function CaptureActions({
   const targets = repository.getSnapshot().notes.filter((note) => !dailyNoteDate(note));
   const [target] = useState(() => targets.find((n) => n.id === item.noteId));
   const { kind, fragment } = resolveCapture(item, day, target);
+  const liveDay = repository.getSnapshot().notes.find(note => dailyNoteDate(note) === day);
+  const liveTarget = targets.find(note => note.id === item.noteId);
+  const liveFragment = resolveCapture(item, day, liveTarget).fragment;
+  const status = liveDay && (!item.noteId || liveTarget) && messageDelivery(
+    repository, liveDay, item.id, delivery, assets(liveFragment ?? liveTarget?.content ?? item.node),
+    liveTarget, !!liveFragment,
+  );
   const image = item.photoId || (fragment?.type === "photo" ? fragment.attrs?.photoId : undefined);
   const remove = deletionLabels[kind];
   const unlink = () => done(repository.changeCapture(day, item.id, null, item.node));
@@ -174,6 +186,12 @@ export function CaptureActions({
       )}
       {mode === "read" && (
         <>
+          {status && <Text style={{ color: status === "failed" ? colors.danger : colors.muted }}>
+            {deliveryLabels[status]}
+          </Text>}
+          {delivery && onRetry && (status === "failed" || status === "local") && (
+            <Action colors={colors} label="Повторить синхронизацию" icon="refresh-cw" onPress={onRetry} />
+          )}
           {!!links.length && <LinkChoices links={links} colors={colors} testID="capture-link" />}
           {target && (
             <>
