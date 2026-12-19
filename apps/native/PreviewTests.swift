@@ -1230,6 +1230,12 @@ final class PreviewTests: XCTestCase {
 #else
         executionTimeAllowance = 180
 #endif
+#if os(iOS)
+        if let owner = ProcessInfo.processInfo.environment["DOOMPILE_PREVIEW_AUDIO_OWNER"] {
+            guard UUID(uuidString: owner) != nil else { return XCTFail("Invalid isolated preview account") }
+            app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] = "doompile:v2:https://preview.invalid:\(owner)"
+        }
+#endif
         enableInterruptedMeetingFixture()
         do {
             let fixture = try XCTUnwrap(Bundle(for: PreviewTests.self).url(forResource: "browser-compat", withExtension: "mp4"),
@@ -1413,6 +1419,12 @@ final class PreviewTests: XCTestCase {
         require(command("Заметки встречи"), "the working note before finalization", timeout: 45)
         require(control("resume-recording"), "the same paused mic in the working note")
         XCTAssertFalse(control("open-live-meeting").exists)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "meeting-duration").count, 1)
+        XCTAssertFalse(command("Завершить запись встречи").exists)
+        let mode = control("recording-mode")
+        let modeText = mode.label + (mode.value as? String ?? "")
+        XCTAssertTrue(modeText.contains("Встреча"))
+        XCTAssertTrue(modeText.contains("Пауза"))
         capture("preview-meeting-live-notes-light")
 #if os(macOS)
         tapControl("nav-daily")
@@ -1640,12 +1652,12 @@ final class PreviewTests: XCTestCase {
         // duplicating that cleanup with two more editor/menu traversals here.
     }
 
-    private func dayKey() -> String {
+    private func dayKey(_ offset: Int = 0) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
+        return formatter.string(from: formatter.calendar.date(byAdding: .day, value: offset, to: Date())!)
     }
 
     private func reveal(_ target: XCUIElement, in feed: XCUIElement) {
@@ -1927,6 +1939,9 @@ final class PreviewTests: XCTestCase {
         let complete = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in rows.count == 4 }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 8), .completed)
         capture("preview-agenda-all-light")
+#if os(iOS)
+        tapControl("calendar-toggle")
+#endif
         tapControl("open-week")
         require(control("week-day-" + day), "today in the weekly agenda")
         capture("preview-agenda-week-light")
@@ -2023,6 +2038,16 @@ final class PreviewTests: XCTestCase {
         capture("preview-library-multiline-light")
         tapControl("expand-draft")
         assertLongDocument(text, lastLine: "Смета")
+        require(control("create-draft-note"), "confirmation for a still local draft")
+        capture("preview-library-expanded-local-light")
+        tapControl("collapse-draft")
+        assertInput("daily-composer", equals: text)
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'"))
+        XCTAssertEqual(rows.count, 0, "Expansion alone cannot create a note or link")
+        tapControl("expand-draft")
+        assertLongDocument(text, lastLine: "Смета")
+        tapControl("create-draft-note")
+        assertLongDocument(text, lastLine: "Смета")
         waitForSaved()
         capture("preview-library-draft-note-light")
 #if os(macOS)
@@ -2042,7 +2067,7 @@ final class PreviewTests: XCTestCase {
         // Drive a horizontal gesture inside the real scroll view, including
         // restoring the same block before filing it into the long note.
         let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
-        start.press(forDuration: 0.09, thenDragTo: start.withOffset(CGVector(dx: -134, dy: 1)),
+        start.press(forDuration: 0.09, thenDragTo: start.withOffset(CGVector(dx: -134, dy: 22)),
                     withVelocity: .slow, thenHoldForDuration: 0.14)
         require(control("undo-delete"), "the swipe sent a single message to Trash")
         XCTAssertFalse(row.exists)
@@ -2363,6 +2388,86 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
+#if os(iOS)
+    func testPhotoCancellationPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'"))
+        let yesterday = dayKey(-1)
+        let composer = control("daily-composer")
+        let draft = "Список\nБилеты"
+        let cell = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        let close = app.buttons.matching(NSPredicate(format: "label IN %@",
+            ["Cancel", "Close", "Dismiss", "Закрыть", "Отменить", "Отмена"])).firstMatch
+        func pick() {
+            tapControl("capture-options")
+            tapControl("pick-photo")
+        }
+        func cancelled() {
+            require(control("capture-options"), "the photo chooser was released")
+            XCTAssertFalse(control("cancel-photo").exists)
+            XCTAssertFalse(control("draft-photo").exists)
+            XCTAssertEqual(rows.count, 0)
+            assertNativeDraftValue("daily-composer", equals: draft, "Cancelling preserves the draft")
+        }
+        XCTAssertFalse(control("quick-photo").exists)
+        let today = control("date-" + dayKey())
+        require(today, "the current date before changing days")
+        let center = today.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.press(forDuration: 0.06, thenDragTo: center.withOffset(CGVector(dx: today.frame.width, dy: 3)),
+                     withVelocity: .slow, thenHoldForDuration: 0.2)
+        require(control("daily-open-note-" + yesterday), "yesterday before choosing a photo")
+        let selected = control("date-" + yesterday)
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertEqual(selected.frame.midX, app.frame.midX, accuracy: 3)
+        capture("preview-picker-previous-date-light")
+        tapControl("daily-composer")
+        enter(draft, in: composer)
+        assertInput("daily-composer", equals: draft)
+        pick()
+        require(close, "cancel in PHPicker", timeout: 55)
+        close.tap()
+        cancelled()
+        capture("preview-picker-cancelled-light")
+        pick()
+        require(close, "a second presentation of PHPicker")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        require(close, "the same picker after returning from the background")
+        capture("preview-picker-background-return-light")
+        let screen = app.frame
+        let handle = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: screen.width * 0.5, dy: close.frame.midY - screen.minY))
+        handle.press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)),
+                     withVelocity: .fast, thenHoldForDuration: 0.1)
+        cancelled()
+        capture("preview-picker-dragged-down-light")
+        tapControl("expand-draft")
+        assertDocument(draft)
+        capture("preview-picker-recovered-draft-light")
+        tapControl("collapse-draft")
+        assertInput("daily-composer", equals: draft)
+        tapControl("send-capture")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(rows.count, 1)
+        capture("preview-picker-recovered-text-light")
+        pick()
+        guard let point = photoCenter(cell, in: app, timeout: 30) else {
+            return XCTFail("No full photo after cancelling twice")
+        }
+        point.tap()
+        require(control("send-capture"), "sending a photo after cancelling twice")
+        tapControl("send-capture")
+        let added = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in rows.count == 2 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 10), .completed)
+        capture("preview-picker-recovered-photo-light")
+        tapControl("calendar-today")
+        require(control("daily-open-note-" + dayKey()), "today after two messages yesterday")
+        XCTAssertEqual(rows.count, 0)
+    }
+#endif
+
     func testPhotoPreview() throws {
 #if os(iOS)
         // In 49053051479 the system picker was still loading at t = 78 s.
@@ -2649,6 +2754,84 @@ final class PreviewTests: XCTestCase {
         bounds.lifetime = .keepAlways
         add(bounds)
         capture("preview-history-long-dark")
+    }
+#endif
+
+#if os(iOS)
+    /// Cover the full WebView and its software keyboard on a fresh workspace.
+    /// No DOM calls, injected input or system keyboard preferences.
+    func testKeyboardCommandsPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-notes")
+        tapControl("create-note")
+        let field = requireDocument("the empty note for the keyboard sequence")
+        field.tap()
+        enter("ABC", in: field)
+        let keyboard = app.keyboards.firstMatch
+        let hide = command("Скрыть клавиатуру")
+        let toolbar = command("Добавить блок")
+        require(hide, "hiding the software keyboard")
+        hide.tap()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !keyboard.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 8), .completed)
+        capture("preview-keyboard-down-light")
+        field.tap()
+        dismissKeyboardIntroduction()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
+        assertDocument("")
+        require(toolbar, "the toolbar below the empty editor")
+        capture("preview-keyboard-empty-light")
+        let y = toolbar.frame.midY
+        for (index, direction) in [CGFloat(-1), CGFloat(1)].enumerated() {
+            let box = app.webViews.firstMatch.frame.intersection(app.frame)
+            let bottom = toolbar.frame.minY - 15
+            let delta = min(CGFloat(145), (bottom - box.minY) * 0.6)
+            XCTAssertGreaterThan(delta, 60)
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: box.midX, dy: direction < 0 ? bottom : bottom - delta))
+            start.press(forDuration: 0.06,
+                        thenDragTo: start.withOffset(CGVector(dx: 0, dy: direction * delta)),
+                        withVelocity: .fast, thenHoldForDuration: 0.15)
+            XCTAssertTrue(keyboard.exists)
+            XCTAssertLessThanOrEqual(toolbar.frame.maxY, keyboard.frame.minY + 1)
+            XCTAssertEqual(toolbar.frame.midY, y, accuracy: 2)
+            capture("preview-keyboard-drag-\(index)-light")
+        }
+        for (index, dx) in [CGFloat(21), CGFloat(76)].enumerated() {
+            field.typeText("/вст")
+            let meeting = command("Встреча")
+            require(meeting, "filtered meeting command")
+            XCTAssertGreaterThan(meeting.frame.width, dx)
+            XCTAssertLessThanOrEqual(meeting.frame.maxY, toolbar.frame.minY + 1)
+            capture("preview-command-\(index)-light")
+            meeting.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: dx, dy: meeting.frame.height / 2)).tap()
+            let notes = command("Заметки встречи")
+            XCTAssertTrue(notes.waitForExistence(timeout: 8))
+            XCTAssertTrue(keyboard.exists)
+            capture("preview-command-inserted-\(index)-light")
+            if index == 0 {
+                let undo = command("Отменить")
+                require(undo, "undo for the inserted meeting")
+                undo.tap()
+                let undone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !notes.exists }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [undone], timeout: 8), .completed)
+                // Depending on input grouping the same undo can restore
+                // the slash query. Clear precisely its maximum length.
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
+            } else {
+                field.typeText("Вопросы")
+                let entered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    (notes.value as? String)?.contains("Вопросы") == true ||
+                    (field.value as? String)?.contains("Вопросы") == true
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [entered], timeout: 8), .completed)
+                capture("preview-command-body-light")
+            }
+        }
     }
 #endif
 
@@ -3065,6 +3248,19 @@ final class PreviewTests: XCTestCase {
         capture("preview-navigation-profile-light")
         switchToDarkAppearance()
         capture("preview-navigation-profile-dark")
+        for attempt in 1...3 {
+            tapControl("nav-search")
+            tapControl("search-close")
+            let profile = control("nav-profile")
+            require(profile, "the current profile after closing search")
+            let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                profile.isSelected && profile.frame.width >= 44 && self.app.frame.contains(profile.frame)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 8), .completed)
+            XCTAssertEqual(profile.label, "Профиль")
+            require(control("theme-toggle"), "still on the same profile")
+            capture("preview-profile-from-search-\(attempt)-dark")
+        }
 
         control("nav-notes").tap()
         require(control("create-note"), "Notes after closing the profile tab")

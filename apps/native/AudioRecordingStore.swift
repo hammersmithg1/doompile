@@ -34,7 +34,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     private var playbackGeneration = 0
     private var playbackDownload: URLSessionDownloadTask?
     private(set) var account: [String: String] = [:]
-    private var defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private let files = FileManager.default
     private lazy var network: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -44,7 +44,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         return URLSession(configuration: configuration, delegate: RecordingNetworkDelegate(), delegateQueue: nil)
     }()
 
-    override private init() {
+    private override convenience init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         var folder = "DoompileRecordings"
         var persistenceDefaults = UserDefaults.standard
@@ -59,9 +59,13 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
             }
         }
         #endif
-        directory = base.appendingPathComponent(folder, isDirectory: true)
+        self.init(directory: base.appendingPathComponent(folder, isDirectory: true), defaults: persistenceDefaults)
+    }
+
+    init(directory: URL, defaults: UserDefaults) {
+        self.directory = directory
+        self.defaults = defaults
         super.init()
-        defaults = persistenceDefaults
         account = defaults.dictionary(forKey: "DoompileRecordingAccount") as? [String: String] ?? [:]
         try? files.createDirectory(at: directory, withIntermediateDirectories: true)
         recoverInterruptedFiles()
