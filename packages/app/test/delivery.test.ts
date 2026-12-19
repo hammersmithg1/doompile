@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dailyCaptures, dailyNoteId, quickCaptureNode } from "../src/daily";
+import { dailyCaptures, dailyNoteId, emptyDailyDocument, quickCaptureNode } from "../src/daily";
 import { mergeNotes } from "../src/merge";
 import { assets, messageDelivery, transferState, workspaceDelivery } from "../src/delivery";
 import { MediaChecks } from "../src/media-checks";
 import { newNote, uuid, type Note, type Storage } from "../src/model";
-import { SyncUnavailable } from "../src/network";
+import { RemoteError, SyncUnavailable } from "../src/network";
 import { NotesRepository, type Remote } from "../src/repository";
 import { changeUpload, emptyUploads, uploadList, verifyUpload } from "../src/uploads";
 
@@ -99,6 +99,82 @@ test("an older daily ACK confirms only unchanged rows and never a later edit", a
   assert.equal(status(second), "confirmed");
   assert.equal(status(third), "failed");
 });
+
+for (const phase of ["history upload", "lock release"] as const) {
+  test(`sync waits for the next Daily edit during ${phase} without nesting locks`, async () => {
+    const { remote, storage, repo, status } = await fixture();
+    const first = uuid(), next = uuid(), stamp = new Date().toISOString();
+    await remote.put({
+      ...newNote(), id: dailyNoteId(date),
+      content: { ...emptyDailyDocument(date), content: [
+        quickCaptureNode(first, "", stamp), quickCaptureNode(next, "  ", stamp),
+      ] },
+    }, 0);
+    await repo.sync();
+    const started = gate(), release = gate();
+    const hold = async () => { started.open(); await release.wait; };
+    let locked = false;
+    const bases: number[] = [];
+    const put = remote.put;
+    remote.put = async (item, base) => {
+      assert.ok(locked);
+      bases.push(base);
+      return put(item, base);
+    };
+    remote.archive = async () => { if (phase === "history upload") await hold(); };
+    storage.runExclusive = async (_, work) => {
+      assert.ok(!locked, "the previous lock must have been released");
+      locked = true;
+      await work();
+      if (phase === "lock release") await hold();
+      locked = false;
+    };
+    assert.ok(repo.changeCapture(date, first, "Первая"));
+    const upload = repo.sync();
+    await started.wait;
+    assert.ok(repo.changeCapture(date, next, "Вторая"));
+    await repo.flush();
+    assert.equal(status(first), "confirmed");
+    assert.equal(status(next), "local");
+    release.open();
+    await upload;
+    assert.ok(!locked);
+    assert.deepEqual(bases, [1, 2]);
+    assert.equal(status(next), "confirmed");
+    assert.deepEqual((await remote.list())[0].content.content?.map(b => b.content?.[0]?.text), ["Первая", "Вторая"]);
+  });
+}
+
+for (const code of [400, 413, 503, "disconnect"] as const) {
+  test(`sync terminates on ${code} without retrying a failed submission`, async () => {
+    const { remote, storage, repo } = await fixture();
+    const bad = dailyNoteId(date), other = "2026-12-18";
+    const blocked = code === 400 || code === 413;
+    const put = remote.put, attempts: string[] = [];
+    remote.put = async (item, base) => {
+      attempts.push(item.id);
+      if (item.id !== bad) return put(item, base);
+      if (code === "disconnect") throw new TypeError("disconnected");
+      if (code === 503) throw new SyncUnavailable(code);
+      throw new RemoteError(code, "Сервер отклонил заметку.");
+    };
+    let runs = 0;
+    storage.runExclusive = async (_, work) => {
+      if (++runs > 2) throw new Error("unexpected retry");
+      await work();
+      if (runs === 1 && blocked) {
+        repo.appendDailyCapture(other, "Независимая запись");
+        await repo.flush();
+      }
+    };
+    repo.appendDailyCapture(date, "Проверка");
+    await repo.sync();
+    assert.equal(runs, blocked ? 2 : 1);
+    assert.deepEqual(attempts, blocked ? [bad, dailyNoteId(other)] : [bad]);
+    assert.deepEqual(repo.transferSummary().pending, [bad]);
+    assert.equal(repo.getSnapshot().status, blocked ? "error" : "offline");
+  });
+}
 
 for (const action of ["undo", "append"] as const) {
   test(`${action} during deletion ACK persistence keeps the merged day and receipt identities on both clients`, async () => {

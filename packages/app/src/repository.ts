@@ -1470,10 +1470,15 @@ export class NotesRepository {
   async sync(): Promise<void> {
     if (!this.remote || !this.writable) return;
     if (this.syncing) return this.syncing;
-    const work = () => this.performSync();
+    let completed = false;
+    const work = async () => { completed = await this.performSync(); };
     this.syncing = (this.storage.runExclusive ? this.storage.runExclusive(this.key, work) : work()).finally(
       () => {
         this.syncing = null;
+        // A durable edit can join this promise while history is uploading or
+        // the browser is releasing the lock, after the last batch was read.
+        // Reacquire only after success, skipping unchanged rejected drafts.
+        if (completed && this.nextBatch(new Set()).length) return this.sync();
       },
     );
     return this.syncing;
@@ -1535,7 +1540,7 @@ export class NotesRepository {
       });
     }
   }
-  private async performSync() {
+  private async performSync(): Promise<boolean> {
     const rejected = new Set<string>();
     const rejections: RemoteError[] = [];
     try {
@@ -1631,6 +1636,7 @@ export class NotesRepository {
         rejections.length ? "error" : this.pending.size ? "offline" : "saved",
         rejections[0]?.message ?? null,
       );
+      return true;
     } catch (error) {
       this.sending.clear();
       this.responseStatus = error instanceof RemoteError || error instanceof SyncUnavailable ? error.status : undefined;
@@ -1638,6 +1644,7 @@ export class NotesRepository {
       else if (this.durableGeneration !== this.generation) this.emit("error", writeError);
       else if (error instanceof RemoteError) this.emit("error", error.message);
       else this.emit("offline", null, true);
+      return false;
     }
   }
 }
