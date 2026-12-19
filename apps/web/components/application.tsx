@@ -4,6 +4,8 @@ import { Workspace } from '../../../packages/app/src/Workspace';
 import { NotesRepository } from '../../../packages/app/src/repository';
 import { apiRemote } from '../../../packages/app/src/remote';
 import { AuthScreen } from '../../../packages/app/src/AuthScreen';
+import { Icon } from '../../../packages/app/src/Ui';
+import { appColors, useAppColorScheme } from '../../../packages/app/src/theme';
 import { Transfers } from "./transfers";
 import { RichEditor } from './editor';
 import { browserStorage } from '../lib/client/browser-storage';
@@ -25,6 +27,20 @@ function cacheSession(session: Session) {
 }
 
 export const webStorage = browserStorage;
+function MacDownload() {
+  const colors = appColors(useAppColorScheme() === 'dark');
+  return (
+    <a
+      className="mac-download"
+      href="/doompile/downloads/macos/latest.zip"
+      style={{ color: colors.text, borderColor: colors.line, outlineColor: colors.accent }}
+    >
+      <Icon name="download" size={18} color="currentColor" />
+      Скачать для Mac
+    </a>
+  );
+}
+
 function Notes({ userId, initialNoteId, onUnauthorized }: { userId: string; initialNoteId?: string; onUnauthorized: () => void }) {
   const repository = useMemo(() => new NotesRepository(webStorage, `doompile:v2:${userId}`, apiRemote('', userId, undefined, onUnauthorized)), [userId]);
   useEffect(() => {
@@ -101,5 +117,14 @@ export function Application({ initialNoteId }: { initialNoteId?: string }) {
   const returnTo = typeof window === 'undefined' ? '/' : window.location.pathname + window.location.search;
   const actions = (session?.providers || []).filter(p => p.enabled).map(p => ({ label: p.id === 'yandex' ? 'Войти через Яндекс' : 'Войти через Google', onPress: () => { location.href = `/api/auth/${p.id}?returnTo=${encodeURIComponent(returnTo)}`; } }));
   if (session?.development) actions.push({ label: 'Войти для проверки', onPress: () => { void fetch('/api/auth/development', { method: 'POST' }).then(() => { location.reload(); }); } });
-  return <AuthScreen actions={actions} loading={!session && !error} error={error || (session && !actions.length ? 'Вход пока не настроен на сервере.' : null)} onRetry={() => setAttempt(x => x + 1)} brandImageSource={{ uri: '/brand/app-192.png' }} />;
+  return (
+    <AuthScreen
+      actions={actions}
+      loading={!session && !error}
+      error={error || (session && !actions.length ? 'Вход пока не настроен на сервере.' : null)}
+      onRetry={() => setAttempt(x => x + 1)}
+      brandImageSource={{ uri: '/brand/app-192.png' }}
+      footer={session && !noteId ? <MacDownload /> : null}
+    />
+  );
 }

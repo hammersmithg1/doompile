@@ -1,5 +1,21 @@
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#f7f5f2;color:#191a23}body{display:flex;flex-direction:column;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}button,input,textarea{font:inherit}button,[role=button]{-webkit-tap-highlight-color:transparent}*:focus-visible{outline:2px solid #647b36;outline-offset:3px}.rich-editor{display:block;border:0;width:100%;height:100%;min-height:0;flex:1;background:transparent}@media(prefers-color-scheme:dark){html,body{background:#161617;color:#efedef}}
 
+.mac-download {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 49px;
+  padding: 12px 16px;
+  border: 1px solid;
+  border-radius: 9px;
+  font: 600 15px/22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  text-decoration: none;
+}
+.mac-download:hover { background: rgba(120,126,133,.10); }
+.mac-download:active { opacity: .7; }
+
 @media (hover:hover) and (pointer:fine) {
   [data-testid="doompile-app"] :is([role=button],[role=checkbox],[role=tab]):not([aria-disabled=true]):hover {
     box-shadow:inset 0 0 0 300px rgba(120,126,133,.10);
