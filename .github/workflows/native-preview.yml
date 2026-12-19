@@ -332,11 +332,15 @@ jobs:
           if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = editor ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testEditorPreview")
           fi
+          if [ "$PREVIEW_SCENARIO" = editor ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testMessageBoundaryPreview")
+          fi
           if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = keyboard ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testKeyboardCommandsPreview")
           fi
           if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = gestures ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testBlockGesturesPreview")
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testInboxSwipesPreview")
           fi
           if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = history ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testHistoryPreview")
@@ -359,7 +363,7 @@ jobs:
             filters+=("-only-testing:DoompileUITests/PreviewTests/testPhotoPreview")
           fi
           if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = photo ]; then
-            filters+=("-only-testing:DoompileUITests/PreviewTests/testPhotoCancellationPreview")
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testPhotoRecoveryPreview")
           fi
           if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = share ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testSharePreview")

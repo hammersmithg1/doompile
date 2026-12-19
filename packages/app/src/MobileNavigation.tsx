@@ -65,7 +65,9 @@ export function MobileNavigation({
   const { width, fontScale } = useWindowDimensions();
   const [barWidth, setBarWidth] = useState(Math.max(0, width - 32));
   const [revealed, setRevealed] = useState(page === "profile");
-  const [searchMounted, setSearchMounted] = useState(searchOpen);
+  // Mount the input in the opening commit. A busy WebKit can finish the
+  // entire animation before a second render has attached its focus target.
+  const [keepSearch, setKeepSearch] = useState(searchOpen);
   const pull = useRef(new Animated.Value(page === "profile" ? 56 : 0)).current;
   const search = useRef(new Animated.Value(searchOpen ? 1 : 0)).current;
   const selection = useRef(
@@ -177,14 +179,14 @@ export function MobileNavigation({
     search.stopAnimation();
     if (searchOpen) {
       restoreSearchFocus.current = true;
-      setSearchMounted(true);
+      setKeepSearch(true);
       if (latest.current.page !== "profile") settleProfile(false);
     }
     const complete = () => {
       if (generation !== searchGeneration.current) return;
       if (searchOpen) input.current?.focus();
       else {
-        setSearchMounted(false);
+        setKeepSearch(false);
         if (Platform.OS === "web" && restoreSearchFocus.current)
           searchButton.current?.focus();
         restoreSearchFocus.current = false;
@@ -192,7 +194,6 @@ export function MobileNavigation({
     };
     if (reduced) {
       search.setValue(searchOpen ? 1 : 0);
-      // The input may mount in the render caused by setSearchMounted.
       const frame = requestAnimationFrame(complete);
       return () => cancelAnimationFrame(frame);
     }
@@ -207,12 +208,6 @@ export function MobileNavigation({
     });
     return () => animation.stop();
   }, [searchOpen, reduced, search]);
-
-  useEffect(() => {
-    // The reduced-motion completion can precede the input's mount. Focus
-    // after that commit as well, so opening search always raises the keyboard.
-    if (reduced && searchOpen && searchMounted) input.current?.focus();
-  }, [reduced, searchOpen, searchMounted]);
 
   useEffect(
     () => () => {
@@ -451,7 +446,7 @@ export function MobileNavigation({
             );
           })}
         </Animated.View>
-        {searchMounted && (
+        {(searchOpen || keepSearch) && (
           <Animated.View
             testID="search-overlay"
             {...hidden(!searchOpen)}

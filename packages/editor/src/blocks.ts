@@ -237,12 +237,17 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?
       },
       Backspace: () => {
         const { empty, $from } = this.editor.state.selection;
-        if (empty && !$from.parentOffset && $from.depth === 1 && $from.doc.attrs.dailyDate &&
+        if (!empty || $from.parentOffset) return false;
+        // A heading after a capture can turn back into a paragraph without
+        // joining that paragraph to the message on the left.
+        if ($from.parent.type.name === 'heading' && !$from.parent.attrs.captureId)
+          return this.editor.commands.setParagraph();
+        if ($from.depth === 1 && $from.doc.attrs.dailyDate &&
             ($from.parent.attrs.captureId || $from.index(0) && $from.doc.child($from.index(0) - 1).attrs.captureId)) {
           this.options.onProtect?.();
           return true;
         }
-        return empty && $from.parentOffset === 0 && $from.parent.type.name === 'heading' ? this.editor.commands.setParagraph() : false;
+        return false;
       },
       Tab: () => this.editor.isActive('codeBlock') ? this.editor.commands.insertContent('\t') : indentBlocks(this.editor, 1),
       'Shift-Tab': () => indentBlocks(this.editor, -1),

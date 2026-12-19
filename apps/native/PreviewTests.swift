@@ -2112,11 +2112,17 @@ final class PreviewTests: XCTestCase {
 #if os(iOS)
         // Drive a horizontal gesture inside the real scroll view, including
         // restoring the same block before filing it into the long note.
+        XCTAssertTrue(keyboard.exists)
+        let composerTop = composer.frame.minY
+        let keyboardTop = keyboard.frame.minY
         let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
         start.press(forDuration: 0.09, thenDragTo: start.withOffset(CGVector(dx: -134, dy: 22)),
                     withVelocity: .slow, thenHoldForDuration: 0.14)
         require(control("undo-delete"), "the swipe sent a single message to Trash")
         XCTAssertFalse(row.exists)
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertEqual(composer.frame.minY, composerTop, accuracy: 1)
+        XCTAssertEqual(keyboard.frame.minY, keyboardTop, accuracy: 1)
         capture("preview-inbox-swiped-light")
         tapControl("undo-delete")
         reveal(row, in: feed)
@@ -2435,7 +2441,9 @@ final class PreviewTests: XCTestCase {
 #endif
 
 #if os(iOS)
-    func testPhotoCancellationPreview() {
+    // Run after testPhotoPreview so the shorter case pays the cold PHPicker
+    // startup cost. Each test still resets the app and seeds its own drafts.
+    func testPhotoRecoveryPreview() {
         executionTimeAllowance = 180
         resetWorkspaceAfterTest = true
         launch(dark: false, reset: true, awaitDailyEditor: false)
@@ -2898,6 +2906,75 @@ final class PreviewTests: XCTestCase {
         capture("preview-inline-reordered-light")
     }
 
+    /// Only vertical scrolling or opening a confirmation may dismiss the
+    /// composer keyboard. A linked note must survive cancelling the sheet.
+    func testInboxSwipesPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        launch(dark: true, reset: true, awaitDailyEditor: false)
+        let message = "Маршрут"
+        let composer = control("daily-composer")
+        let keyboard = app.keyboards.firstMatch
+        let yesterday = dayKey(-1)
+        let previous = control("daily-open-note-" + yesterday)
+        func checkDismissed() {
+            let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !keyboard.exists }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 8), .completed)
+        }
+        tapControl("daily-composer")
+        enter(message, in: composer)
+        assertInput("daily-composer", equals: message)
+        tapControl("send-capture")
+        let row = app.buttons.matching(NSPredicate(format: "label == %@", message)).firstMatch
+        require(row, "the only message in Daily")
+        let identifier = row.identifier
+        XCTAssertTrue(identifier.hasPrefix("daily-capture-"))
+        XCTAssertTrue(keyboard.exists)
+        let vertical = row.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        vertical.press(forDuration: 0.06, thenDragTo: vertical.withOffset(CGVector(dx: 4, dy: -116)),
+                       withVelocity: .slow, thenHoldForDuration: 0.25)
+        checkDismissed()
+        XCTAssertFalse(previous.exists)
+        require(row, "vertical scrolling kept the original message")
+        capture("preview-inbox-vertical-dark")
+        row.press(forDuration: 0.72)
+        tapControl("promote-capture")
+        requireDocument("the note owned by this inbox link")
+        waitForSaved()
+        tapControl("back-to-notes")
+        tapControl("daily-composer")
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        let link = control(identifier)
+        require(link, "the same capture after becoming a note link")
+        let top = composer.frame.minY
+        let y = link.frame.midY
+        let start = link.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+        start.press(forDuration: 0.09, thenDragTo: start.withOffset(CGVector(dx: -68, dy: 13)),
+                    withVelocity: .slow, thenHoldForDuration: 0.14)
+        let remove = control("swipe-left")
+        require(remove, "the uncovered delete action")
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertEqual(composer.frame.minY, top, accuracy: 1)
+        XCTAssertEqual(link.frame.midY, y, accuracy: 1)
+        capture("preview-inbox-link-revealed-dark")
+        remove.tap()
+        require(control("confirm-remove-capture"), "separate confirmation before moving the note to Trash")
+        checkDismissed()
+        capture("preview-inbox-link-confirm-dark")
+        app.buttons["Отмена"].tap()
+        require(link, "the original link after cancelling")
+        XCTAssertFalse(control("undo-delete").exists)
+        XCTAssertFalse(previous.exists)
+        let boundary = app.buttons["previous-day"]
+        require(boundary, "the bottom of today")
+        let pull = boundary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 0, dy: -145)),
+                   withVelocity: .slow, thenHoldForDuration: 0.7)
+        require(previous, "pulling again with no keyboard opens yesterday")
+        XCTAssertTrue(control("date-" + yesterday).isSelected)
+        capture("preview-inbox-previous-day-dark")
+    }
+
     /// Cover the full WebView and its software keyboard on a fresh workspace.
     /// No DOM calls, injected input or system keyboard preferences.
     func testKeyboardCommandsPreview() {
@@ -3037,6 +3114,67 @@ final class PreviewTests: XCTestCase {
         require(command("Добавить блок"), "the restored editor toolbar")
         capture("preview-editor-dark")
         captureSavedInterruptedMeeting()
+    }
+
+    /// Delete through an adjacent heading in the actual daily WebView.
+    func testMessageBoundaryPreview() {
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        let message = "Письмо"
+        let added = "План"
+        tapControl("daily-composer")
+        enter(message, in: control("daily-composer"))
+        assertInput("daily-composer", equals: message)
+        tapControl("send-capture")
+        let row = app.buttons.matching(NSPredicate(format: "label == %@", message)).firstMatch
+        require(row, "one plain message")
+        let original = row.identifier
+        XCTAssertTrue(original.hasPrefix("daily-capture-"))
+        tapControl("daily-open-note-" + dayKey())
+        let field = requireDocument("the full day with the message")
+        assertDocumentValue(message, in: field)
+        let handle = command("Блок: " + message)
+        require(handle, "the message in the document")
+        let end = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: 155, dy: 0))
+#if os(macOS)
+        end.click()
+        app.typeKey(.return, modifierFlags: [])
+        enter("/h2", in: field)
+#else
+        end.tap()
+        dismissKeyboardIntroduction()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        app.typeText("\n/h2")
+#endif
+        let heading = command("Заголовок 2")
+        require(heading, "the filtered heading command")
+        heading.tap()
+        enter(added, in: field)
+        assertDocumentValue(message + "\n" + added, in: field)
+        require(command("Блок: " + added), "a separate heading below the message")
+        capture("preview-boundary-heading-light")
+#if os(macOS)
+        for _ in 0..<(added.count + 4) { app.typeKey(.delete, modifierFlags: []) }
+#else
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: added.count + 4))
+#endif
+        assertDocumentValue(message, in: field)
+        capture("preview-boundary-erased-light")
+        enter(added, in: field)
+        assertDocumentValue(message + "\n" + added, in: field)
+        require(command("Блок: " + added), "a separate line after pressing Backspace")
+        waitForSaved()
+        capture("preview-boundary-paragraph-light")
+#if os(macOS)
+        tapControl("nav-daily")
+#else
+        tapControl("back-to-notes")
+#endif
+        require(row, "the original message after editing the day")
+        XCTAssertEqual(row.identifier, original)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'")).count, 1)
+        capture("preview-boundary-inbox-light")
     }
 
     private func assertInput(_ identifier: String, equals text: String) {

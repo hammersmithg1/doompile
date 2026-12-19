@@ -52,6 +52,7 @@ import { CaptureActions } from "./CaptureActions";
 import { clearLocalDraft, draftMessage, PendingWrite, sendDraft, type DailySession, type DailySessionStore } from "./drafts";
 import { ExpandedDraft } from "./ExpandedDraft";
 import { DateStrip } from "./DateStrip";
+import { horizontalIntent } from "./horizontal";
 import type { EditorMediaAction } from "./recording-types";
 import { type AgendaIndex, type Event } from "./agenda";
 import { TaskCheck, TaskSheet } from "./TaskProperties";
@@ -1164,6 +1165,7 @@ export function DailyInbox(props: DailyInboxProps) {
   const transport = hasTransport(recordingState);
   const holding = !!recordingState.held && recordingState.phase !== "idle";
   const [composerFocused, setComposerFocused] = useState(false);
+  const holdKeyboardDuringSwipe = Platform.OS === "ios" && composerFocused;
   const [availableHeight, setAvailableHeight] = useState(0);
   const shortViewport = availableHeight > 0 && availableHeight < 490;
   const [composerWidth, setComposerWidth] = useState(0);
@@ -1270,6 +1272,12 @@ export function DailyInbox(props: DailyInboxProps) {
   const caretIntent = useRef(0);
   const manualCaretScroll = useRef(false);
   const nativeDragging = useRef(false);
+  const composerDrag = useRef<{
+    x: number;
+    y: number;
+    offset: number;
+    axis?: ReturnType<typeof horizontalIntent>;
+  } | null>(null);
   const requestCaretLayoutRef = useRef<(reveal: boolean) => void>(() => {});
   const requestCaretLayout = useCallback((reveal: boolean) => {
     if (Platform.OS !== "ios" || !isActive.current) return;
@@ -1492,6 +1500,13 @@ export function DailyInbox(props: DailyInboxProps) {
     if (restoreOffset.current > 0) return;
     if (Math.abs(offset.current - contentOffset.y) > 1) draftAnchor.current = null;
     offset.current = contentOffset.y;
+    // UIKit's on-drag can dismiss on the first diagonal movement, before a
+    // row takes over. Wait for actual vertical scrolling by this finger.
+    const gesture = composerDrag.current;
+    if (nativeDragging.current && gesture && Math.abs(gesture.offset - contentOffset.y) >= 9) {
+      composerDrag.current = null;
+      if (gesture.axis !== "row") composerRef.current?.blur();
+    }
     if (Platform.OS === "ios" && activeCaret.current) requestCaretLayout(false);
     const max = Math.max(0, contentSize.height - layoutMeasurement.height);
     atBottom.current = contentOffset.y >= max - 8;
@@ -1879,11 +1894,19 @@ export function DailyInbox(props: DailyInboxProps) {
             if (changed) requestCaretLayout(true);
           }}
           onScroll={handleScroll}
-          onTouchStart={() => {
+          onTouchStart={({ nativeEvent }) => {
             draftAnchor.current = null;
             restoreOffset.current = 0;
+            composerDrag.current = holdKeyboardDuringSwipe && Keyboard.isVisible()
+              ? { x: nativeEvent.pageX, y: nativeEvent.pageY, offset: offset.current }
+              : null;
             if (!busy.current && pendingDay.current) cancelRevealDay();
           }}
+          onTouchMove={holdKeyboardDuringSwipe ? ({ nativeEvent }) => {
+            const gesture = composerDrag.current;
+            if (gesture && !gesture.axis)
+              gesture.axis = horizontalIntent(nativeEvent.pageX - gesture.x, nativeEvent.pageY - gesture.y);
+          } : undefined}
           {...(Platform.OS === "ios"
             ? {
                 alwaysBounceVertical: true,
@@ -1908,6 +1931,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 onScrollEndDrag: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
                   if (!isActive.current) return;
                   nativeDragging.current = false;
+                  composerDrag.current = null;
                   const pull = nativePull.current;
                   const { contentOffset, layoutMeasurement, contentSize, contentInset } = event.nativeEvent;
                   const unchanged =
@@ -1932,7 +1956,7 @@ export function DailyInbox(props: DailyInboxProps) {
           scrollEventThrottle={16}
           keyboardShouldPersistTaps="handled"
           // React Native Web also blurs on programmatic scroll-to-reveal.
-          keyboardDismissMode={Platform.OS === "web" ? "none" : "on-drag"}
+          keyboardDismissMode={Platform.OS === "web" || holdKeyboardDuringSwipe ? "none" : "on-drag"}
           contentContainerStyle={[s.feed, desktop && s.desktopFeed]}
           {...wheelProps}
         >
@@ -2065,6 +2089,7 @@ export function DailyInbox(props: DailyInboxProps) {
       session.taskInputs,
       marked,
       compactCalendar,
+      holdKeyboardDuringSwipe,
       hintStore,
       feedWidth,
       feedHeight,

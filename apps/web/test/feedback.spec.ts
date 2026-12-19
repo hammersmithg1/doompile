@@ -146,8 +146,15 @@ test("Backspacing across a message does not erase it and a legacy empty row can 
   const hint = "Удалить сообщение можно в инбоксе дня.";
   await expect(editor.locator(".inbox-message")).toHaveAttribute("aria-description", hint);
   await expect(editorFrame(page).locator("#indent-feedback")).toHaveText(hint);
+  await editor.pressSequentially("/h2");
+  await editor.press("Enter");
+  await page.keyboard.insertText("Глава");
+  await expect(editor.locator("h2")).toHaveText("Глава");
+  for (let i = 0; i < 10; i++) await editor.press("Backspace");
+  await expect(editor.locator("h2")).toHaveCount(0);
+  await expect(editor.locator(".inbox-message")).toHaveText(title);
   await page.keyboard.insertText("Отдельная строка");
-  await expect(editor.locator("p").last()).toHaveText("Отдельная строка");
+  await expect(editor.locator(".inbox-message + p")).toHaveText("Отдельная строка");
   await editor.press("ControlOrMeta+z");
   await expect(editor.locator(".inbox-message")).toHaveText(title);
   await shot(page, info, "daily-boundary");
@@ -491,7 +498,7 @@ test("The active profile retains its icon on rapid search close, rotation and re
   await page.getByRole("button", { name: "Закрыть", exact: true }).last().click();
   await expect(page.getByText("Корзина пуста")).toHaveCount(0);
   await shot(page, info, "profile-empty-trash");
-  await id("nav-search").click();
+  await id("nav-search").tap();
   await expect(id("search-input")).toBeFocused();
   // At every width the search pill shrinks back to the real magnifier.
   // Using only the reveal distance puts it over the active profile label.
