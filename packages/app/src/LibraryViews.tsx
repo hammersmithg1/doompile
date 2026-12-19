@@ -2,9 +2,10 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { addDays, dailyNoteDate, localDateKey } from "./daily";
 import { SwipeActions } from "./SwipeActions";
+import { CollapsingRows } from "./CollapsingRows";
 import { ListUndo } from "./UndoDeletion";
 import { deadline, Segment, TaskCheck, TaskSheet } from "./TaskProperties";
-import { Action, Choice, controls, Field, Sheet } from "./Controls";
+import { Action, Choice, controls, Field, LibraryHeader, Sheet } from "./Controls";
 import { Icon, IconButton, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import {
@@ -90,6 +91,22 @@ export function SearchResults({
   );
   return (
     <View style={controls.page}>
+      <View style={[controls.row, { justifyContent: "space-between", minHeight: 44, paddingHorizontal: 21, paddingTop: 16, paddingBottom: 10 }]}>
+        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.8} style={[controls.pageTitle, { color: colors.text, flexShrink: 1 }]}>
+          {scope === "tasks" ? "Задачи" : browse ? "Заметки" : query.trim() ? "Результаты" : "Недавние"}
+        </Text>
+        <ListUndo />
+        {browse && onCreate && scope !== "tasks" ? (
+          <View style={controls.row}>
+            {trash}
+            <Choice colors={colors} icon="square-pen" label="Создать" onPress={onCreate} />
+          </View>
+        ) : (
+          <Text accessibilityLiveRegion="polite" style={{ color: colors.muted, fontSize: 15 }}>
+            {total}
+          </Text>
+        )}
+      </View>
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -97,22 +114,6 @@ export function SearchResults({
         testID={browse ? "notes-overview" : "search-results"}
         contentContainerStyle={styles.content}
       >
-        <View style={[controls.row, { justifyContent: "space-between", marginBottom: 14 }]}>
-          <Text style={[controls.pageTitle, { color: colors.text }]}>
-            {scope === "tasks" ? "Задачи" : browse ? "Заметки" : query.trim() ? "Результаты" : "Недавние"}
-          </Text>
-          <ListUndo />
-          {browse && onCreate && scope !== "tasks" ? (
-            <View style={controls.row}>
-              {trash}
-              <Choice colors={colors} icon="square-pen" label="Создать" onPress={onCreate} />
-            </View>
-          ) : (
-            <Text accessibilityLiveRegion="polite" style={{ color: colors.muted, fontSize: 15 }}>
-              {total}
-            </Text>
-          )}
-        </View>
         <View style={[controls.wrap, { marginBottom: 17 }]}>
           {keys.map((key) => (
             <Choice
@@ -142,7 +143,7 @@ export function SearchResults({
             </Text>
           </View>
         )}
-        {items.slice(0, limit).map((item) => {
+        <CollapsingRows>{items.slice(0, limit).map((item) => {
           const { note, title, excerpt, types } = item;
           const day = dailyNoteDate(note);
           const plan = eventForNote(note);
@@ -207,7 +208,7 @@ export function SearchResults({
           ) : (
             render({ onPress: open })
           );
-        })}
+        })}</CollapsingRows>
         {scope === "tasks" && Boolean(actions.notice) && (
           <Text accessibilityRole="alert" style={{ color: colors.danger }}>
             {actions.notice}
@@ -515,16 +516,10 @@ export function TaskPanel({
   };
   return (
     <View style={controls.page}>
-      <ScrollView
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        directionalLockEnabled
-        testID="tasks-list"
-        contentContainerStyle={styles.content}
-      >
-        <View style={[controls.row, { marginBottom: 14 }]}>
-          <Text style={[controls.pageTitle, { color: colors.text, flex: 1 }]}>Задачи</Text>
-          <ListUndo />
+      <LibraryHeader title="Задачи" createLabel="Новая задача" testID="new-task"
+        colors={colors} disabled={!repository.getSnapshot().ready}
+        create={() => { setNotice(""); setAdding(true); }}>
+        <ListUndo />
           <IconButton
             name="search"
             label="Поиск по задачам"
@@ -536,33 +531,14 @@ export function TaskPanel({
               setQuery("");
             }}
           />
-          {tasks.length > 1 && (
-            <IconButton
-              colors={colors}
-              label="По заметкам"
-              name="folder"
-              active={byNote}
-              testID="tasks-by-note"
-              onPress={() => {
-                setByNote(!byNote);
-                setCollapsed(new Set());
-              }}
-            />
-          )}
-          <IconButton
-            name="plus"
-            label="Новая задача"
-            colors={colors}
-            testID="new-task"
-            disabled={!repository.getSnapshot().ready}
-            style={{ backgroundColor: colors.lime, borderRadius: 22 }}
-            iconColor={colors.onLime}
-            onPress={() => {
-              setNotice("");
-              setAdding(true);
-            }}
-          />
-        </View>
+      </LibraryHeader>
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        directionalLockEnabled
+        testID="tasks-list"
+        contentContainerStyle={styles.content}
+      >
         {search && (
           <View style={{ marginBottom: 12 }}>
             <Field
@@ -604,30 +580,25 @@ export function TaskPanel({
             }}
           />
         </View>
-        {(scope !== "any" || byNote) && (
+        {scope !== "any" && (
           <View style={[controls.wrap, { marginTop: 6 }]}>
-            {scope !== "any" && (
-              <Choice
-                colors={colors}
-                label={timeScopes[scope]}
-                icon="x"
-                selected
-                testID="clear-task-date"
-                onPress={() => setScope("any")}
-              />
-            )}
-            {byNote && (
-              <Choice
-                colors={colors}
-                label="По заметкам"
-                icon="x"
-                selected
-                onPress={() => {
-                  setByNote(false);
-                  setCollapsed(new Set());
-                }}
-              />
-            )}
+            <Choice colors={colors} label={timeScopes[scope]} icon="x" selected
+              testID="clear-task-date" onPress={() => setScope("any")} />
+          </View>
+        )}
+        {(tasks.length > 1 || byNote) && (
+          <View style={[controls.wrap, { marginTop: 8, marginBottom: 4 }]}>
+            <Text style={[controls.caption, { color: colors.muted }]}>Группировка</Text>
+            <View style={{ minWidth: 201, flex: 1, maxWidth: 340 }}>
+              <View style={controls.row}>
+                <Segment colors={colors} prefix="tasks" value={byNote ? "by-note" : "by-date"}
+                  options={[{ key: "by-date", label: "По сроку" }, { key: "by-note", label: "По заметке" }]}
+                  onChange={mode => {
+                    setByNote(mode === "by-note");
+                    setCollapsed(new Set());
+                  }} />
+              </View>
+            </View>
           </View>
         )}
         {Boolean(notice) && (
@@ -738,7 +709,7 @@ export function TaskPanel({
 }
 
 const styles = StyleSheet.create({
-  content: { paddingHorizontal: 21, paddingTop: 19, paddingBottom: 96 },
+  content: { paddingHorizontal: 21, paddingBottom: 96 },
   empty: { alignItems: "center", paddingHorizontal: 14, paddingTop: 52, gap: 12 },
   emptyTitle: { fontSize: 20, fontWeight: "700", textAlign: "center" },
   emptyBody: { fontSize: 15, lineHeight: 22, textAlign: "center", maxWidth: 330 },

@@ -74,6 +74,7 @@ export interface DoompileAppProps {
   onUndo?: () => void;
   onDismissUndo?: () => void;
   canUndo?: boolean;
+  removedRows?: readonly string[];
   undoMessage?: string;
   brandImageSource?: ImageSourcePropType;
   renderEditor: (props: EditorRenderProps) => ReactNode;

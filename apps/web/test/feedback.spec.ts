@@ -1,8 +1,10 @@
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { dailyNoteId, quickCaptureNode } from "../../../packages/app/src/daily";
 import { isolated as test } from "./isolated";
 import { setBrowserDate } from "./browser-date";
-import { editorFrame, noteEditor, selectText, setAppTheme } from "./editor-helpers";
+import { editorFrame, expectSettledMobilePage, noteEditor, selectText, setAppTheme } from "./editor-helpers";
 import type { Note } from "../../../packages/app/src/model";
 
 const today = "2030-05-15";
@@ -400,4 +402,217 @@ test("A horizontal row drag keeps its axis through drift and cancellation across
   await id("nav-daily").click();
   await expect(message(note)).toHaveCount(1);
   await expect(task).toBeChecked();
+});
+
+test("The active profile retains its icon on rapid search close, rotation and reduced motion", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "The mobile bar has a pull-to-reveal profile");
+  const id = (value: string) => page.getByTestId(value);
+  const profile = id("nav-profile");
+  const assertActive = async () => {
+    await expect(id("search-close")).toHaveCount(0);
+    await expect(profile).toHaveAttribute("aria-selected", "true");
+    await expect(profile).toBeInViewport({ ratio: 1 });
+    await expect(id("nav-bar").getByRole("tab", { selected: true })).toHaveCount(1);
+    const icon = profile.locator("svg");
+    await expect(icon).toBeInViewport({ ratio: 1 });
+    await expect.poll(async () => (await icon.boundingBox())!.width).toBeGreaterThanOrEqual(20);
+    if (page.viewportSize()!.width >= 390) {
+      const label = profile.getByText("Профиль");
+      await expect.poll(() => label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
+    const end = (await id("nav-tasks").boundingBox())!;
+    expect(Math.abs(page.viewportSize()!.width - end.x - end.width - 16)).toBeLessThan(2);
+  };
+  const draft = "Спросить у Макса";
+  await id("daily-composer").fill(draft);
+  await id("send-capture").click();
+  await expect(page.getByRole("button", { name: draft })).toBeVisible();
+  await id("nav-search").click({ delay: 620 });
+  await expectSettledMobilePage(page, "profile");
+  await assertActive();
+  await expect(id("theme-toggle")).toBeVisible();
+  await expect(id("trash")).toBeVisible();
+  await id("trash").click();
+  await expect(page.getByText("Корзина пуста")).toBeVisible();
+  await page.getByRole("button", { name: "Закрыть", exact: true }).last().click();
+  await expect(page.getByText("Корзина пуста")).toHaveCount(0);
+  await shot(page, info, "profile-empty-trash");
+  for (const [index, width] of [390, 320, 740, 402].entries()) {
+    await page.setViewportSize({ width, height: width > 500 ? 370 : 750 });
+    if (index === 2) await setAppTheme(page, "dark");
+    if (index === 3) await page.emulateMedia({ reducedMotion: "reduce" });
+    await id("nav-search").click();
+    if (index === 0) {
+      // Trigger closure on the first mounted frame of the opening animation.
+      await id("search-close").evaluate((el: HTMLElement) => el.click());
+    } else {
+      await expect(id("search-input")).toBeFocused();
+      await id("search-close").click();
+    }
+    await assertActive();
+    await shot(page, info, "profile-after-search-" + width);
+  }
+  await id("nav-search").click();
+  await id("search-input").fill("Макса");
+  await page.locator('[data-testid^="result-"]').filter({ hasText: "Макса" }).click();
+  await expect(noteEditor(page)).toContainText(draft);
+  await id("back-to-notes").click();
+  await assertActive();
+  await id("nav-notes").click();
+  await expectSettledMobilePage(page, "notes");
+  await expect(profile).toBeDisabled();
+  await expect(profile).not.toBeInViewport();
+  await expect(id("mobile-page-notes").getByTestId("trash")).toHaveCount(0);
+});
+
+test("Grouping keeps the same tasks, filters and search while creation stays within reach", async ({ page }, info) => {
+  const id = (value: string) => page.getByTestId(value);
+  const mobile = info.project.name === "iphone";
+  const task = (name: string) => page.getByRole("checkbox", { name, exact: true });
+  const create = async (value: string, tomorrow = false) => {
+    await id("new-task").click();
+    await id("task-title").fill(value);
+    if (tomorrow) await id("choose-tomorrow").click();
+    await id("save-task").click();
+    await expect(task(value)).toHaveCount(1);
+  };
+  if (mobile) {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await id("nav-notes").click();
+    await expectSettledMobilePage(page, "notes");
+    await expect(id("create-note")).toBeInViewport();
+    await expect(page.getByText("Нажми «+» вверху, чтобы создать заметку.")).toBeVisible();
+    await shot(page, info, "notes-empty-narrow");
+    await id("nav-daily").click();
+    await expectSettledMobilePage(page, "daily");
+  }
+  await id("add-task-" + today).click();
+  await id("daily-task-input").fill("План на день");
+  await id("save-daily-task").click();
+  await expect(task("План на день")).toBeVisible();
+  await id("nav-tasks").click();
+  if (mobile) await expectSettledMobilePage(page, "tasks");
+  await create("План на завтра", true);
+  await create("План на отпуск");
+  await create("Отправить макет");
+  await task("План на отпуск").click();
+  const values = () => id("tasks-list").getByRole("checkbox").evaluateAll(els =>
+    els.map(el => el.getAttribute("aria-label")).sort());
+  const initial = await values();
+  expect(initial).toHaveLength(4);
+  const summary = await id("tasks-count").textContent();
+  await expect(id("tasks-by-date")).toHaveAttribute("aria-pressed", "true");
+  await expect(id("task-group-Завтра")).toBeVisible();
+  await id("tasks-list").evaluate(el => { el.scrollTop = 0; });
+  await shot(page, info, "group-date");
+  await id("tasks-by-note").click();
+  await expect(id("tasks-by-note")).toHaveAttribute("aria-pressed", "true");
+  await expect(id("task-group-standalone")).toBeVisible();
+  await expect(id("task-group-Завтра")).toHaveCount(0);
+  expect(await values()).toEqual(initial);
+  expect(await id("tasks-count").textContent()).toBe(summary);
+  await shot(page, info, "group-note");
+  await id("search-tasks").click();
+  await id("task-query").fill("План");
+  await expect.poll(values).toHaveLength(3);
+  await id("task-filters").click();
+  await id("tasks-upcoming").click();
+  await expect.poll(values).toEqual(["План на завтра"]);
+  await id("tasks-by-date").click();
+  await expect(id("task-query")).toHaveValue("План");
+  await expect(id("clear-task-date")).toContainText("Предстоящие");
+  expect(await values()).toEqual(["План на завтра"]);
+  await shot(page, info, "group-filter-and-query");
+  await id("clear-task-date").click();
+  await expect.poll(values).toHaveLength(3);
+  await id("tasks-list").evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(id("new-task")).toBeInViewport({ ratio: 1 });
+  if (mobile) {
+    const header = (await id("new-task").boundingBox())!;
+    await id("nav-notes").click();
+    await expectSettledMobilePage(page, "notes");
+    const notesButton = (await id("create-note").boundingBox())!;
+    expect(Math.abs(notesButton.x - header.x)).toBeLessThan(1);
+    expect(Math.abs(notesButton.y - header.y)).toBeLessThan(1);
+    expect(notesButton.width).toBe(header.width);
+    await id("create-note").tap();
+    await expect(noteEditor(page)).toBeEditable();
+  }
+});
+
+test("Removing a row from thirty visible messages animates its own slot and preserves list and search actions", async ({ page }, info) => {
+  const id = (value: string) => page.getByTestId(value);
+  const started = today + "T11:00:00Z";
+  const content = Array.from({ length: 32 }, (_, index) =>
+    quickCaptureNode(randomUUID(), "План " + (index + 1), started));
+  const day = dailyNoteId(today);
+  const fixture = async (id: string, title: string, content: Note["content"]) => {
+    const response = await page.request.put("/api/v2/notes/" + id, { data: {
+      baseRevision: 0,
+      note: { id, title, preview: "", content, revision: 0, createdAt: started, updatedAt: started, deletedAt: null },
+    } });
+    expect(response.ok()).toBe(true);
+  };
+  await fixture(day, "", { type: "doc", attrs: { editorVersion: 2, dailyDate: today }, content });
+  const targets = Array.from({ length: 16 }, (_, index) => "Отпуск " + (index + 1));
+  for (const text of targets) await fixture(randomUUID(), text, {
+    type: "doc", attrs: { editorVersion: 2 }, content: [{ type: "heading", attrs: { level: 1 }, content: [{ type: "text", text }] }],
+  });
+  await page.reload();
+  await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
+  const rows = page.locator('[data-testid^="daily-capture-"]');
+  await expect(rows).toHaveCount(30);
+  const target = id("daily-capture-" + content.at(-2)!.attrs!.captureId);
+  const swipe = async (row: ReturnType<typeof id>) => {
+    await row.scrollIntoViewIfNeeded();
+    const box = (await row.boundingBox())!;
+    const start = box.x + box.width * .55, y = box.y + 21;
+    await page.mouse.move(start, y);
+    await page.mouse.down();
+    await page.mouse.move(start - 120, y + 3, { steps: 7 });
+    await page.mouse.up();
+    await page.mouse.move(0, 0);
+  };
+  await target.evaluate(el => {
+    const initial = el.getBoundingClientRect().height;
+    const observe = () => {
+      if (!el.isConnected) return;
+      const hidden = el.closest('[aria-hidden="true"]');
+      const height = hidden?.getBoundingClientRect().height;
+      if (height && height < initial - 1) document.body.dataset.collapsing = "yes";
+      requestAnimationFrame(observe);
+    };
+    requestAnimationFrame(observe);
+  });
+  await swipe(target);
+  await expect(id("undo-delete")).toBeInViewport();
+  await expect(target).toHaveCount(0);
+  await expect(page.locator("body")).toHaveAttribute("data-collapsing", "yes");
+  await expect(rows).toHaveCount(30);
+  await expect(id("daily-capture-" + content[1].attrs!.captureId)).toHaveCount(1);
+  await id("undo-delete").click();
+  await expect(target).toBeVisible();
+  await expect(rows).toHaveCount(30);
+
+  const mobile = info.project.name === "iphone";
+  await id("nav-notes").click();
+  if (mobile) await expectSettledMobilePage(page, "notes");
+  const list = id(mobile ? "note-list" : "notes-overview");
+  const bottom = list.getByRole("button", { name: /^Отпуск / }).last();
+  await bottom.scrollIntoViewIfNeeded();
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(30);
+  await swipe(bottom);
+  await expect(id("undo-delete")).toBeInViewport({ ratio: .999 });
+  if (mobile) await expect(id("create-note")).toBeInViewport({ ratio: 1 });
+  await shot(page, info, "notes-long-list-undo");
+  await id("undo-delete").click();
+  if (mobile) await id("nav-search").click();
+  await id(mobile ? "search-input" : "desktop-search-input").fill("Отпуск");
+  const results = id("search-results");
+  await swipe(results.getByRole("button", { name: /^Отпуск / }).last());
+  await expect.poll(() => results.evaluate(el => el.scrollTop)).toBeGreaterThan(30);
+  await expect(id("undo-delete")).toBeInViewport({ ratio: .999 });
+  await shot(page, info, "search-long-list-undo");
+  await id("undo-delete").click();
+  await expect(results.getByRole("button", { name: /^Отпуск / })).toHaveCount(16);
 });

@@ -125,6 +125,10 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await id("nav-notes").click();
   if (info.project.name === "iphone") await expectSettledMobilePage(page, "notes");
   await expect(page.locator('[data-testid^="note-"]').filter({ hasText: "Идея для поездки" })).toHaveCount(0);
+  if (info.project.name === "iphone") {
+    await id("nav-search").click({ delay: 620 });
+    await expectSettledMobilePage(page, "profile");
+  }
   await id("trash").click();
   const restore = page.getByRole("button", { name: "Восстановить Идея для поездки" });
   await expect(restore).toBeVisible();

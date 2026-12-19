@@ -62,11 +62,11 @@ export function MobileNavigation({
   onSearchChange,
 }: MobileNavigationProps) {
   const reduced = useReducedMotion();
-  const { width } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
   const [barWidth, setBarWidth] = useState(Math.max(0, width - 32));
-  const [revealed, setRevealed] = useState(false);
+  const [revealed, setRevealed] = useState(page === "profile");
   const [searchMounted, setSearchMounted] = useState(searchOpen);
-  const pull = useRef(new Animated.Value(0)).current;
+  const pull = useRef(new Animated.Value(page === "profile" ? 56 : 0)).current;
   const search = useRef(new Animated.Value(searchOpen ? 1 : 0)).current;
   const selection = useRef(
     items.map((item) => new Animated.Value(page === item.id ? 1 : 0)),
@@ -77,8 +77,8 @@ export function MobileNavigation({
   const longPressed = useRef(false);
   const searchGeneration = useRef(0);
   const restoreSearchFocus = useRef(false);
-  const latest = useRef({ revealed, reduced, searchOpen, onChange });
-  latest.current = { revealed, reduced, searchOpen, onChange };
+  const latest = useRef({ revealed, reduced, searchOpen, page });
+  latest.current = { revealed, reduced, searchOpen, page };
 
   const settleProfile = (open: boolean) => {
     setRevealed(open);
@@ -106,7 +106,7 @@ export function MobileNavigation({
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponderCapture: (_, gesture) =>
-          !latest.current.searchOpen &&
+          !latest.current.searchOpen && latest.current.page !== "profile" &&
           Math.abs(gesture.dx) > 12 &&
           Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
         onPanResponderGrant: () => {
@@ -160,6 +160,13 @@ export function MobileNavigation({
   }, [page, reduced, selection]);
 
   useEffect(() => {
+    // The active profile owns a tab even when search temporarily covers it.
+    // This also handles navigation from a device shortcut or an external URL.
+    if (page === "profile") settleProfile(true);
+    else if (latest.current.revealed) settleProfile(false);
+  }, [page]);
+
+  useEffect(() => {
     if (!reduced) return;
     pull.stopAnimation();
     pull.setValue(revealed ? 56 : 0);
@@ -171,7 +178,7 @@ export function MobileNavigation({
     if (searchOpen) {
       restoreSearchFocus.current = true;
       setSearchMounted(true);
-      settleProfile(false);
+      if (latest.current.page !== "profile") settleProfile(false);
     }
     const complete = () => {
       if (generation !== searchGeneration.current) return;
@@ -233,6 +240,7 @@ export function MobileNavigation({
   const extra = Animated.subtract(available, 48);
   const compact = barWidth < 330;
   const profileProgress = Animated.subtract(1, Animated.add(selection[0], Animated.add(selection[1], selection[2])));
+  const profileLabelWidth = Math.ceil(94 * fontScale);
   const profileWidth = Animated.add(pull, Animated.multiply(Animated.multiply(extra, profileProgress), Animated.divide(pull, 56)));
   const titleInset = pull.interpolate({ inputRange: [0, 40], outputRange: [41, 9], extrapolate: "clamp" });
   const titleRight = pull.interpolate({ inputRange: [0, 40], outputRange: [34, 9], extrapolate: "clamp" });
@@ -297,18 +305,22 @@ export function MobileNavigation({
               }}
               style={({ pressed }) => [
                 styles.circle,
-                { width: "100%", overflow: "hidden" },
+                { width: "100%", flexDirection: "row", overflow: "hidden" },
                 {
                   backgroundColor:
-                    page === "profile" ? colors.tool : colors.surface,
+                    page === "profile" ? colors.limeSoft : colors.surface,
                   opacity: pressed ? 0.65 : 1,
                 },
               ]}
             >
-              {!compact && page === "profile" ?
-                <Animated.View style={{ opacity: profileProgress }}>
-                  <Text accessible={false} numberOfLines={1} style={[styles.labelText, { color: colors.text }]}>Профиль</Text>
-                </Animated.View> : <Icon name="user" color={colors.text} />}
+              <Icon name="user" color={colors.text} />
+              {barWidth >= 260 + profileLabelWidth && page === "profile" &&
+                <Animated.View style={{ opacity: profileProgress, overflow: "hidden",
+                  width: Animated.multiply(profileProgress, profileLabelWidth) }}>
+                  <Text accessible={false} numberOfLines={1} style={[styles.labelText, {
+                    color: colors.text, width: profileLabelWidth, paddingLeft: 8,
+                  }]}>Профиль</Text>
+                </Animated.View>}
             </Pressable>
           </Animated.View>
           <Pressable
@@ -350,7 +362,6 @@ export function MobileNavigation({
             }}
             onPress={() => {
               if (longPressed.current) return;
-              settleProfile(false);
               onSearchOpen();
             }}
             style={({ pressed }) => [

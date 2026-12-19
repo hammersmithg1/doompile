@@ -19,7 +19,7 @@ import { localDateKey, validDateKey } from "./daily";
 import { brandCopy } from "../../design/copy";
 import { NoteActions, type NoteCommands } from "./NoteActions";
 import { SwipeGroup } from "./SwipeActions";
-import { CollapsingRows } from "./CollapsingRows";
+import { CollapsingRows, RemovedRows } from "./CollapsingRows";
 import { ListUndo, UndoSlot, UndoDeletion } from "./UndoDeletion";
 import { Icon, IconButton, useListAction, webA11y } from "./Ui";
 import type { DoompileAppProps, NoteSummary, SaveStatus } from "./types";
@@ -29,7 +29,7 @@ import { MobileNavigation } from "./MobileNavigation";
 import { MobilePageTransition } from "./MobilePageTransition";
 import { AgenticSearchSettings } from "./AgenticSearchSettings";
 import { dayLabel, libraryOutline, noteTree, normalize } from "./library";
-import { Choice, controls, Field, SheetHost } from "./Controls";
+import { Choice, controls, Field, LibraryHeader, SheetHost } from "./Controls";
 import { agenticSearchProviderLabel } from "./agentic-search";
 
 const title = (note: NoteSummary) => note.dailyDate ? dayLabel(note.dailyDate) : note.title.trim() || "Без названия";
@@ -95,7 +95,6 @@ function Status({
 }
 function Notes({
   commands,
-  trash,
   props,
   colors,
   closed,
@@ -104,7 +103,6 @@ function Notes({
   setExpanded,
 }: {
   props: DoompileAppProps;
-  trash: React.ReactNode;
   commands: NoteCommands;
   colors: AppColors;
   closed: Set<string>;
@@ -173,19 +171,19 @@ function Notes({
   );
   return (
     <View style={s.notesPage}>
+      <LibraryHeader
+        colors={colors} title="Заметки" createLabel="Новая заметка" testID="create-note"
+        disabled={props.loading} create={() => props.onCreate()}>
+        <ListUndo />
+      </LibraryHeader>
       <ScrollView directionalLockEnabled testID="note-list" contentContainerStyle={s.noteContent}>
-        <View style={[controls.row, { minHeight: 44, marginBottom: 8 }]}>
-          <Text style={[controls.pageTitle, { color: colors.text, flex: 1 }]}>Заметки</Text>
-          <ListUndo />
-          {trash}
-        </View>
         {props.loading ? (
           <Text style={{ color: colors.muted }}>Загружаем заметки…</Text>
         ) : ordinary.length === 0 ? (
           <View style={s.empty}>
             <Icon name="file" size={36} color={colors.muted} />
             <Text style={[s.emptyTitle, { color: colors.text }]}>Здесь будут твои заметки</Text>
-            <Text style={[s.emptyBody, { color: colors.muted }]}>Создай заметку кнопкой с карандашом.</Text>
+            <Text style={[s.emptyBody, { color: colors.muted }]}>Нажми «+» вверху, чтобы создать заметку.</Text>
           </View>
         ) : (
           sections.map((section) => (
@@ -230,24 +228,6 @@ function Notes({
           <Text style={[s.offline, { color: colors.muted }]}>Ожидает синхронизации</Text>
         )}
       </ScrollView>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Новая заметка"
-        accessibilityState={{ disabled: Boolean(props.loading) }}
-        disabled={props.loading}
-        testID="create-note"
-        onPress={() => props.onCreate()}
-        style={({ pressed }) => [
-          s.createNote,
-          {
-            backgroundColor: colors.lime,
-            borderColor: colors.lime,
-            opacity: props.loading ? 0.4 : pressed ? 0.6 : 1,
-          },
-        ]}
-      >
-        <Icon name="square-pen" color={colors.onLime} size={26} />
-      </Pressable>
     </View>
   );
 }
@@ -404,7 +384,7 @@ export function DoompileApp(props: DoompileAppProps) {
   }), [removeRow, pinRow, child, makeTask, Boolean(props.onMakeTask)]);
   const pageProps = { ...props, onSelect: select, onCreate: create };
   const undo = props.canUndo ? (
-    <UndoDeletion colors={colors} onUndo={props.onUndo} message={props.undoMessage ?? "Заметка удалена"} />
+    <UndoDeletion key={props.removedRows?.[0]} colors={colors} onUndo={props.onUndo} message={props.undoMessage ?? "Заметка удалена"} />
   ) : null;
   const searchResults = searchOpen
     ? <UndoSlot value={undo}>{props.renderSearch?.({ dark, query: searchQuery, onOpen: select, commands })}</UndoSlot>
@@ -434,7 +414,6 @@ export function DoompileApp(props: DoompileAppProps) {
       ) : (
         <Notes
           commands={commands}
-          trash={props.renderTrash?.({ dark })}
           props={pageProps}
           colors={colors}
           closed={closedSections}
@@ -524,6 +503,7 @@ export function DoompileApp(props: DoompileAppProps) {
         {props.onRetry && (
           <MenuItem colors={colors} icon="refresh-cw" label="Синхронизировать" onPress={props.onRetry} />
         )}
+        {props.renderTrash?.({ dark })}
         {props.renderTransfers?.({ dark })}
         <Text style={[s.profileLabel, { color: colors.muted, marginTop: 42 }]}>Doompile</Text>
         <Text style={{ color: colors.muted, fontSize: 13 }}>{brandCopy.motto}</Text>
@@ -759,6 +739,7 @@ export function DoompileApp(props: DoompileAppProps) {
   );
   return (
     <View testID="doompile-app" style={[s.root, { backgroundColor: colors.background }]}>
+      <RemovedRows.Provider value={props.removedRows}>
       <SwipeGroup route={searchOpen ? "search" : selected?.id ?? page}>
       <SheetHost>
         {desktop ? (
@@ -870,6 +851,7 @@ export function DoompileApp(props: DoompileAppProps) {
         {capturePrompt(colors)}
       </SheetHost>
       </SwipeGroup>
+      </RemovedRows.Provider>
     </View>
   );
 }
@@ -920,7 +902,7 @@ const s = StyleSheet.create({
     maxWidth: 800,
     alignSelf: "center",
   },
-  noteContent: { paddingHorizontal: 21, paddingTop: 19, paddingBottom: 110 },
+  noteContent: { paddingHorizontal: 21, paddingBottom: 36 },
   noteSection: { marginBottom: 30 },
   sectionLabel: {
     flexDirection: "row",
@@ -946,17 +928,6 @@ const s = StyleSheet.create({
     alignItems: "flex-start",
   },
   favoritesEmpty: { fontSize: 13, lineHeight: 20, paddingTop: 5 },
-  createNote: {
-    position: "absolute",
-    right: 22,
-    bottom: 22,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   empty: { paddingTop: 72, alignItems: "center", gap: 15 },
   emptyTitle: {
     fontSize: 23,

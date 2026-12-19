@@ -1,14 +1,16 @@
-import { useContext, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { Animated, Easing } from "react-native";
 import { useListAction, webA11y } from "./Ui";
 import { SwipeScope } from "./SwipeActions";
 
 type Exit = { child: ReactElement; index: number };
+export const RemovedRows = createContext<readonly string[] | undefined>(undefined);
 
 /** Keep a removed row only while its old space closes. Data and its receipt
  * must have left the source list first. An immediate Undo reuses the same key. */
 export function CollapsingRows({ children }: { children: ReactElement[] }) {
   const reduce = useContext(SwipeScope)?.reduce;
+  const removed = useContext(RemovedRows);
   const before = useRef(children);
   const [leaving, setLeaving] = useState<Exit | null>(null);
   const finish = useListAction((child: ReactElement) => {
@@ -16,9 +18,11 @@ export function CollapsingRows({ children }: { children: ReactElement[] }) {
   });
   let exit = reduce ? null : leaving;
   if (exit && children.some(child => child.key === exit?.child.key)) exit = null;
-  if (!reduce && before.current.length === children.length + 1) {
-    const keys = new Set(children.map(child => child.key));
-    const index = before.current.findIndex(child => !keys.has(child.key));
+  // A full page immediately fills the gap from the next page. Match the
+  // actual removal, not a row count change or a new search result.
+  if (!reduce && removed && !exit) {
+    const index = before.current.findIndex(child =>
+      child.key && removed.includes(child.key) && !children.some(next => next.key === child.key));
     if (index >= 0) exit = { index, child: before.current[index] };
   }
   useLayoutEffect(() => {

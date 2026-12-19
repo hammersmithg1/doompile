@@ -225,6 +225,14 @@ export function Workspace({
   );
   const [deleted, setDeleted] = useState<{ id: string; reopen?: string } | null>(null);
   const onDeleted = (id: string) => setDeleted({ id });
+  const archived = deleted && state.trash.find(note => note.id === deleted.id);
+  const removedRows = useMemo(() => {
+    if (!archived) return;
+    const attrs = archived.content.attrs;
+    const capture = attrs?.trashCaptureId ?? ((attrs?.trashKind === "message" || attrs?.trashKind === "fragment")
+      ? archived.content.content?.[0]?.attrs?.captureId : undefined);
+    return [archived.id, attrs?.trashDayId, capture].filter((id): id is string => typeof id === "string");
+  }, [archived]);
   const remove = (id: string) => {
     if (!repository.trashNote(id)) return false;
     const saved = repository.getSnapshot().trash.find((n) => n.id === id || n.content.attrs?.trashDayId === id);
@@ -562,7 +570,8 @@ export function Workspace({
       renderRecording={({ dark }) => (
         <RecordingStatus controller={recordings} state={audio} selectedId={selectedId} colors={appColors(dark)} />
       )}
-      canUndo={!!deleted && state.trash.some((note) => note.id === deleted.id)}
+      canUndo={!!archived}
+      removedRows={removedRows}
       onDismissUndo={deleted ? () => setDeleted(current => current === deleted ? null : current) : undefined}
       undoMessage="Перемещено в корзину"
       onUndo={() => {
