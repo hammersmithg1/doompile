@@ -21,6 +21,7 @@ import {
   eventForNote,
   initialMeeting,
   meetingBrief,
+  occurrenceDraft,
   occurs,
   paragraph,
   slotId,
@@ -790,6 +791,83 @@ test("rejecting an oversized assignment keeps the retained document unchanged an
   const body = find(id).content.content![0].content!;
   assert.equal(body.length, 1);
   assert.equal(documentText(body[0]), "Оставить вопрос");
+});
+
+test("a stale deletion confirmation cannot archive a renamed note or newly edited day", async () => {
+  const { repo, find } = await fixture();
+  const id = repo.create();
+  const before = find(id);
+  repo.update(id, { content: { type: "doc", attrs: { editorVersion: 2 }, content: [paragraph("Обновление")] } });
+  assert.equal(repo.trashNote(id, before), false);
+  assert.equal(documentText(find(id).content), "Обновление");
+  const day = repo.ensureDaily(date);
+  const empty = find(day);
+  repo.appendDailyCapture(date, "Новый текст");
+  assert.equal(repo.trashNote(day, empty), false);
+  assert.equal(repo.getSnapshot().trash.length, 0);
+  assert.equal(repo.trashNote(day, find(day)), true);
+  const [archived] = repo.getSnapshot().trash;
+  assert.equal(repo.restoreTrash(archived.id), true);
+  assert.match(documentText(find(day).content), /Новый текст/);
+});
+
+test("a future occurrence is only created on a real edit, preserving neighbours and the original slot", async () => {
+  const { repo, notes, find, load } = await fixture();
+  const id = repo.schedule(plan);
+  const doc = structuredClone(find(id).content);
+  doc.content![4] = paragraph("Принести материалы");
+  repo.update(id, { content: doc });
+  const root = structuredClone(find(id).content);
+  const event = agendaIndex(notes()).on(next)[0];
+  const draft = occurrenceDraft(event);
+  assert.equal(draft.repeat, "none");
+  assert.equal(repo.editOccurrence(event, draft), true);
+  assert.equal(notes().length, 1);
+  assert.equal(repo.editOccurrence(event, { ...draft, repeat: "weekly" }), false);
+  const moved = "2026-12-19";
+  assert.equal(repo.editOccurrence(event, { ...draft, title: "Только эта встреча", date: moved }), true);
+  assert.equal(repo.editOccurrence(event, { ...draft, time: "15:00" }), false);
+  assert.equal(notes().length, 2);
+  assert.equal(agendaIndex(notes()).on(next).length, 0);
+  const slot = agendaIndex(notes()).on(moved)[0];
+  assert.equal(slot.note.id, slotId(id, next));
+  assert.equal(slot.occurrence, next);
+  assert.equal(slot.title, "Только эта встреча");
+  assert.match(documentText(slot.note.content), /Принести материалы/);
+  const recording = { id: uuid(), durationMs: 1200, startedAt: new Date().toISOString() };
+  repo.attachMeetingRecording(slot.note.id, slot.note.id, recording);
+  assert.equal(repo.editOccurrence(slot, { ...slot, time: "16:00" }), false);
+  const current = agendaIndex(notes()).on(moved)[0];
+  assert.equal(repo.editOccurrence(current, { ...current, time: "16:00" }), true);
+  assert.deepEqual(find(id).content, root);
+  await repo.flush();
+  const saved = agendaIndex((await load()).getSnapshot().notes);
+  assert.equal(saved.on(next).length, 0);
+  const [meeting] = saved.on(moved);
+  assert.equal(saved.on(moved).length, 1);
+  assert.equal(meeting.time, "16:00");
+  assert.equal(meeting.occurrence, next);
+  assert.equal(meeting.note.content.content![0].attrs?.audioId, recording.id);
+  assert.equal(saved.on("2026-12-25")[0].time, plan.time);
+});
+
+test("series changes require explicit scope and stale properties cannot overwrite a newer meeting", async () => {
+  const { repo, notes, find } = await fixture();
+  const id = repo.schedule(plan);
+  const root = agendaIndex(notes()).on(date)[0];
+  const before = agendaIndex(notes()).on(next)[0];
+  assert.equal(repo.editOccurrence(root, { ...plan, time: "12:00" }), false);
+  assert.equal(eventForNote(find(id))!.time, plan.time);
+  assert.equal(repo.editOccurrence(root, { ...plan, time: "12:00" }, true), true);
+  assert.equal(repo.editOccurrence(before, { ...occurrenceDraft(before), time: "16:00" }), false);
+  assert.equal(notes().length, 1);
+  assert.equal(agendaIndex(notes()).on(next)[0].time, "12:00");
+  const single = repo.schedule({ ...plan, date: next, repeat: "none" });
+  const occurrence = eventForNote(find(single))!;
+  assert.equal(repo.editOccurrence(occurrence, { ...occurrence, time: "18:00" }), true);
+  assert.equal(repo.editOccurrence(occurrence, { ...occurrence, time: "14:00" }), false);
+  assert.equal(eventForNote(find(single))!.time, "18:00");
+  assert.equal(eventForNote(find(id))!.time, "12:00");
 });
 
 test("one meeting per occurrence, carry only preparation, reschedule just one and retain audio", async () => {

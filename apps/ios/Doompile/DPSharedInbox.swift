@@ -21,11 +21,8 @@ final class DPSharedInbox: NSObject {
             guard !account.isEmpty, try SharedInbox.destination() == hash else { return nil }
             let root = try SharedInbox.folder(hash)
             let paths = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            guard let file = paths.first(where: { $0.pathExtension == "json" &&
-                UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }) else { return nil }
-            let data = try Data(contentsOf: file)
-            let item = try JSONDecoder().decode([String:String].self, from: data)
-            guard item["id"] == file.deletingPathExtension().lastPathComponent else { throw CocoaError(.fileReadCorruptFile) }
+            let item = try SharedInbox.next(in: paths)
+            guard try SharedInbox.destination() == hash else { return nil }
             return item
         }
     }

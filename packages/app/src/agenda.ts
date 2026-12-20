@@ -30,6 +30,11 @@ export type Event = Plan & {
   virtual: boolean;
 };
 
+/** Project a future slot without assigning a document until it is opened or changed. */
+export function occurrenceDraft(event: Event): Event {
+  return event.virtual ? { ...event, repeat: "none", weekdays: undefined, until: undefined, except: [] } : event;
+}
+
 export function validTime(value: unknown): value is string {
   return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 }

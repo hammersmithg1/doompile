@@ -15,6 +15,7 @@ import { Photos, photoIds, photoMime } from "../src/photos";
 import { type Storage, uuid } from "../src/model";
 import { NotesRepository } from "../src/repository";
 import { dailyCaptures } from "../src/daily";
+import { library } from "../src/library";
 
 const photo =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFgAI/ScL1owAAAABJRU5ErkJggg==";
@@ -457,3 +458,68 @@ test("a wrong photo receipt or a failed local ACK keeps only the affected photo 
   assert.equal(status().items.size, 0);
   assert.deepEqual(calls, [first, second, first, first]);
 });
+
+for (const operation of ["message", "photo", "note", "fragment", "task", "day", "unlink-note", "unlink-fragment"] as const) {
+  test("Share replay after a lost acknowledgement respects a " + operation + " change", async () => {
+    const { storage } = fixture();
+    const { receiveSharedItems } = await import("../src/shared-inbox");
+    const id = uuid();
+    const item = { id, day, capturedAt: day + "T08:30:00Z", text: "Материал для проверки",
+      ...(operation === "photo" ? { photo } : {}) };
+    const photos = new Photos(storage, { apiOrigin: "", userId: uuid(), offline: true });
+    let lost = true, ack = 0;
+    const bridge = {
+      async bind() { return true; },
+      async next() { return ack ? null : item; },
+      async acknowledge() { if (lost) throw new Error("interrupted"); ack++; },
+    };
+    const repository = new NotesRepository(storage, "share");
+    await repository.load();
+    const current = () => dailyCaptures(repository.getSnapshot().notes.find(note => note.content.attrs?.dailyDate === day))[0];
+    await assert.rejects(receiveSharedItems(bridge, repository, photos, () => true), /interrupted/);
+    assert.equal(current().id, id);
+    if (operation === "unlink-note" || operation === "unlink-fragment") {
+      const target = operation === "unlink-fragment" ? repository.create() : undefined;
+      assert.ok(repository.promoteCapture(day, id, undefined, target));
+      assert.ok(repository.changeCapture(day, id, null));
+    } else if (operation === "task") {
+      assert.ok(repository.captureToTask(day, id));
+    } else if (operation === "day") {
+      assert.ok(repository.trashNote(repository.getSnapshot().notes[0].id));
+    } else if (operation === "note" || operation === "fragment") {
+      const target = repository.promoteCapture(day, id, undefined, operation === "fragment" ? repository.create() : undefined);
+      assert.ok(target);
+      assert.ok(repository.deleteCapture(day, current(), operation, repository.getSnapshot().notes.find(n => n.id === target)));
+    } else {
+      assert.ok(repository.deleteCapture(day, current(), "message"));
+    }
+    await repository.flush();
+    lost = false;
+    const after = new NotesRepository(storage, "share");
+    await after.load();
+    const before = after.getSnapshot();
+    assert.equal(await receiveSharedItems(bridge, after, photos, () => true), 0);
+    assert.equal(ack, 1);
+    const captures = () => after.getSnapshot().notes.flatMap(note => note.content.attrs?.dailyDate ? dailyCaptures(note) : []);
+    assert.deepEqual(captures(), []);
+    assert.deepEqual(after.getSnapshot().notes, before.notes);
+    assert.deepEqual(after.getSnapshot().trash, before.trash);
+    if (operation === "task") {
+      const tasks = library(after.getSnapshot().notes).tasks;
+      assert.deepEqual(tasks.map(task => task.taskId), [id]);
+    }
+    if (operation !== "task" && !operation.startsWith("unlink-")) {
+      assert.equal(after.getSnapshot().trash.length, 1);
+      assert.ok(after.restoreTrash(after.getSnapshot().trash[0].id));
+      assert.deepEqual(captures().map(c => c.id), [id]);
+      if (operation === "photo") assert.equal(await photos.get(id), photo);
+    }
+    const next = { ...item, id: uuid() };
+    assert.equal(await receiveSharedItems({
+      ...bridge,
+      next: async () => ack === 1 ? next : null,
+    }, after, photos, () => true), 1);
+    assert.equal(ack, 2);
+    assert.ok(captures().some(message => message.id === next.id));
+  });
+}

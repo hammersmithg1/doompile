@@ -12,6 +12,7 @@ import {
   eventForNote,
   meetingBrief,
   meetingDocument,
+  occurrenceDraft,
   paragraph,
   planAttrs,
   slotId,
@@ -643,11 +644,12 @@ export class NotesRepository {
     return this.saveDraftNotes(saved, ...changes) ? saved.id : "";
   }
 
-  trashNote(id: string): boolean {
+  trashNote(id: string, expected?: Note): boolean {
     const note = this.notes.get(id);
     if (!note || note.deletedAt || inTrash(note)) return false;
+    if (expected && (expected.id !== id || expected.title !== note.title || !equal(expected.content, note.content))) return false;
     if (dailyNoteDate(note)) {
-      // Keep the canonical day ID reusable if another message arrives before undo.
+      // Keep the canonical day ID reusable if another message arrives before restoration.
       const now = new Date().toISOString();
       const backup = { ...note, id: uuid(), revision: 0, updatedAt: now, content: {
         ...note.content, attrs: { ...note.content.attrs, trashedAt: now, trashKind: "day", trashDayId: id },
@@ -948,29 +950,41 @@ export class NotesRepository {
   }
 
   openOccurrence(event: Event): string {
-    if (!event.virtual) return this.notes.get(event.note.id)?.deletedAt === null ? event.note.id : "";
     const index = agendaIndex(this.currentIndex().notes);
     const slot = index
       .on(event.date)
       .find((item) => item.rootId === event.rootId && item.occurrence === event.occurrence);
     if (!slot) return "";
     if (!slot.virtual) return slot.note.id;
-    const id = slotId(slot.rootId, slot.date);
-    const existing = this.notes.get(id);
-    if (existing) return existing.deletedAt || inTrash(existing) ? "" : existing.id;
+    return this.createOccurrence(index, slot, occurrenceDraft(slot));
+  }
+
+  editOccurrence(event: Event, draft: MeetingDraft, series = false): boolean {
+    if (!this.writable) return false;
+    const index = agendaIndex(this.currentIndex().notes);
+    const slot = index.on(event.date).find(
+      (item) => item.rootId === event.rootId && item.occurrence === event.occurrence,
+    );
+    if (!slot || slot.virtual !== event.virtual || slot.note.id !== event.note.id ||
+        slot.note.title !== event.note.title || !equal(slot.note.content, event.note.content)) return false;
+    // The first meeting and the schedule share a single document. Editing
+    // that document requires an explicit choice of the whole series.
+    if (series !== (!slot.virtual && slot.repeat !== "none")) return false;
+    if (!slot.virtual) return !!this.schedule(draft, slot.note.id);
+    if (draft.repeat !== "none") return false;
+    if (draft.title.trim() === slot.title && equal(planAttrs(draft), planAttrs(occurrenceDraft(slot)))) return true;
+    return !!this.createOccurrence(index, slot, draft);
+  }
+
+  private createOccurrence(index: ReturnType<typeof agendaIndex>, slot: Event, draft: MeetingDraft): string {
+    const id = slotId(slot.rootId, slot.occurrence);
+    if (this.notes.has(id)) return "";
     const previous = index.before(slot)[0];
     const agenda = previous ? meetingBrief(previous.note).next : "";
-    this.mutate(
-      this.changedDocument(
-        { ...newNote(), id },
-        meetingDocument(
-          id,
-          { ...slot, agenda, repeat: "none", weekdays: undefined, until: undefined, except: [] },
-          slot.rootId,
-        ),
-      ),
-    );
-    return id;
+    const doc = meetingDocument(id, { ...draft, agenda }, slot.rootId);
+    // A rescheduled slot still replaces the original date in its series.
+    doc.attrs!.occurrence = slot.occurrence;
+    return this.saveDraftNotes(this.changedDocument({ ...newNote(), id }, doc)) ? id : "";
   }
 
   private skippedOccurrence(note: Note, skip: boolean) {
@@ -1036,11 +1050,25 @@ export class NotesRepository {
     }
     let count = unique.length;
     const groups = new Map<string, JSONContent[]>();
+    // Share may redeliver after the local write but before its acknowledgement.
+    // The same UUID follows a message into Trash, a filed note or a day task.
+    // Treat those as receipts too, without deduplicating by text or photo.
     const captures = new Set<string>();
-    for (const note of this.notes.values()) {
-      if (!dailyNoteDate(note)) continue;
-      for (const block of note.content.content ?? [])
+    const rememberTask = (node: JSONContent) => {
+      if (node.type === "taskItem" && node.attrs?.taskId) captures.add(node.attrs.taskId);
+      for (const child of node.content ?? [])
+        if (child.type === "taskList" || child.type === "taskItem") rememberTask(child);
+    };
+    if (messages.length) for (const note of this.notes.values()) {
+      const attrs = note.content.attrs;
+      if (attrs?.inboxOriginId) captures.add(attrs.inboxOriginId);
+      if (taskOriginKey(note)) captures.add(attrs!.taskSourceItem);
+      const removed = removedCapture(note);
+      if (removed) captures.add(removed.attrs!.captureId);
+      for (const block of note.content.content ?? []) {
         if (isCaptureNode(block)) captures.add(block.attrs!.captureId);
+        else if (isDailyTaskList(block)) rememberTask(block);
+      }
     }
     for (const { day, node } of messages) {
       const audio = node.type === "audio" && node.attrs?.id === node.attrs?.audioId &&
