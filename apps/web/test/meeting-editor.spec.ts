@@ -117,7 +117,7 @@ test('meeting title wraps above the date beside a running timer, and Enter goes 
   await expect(title).toHaveValue('Планирование недели');
 });
 
-test('a shrinking live meeting keeps the caret in view without following manual scroll or a selection', async ({page}, info) => {
+async function openLiveMeeting(page: Page) {
   await page.setViewportSize({width:390, height:640});
   const frame = await open(page);
   await page.evaluate(meetingId => (window as unknown as {meetingHarness: MediaHarness}).meetingHarness.state({
@@ -129,6 +129,16 @@ test('a shrinking live meeting keeps the caret in view without following manual 
   await expect(frame.locator('.meeting-controls')).toBeHidden();
   await frame.getByRole('textbox', {name:'Название встречи', exact:true}).press('Enter');
   await expect(editor).toBeFocused();
+  const resize = async (width: number, height: number) => {
+    await page.setViewportSize({width, height});
+    await expect.poll(() => scroller.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height]);
+    await scroller.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  };
+  return {notes, scroller, editor, resize};
+}
+
+test('a shrinking live meeting keeps the caret in view without following manual scroll or a selection', async ({page}, info) => {
+  const {notes, scroller, editor, resize} = await openLiveMeeting(page);
   for (const line of ['Первый пункт', 'Второй пункт']) {
     await page.keyboard.insertText(line);
     await page.keyboard.press('Enter');
@@ -138,11 +148,6 @@ test('a shrinking live meeting keeps the caret in view without following manual 
   await expect(notes.locator('p')).toHaveText(lines);
   await expect.poll(async () => JSON.stringify(await content(page))).toContain('Третий пункт');
   const before = await content(page);
-  const resize = async (width: number, height: number) => {
-    await page.setViewportSize({width, height});
-    await expect.poll(() => scroller.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height]);
-    await scroller.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-  };
   // Match the space between the app header and the transport at 740 × 370.
   await resize(740, 230);
   await expect(editor).toBeFocused();
@@ -185,6 +190,38 @@ test('a shrinking live meeting keeps the caret in view without following manual 
   await page.keyboard.insertText(' ');
   await page.keyboard.insertText('Далее. ');
   await expect(notes.locator('p').last()).toHaveText('Третий пункт. Далее. Обсудить релиз.');
+});
+
+test('rotating a live meeting preserves manual scroll when a long paragraph reflows', async ({page}, info) => {
+  const {notes, scroller, editor, resize} = await openLiveMeeting(page);
+  await page.keyboard.insertText('Вопросы для обсуждения. '.repeat(22));
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('Выводы. ');
+  await expect(notes.locator('p').last()).toHaveText('Выводы. Обсудить релиз.');
+  await expect.poll(async () => JSON.stringify(await content(page))).toContain('Выводы.');
+  const before = await content(page);
+  await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(42);
+  // The caret is below the reading position in portrait. After reflow the
+  // same line fits in the former height, but still lies below the viewport.
+  await scroller.evaluate(el => { el.scrollTop = 42; });
+  await expect(notes.locator('p').last()).not.toBeInViewport();
+  const height = await scroller.evaluate(el => el.clientHeight);
+  await resize(740, 230);
+  await expect(editor).toBeFocused();
+  expect(await scroller.evaluate(el => el.scrollTop)).toBe(42);
+  const last = await notes.locator('p').last().boundingBox();
+  expect(last!.y).toBeLessThan(height);
+  await expect(notes.locator('p').last()).not.toBeInViewport();
+  await page.screenshot({path: info.outputPath('meeting-reading-landscape.png')});
+  await resize(390, 640);
+  expect(await scroller.evaluate(el => el.scrollTop)).toBe(42);
+
+  // Scrolling back to the same caret restores normal keyboard avoidance.
+  await scroller.evaluate(el => { el.scrollTop = 500; });
+  await expect(notes.locator('p').last()).toBeInViewport({ratio:1});
+  await resize(390, 230);
+  await expect(notes.locator('p').last()).toBeInViewport({ratio:1});
+  expect(await content(page)).toEqual(before);
 });
 
 test('interrupted meeting explains what was kept without crowding the title', async ({ page }, info) => {

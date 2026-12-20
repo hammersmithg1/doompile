@@ -109,13 +109,27 @@ const dateLabel = (value: unknown) => {
 function watchMeetingCaret(editor: Editor, notes: HTMLElement) {
   const scroller = document.querySelector<HTMLElement>('.editor-scroll')!;
   let height = 0;
+  const focusedCaret = () => {
+    const selection = document.getSelection();
+    if (!editor.view.hasFocus() || !selection?.isCollapsed || !notes.contains(selection.focusNode)) return;
+    return editor.view.coordsAtPos(editor.state.selection.head);
+  };
+  // A wider layout can reflow many lines before ResizeObserver runs.
+  // Remember when the user scrolled away from this insertion point.
+  let readingAwayFrom: typeof editor.state.selection | undefined;
+  const rememberScroll = () => {
+    if (scroller.clientHeight !== Math.round(height)) return;
+    const caret = focusedCaret();
+    const bounds = scroller.getBoundingClientRect();
+    readingAwayFrom = caret && (caret.top >= bounds.bottom || caret.bottom <= bounds.top)
+      ? editor.state.selection : undefined;
+  };
   const observer = new ResizeObserver(([entry]) => {
     const previous = height;
     height = entry.contentRect.height;
-    if (!height || height >= previous || !editor.view.hasFocus()) return;
-    const selection = document.getSelection();
-    if (!selection?.isCollapsed || !notes.contains(selection.focusNode)) return;
-    const caret = editor.view.coordsAtPos(editor.state.selection.head);
+    if (!height || height >= previous || readingAwayFrom === editor.state.selection) return;
+    const caret = focusedCaret();
+    if (!caret) return;
     const bounds = scroller.getBoundingClientRect();
     if (caret.bottom <= bounds.bottom || caret.top >= bounds.top + previous) return;
     // Allow the same room as typing would, so the first character after a
@@ -125,7 +139,11 @@ function watchMeetingCaret(editor: Editor, notes: HTMLElement) {
     scroller.scrollTop += Math.ceil(caret.bottom - bounds.bottom + margin);
   });
   observer.observe(scroller);
-  return observer;
+  scroller.addEventListener('scroll', rememberScroll, {passive: true});
+  return () => {
+    observer.disconnect();
+    scroller.removeEventListener('scroll', rememberScroll);
+  };
 }
 
 const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, editor }) => {
@@ -235,7 +253,7 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
   if (meeting) header.append(controls);
   dom.append(interruption, player, error);
   let contentDOM: HTMLElement | undefined;
-  let caretObserver: ResizeObserver | undefined;
+  let stopWatchingCaret: (() => void) | undefined;
   if (meeting) {
     contentDOM = document.createElement('div'); contentDOM.className = 'meeting-notes';
     contentDOM.setAttribute('role', 'textbox'); contentDOM.setAttribute('aria-label', 'Заметки встречи');
@@ -254,10 +272,10 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     dom.dataset.id = meetingId ?? '';
     const external = recording?.externalControls && recording.status === 'recording';
     if (external && contentDOM && !readOnly && !window.__DOOMPILE_OPTIONS__?.embedded) {
-      caretObserver ??= watchMeetingCaret(editor, contentDOM);
-    } else if (caretObserver) {
-      caretObserver.disconnect();
-      caretObserver = undefined;
+      stopWatchingCaret ??= watchMeetingCaret(editor, contentDOM);
+    } else if (stopWatchingCaret) {
+      stopWatchingCaret();
+      stopWatchingCaret = undefined;
     }
     dom.dataset.recording = String(recording?.status === 'recording' && !external);
     dom.dataset.paused = String(!!recording?.paused);
@@ -336,7 +354,7 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     stopEvent(event) { return event.target instanceof globalThis.Node && !contentDOM?.contains(event.target); },
     ignoreMutation(mutation) { return !contentDOM?.contains(mutation.target); },
     destroy() {
-      caretObserver?.disconnect();
+      stopWatchingCaret?.();
       window.removeEventListener('doompile-media-state', render);
     },
   };
