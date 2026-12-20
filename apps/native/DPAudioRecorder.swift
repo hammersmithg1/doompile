@@ -58,7 +58,13 @@ final class DPAudioRecorder: RCTEventEmitter {
     @objc func claim(_ id: String, userId: String, apiOrigin: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) { do { resolve(try store.claim(id, userId: userId, apiOrigin: apiOrigin)) } catch { self.reject(reject, error) } }
     @objc func upload(_ id: String, url: String, headers: NSDictionary, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         guard let url = URL(string: url) else { reject("recording_error", "Некорректный адрес загрузки", nil); return }
-        store.upload(id, url: url, headers: headers as? [String: String] ?? [:]) { result in switch result { case .success(let value): resolve(value); case .failure(let error): self.reject(reject, error) } }
+        store.upload(id, url: url, headers: headers as? [String: String] ?? [:]) { result in
+            switch result {
+            case .success(let value): resolve(value)
+            // Do not forward URLSession's failing URL or request credentials.
+            case .failure(let error): reject(error.code, "Не удалось отправить аудио.", nil)
+            }
+        }
     }
     @objc func play(_ id: String, url: String?, headers: NSDictionary, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         store.play(id, remote: url.flatMap(URL.init(string:)), headers: headers as? [String: String] ?? [:]) { result in switch result { case .success(let value): resolve(value); case .failure(let error): self.reject(reject, error) } }

@@ -40,10 +40,12 @@ export type AudioPlayback = {
   positionMs: number;
 };
 export type EditorMediaState = {
+  recordingStartFailed?: boolean;
   reveal?: { key: string; path: number[] };
   photos?: Record<string, string | null>;
   recording?: {
     meetingId?: string;
+    externalControls?: boolean;
     id: string;
     status: "recording" | "interrupted";
     paused?: boolean;
@@ -80,7 +82,7 @@ export interface RecordingDriver {
     id: string,
     url: string,
     headers: Record<string, string>,
-  ): Promise<void>;
+  ): Promise<unknown>;
   play(id: string, url: string, headers: Record<string, string>): Promise<void>;
   pause(): Promise<void>;
   seek?(id: string, milliseconds: number): Promise<void>;

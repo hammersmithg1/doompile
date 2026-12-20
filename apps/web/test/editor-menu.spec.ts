@@ -262,3 +262,137 @@ test('native caret reports distinguish editing from a host viewport echo', async
   await page.keyboard.insertText('з');
   await expect.poll(async () => (await caretReports()).some(report => report.focused && report.reveal)).toBe(true);
 });
+
+test('command taps commit once, cancel safely and leave a caret inside the meeting', async ({ page }, info) => {
+  const activate = async (target: ReturnType<Page['locator']>) =>
+    info.project.name === 'iphone' ? target.tap() : target.click();
+  for (const [i, query] of ['вст', 'голос', 'vo'].entries()) {
+    const { editor, menu } = await slashMenu(page, i === 1, false);
+    await page.keyboard.insertText(query);
+    const command = menu.getByRole('menuitem', { name: 'Встреча', exact: true });
+    await expect(menu.getByRole('menuitem')).toHaveCount(1);
+    await expect(command).toBeVisible();
+    if (i === 0) {
+      await page.screenshot({ path: info.outputPath('command-ru.png'), scale: 'css' });
+      const { x, y } = (await command.boundingBox())!;
+      await page.mouse.move(x + 24, y + 22);
+      await page.mouse.down();
+      await page.mouse.move(x + 72, y + 22, { steps: 4 });
+      await page.mouse.up();
+      await expect(editor).toHaveText('/вст');
+      await expect(page.locator('.meeting-card')).toHaveCount(0);
+    }
+    if (i === 2) await editor.press('Enter');
+    else await activate(command.locator(i === 0 ? '.command-icon' : '.command-copy > span'));
+    await expect(menu).toBeHidden();
+    const card = editor.locator('.meeting-card');
+    await expect(card).toHaveCount(1);
+    await expect(editor).not.toContainText('/' + query);
+    await page.keyboard.insertText('Вопросы к обсуждению');
+    await expect(card).toContainText('Вопросы к обсуждению');
+    await expect(card).not.toHaveAttribute('data-recording', 'true');
+    const box = (await card.boundingBox())!;
+    if (info.project.name === 'iphone') expect(Math.abs(2 * box.x + box.width - page.viewportSize()!.width)).toBeLessThan(2);
+    await page.screenshot({ path: info.outputPath('meeting-' + i + '.png'), scale: 'css' });
+  }
+  await page.setContent(editorDocument({ type: 'doc', content: [{ type: 'paragraph' }] }, false));
+  const tools = page.locator('#editor-toolbar');
+  const keyboard = tools.locator('[data-editor-action=keyboard]');
+  await page.locator('.tiptap').click();
+  const bounds = await keyboard.boundingBox();
+  await activate(tools.locator('[data-editor-action=meeting]'));
+  await expect(page.locator('.meeting-card')).toHaveCount(1);
+  await page.keyboard.insertText('Быстрый ввод');
+  await expect(page.locator('.meeting-card')).toContainText('Быстрый ввод');
+  if (info.project.name === 'iphone') {
+    const actions = tools.locator('.toolbar-actions');
+    const before = await actions.evaluate(el => el.scrollLeft);
+    await actions.evaluate(el => el.scrollTo(el.scrollWidth, 0));
+    await expect.poll(() => actions.evaluate(el => el.scrollLeft)).toBeGreaterThan(before);
+    expect(await keyboard.boundingBox()).toEqual(bounds);
+    await page.screenshot({ path: info.outputPath('toolbar-end.png'), scale: 'css' });
+    await actions.evaluate(el => el.scrollTo(0, 0));
+    await expect.poll(() => actions.evaluate(el => el.scrollLeft)).toBe(0);
+  }
+  await expect.poll(() => keyboard.boundingBox()).toEqual(bounds);
+  await activate(keyboard);
+  await expect(page.locator('.tiptap')).not.toBeFocused();
+  if (info.project.name === 'iphone') {
+    const rail = tools.locator('.toolbar-actions');
+    for (const width of [320, 350, 355, 360, 375, 390, 402, 430]) {
+      await page.setViewportSize({ width, height: 760 });
+      for (const end of [false, true]) {
+        const visible = await rail.evaluate(async (row, end) => {
+          row.scrollLeft = end ? row.scrollWidth : 0;
+          await new Promise(requestAnimationFrame);
+          const box = row.getBoundingClientRect();
+          return [...row.querySelectorAll('button')].map(button => {
+            const rect = button.firstElementChild!.getBoundingClientRect();
+            return Math.max(0, Math.min(box.right, rect.right) - Math.max(box.left, rect.left)) / rect.width;
+          });
+        }, end);
+        expect(visible.filter(ratio => ratio > .99).length).toBeGreaterThanOrEqual(width < 355 ? 5 : 6);
+        expect(visible.every(ratio => ratio <= .01 || ratio >= .99), 'whole icons at ' + width).toBe(true);
+      }
+      if (width === 320 || width === 402) {
+        await rail.evaluate(row => row.scrollTo(0, 0));
+        await page.screenshot({ path: info.outputPath('toolbar-' + width + '.png'), scale: 'css' });
+      }
+    }
+  }
+});
+
+test('one vertical drag moves siblings with descendants and is undone as one change', async ({ page }, info) => {
+  const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+  const task = (text: string) => ({ type: 'taskItem', content: [paragraph(text)] });
+  const list = (text: string) => ({ type: 'taskList', content: [task(text)] });
+  await page.setContent(editorDocument({ type: 'doc', content: [
+    paragraph('Дорога'), paragraph('Монтаж'),
+    { type: 'taskList', content: [{ ...task('Основное'), content: [paragraph('Основное'), list('Подзадача')] }, task('Следующее')] },
+    ...Array.from({ length: 60 }, (_, i) => paragraph('Пункт ' + i)),
+  ] }, false));
+  const editor = page.locator('.tiptap');
+  const start = async (text: string) => {
+    const handle = page.getByRole('button', { name: 'Блок: ' + text, exact: true });
+    await expect(handle).toBeVisible();
+    const b = (await handle.boundingBox())!;
+    const x = b.x + b.width / 2, y = b.y + b.height / 2;
+    const center = await editor.getByText(text, { exact: true }).evaluate(el => {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const first = r.getClientRects()[0];
+      return (first.top + first.bottom) / 2;
+    });
+    expect(Math.abs(center - y)).toBeLessThanOrEqual(1);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    return { x, y };
+  };
+  const drag = async (text: string, to: string) => {
+    const { x } = await start(text);
+    const end = (await editor.getByText(to, { exact: true }).boundingBox())!;
+    await page.mouse.move(x, end.y + end.height - 2, { steps: 8 });
+    await expect(page.locator('.block-drop')).toBeVisible();
+    await page.screenshot({ path: info.outputPath('moving-' + text + '.png'), scale: 'css' });
+    await page.mouse.up();
+  };
+  const direct = editor.locator(':scope > p').first();
+  await drag('Дорога', 'Монтаж');
+  await expect(direct).toHaveText('Монтаж');
+  await editor.press('ControlOrMeta+z');
+  await expect(direct).toHaveText('Дорога');
+  await drag('Основное', 'Следующее');
+  await expect(editor.locator('li p')).toHaveText(['Следующее', 'Основное', 'Подзадача']);
+  await expect(editor.locator('li li p')).toHaveText('Подзадача');
+  await editor.press('ControlOrMeta+z');
+  await expect(editor.locator('li p')).toHaveText(['Основное', 'Подзадача', 'Следующее']);
+  const { x } = await start('Дорога');
+  const scroll = page.locator('.editor-scroll');
+  const bottom = (await scroll.boundingBox())!;
+  await page.mouse.move(x, bottom.y + bottom.height - 15, { steps: 6 });
+  await expect.poll(() => scroll.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+  await page.mouse.up();
+  await expect(direct).toHaveText('Монтаж');
+  await editor.press('ControlOrMeta+z');
+  await expect(direct).toHaveText('Дорога');
+});

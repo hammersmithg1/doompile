@@ -6,6 +6,7 @@ import { Keyboard, Text } from "react-native";
 import { Action, Field, Sheet } from "./Controls";
 import { PhotoPreview } from "./PhotoViews";
 import { dailyNoteDate, noteIsFavorite, type DailyCapture } from "./daily";
+import { assets, deliveryLabels, messageDelivery, type DeliveryContext } from "./delivery";
 import { normalize, sourceLabel, type OpenSource } from "./library";
 import type { Photos } from "./photos";
 import type { NotesRepository } from "./repository";
@@ -21,6 +22,8 @@ export function CaptureActions({
   repository,
   photos,
   onOpen,
+  delivery,
+  onRetry,
 }: {
   item: DailyCapture;
   deleting?: boolean;
@@ -31,6 +34,8 @@ export function CaptureActions({
   repository: NotesRepository;
   photos: Photos;
   onOpen: OpenSource;
+  delivery?: DeliveryContext;
+  onRetry?: () => void;
 }) {
   const [mode, setMode] = useState<"read" | "edit" | "delete" | "file">(deleting ? "delete" : "read");
   const [query, setQuery] = useState("");
@@ -40,6 +45,13 @@ export function CaptureActions({
   const targets = repository.getSnapshot().notes.filter((note) => !dailyNoteDate(note));
   const [target] = useState(() => targets.find((n) => n.id === item.noteId));
   const { kind, fragment } = resolveCapture(item, day, target);
+  const liveDay = repository.getSnapshot().notes.find(note => dailyNoteDate(note) === day);
+  const liveTarget = targets.find(note => note.id === item.noteId);
+  const liveFragment = resolveCapture(item, day, liveTarget).fragment;
+  const status = liveDay && (!item.noteId || liveTarget) && messageDelivery(
+    repository, liveDay, item.id, delivery, assets(liveFragment ?? liveTarget?.content ?? item.node),
+    liveTarget, !!liveFragment,
+  );
   const image = item.photoId || (fragment?.type === "photo" ? fragment.attrs?.photoId : undefined);
   const remove = deletionLabels[kind];
   const unlink = () => done(repository.changeCapture(day, item.id, null, item.node));
@@ -65,9 +77,11 @@ export function CaptureActions({
     onOpen(id, targetId ? { captureId: item.id } : undefined);
   };
   const links = documentLinks(fragment ?? item.node);
-  const plain =
+  const empty = item.kind === "text" && !item.text.trim();
+  const canEdit =
     item.node.type === "paragraph" &&
-    item.node.content?.every((n) => n.type === "hardBreak" || (n.type === "text" && !n.marks?.length));
+    (item.node.content ?? []).every((n) =>
+      n.type === "hardBreak" || (n.type === "text" && (!n.marks?.length || (empty && !n.text?.trim()))));
   const done = (ok: boolean) => {
     if (ok) {
       Keyboard.dismiss();
@@ -163,7 +177,7 @@ export function CaptureActions({
           selectable
           numberOfLines={mode === "delete" ? 3 : undefined}
         >
-          {fragment ? fragmentText(fragment) : target?.title || item.text}
+          {empty ? "Пустое сообщение" : fragment ? fragmentText(fragment) : target?.title || item.text}
         </Text>
       )}
       {Boolean(error) && (
@@ -173,6 +187,12 @@ export function CaptureActions({
       )}
       {mode === "read" && (
         <>
+          {status && <Text style={{ color: status === "failed" ? colors.danger : colors.muted }}>
+            {deliveryLabels[status]}
+          </Text>}
+          {delivery && onRetry && (status === "failed" || status === "local") && (
+            <Action colors={colors} label="Повторить синхронизацию" icon="refresh-cw" onPress={onRetry} />
+          )}
           {!!links.length && <LinkChoices links={links} colors={colors} testID="capture-link" />}
           {target && (
             <>
@@ -196,7 +216,7 @@ export function CaptureActions({
               />
             </>
           )}
-          {!item.noteId && (
+          {!empty && !item.noteId && (
             <Action
               label="Продолжить в заметке"
               detail="В инбоксе останется ссылка"
@@ -206,7 +226,7 @@ export function CaptureActions({
               onPress={() => move()}
             />
           )}
-          {!item.noteId && targets.length > 0 && (
+          {!empty && !item.noteId && targets.length > 0 && (
             <Action
               label="Добавить в заметку"
               colors={colors}
@@ -215,7 +235,7 @@ export function CaptureActions({
               onPress={() => setMode("file")}
             />
           )}
-          {item.node.type === "paragraph" && (
+          {!empty && item.node.type === "paragraph" && (
             <Action
               label="Перенести в задачи дня"
               colors={colors}
@@ -224,7 +244,7 @@ export function CaptureActions({
               onPress={() => done(repository.captureToTask(day, item.id, item.node))}
             />
           )}
-          {plain && (
+          {canEdit && (
             <Action
               label="Редактировать"
               colors={colors}

@@ -383,6 +383,35 @@ export function MeetingSheet({
   );
 }
 
+export function DayActions({ colors, disabled, date, onCreate, quickTask }: {
+  colors: AppColors;
+  disabled: boolean;
+  date: string;
+  onCreate: () => void;
+  quickTask?: () => void;
+}) {
+  return (
+    <View style={[controls.row, { flexShrink: 1, flexWrap: "wrap", justifyContent: "flex-end" }]}>
+      {quickTask && (
+        <Pressable accessibilityRole="button" accessibilityLabel="Добавить задачу" testID={"add-task-" + date}
+          disabled={disabled} onPress={quickTask}
+          style={({ pressed }) => [styles.add, { opacity: pressed ? 0.6 : 1 }]}>
+          <Icon name="plus" size={17} color={colors.accent} />
+          <Text style={{ color: colors.accent, fontSize: 14, fontWeight: "600" }}>Задача</Text>
+        </Pressable>
+      )}
+      <Pressable accessibilityRole="button" accessibilityLabel="Добавить встречу" testID={"add-meeting-" + date}
+        disabled={disabled} onPress={onCreate}
+        style={({ pressed }) => [styles.add, { opacity: pressed ? 0.6 : 1 }]}>
+        <Icon name="plus" size={17} color={colors.accent} />
+        <Text style={{ color: colors.accent, fontSize: 14, fontWeight: "600" }}>
+          {quickTask ? "Встреча" : "Добавить"}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
 export function DayAgenda({
   events,
   colors,
@@ -390,7 +419,6 @@ export function DayAgenda({
   onCreate,
   disabled,
   date,
-  label,
   quickTask,
   showEmpty = false,
   limit = 2,
@@ -401,7 +429,6 @@ export function DayAgenda({
   onCreate: () => void;
   disabled: boolean;
   date: string;
-  label?: string;
   quickTask?: () => void;
   showEmpty?: boolean;
   limit?: number;
@@ -421,44 +448,10 @@ export function DayAgenda({
   return (
     <View style={{ gap: 3 }}>
       <View style={[controls.row, { minHeight: 44 }]}>
-        <Text
-          testID={label ? "daily-date" : undefined}
-          numberOfLines={1}
-          style={{
-            color: label ? colors.muted : colors.text,
-            fontSize: label ? 14 : 18,
-            fontWeight: label ? "500" : "700",
-            flex: 1,
-          }}
-        >
-          {label || (quickTask ? "План" : "Встречи")}
+        <Text style={{ color: colors.text, fontSize: 18, fontWeight: "700", flex: 1 }}>
+          {quickTask && !events.length ? "План" : "Встречи"}
         </Text>
-        {quickTask && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Добавить задачу"
-            testID={"add-task-" + date}
-            disabled={disabled}
-            onPress={quickTask}
-            style={({ pressed }) => [styles.add, { opacity: pressed ? 0.6 : 1 }]}
-          >
-            <Icon name="plus" size={18} color={colors.accent} />
-            <Text style={{ color: colors.accent, fontSize: 15, fontWeight: "600" }}>Задача</Text>
-          </Pressable>
-        )}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Добавить встречу"
-          testID={"add-meeting-" + date}
-          disabled={disabled}
-          onPress={onCreate}
-          style={({ pressed }) => [styles.add, { opacity: pressed ? 0.6 : 1 }]}
-        >
-          <Icon name="plus" size={19} color={colors.accent} />
-          <Text style={{ color: colors.accent, fontSize: 15, fontWeight: "600" }}>
-            {label || quickTask ? "Встреча" : "Добавить"}
-          </Text>
-        </Pressable>
+        <DayActions {...{ colors, disabled, date, onCreate, quickTask }} />
       </View>
       {showEmpty && !events.length && (
         <Text style={{ color: colors.muted, fontSize: 15, paddingVertical: 4 }}>День свободен</Text>

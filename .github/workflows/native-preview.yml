@@ -12,7 +12,7 @@ on:
       scenario:
         description: Short isolated UI scenario
         type: choice
-        options: [both, daily, editor, history, navigation, task, meeting, context, agenda, library, links, photo, share, safari, safari-recovery]
+        options: [both, daily, editor, keyboard, gestures, history, navigation, task, meeting, context, agenda, library, links, photo, share, safari, safari-recovery]
         default: daily
       request_id:
         description: Optional dispatch identifier for the server CLI
@@ -91,7 +91,7 @@ jobs:
           import os, re
           if os.environ['PREVIEW_SCENARIO'] == 'task' and (os.environ['PREVIEW_REQUESTED_PLATFORM'] != 'ios' or os.environ['PREVIEW_PLATFORM'] != 'ios'):
               raise SystemExit('The task scenario requires platform ios.')
-          if os.environ['PREVIEW_SCENARIO'] in ('history', 'share', 'safari', 'safari-recovery') and (os.environ['PREVIEW_REQUESTED_PLATFORM'] != 'ios' or os.environ['PREVIEW_PLATFORM'] != 'ios'):
+          if os.environ['PREVIEW_SCENARIO'] in ('keyboard', 'gestures', 'history', 'share', 'safari', 'safari-recovery') and (os.environ['PREVIEW_REQUESTED_PLATFORM'] != 'ios' or os.environ['PREVIEW_PLATFORM'] != 'ios'):
               raise SystemExit(f"The {os.environ['PREVIEW_SCENARIO']} scenario requires platform ios.")
           key = os.environ['PREVIEW_RUNNER_SEED_KEY']
           if key and (not re.fullmatch('[0-9a-f]{64}', key) or os.environ['PREVIEW_SEED_RUN'] or os.environ['PREVIEW_REQUESTED_PLATFORM'] not in ('ios', 'macos') or os.environ['PREVIEW_REQUESTED_PLATFORM'] != os.environ['PREVIEW_PLATFORM']):
@@ -296,6 +296,10 @@ jobs:
         run: |
           xcrun simctl install "$PREVIEW_SIMULATOR" "$PREVIEW_CURRENT_APP"
           xcrun simctl privacy "$PREVIEW_SIMULATOR" grant microphone app.doompile
+          # Only the probe executable is built here. It reuses the native
+          # transport on temporary files without relinking the tested app.
+          xcrun swiftc -swift-version 5 -parse-as-library apps/native/AudioRecordingStore.swift \
+            scripts/preview-upload.swift -o "$RUNNER_TEMP/preview-upload"
       - name: Verify the installed iOS share container
         if: matrix.platform == 'ios' && inputs.scenario == 'share'
         env:
@@ -328,6 +332,16 @@ jobs:
           if [ "$PREVIEW_SCENARIO" = both ] || [ "$PREVIEW_SCENARIO" = editor ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testEditorPreview")
           fi
+          if [ "$PREVIEW_SCENARIO" = editor ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testMessageBoundaryPreview")
+          fi
+          if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = keyboard ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testKeyboardCommandsPreview")
+          fi
+          if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = gestures ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testBlockGesturesPreview")
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testInboxSwipesPreview")
+          fi
           if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = history ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testHistoryPreview")
           fi
@@ -347,6 +361,9 @@ jobs:
           fi
           if [ "$PREVIEW_SCENARIO" = photo ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testPhotoPreview")
+          fi
+          if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = photo ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testPhotoRecoveryPreview")
           fi
           if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = share ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testSharePreview")
@@ -407,13 +424,33 @@ jobs:
             python3 .agents/ci/preview_safari.py coordinate --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" &
             coordinator=$!
           fi
-          xcodebuild test-without-building -xctestrun '${{ steps.hydrate.outputs.xctestrun }}' \
+          run_file='${{ steps.hydrate.outputs.xctestrun }}'
+          if [ "$PREVIEW_PLATFORM/$PREVIEW_SCENARIO" = ios/meeting ]; then
+            node --import tsx scripts/preview-audio.ts "$run_file" > "$RUNNER_TEMP/preview-audio.log" &
+            coordinator=$!
+            run_file="$PREVIEW_PRODUCTS/VoiceTest.xctestrun"
+            for attempt in {1..100}; do
+              [ -s "$run_file" ] && break
+              kill -0 "$coordinator" 2>/dev/null || break
+              sleep 0.2
+            done
+            test -s "$run_file"
+          fi
+          xcodebuild test-without-building -xctestrun "$run_file" \
             -destination "$PREVIEW_DESTINATION" -resultBundlePath "$PREVIEW_OUTPUT/Preview.xcresult" \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
             -maximum-test-execution-time-allowance "$maximum" \
             -parallel-testing-enabled NO "${filters[@]}" > "$PREVIEW_OUTPUT/test.log" 2>&1
+          if [ "$PREVIEW_PLATFORM/$PREVIEW_SCENARIO" = ios/meeting ]; then
+            touch "$RUNNER_TEMP/preview-audio-done"
+            probe_status=0
+            wait "$coordinator" || probe_status=$?
+            coordinator=''
+            cat "$RUNNER_TEMP/preview-audio.log" >> "$PREVIEW_OUTPUT/test.log"
+          fi
           xcrun xcresulttool get test-results summary --path "$PREVIEW_OUTPUT/Preview.xcresult" \
             > "$PREVIEW_OUTPUT/tests.json"
+          test "${probe_status:-0}" -eq 0
           python3 - "$PREVIEW_OUTPUT/tests.json" "${#filters[@]}" <<'PY'
           import json, sys
           summary = json.load(open(sys.argv[1]))

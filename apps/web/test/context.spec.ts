@@ -33,6 +33,14 @@ async function back(page: Page, info: TestInfo) {
   await page.getByTestId(info.project.name === "desktop" ? "nav-daily" : "back-to-notes").click();
   await expect(page.getByTestId("daily-composer")).toBeEditable();
 }
+async function choosePhoto(page: Page) {
+  const quick = page.getByTestId("quick-photo");
+  if (await quick.isVisible()) await quick.click();
+  else {
+    await page.getByTestId("capture-options").click();
+    await page.getByTestId("pick-photo").click();
+  }
+}
 
 test("Inbox gestures act on the intended item and trash restores the actual note", async ({ workspace: page }, info) => {
   const id = (value: string) => page.getByTestId(value);
@@ -62,15 +70,19 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await send("Идея для поездки");
   await capture(page, info, "compact-inbox");
   await drag("Книжный на углу", -37);
+  await expect(id("swipe-left")).toHaveAccessibleName("Удалить");
   await expect(message("Книжный на углу")).toHaveCount(1);
   await drag("Забрать посылку", 115);
+  await expect(id("swipe-left")).toHaveCount(0);
   await expect(page.getByRole("checkbox", { name: "Забрать посылку" })).toHaveCount(1);
   await expect(message("Забрать посылку")).toHaveCount(0);
+  const input = (await composer.boundingBox())!;
   await drag("Книжный на углу", -115);
   await expect(message("Книжный на углу")).toHaveCount(0);
   await expect(id("undo-delete")).toBeVisible();
-  const input = (await composer.boundingBox())!;
-  expect(input.y + input.height).toBeLessThan((await id("undo-delete").boundingBox())!.y);
+  expect((await composer.boundingBox())!.y).toBeCloseTo(input.y, 0);
+  await expect(id("undo-delete")).toHaveAccessibleName("Отменить удаление");
+  await expect(page.getByText("Перемещено в корзину", { exact: true })).toHaveCount(0);
   await capture(page, info, "undo-action");
   await id("undo-delete").click();
   await expect(message("Книжный на углу")).toHaveCount(1);
@@ -87,7 +99,15 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await id("promote-capture").click();
   await expect(noteEditor(page)).toContainText("Идея для поездки");
   await back(page, info);
-  await drag("Идея для поездки", -115);
+  await drag("Идея для поездки", -56);
+  await capture(page, info, "delete-button");
+  await id("swipe-left").click();
+  await expect(page.getByText("Удалить заметку?", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(message("Идея для поездки")).toHaveCount(1);
+  await expect(id("undo-delete")).toHaveCount(0);
+  await drag("Идея для поездки", -49);
+  await id("swipe-left").click();
   await expect(id("confirm-remove-capture")).toHaveAccessibleName("В корзину");
   await capture(page, info, "delete-owned-note");
   await id("confirm-remove-capture").click();
@@ -105,6 +125,10 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await id("nav-notes").click();
   if (info.project.name === "iphone") await expectSettledMobilePage(page, "notes");
   await expect(page.locator('[data-testid^="note-"]').filter({ hasText: "Идея для поездки" })).toHaveCount(0);
+  if (info.project.name === "iphone") {
+    await id("nav-search").click({ delay: 620 });
+    await expectSettledMobilePage(page, "profile");
+  }
   await id("trash").click();
   const restore = page.getByRole("button", { name: "Восстановить Идея для поездки" });
   await expect(restore).toBeVisible();
@@ -181,6 +205,10 @@ test("A long draft is visible through editor startup without a second editable c
   await page.keyboard.insertText(" на неделю");
   await expect(last).toHaveText("Смета на неделю");
   await expect(editor.locator("h1")).toHaveText(title);
+  expect(await notes(page)).toEqual([]);
+  await page.getByTestId("create-draft-note").click();
+  await expect(page.getByTestId("collapse-draft")).toHaveCount(0);
+  await expect(last).toHaveText("Смета на неделю");
 
   // Close the pane so the cold path also runs on desktop. A 45-line note
   // is longer than the opening preview. Its end should appear before the
@@ -335,6 +363,14 @@ test("Filing two messages in the same note retains distinct, actionable rows", a
 
 test("Task pages show all statuses, deadline and a persistent body without creating a day", async ({ workspace: page }, info) => {
   const id = (value: string) => page.getByTestId(value);
+  if (info.project.name === "iphone") {
+    const viewport = page.viewportSize()!;
+    // At this intermediate width the selected tab used to truncate Daily Inbox.
+    await page.setViewportSize({ width: 362, height: 640 });
+    const title = id("nav-daily").getByText("Daily Inbox");
+    await expect.poll(() => title.evaluate(el => el.clientWidth >= el.scrollWidth)).toBe(true);
+    await page.setViewportSize(viewport);
+  }
   await id("nav-tasks").click();
   await expect(id("tasks-all")).toHaveAttribute("aria-pressed", "true");
   await id("new-task").click();
@@ -358,6 +394,12 @@ test("Task pages show all statuses, deadline and a persistent body without creat
     await page.setViewportSize({ width: 320, height: 568 });
     const status = id("tasks-open").getByText("Открытые");
     await expect.poll(() => status.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect.poll(() => id("nav-tasks").evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const label = el.lastElementChild!.firstElementChild!;
+      return Math.abs(box.right - innerWidth + 16) < 1 && label.clientWidth >= label.scrollWidth &&
+        Number(getComputedStyle(el.firstElementChild!).opacity) === 0;
+    })).toBe(true);
     await capture(page, info, "tasks-narrow");
     await page.setViewportSize(viewport);
   }
@@ -432,14 +474,16 @@ test("Queued photos keep the draft usable offline, retry a refused upload and se
   const box = page.getByTestId("daily-composer");
   const rows = page.locator('[data-testid^="daily-capture-"]');
   const alert = page.getByTestId("save-error");
-  // Let the notebook sync normally but refuse the first media upload.
+  const status = page.locator('[data-testid^="capture-status-"]');
+  const count = page.getByTestId("inbox-count");
+  const input = (await box.boundingBox())!;
+  // Continue syncing the day while the media endpoint refuses uploads.
   await page.evaluate(() => {
     const original = window.fetch;
     window.fetch = function (input, init) {
-      if (init?.method === "PUT" && String(input).includes("/api/v2/media/")) {
-        window.fetch = original;
+      if (init?.method === "PUT" && String(input).includes("/api/v2/media/") &&
+          !sessionStorage.getItem("test-allow-photo"))
         return Promise.resolve(new Response(null, { status: 503 }));
-      }
       return original.call(this, input instanceof URL ? input.href : input, init);
     };
   });
@@ -447,38 +491,52 @@ test("Queued photos keep the draft usable offline, retry a refused upload and se
   await page.context().setOffline(true);
   try {
     const choosing = page.waitForEvent("filechooser");
-    await page.getByTestId("quick-photo").click();
+    await choosePhoto(page);
     await (await choosing).setFiles(resolve("apps/web/public/brand/app-192.png"));
     await expect(page.getByTestId("draft-photo")).toBeVisible();
     await page.getByTestId("send-capture").click();
     await expect(rows).toHaveCount(1);
     await expect(rows.locator('[data-testid^="photo-"]')).toBeVisible();
     await box.fill(draft);
-    if (info.project.name === "iphone")
-      await expect(page.getByTestId("daily-day-" + day).getByText("Ожидает синхронизации")).toBeVisible();
-    else await expect(page.getByTestId("save-status")).toContainText("ожидает отправки");
+    await expect(status).toHaveAccessibleName("На устройстве");
+    await expect(count).toHaveText("1");
     await expect(alert).toHaveCount(0);
     await capture(page, info, "photo-queued");
   } finally {
     await page.context().setOffline(false);
   }
-  await expect(alert).toContainText("Не удалось отправить фото");
+  await expect(status).toHaveAccessibleName("Нужен повтор");
+  await expect(alert).toHaveCount(0);
+  await expect(count).toHaveText("1");
   await box.click();
   await page.keyboard.press("End");
   await page.keyboard.insertText("!");
   await expect(box).toHaveValue(draft + "!");
   await expect(page.getByTestId("send-capture")).toBeInViewport({ ratio: 1 });
-  const input = (await box.boundingBox())!;
-  const warning = (await alert.boundingBox())!;
-  expect(input.y + input.height).toBeLessThan(warning.y);
-  const composer = (await page.getByTestId("composer-shell").boundingBox())!;
-  expect(Math.abs(composer.x + composer.width / 2 - warning.x - warning.width / 2)).toBeLessThan(2);
+  expect(Math.abs((await box.boundingBox())!.y - input.y)).toBeLessThan(3);
   await capture(page, info, "photo-retry");
-  const uploaded = page.waitForResponse((response) =>
+  if (info.project.name === "iphone") {
+    await page.getByTestId("nav-search").click({ delay: 620 });
+    await expectSettledMobilePage(page, "profile");
+  } else await page.getByTestId("nav-profile").click();
+  await expect(page.getByTestId("sync-photo")).toContainText("Сервер не принял файл");
+  await expect(page.getByTestId("sync-open-photo")).toHaveCount(1);
+  await expect(page.getByTestId("sync-notes")).toContainText("Синхронизировано");
+  await expect(page.getByTestId("sync-audio")).toContainText("Очередь пуста");
+  await page.getByTestId("sync-retry").scrollIntoViewIfNeeded();
+  await capture(page, info, "photo-profile");
+  const uploaded = page.waitForResponse(response =>
     response.url().includes("/api/v2/media/") && response.request().method() === "PUT" && response.ok(),
   );
-  await alert.getByRole("button", { name: "Повторить" }).click();
+  await page.evaluate(() => sessionStorage.setItem("test-allow-photo", "true"));
+  await page.getByTestId("sync-retry").click();
   const id = (await uploaded).url().split("/").at(-1)!;
+  await expect(page.getByTestId("sync-photo")).toContainText("Последнее подтверждение");
+  await expect(page.getByTestId("profile-save-status")).toHaveText("Синхронизировано");
+  await capture(page, info, "photo-profile-confirmed");
+  await page.getByTestId("nav-daily").click();
+  if (info.project.name === "iphone") await expectSettledMobilePage(page, "daily");
+  await expect(status).toHaveAccessibleName("Синхронизировано");
   await expect(alert).toHaveCount(0);
   await expect(rows).toHaveCount(1);
   await expect(box).toHaveValue(draft + "!");
@@ -494,7 +552,7 @@ test("Quick photos use their own footprint and a caption shares the row with the
   const rows = page.locator('[data-testid^="daily-capture-"]');
   for (const caption of ["", "Кафе у воды"]) {
     const choosing = page.waitForEvent("filechooser");
-    await id("quick-photo").click();
+    await choosePhoto(page);
     await (await choosing).setFiles(resolve("apps/web/public/brand/app-192.png"));
     await expect(id("draft-photo")).toBeVisible();
     await expect(page.getByText("Напиши, добавь фото или запиши голосовое.")).toBeHidden();
@@ -513,7 +571,7 @@ test("Quick photos use their own footprint and a caption shares the row with the
   await capture(page, info, "photos-together");
   // A wide shot should not get a square inbox frame.
   const choosing = page.waitForEvent("filechooser");
-  await id("quick-photo").click();
+  await choosePhoto(page);
   const wide = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = 480;
@@ -1020,6 +1078,7 @@ test("Scheduled meetings share the previous brief while keeping separate editabl
   await back(page, info);
   await expect(page.locator('[data-testid^="event-"]').first()).toContainText("Планирование недели");
   await capture(page, info, "agenda-dark");
+  if (info.project.name === "iphone") await id("calendar-toggle").click();
   await id("open-week").click();
   await expect(id("week-day-" + day)).toBeVisible();
   await capture(page, info, "week-schedule-dark");

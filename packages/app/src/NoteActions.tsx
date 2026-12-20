@@ -112,7 +112,6 @@ export function TrashButton({ colors, repository }: { colors: AppColors; reposit
     setError("");
     setLimit(30);
   };
-  if (!trash.length && !open) return null;
   const rows = open ? trash.filter((note) => normalize(trashTitle(note)).includes(normalize(query))) : [];
   return (
     <>

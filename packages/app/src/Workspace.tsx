@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { JSONContent } from "@tiptap/core";
 import { Appearance, AppState, Platform, type ImageSourcePropType } from "react-native";
 import { dayLabel, library, sourcePath, type OpenSource } from "./library";
@@ -6,19 +6,22 @@ import { agendaIndex, eventForNote, type Event } from "./agenda";
 import { SearchResults, TaskPanel } from "./LibraryViews";
 import { MeetingContext, MeetingSheet } from "./MeetingViews";
 import { Photos } from "./photos";
+import { MediaChecks } from "./media-checks";
+import { workspaceDelivery } from "./delivery";
+import { SyncProfile } from "./SyncProfile";
 import { useSharedInbox } from "./useSharedInbox";
 import { PhotoEditor, choosePhoto } from "./PhotoViews";
 import { DoompileApp } from "./DoompileApp";
 import { NotesRepository } from "./repository";
 import { uuid, type Note } from "./model";
-import { confirmRecoveredDrafts, DailyDrafts, DailySessionStore, draftPrefix } from "./drafts";
+import { confirmRecoveredDrafts, DailyDrafts, DailySessionStore, draftPrefix, updateDraft } from "./drafts";
 import { TaskContext } from "./TaskProperties";
 import { isTaskNote } from "./task-pages";
 import { TrashButton } from "./NoteActions";
 import { DailyInbox } from "./DailyInbox";
 import { appColors } from "./theme";
 import { dailyNoteDate, dailyBodyDocument, localDateKey, noteParentId, noteIsFavorite } from "./daily";
-import { noteDocument } from "../../editor/src/content";
+import { blocksFromText, noteDocument } from "../../editor/src/content";
 import { HistoryPanel } from "./HistoryPanel";
 import type { EditorMediaAction, EditorMediaState, RecordingEnvironment } from "./recording-types";
 import { useRecordings } from "./useRecordings";
@@ -189,8 +192,10 @@ export function Workspace({
           offline: true,
         },
       ),
-    [repository, recordingEnvironment?.userId, recordingEnvironment?.token, recordingEnvironment?.apiOrigin],
+    [repository, recordingEnvironment?.userId, recordingEnvironment?.token, recordingEnvironment?.apiOrigin, recordingEnvironment?.offline],
   );
+  const checks = useMemo(() => new MediaChecks(recordingEnvironment), [photos]);
+  useSyncExternalStore(checks.subscribe, checks.snapshot, checks.snapshot);
   const shared = useSharedInbox(
     repository,
     photos,
@@ -225,8 +230,16 @@ export function Workspace({
   );
   const [deleted, setDeleted] = useState<{ id: string; reopen?: string } | null>(null);
   const onDeleted = (id: string) => setDeleted({ id });
+  const archived = deleted && state.trash.find(note => note.id === deleted.id);
+  const removedRows = useMemo(() => {
+    if (!archived) return;
+    const attrs = archived.content.attrs;
+    const capture = attrs?.trashCaptureId ?? ((attrs?.trashKind === "message" || attrs?.trashKind === "fragment")
+      ? archived.content.content?.[0]?.attrs?.captureId : undefined);
+    return [archived.id, attrs?.trashDayId, capture].filter((id): id is string => typeof id === "string");
+  }, [archived]);
   const remove = (id: string) => {
-    if (!repository.trashNote(id)) return;
+    if (!repository.trashNote(id)) return false;
     const saved = repository.getSnapshot().trash.find((n) => n.id === id || n.content.attrs?.trashDayId === id);
     if (selectedId === id) setSelectedId(null);
     if (saved) setDeleted({ id: saved.id, reopen: selectedId === id ? id : undefined });
@@ -238,6 +251,40 @@ export function Workspace({
     recordingEnvironment,
     setSelectedId,
   );
+  const delivery = useMemo(() => synced
+    ? { checks, audio: audio.uploads, photo: images.uploads }
+    : undefined, [synced, checks, audio.uploads, images.uploads]);
+  useLayoutEffect(() => {
+    if (delivery) delivery.checks.retain(state.notes, delivery);
+  }, [delivery, state.notes]);
+  const display = workspaceDelivery(state.status, delivery);
+  const [retrying, setRetrying] = useState(false);
+  const retryWork = useRef<Promise<void> | null>(null);
+  const retry = () => {
+    if (retryWork.current) return;
+    setPhotoError("");
+    shared.retry();
+    if (draftState === "error") {
+      setDraftState("loading");
+      setDraftAttempt(value => value + 1);
+    }
+    setRetrying(true);
+    retryWork.current = Promise.allSettled([
+      ...(draftError ? [drafts.save(dailySession.forStorage()).then(
+        () => setDraftError(false),
+        () => setDraftError(true),
+      )] : []),
+      checks.retry(),
+      photos.sync(true),
+      recordings ? recordings.retry() : repository.retry(),
+    ]).then(() => {
+      retryWork.current = null;
+      setRetrying(false);
+    });
+  };
+  useEffect(() => {
+    if (audio.active) setDeleted(null);
+  }, [audio.active?.id]);
   const agenticSearch = useAgenticSearch();
   const editorWithMedia = (props: EditorProps) => (
     <PhotoEditor
@@ -298,16 +345,17 @@ export function Workspace({
       if (current !== today) {
         setToday(current);
         setDailySession((old) =>
-          old.date === today && !old.drafts[today] && !old.taskDrafts[today] && !old.photoDrafts[today]
+          old.date === today && !old.drafts[today] && !old.taskDrafts[today] && !old.photoDrafts[today] && !old.documents?.[today]
             ? { ...old, date: current, days: [current], scrollOffset: 0 }
             : old,
         );
       }
       void repository.sync();
       void photos.sync(force);
+      void checks.retry();
     };
     void photos.sync();
-    const reconnect = () => void photos.sync(true);
+    const reconnect = () => refresh(true);
     if (Platform.OS === "web") window.addEventListener("online", reconnect);
     const timer = setInterval(() => refresh(), 15000);
     const sub = AppState.addEventListener("change", (value) => {
@@ -318,7 +366,7 @@ export function Workspace({
       if (Platform.OS === "web") window.removeEventListener("online", reconnect);
       sub.remove();
     };
-  }, [repository, today, photos, setDailySession]);
+  }, [repository, today, photos, checks, setDailySession]);
   return (
     <DoompileApp
       agenticSearch={agenticSearch}
@@ -341,19 +389,10 @@ export function Workspace({
         (draftState === "error"
           ? "Не удалось открыть черновики. Повтори загрузку, чтобы продолжить."
           : null) ||
-        (draftError ? "Не удалось сохранить черновик на устройстве." : null) ||
-        (images.error ? "Не удалось отправить фото." : null)
+        (draftError ? "Не удалось сохранить черновик на устройстве." : null)
       }
-      saveStatus={state.status}
-      statusLabel={
-        state.status === "saved" && synced
-          ? images.pending > 0
-            ? "Есть фото только на устройстве"
-            : audio.pendingUploads > 0
-              ? "Есть аудио только на устройстве"
-              : "Синхронизировано"
-          : undefined
-      }
+      saveStatus={display.status}
+      statusLabel={display.label}
       onSelect={setSelectedId}
       onCreate={(parentId) => setSelectedId(repository.create(parentId))}
       onMetadata={(id, metadata) => repository.updateNoteMetadata(id, metadata)}
@@ -362,15 +401,23 @@ export function Workspace({
       shortcutsReady={state.ready && draftState === "ready"}
       onShortcut={(action) => {
         openDay(action.date);
-        if (action.text)
-          setDailySession((old) => ({
-            ...old,
-            draftVersion: (old.draftVersion ?? 0) + 1,
-            drafts: {
-              ...old.drafts,
-              [action.date]: [old.drafts[action.date], action.text].filter(Boolean).join("\n\n"),
-            },
-          }));
+        if (action.text) {
+          const text = action.text;
+          setDailySession((old) => {
+            const rich = old.documents?.[action.date];
+            if (rich) return updateDraft(old, action.date, {
+              ...rich, content: [...(rich.content ?? []), ...blocksFromText("\n" + text)],
+            });
+            return {
+              ...old,
+              draftVersion: (old.draftVersion ?? 0) + 1,
+              drafts: {
+                ...old.drafts,
+                [action.date]: [old.drafts[action.date], text].filter(Boolean).join("\n\n"),
+              },
+            };
+          });
+        }
         setCommand(action);
       }}
       renderReminders={({ dark }) => reminders(appColors(dark))}
@@ -479,11 +526,8 @@ export function Workspace({
       }}
       renderDaily={({ dark, desktop, active, onOpen, onOpenDraft, onTasks }) => (
         <DailyInbox
-          waitingForSync={
-            !desktop && synced &&
-            (state.status === "offline" || (images.pending > 0 && !images.error) ||
-              (audio.pendingUploads > 0 && !audio.uploadError && !audio.recoveryError))
-          }
+          delivery={delivery}
+          onRetry={retry}
           onOpenDraft={onOpenDraft}
           onTasks={() => {
             setOpenDue(true);
@@ -499,6 +543,7 @@ export function Workspace({
           photos={photos}
           repository={repository}
           renderEditor={editorWithMedia}
+          renderDraft={renderEditor}
           recordings={recordings}
           recordingState={audio}
           colors={appColors(dark)}
@@ -530,27 +575,19 @@ export function Workspace({
           : undefined
       }
       renderTrash={({ dark }) => <TrashButton colors={appColors(dark)} repository={repository} />}
+      renderSync={({ dark, onOpen }) => (
+        <SyncProfile repository={repository} context={delivery}
+          colors={appColors(dark)} onOpen={openSource(onOpen)}
+          onRetry={retry} retrying={retrying} />
+      )}
       onDelete={remove}
-      onRetry={() => {
-        setPhotoError("");
-        shared.retry();
-        if (draftState === "error") {
-          setDraftState("loading");
-          setDraftAttempt((value) => value + 1);
-        }
-        if (draftError)
-          void drafts.save(dailySession.forStorage()).then(
-            () => setDraftError(false),
-            () => setDraftError(true),
-          );
-        void photos.sync(true);
-        if (recordings) void recordings.retry();
-        else void repository.retry().catch(() => {});
-      }}
+      onRetry={retry}
       renderRecording={({ dark }) => (
         <RecordingStatus controller={recordings} state={audio} selectedId={selectedId} colors={appColors(dark)} />
       )}
-      canUndo={!!deleted && state.trash.some((note) => note.id === deleted.id)}
+      canUndo={!!archived}
+      removedRows={removedRows}
+      onDismissUndo={deleted ? () => setDeleted(current => current === deleted ? null : current) : undefined}
       undoMessage="Перемещено в корзину"
       onUndo={() => {
         if (deleted && repository.restoreTrash(deleted.id)) {

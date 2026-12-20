@@ -4,6 +4,35 @@ import { createBlockDocument, documentTitle, documentPreview, noteDocument } fro
 import { mergeNotes } from '../src/merge';
 import { newNote } from '../src/model';
 import { documentKey } from '../src/useEditorDocument';
+import { getSchema } from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
+import { BlockDocument, preservesInbox } from '../../editor/src/blocks';
+import { Audio, Photo, NoteLink } from '../../editor/src/media';
+
+test('Daily preserves empty legacy captures, formatted messages and attachment identities', () => {
+  const schema = getSchema([StarterKit, BlockDocument, Audio, Photo, NoteLink]);
+  const body = { type: 'paragraph' };
+  const old = { ...body, attrs: { captureId: 'old' } };
+  const repaired = { ...old, content: [{ type: 'text', text: 'Исправлено' }] };
+  const link = { ...repaired, attrs: { captureId: 'link' }, content: [{ type: 'text', text: 'Ссылка',
+    marks: [{ type: 'link', attrs: { href: 'https://example.org' } }] }] };
+  const photo = { type: 'photo', attrs: { captureId: 'photo', photoId: 'image' } };
+  const audio = { type: 'audio', attrs: { captureId: 'voice', audioId: 'audio' } };
+  const target = { type: 'noteLink', attrs: { captureId: 'reference', noteId: 'note' } };
+  const blocks = [body, old, link, photo, audio, target];
+  const daily = (content: typeof blocks) => schema.nodeFromJSON({
+    type: 'doc', attrs: { dailyDate: '2030-05-15' }, content,
+  });
+  const before = daily(blocks);
+  assert.ok(preservesInbox(before, daily([link, photo, repaired, target, audio])));
+  assert.ok(preservesInbox(before, daily([...blocks, body])));
+  for (const protectedBlock of blocks.slice(1)) {
+    assert.equal(preservesInbox(before, daily(blocks.filter(node => node !== protectedBlock))), false);
+  }
+  assert.equal(preservesInbox(before, daily(blocks.map(node => node === link ? { ...link, content: [] } : node))), false);
+  assert.equal(preservesInbox(before, daily(blocks.map(node => node === photo
+    ? { ...photo, attrs: { ...photo.attrs, photoId: 'other' } } : node))), false);
+});
 
 test('legacy titles join the document once, without modifying archived input', () => {
   const old = { title: 'Старая заметка', content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Прежний текст' }] }] } };

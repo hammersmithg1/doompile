@@ -29,6 +29,7 @@ type Harness = {
   disposeOnStart?: boolean;
   disposal?: Promise<void>;
   trackStops: number;
+  microphoneRequests: number;
   wakeLocks: Array<{ released: boolean; release: () => Promise<void> }>;
   makeWave: () => Blob;
   exportId: string;
@@ -69,6 +70,7 @@ async function open(page: Page, realRecorder = false) {
     ({ userId, realRecorder }) => {
       const w = window as unknown as Harness;
       w.trackStops = 0;
+      w.microphoneRequests = 0;
       w.wakeLocks = [];
       w.makeWave = () => {
         const bytes = new Uint8Array(44 + 1600),
@@ -110,10 +112,15 @@ async function open(page: Page, realRecorder = false) {
           },
         },
       });
+      // WebKit can recreate the MediaDevices wrapper after a collection,
+      // dropping the test source and requesting a real microphone on reload.
+      const devices = navigator.mediaDevices;
+      Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: devices });
       if (realRecorder) {
-        Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+        Object.defineProperty(devices, "getUserMedia", {
           configurable: true,
           value: async () => {
+            w.microphoneRequests++;
             const context = new AudioContext(),
               destination = context.createMediaStreamDestination();
             destination.channelCount = 1;
@@ -135,17 +142,20 @@ async function open(page: Page, realRecorder = false) {
           },
         });
       } else {
-        Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+        Object.defineProperty(devices, "getUserMedia", {
           configurable: true,
-          value: async () => ({
-            getTracks: () => [
-              {
-                stop: () => {
-                  w.trackStops++;
+          value: async () => {
+            w.microphoneRequests++;
+            return {
+              getTracks: () => [
+                {
+                  stop: () => {
+                    w.trackStops++;
+                  },
                 },
-              },
-            ],
-          }),
+              ],
+            };
+          },
         });
         class Recorder {
           state = "inactive";
@@ -502,6 +512,7 @@ test("viable crashed chunks recover as interrupted audio; undecodable originals 
   page,
 }) => {
   await open(page);
+  const requests = () => page.evaluate(() => (window as unknown as Harness).microphoneRequests);
   await page.evaluate(
     async (recording) => {
       const w = window as unknown as Harness;
@@ -512,6 +523,7 @@ test("viable crashed chunks recover as interrupted audio; undecodable originals 
     },
     recording(firstId, "meeting"),
   );
+  expect(await requests()).toBe(1);
   expect(
     await page.evaluate(
       async () =>
@@ -536,6 +548,8 @@ test("viable crashed chunks recover as interrupted audio; undecodable originals 
     status: "interrupted",
     playable: true,
   });
+  await page.requestGC();
+  expect(await requests()).toBe(0);
   await page.evaluate(
     async (recording) => {
       const w = window as unknown as Harness;
@@ -547,6 +561,7 @@ test("viable crashed chunks recover as interrupted audio; undecodable originals 
     },
     recording(secondId, "meeting"),
   );
+  expect(await requests()).toBe(1);
   await page.reload();
   await page.evaluate(async () => {
     await (window as unknown as Harness).driverReady;
@@ -559,6 +574,7 @@ test("viable crashed chunks recover as interrupted audio; undecodable originals 
     playable: false,
     bytes: 26,
   });
+  expect(await requests()).toBe(0);
   await page.evaluate((id) => {
     (window as unknown as Harness).exportId = id;
   }, secondId);

@@ -292,8 +292,11 @@
 {
   _embedded = embedded;
 #if !TARGET_OS_OSX
-  _webView.scrollView.scrollEnabled = !embedded;
-  _webView.scrollView.bounces = !embedded;
+  // The host follows keyboard bounds. Only .editor-scroll inside the
+  // document may move, otherwise UIKit drags the toolbar along with it.
+  _webView.scrollView.scrollEnabled = NO;
+  _webView.scrollView.bounces = NO;
+  _webView.scrollView.alwaysBounceVertical = NO;
 #endif
 }
 - (void)receiveMessage:(WKScriptMessage *)message

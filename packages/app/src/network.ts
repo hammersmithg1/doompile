@@ -2,9 +2,12 @@
 export class RemoteError extends Error {
   constructor(public status: number, message: string) { super(message); this.name = 'RemoteError'; }
 }
+export class SyncUnavailable extends Error {
+  constructor(public status: number) { super("Синхронизация пока недоступна."); }
+}
 
 export async function responseError(response: Response): Promise<Error> {
-  if (![400, 403, 413, 426].includes(response.status)) return new Error(`sync ${response.status}`);
+  if (![400, 403, 413, 426].includes(response.status)) return new SyncUnavailable(response.status);
   const fallback = response.status === 413
     ? 'Заметка слишком большая для синхронизации. Сократи текст и повтори отправку.'
     : response.status === 426

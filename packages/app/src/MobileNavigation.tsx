@@ -3,10 +3,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
 import {
   Animated,
+  Dimensions,
   Easing,
   Keyboard,
   PanResponder,
@@ -16,7 +18,6 @@ import {
   Text,
   TextInput,
   View,
-  useWindowDimensions,
   type TextStyle,
 } from "react-native";
 import type { AppPage } from "./navigation";
@@ -42,6 +43,13 @@ const items = [
 ] as const;
 const duration = 240;
 const easing = Easing.out(Easing.cubic);
+// The bar has to change to its text-only layout in the same frame as the
+// viewport. A deferred dimensions update can leave the old icon over the title.
+const windowSize = () => Dimensions.get("window");
+const subscribeSize = (update: () => void) => {
+  const subscription = Dimensions.addEventListener("change", update);
+  return () => subscription.remove();
+};
 const hidden = (value: boolean) => ({
   accessibilityElementsHidden: value,
   importantForAccessibility: value
@@ -62,11 +70,16 @@ export function MobileNavigation({
   onSearchChange,
 }: MobileNavigationProps) {
   const reduced = useReducedMotion();
-  const { width } = useWindowDimensions();
-  const [barWidth, setBarWidth] = useState(Math.max(0, width - 32));
-  const [revealed, setRevealed] = useState(false);
-  const [searchMounted, setSearchMounted] = useState(searchOpen);
-  const pull = useRef(new Animated.Value(0)).current;
+  const { width, fontScale } = useSyncExternalStore(subscribeSize, windowSize, windowSize);
+  const [measuredWidth, setBarWidth] = useState(Math.max(0, width - 32));
+  // During rotation the last measured safe area can still be landscape-wide.
+  // Allow the selected pill to shrink before onLayout reports the new width.
+  const barWidth = Math.min(measuredWidth, Math.max(0, width - 32));
+  const [revealed, setRevealed] = useState(page === "profile");
+  // Mount the input in the opening commit. A busy WebKit can finish the
+  // entire animation before a second render has attached its focus target.
+  const [keepSearch, setKeepSearch] = useState(searchOpen);
+  const pull = useRef(new Animated.Value(page === "profile" ? 56 : 0)).current;
   const search = useRef(new Animated.Value(searchOpen ? 1 : 0)).current;
   const selection = useRef(
     items.map((item) => new Animated.Value(page === item.id ? 1 : 0)),
@@ -77,8 +90,8 @@ export function MobileNavigation({
   const longPressed = useRef(false);
   const searchGeneration = useRef(0);
   const restoreSearchFocus = useRef(false);
-  const latest = useRef({ revealed, reduced, searchOpen, onChange });
-  latest.current = { revealed, reduced, searchOpen, onChange };
+  const latest = useRef({ revealed, reduced, searchOpen, page });
+  latest.current = { revealed, reduced, searchOpen, page };
 
   const settleProfile = (open: boolean) => {
     setRevealed(open);
@@ -106,7 +119,7 @@ export function MobileNavigation({
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponderCapture: (_, gesture) =>
-          !latest.current.searchOpen &&
+          !latest.current.searchOpen && latest.current.page !== "profile" &&
           Math.abs(gesture.dx) > 12 &&
           Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
         onPanResponderGrant: () => {
@@ -160,6 +173,13 @@ export function MobileNavigation({
   }, [page, reduced, selection]);
 
   useEffect(() => {
+    // The active profile owns a tab even when search temporarily covers it.
+    // This also handles navigation from a device shortcut or an external URL.
+    if (page === "profile") settleProfile(true);
+    else if (latest.current.revealed) settleProfile(false);
+  }, [page]);
+
+  useEffect(() => {
     if (!reduced) return;
     pull.stopAnimation();
     pull.setValue(revealed ? 56 : 0);
@@ -170,14 +190,14 @@ export function MobileNavigation({
     search.stopAnimation();
     if (searchOpen) {
       restoreSearchFocus.current = true;
-      setSearchMounted(true);
-      settleProfile(false);
+      setKeepSearch(true);
+      if (latest.current.page !== "profile") settleProfile(false);
     }
     const complete = () => {
       if (generation !== searchGeneration.current) return;
       if (searchOpen) input.current?.focus();
       else {
-        setSearchMounted(false);
+        setKeepSearch(false);
         if (Platform.OS === "web" && restoreSearchFocus.current)
           searchButton.current?.focus();
         restoreSearchFocus.current = false;
@@ -185,7 +205,6 @@ export function MobileNavigation({
     };
     if (reduced) {
       search.setValue(searchOpen ? 1 : 0);
-      // The input may mount in the render caused by setSearchMounted.
       const frame = requestAnimationFrame(complete);
       return () => cancelAnimationFrame(frame);
     }
@@ -200,12 +219,6 @@ export function MobileNavigation({
     });
     return () => animation.stop();
   }, [searchOpen, reduced, search]);
-
-  useEffect(() => {
-    // The reduced-motion completion can precede the input's mount. Focus
-    // after that commit as well, so opening search always raises the keyboard.
-    if (reduced && searchOpen && searchMounted) input.current?.focus();
-  }, [reduced, searchOpen, searchMounted]);
 
   useEffect(
     () => () => {
@@ -223,15 +236,22 @@ export function MobileNavigation({
     Keyboard.dismiss();
     onSearchClose();
   };
-  const opacity = search.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1, 0],
+  const closed = Animated.subtract(1, search);
+  // Fade the labels before the moving magnifier would clip them. Keep
+  // the icons visible until the expanding field reaches their positions.
+  const labelOpacity = search.interpolate({
+    inputRange: [0, 0.13], outputRange: [1, 0], extrapolate: "clamp",
+  });
+  const inputOpacity = search.interpolate({
+    inputRange: [0.7, 1], outputRange: [0, 1], extrapolate: "clamp",
   });
   // While the profile is revealed, make room for the selected title before
   // its pill shrinks. Keep 48-point targets even on the narrowest phones.
   const available = Animated.subtract(Math.max(48, barWidth - 174), pull);
   const extra = Animated.subtract(available, 48);
-  const compact = barWidth < 330;
+  const titleWidth = Math.ceil(94 * fontScale);
+  // Keep the entire Daily Inbox label between the icon and the right inset.
+  const compact = barWidth < 174 + 41 + titleWidth + 34;
   const profileProgress = Animated.subtract(1, Animated.add(selection[0], Animated.add(selection[1], selection[2])));
   const profileWidth = Animated.add(pull, Animated.multiply(Animated.multiply(extra, profileProgress), Animated.divide(pull, 56)));
   const titleInset = pull.interpolate({ inputRange: [0, 40], outputRange: [41, 9], extrapolate: "clamp" });
@@ -262,13 +282,14 @@ export function MobileNavigation({
           {...pan.panHandlers}
           {...hidden(searchOpen)}
           pointerEvents={searchOpen ? "none" : "auto"}
-          style={[styles.row, { opacity }]}
+          style={[styles.row, { opacity: closed }]}
         >
           <Animated.View
             {...hidden(!revealed || searchOpen)}
             pointerEvents={revealed && !searchOpen ? "auto" : "none"}
             style={{
               width: profileWidth,
+              flexShrink: 1,
               paddingRight: Animated.divide(pull, 7),
               overflow: "hidden",
               opacity: pull.interpolate({
@@ -297,18 +318,22 @@ export function MobileNavigation({
               }}
               style={({ pressed }) => [
                 styles.circle,
-                { width: "100%", overflow: "hidden" },
+                { width: "100%", flexDirection: "row", overflow: "hidden" },
                 {
                   backgroundColor:
-                    page === "profile" ? colors.tool : colors.surface,
+                    page === "profile" ? colors.limeSoft : colors.surface,
                   opacity: pressed ? 0.65 : 1,
                 },
               ]}
             >
-              {!compact && page === "profile" ?
-                <Animated.View style={{ opacity: profileProgress }}>
-                  <Text accessible={false} numberOfLines={1} style={[styles.labelText, { color: colors.text }]}>Профиль</Text>
-                </Animated.View> : <Icon name="user" color={colors.text} />}
+              <Icon name="user" color={colors.text} />
+              {barWidth >= 260 + titleWidth && page === "profile" &&
+                <Animated.View style={{ opacity: Animated.multiply(profileProgress, labelOpacity), overflow: "hidden",
+                  width: Animated.multiply(profileProgress, titleWidth) }}>
+                  <Text accessible={false} numberOfLines={1} style={[styles.labelText, {
+                    color: colors.text, width: titleWidth, paddingLeft: 8,
+                  }]}>Профиль</Text>
+                </Animated.View>}
             </Pressable>
           </Animated.View>
           <Pressable
@@ -350,7 +375,6 @@ export function MobileNavigation({
             }}
             onPress={() => {
               if (longPressed.current) return;
-              settleProfile(false);
               onSearchOpen();
             }}
             style={({ pressed }) => [
@@ -376,6 +400,8 @@ export function MobileNavigation({
                 key={item.id}
                 style={{
                   width: pillWidth,
+                  minWidth: 48,
+                  flexShrink: 1,
                   marginRight: index < items.length - 1 ? 10 : 0,
                 }}
               >
@@ -419,7 +445,7 @@ export function MobileNavigation({
                     style={[
                       styles.label,
                       compact ? styles.compactLabel : { left: titleInset, right: titleRight },
-                      { opacity: titleOpacity },
+                      { opacity: Animated.multiply(titleOpacity, labelOpacity) },
                     ]}
                   >
                     <Text
@@ -435,8 +461,9 @@ export function MobileNavigation({
             );
           })}
         </Animated.View>
-        {searchMounted && (
+        {(searchOpen || keepSearch) && (
           <Animated.View
+            testID="search-overlay"
             {...hidden(!searchOpen)}
             pointerEvents={searchOpen ? "auto" : "none"}
             style={[
@@ -447,14 +474,14 @@ export function MobileNavigation({
                   48,
                   Animated.multiply(Math.max(0, barWidth - 48), search),
                 ),
-                left: Animated.multiply(pull, opacity),
+                left: Animated.multiply(profileWidth, closed),
               },
             ]}
           >
             <View style={styles.searchIcon}>
               <Icon name="search" color={colors.text} size={23} />
             </View>
-            <Animated.View style={[styles.searchContent, { opacity: search }]}>
+            <Animated.View style={[styles.searchContent, { opacity: inputOpacity }]}>
               <TextInput
                 ref={input}
                 testID="search-input"
@@ -531,6 +558,7 @@ const styles = StyleSheet.create({
   },
   search: {
     position: "absolute",
+    maxWidth: "100%",
     top: 0,
     height: 48,
     borderRadius: 26,

@@ -25,7 +25,7 @@ export const emptyCache = (): Cache => ({
 });
 const idPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-function validDocument(value: unknown): boolean {
+export function validDocument(value: unknown): boolean {
   let count = 0;
   const visit = (value: unknown, depth: number): boolean => {
     if (

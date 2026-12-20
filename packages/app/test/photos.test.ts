@@ -7,6 +7,9 @@ import {
   PendingWrite,
   draftPrefix,
   sendDraft,
+  draftDocument,
+  updateDraft,
+  clearLocalDraft,
 } from "../src/drafts";
 import { Photos, photoIds, photoMime } from "../src/photos";
 import { type Storage, uuid } from "../src/model";
@@ -55,6 +58,50 @@ test("local text, photo and task drafts survive a restart and stay isolated by a
   await Promise.all([drafts.save(values), drafts.save({ drafts: {}, taskDrafts: {}, photoDrafts: {} })]);
   assert.deepEqual((await repo().load()).drafts, {});
 });
+test("expanding, switching dates, accounts and restarting preserve the draft's blocks without committing it", async () => {
+  const { storage } = fixture();
+  const session = new DailySessionStore();
+  const db = (key = "one") => new DailyDrafts(storage, draftPrefix(key, "tab"));
+  const plain = "План\n\nТекст\n";
+  session.update((s) => updateDraft(s, day, draftDocument(plain)));
+  assert.equal(session.getSnapshot().drafts[day], plain);
+  assert.equal(session.getSnapshot().documents?.[day], undefined);
+  const rich = draftDocument(plain);
+  rich.content![0].content![0].marks = [{ type: "bold" }];
+  session.update((s) => updateDraft({ ...s, photoDrafts: { [day]: photo } }, day, rich));
+  const next = "2026-12-14";
+  session.update((s) => updateDraft(s, next, draftDocument("Другая дата")));
+  await db().save(session.forStorage());
+  const restored = await db().load();
+  assert.deepEqual(restored.documents?.[day], rich);
+  assert.equal(restored.photoDrafts[day], photo);
+  assert.equal(restored.drafts[next], "Другая дата");
+  assert.equal((await db("two").load()).documents, undefined);
+  const repo = new NotesRepository(storage, "library");
+  await repo.load();
+  assert.equal(repo.getSnapshot().notes.length, 0);
+  const photos = new Photos(storage, { apiOrigin: "", userId: uuid(), offline: true });
+  const input = { date: day, text: plain.trim(), document: rich, photo, kind: "note" as const };
+  const update = storage.updateItem!;
+  storage.updateItem = async (key, fn) => {
+    if (key === "library") throw new Error("Quota");
+    return update(key, fn);
+  };
+  await assert.rejects(sendDraft(repo, photos, input, () => {}), PendingWrite);
+  assert.deepEqual((await db().load()).documents?.[day], rich);
+  storage.updateItem = update;
+  const id = await sendDraft(repo, photos, input, () => {});
+  const rows = repo.getSnapshot().notes;
+  assert.equal(rows.length, 2);
+  const saved = rows.find((n) => n.id === id)!;
+  assert.deepEqual(saved.content.content![0], rich.content![0]);
+  assert.equal(photoIds(saved.content).length, 1);
+  session.update((s) => clearLocalDraft(s, day));
+  await db().save(session.forStorage());
+  assert.equal((await db().load()).documents?.[day], undefined);
+  assert.equal((await db().load()).drafts[next], "Другая дата");
+});
+
 test("rapid sends release the field immediately but keep a recoverable draft until the local commit", async () => {
   const { storage } = fixture();
   const repo = new NotesRepository(storage, "library");
@@ -379,4 +426,34 @@ test("Share retains queued content when local storage fails or the account chang
   };
   await assert.rejects(receiveSharedItems(bridge, repo, photos, () => true));
   assert.equal(ack, 0);
+});
+
+test("a wrong photo receipt or a failed local ACK keeps only the affected photo pending", async (t) => {
+  const { storage } = fixture();
+  const photos = new Photos(storage, { userId: uuid(), apiOrigin: "https://example.test" });
+  const first = await photos.store(photo);
+  const second = await photos.store(photo);
+  const status = () => photos.snapshot().uploads;
+  const calls: string[] = [];
+  let wrong = true;
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    const id = url.split("/").pop()!;
+    calls.push(id);
+    const size = (options.body as ArrayBuffer).byteLength;
+    return Response.json({ asset: { id: wrong ? second : id, mimeType: "image/png", size } });
+  });
+  await photos.sync();
+  assert.deepEqual([...status().items], [[first, "receipt"]]);
+  assert.deepEqual([...status().confirmed], [second]);
+  wrong = false;
+  const update = storage.updateItem!;
+  storage.updateItem = async () => { throw new Error("Quota"); };
+  await photos.sync(true);
+  assert.deepEqual([...status().items], [[first, "journal"]]);
+  assert.equal(await photos.get(first), photo);
+  storage.updateItem = update;
+  await Promise.all([photos.sync(), photos.sync()]);
+  assert.deepEqual([...status().confirmed], [second, first]);
+  assert.equal(status().items.size, 0);
+  assert.deepEqual(calls, [first, second, first, first]);
 });

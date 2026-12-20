@@ -1,4 +1,4 @@
-import { Node, Extension, mergeAttributes, type JSONContent, type NodeViewRenderer } from '@tiptap/core';
+import { Node, Extension, mergeAttributes, type Editor, type JSONContent, type NodeViewRenderer } from '@tiptap/core';
 import { Fragment, Slice, type Node as DocumentNode } from '@tiptap/pm/model';
 import { Plugin } from '@tiptap/pm/state';
 import { editorIcon } from './icons';
@@ -12,9 +12,10 @@ export type EditorMediaAction =
 
 export type EditorMediaState = {
   dark?: boolean;
+  recordingStartFailed?: boolean;
   reveal?: { key: string; path: number[] };
   photos?: Record<string, string | null>;
-  recording?: { meetingId?: string; id: string; status: 'recording' | 'interrupted'; paused?: boolean; durationMs: number } | null;
+  recording?: { meetingId?: string; id: string; status: 'recording' | 'interrupted'; paused?: boolean; externalControls?: boolean; durationMs: number } | null;
   playback?: { id: string; status: 'playing' | 'paused' | 'stopped'; durationMs: number; positionMs: number } | null;
   error?: string | null;
   noteLinks?: Record<string, { title: string; available: boolean }>;
@@ -102,9 +103,52 @@ const dateLabel = (value: unknown) => {
   return valid ? new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(valid)) : '';
 };
 
+// A keyboard or rotation can shrink the editor before the next keystroke.
+// Reveal only a caret covered by the new bottom edge. Leave an offscreen
+// caret alone when the user has scrolled away to read the meeting.
+function watchMeetingCaret(editor: Editor, notes: HTMLElement) {
+  const scroller = document.querySelector<HTMLElement>('.editor-scroll')!;
+  let height = 0;
+  const focusedCaret = () => {
+    const selection = document.getSelection();
+    if (!editor.view.hasFocus() || !selection?.isCollapsed || !notes.contains(selection.focusNode)) return;
+    return editor.view.coordsAtPos(editor.state.selection.head);
+  };
+  // A wider layout can reflow many lines before ResizeObserver runs.
+  // Remember when the user scrolled away from this insertion point.
+  let readingAwayFrom: typeof editor.state.selection | undefined;
+  const rememberScroll = () => {
+    if (scroller.clientHeight !== Math.round(height)) return;
+    const caret = focusedCaret();
+    const bounds = scroller.getBoundingClientRect();
+    readingAwayFrom = caret && (caret.top >= bounds.bottom || caret.bottom <= bounds.top)
+      ? editor.state.selection : undefined;
+  };
+  const observer = new ResizeObserver(([entry]) => {
+    const previous = height;
+    height = entry.contentRect.height;
+    if (!height || height >= previous || readingAwayFrom === editor.state.selection) return;
+    const caret = focusedCaret();
+    if (!caret) return;
+    const bounds = scroller.getBoundingClientRect();
+    if (caret.bottom <= bounds.bottom || caret.top >= bounds.top + previous) return;
+    // Allow the same room as typing would, so the first character after a
+    // rotation doesn't scroll again. Keep context above a short viewport.
+    const padding = parseFloat(getComputedStyle(scroller).scrollPaddingBottom) || 0;
+    const margin = Math.min(padding, height / 3, Math.max(0, height - (caret.bottom - caret.top)));
+    scroller.scrollTop += Math.ceil(caret.bottom - bounds.bottom + margin);
+  });
+  observer.observe(scroller);
+  scroller.addEventListener('scroll', rememberScroll, {passive: true});
+  return () => {
+    observer.disconnect();
+    scroller.removeEventListener('scroll', rememberScroll);
+  };
+}
+
 const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, editor }) => {
   let current = node;
-  let requested = false;
+  let requested: 'recording' | 'playback' | null = null;
   const readOnly = Boolean(window.__DOOMPILE_READONLY__);
   const enabled = Boolean(window.__DOOMPILE_OPTIONS__?.mediaEnabled);
   const dom = document.createElement('section');
@@ -164,7 +208,7 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
   const seek = (ms: number) => {
     const audioId = identifier(current.attrs.audioId);
     if (!audioId || !seekDuration || !Number.isFinite(ms)) return;
-    requested = true;
+    requested = 'playback';
     send({ type: 'audio-playback', action: 'seek', audioId, positionMs: Math.max(0, Math.min(seekDuration, Math.round(ms))) });
   };
   const drag = (event: PointerEvent) => {
@@ -209,6 +253,7 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
   if (meeting) header.append(controls);
   dom.append(interruption, player, error);
   let contentDOM: HTMLElement | undefined;
+  let stopWatchingCaret: (() => void) | undefined;
   if (meeting) {
     contentDOM = document.createElement('div'); contentDOM.className = 'meeting-notes';
     contentDOM.setAttribute('role', 'textbox'); contentDOM.setAttribute('aria-label', 'Заметки встречи');
@@ -225,7 +270,14 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     const isPlaying = playing?.status === 'playing';
     const currentDuration = recording?.durationMs ?? current.attrs.durationMs;
     dom.dataset.id = meetingId ?? '';
-    dom.dataset.recording = String(recording?.status === 'recording');
+    const external = recording?.externalControls && recording.status === 'recording';
+    if (external && contentDOM && !readOnly && !window.__DOOMPILE_OPTIONS__?.embedded) {
+      stopWatchingCaret ??= watchMeetingCaret(editor, contentDOM);
+    } else if (stopWatchingCaret) {
+      stopWatchingCaret();
+      stopWatchingCaret = undefined;
+    }
+    dom.dataset.recording = String(recording?.status === 'recording' && !external);
     dom.dataset.paused = String(!!recording?.paused);
     dom.dataset.audio = String(!!audioId);
     dom.dataset.interrupted = String(current.attrs.status === 'interrupted');
@@ -255,7 +307,9 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     record.title = !enabled || !meetingId ? 'Запись недоступна в этом просмотре' : record.disabled ? 'Сначала заверши текущую запись' : record.getAttribute('aria-label')!;
     recordingStatus.textContent = stop ? recording?.paused ? 'Пауза' : 'Запись' : '';
     recordingStatus.hidden = !stop;
-    controls.hidden = !recording && readOnly;
+    // The global transport remains in reach when this card scrolls away.
+    // Standalone editor hosts without a transport still need these controls.
+    controls.hidden = !!external || (!recording && readOnly);
     player.hidden = !audioId;
     play.disabled = !enabled || !audioId || Boolean(state.recording);
     const playIcon = isPlaying ? 'pause' : 'play';
@@ -273,20 +327,23 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     progress.setAttribute('aria-valuemax', String(total)); progress.setAttribute('aria-valuenow', String(elapsed));
     progress.setAttribute('aria-valuetext', `${recordingTime(elapsed)} из ${recordingTime(total)}`);
     if (dragId === null) position.textContent = playing ? `${recordingTime(elapsed)} / ${recordingTime(total)}` : recordingTime(total);
-    if (requested && state.error) { error.textContent = state.error; error.hidden = false; requested = false; }
+    // The host showed the start failure. A later playback failure belongs
+    // to the player that requested it, even if both cards are in this note.
+    if (state.recordingStartFailed && requested === 'recording') requested = null;
+    if (requested && state.error) { error.textContent = state.error; error.hidden = false; requested = null; }
     else if (!state.error) error.hidden = true;
-    if (recording || playing) requested = false;
+    if (recording || playing) requested = null;
   };
   record.addEventListener('click', () => {
     const meetingId = identifier(current.attrs.id);
     if (!meetingId || record.disabled || readOnly || !editor.isEditable) return;
-    requested = true; error.hidden = true;
+    requested = 'recording'; error.hidden = true;
     send({ type: 'meeting-record', meetingId, action: window.__DOOMPILE_MEDIA_STATE__?.recording?.meetingId === meetingId ? 'stop' : 'start' });
   });
   play.addEventListener('click', () => {
     const audioId = identifier(current.attrs.audioId);
     if (!audioId || play.disabled) return;
-    requested = true; error.hidden = true;
+    requested = 'playback'; error.hidden = true;
     send({ type: 'audio-playback', audioId, action: window.__DOOMPILE_MEDIA_STATE__?.playback?.id === audioId && window.__DOOMPILE_MEDIA_STATE__.playback.status === 'playing' ? 'pause' : 'play' });
   });
   window.addEventListener('doompile-media-state', render);
@@ -296,7 +353,10 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     update(next) { if (next.type !== current.type) return false; current = next; render(); return true; },
     stopEvent(event) { return event.target instanceof globalThis.Node && !contentDOM?.contains(event.target); },
     ignoreMutation(mutation) { return !contentDOM?.contains(mutation.target); },
-    destroy() { window.removeEventListener('doompile-media-state', render); },
+    destroy() {
+      stopWatchingCaret?.();
+      window.removeEventListener('doompile-media-state', render);
+    },
   };
 };
 

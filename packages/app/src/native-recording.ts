@@ -24,7 +24,7 @@ type Bridge = {
     id: string,
     url: string,
     headers: Record<string, string>,
-  ): Promise<void>;
+  ): Promise<unknown>;
   play(id: string, url: string, headers: Record<string, string>): Promise<void>;
   pause(): Promise<void>;
   seek(id: string, milliseconds: number): Promise<void>;

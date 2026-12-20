@@ -93,13 +93,19 @@ test("Fresh clients retrieve imported media and share the original checklist", a
       const voice = peer.getByRole("button", { name: /^Воспроизвести голосовое сообщение,/ });
       await voice.evaluate((el) => el.scrollIntoView({ block: "start" }));
       await capture(peer, "webkit-fresh-inbox");
-      const received = peer.waitForResponse((r) => r.url().includes("/api/v2/media/" + audio) && r.ok(), {
-        timeout: 15000,
-      });
+      const received = peer.waitForResponse(
+        (r) => r.request().method() === "GET" && r.url().includes("/api/v2/media/" + audio) && r.ok(),
+        { timeout: 15000 },
+      );
       await peer.evaluate(() => {
         const original = HTMLMediaElement.prototype.play;
         HTMLMediaElement.prototype.play = function () {
           HTMLMediaElement.prototype.play = original;
+          this.addEventListener("timeupdate", () => {
+            if (!this.paused && !this.ended && this.currentTime > 0) {
+              document.body.dataset.progress = String(this.currentTime);
+            }
+          });
           this.addEventListener("ended", () => {
             document.body.dataset.clip = String(this.currentTime);
           });
@@ -110,6 +116,8 @@ test("Fresh clients retrieve imported media and share the original checklist", a
       await expect
         .poll(() => peer.evaluate(() => Number(document.body.dataset.clip || 0)), { timeout: 15000 })
         .toBeGreaterThan(1);
+      const position = await peer.evaluate(() => Number(document.body.dataset.progress || 0));
+      expect(position).toBeGreaterThan(0);
       await peer.getByTestId("nav-tasks").click();
       await expect(peer.getByTestId("tasks-all")).toHaveAttribute("aria-pressed", "true");
       const task = peer.getByRole("checkbox", { name: "Сверить даты", exact: true });

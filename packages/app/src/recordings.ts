@@ -1,6 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 import { localDateKey, validDateKey } from "./daily";
-import { deviceOffline, disconnectedDuringUpload } from "./network";
+import { deviceOffline } from "./network";
+import { changeUpload, emptyUploads, interruptedUpload, uploadList, verifyUpload, type Uploads } from "./uploads";
 import { uuid, type Note } from "./model";
 import type { NotesRepository } from "./repository";
 import type {
@@ -22,8 +23,8 @@ export type RecordingSnapshot = {
   held?: boolean;
   changing?: boolean;
   error: string | null;
-  uploadError: string | null;
-  pendingUploads: number;
+  startError?: string | null;
+  uploads: Uploads;
   unassigned: AudioRecording[];
   playback?: EditorMediaState["playback"];
   recentNoteId?: string;
@@ -48,8 +49,7 @@ export class RecordingController {
     active: null,
     phase: "idle",
     error: null,
-    uploadError: null,
-    pendingUploads: 0,
+    uploads: emptyUploads,
     unassigned: [],
   };
   private listeners = new Set<() => void>();
@@ -61,6 +61,7 @@ export class RecordingController {
   private cancelling?: Promise<void>;
   private recovering?: Promise<void>;
   private uploading?: Promise<void>;
+  private retrying?: Promise<void>;
   private configured?: Promise<void>;
   private importing = new Map<string, Promise<void>>();
   private committing = new Set<string>();
@@ -194,6 +195,7 @@ export class RecordingController {
       held,
       phase: "starting",
       startingKind: target.kind,
+      startError: null,
       error: null,
       recentNoteId: undefined,
     });
@@ -225,7 +227,8 @@ export class RecordingController {
         if (!currentLifecycle()) return;
         this.set({
           phase: "idle",
-          error: message(
+          held: false,
+          startError: message(
             error,
             "Не удалось начать запись. Проверь доступ к микрофону.",
           ),
@@ -293,6 +296,7 @@ export class RecordingController {
       this.revision++;
       const active = await this.driver.setMode("meeting");
       if (this.disposed || this.snapshot.active?.id !== id || active.id !== id) return false;
+      if (active.kind !== "meeting") throw new Error("Запись продолжается как голосовое сообщение.");
       this.revision++;
       this.set({ active, error: null, held: false });
       await this.refresh();
@@ -421,6 +425,8 @@ export class RecordingController {
         throw error;
       });
     }
+    if (!recording.uploaded && !this.snapshot.uploads.items.has(recording.id))
+      this.setUploads(changeUpload(this.snapshot.uploads, recording.id, "queued"));
     const previous = this.importing.get(recording.id);
     if (previous) return previous;
     const work = (async () => {
@@ -484,7 +490,8 @@ export class RecordingController {
     this.lastRecovery = performance.now();
     this.recovering = (async () => {
       await this.configure();
-      const pending = await this.driver.listPending();
+      const pending = await this.pendingRecordings();
+      if (this.disposed) return;
       this.set({
         unassigned: pending.filter(
           (recording) =>
@@ -492,12 +499,6 @@ export class RecordingController {
             !recording.userId &&
             recording.status !== "recording",
         ),
-        pendingUploads: pending.filter(
-          (recording) =>
-            this.owned(recording) &&
-            !recording.uploaded &&
-            !this.discarded.has(recording.id),
-        ).length,
       });
       const errors = new Map<string, string>();
       const retained: AudioRecording[] = [];
@@ -533,70 +534,75 @@ export class RecordingController {
       });
       if (!this.environment.offline && !deviceOffline()) void this.upload();
     })()
-      .catch((error) => {
-        this.set({
-          error: message(error, "Не удалось прочитать сохранённые записи."),
-        });
+      .catch(() => {
+        if (!this.disposed) this.setUploads({ ...this.snapshot.uploads, unreadable: true });
       })
       .finally(() => {
         this.recovering = undefined;
       });
     return this.recovering;
   }
+  private setUploads(uploads: Uploads) {
+    this.set({ uploads });
+  }
+
+  private async pendingRecordings() {
+    const previous = this.snapshot.uploads;
+    const pending = await this.driver.listPending();
+    // A microphone release may have enqueued another recording while the
+    // journal was being read. An older list must not remove that new entry.
+    if (!this.disposed && previous === this.snapshot.uploads) {
+      this.setUploads(uploadList(previous, pending
+        .filter(row => this.owned(row) && !row.uploaded && row.status !== "recording" &&
+          !this.discarded.has(row.id))
+        .map(row => row.id)));
+    }
+    return pending;
+  }
+
   private upload(): Promise<void> {
     if (this.uploading) return this.uploading;
+    const lifecycle = this.lifecycle;
+    const current = () => !this.disposed && this.lifecycle === lifecycle;
     this.uploading = (async () => {
-      const failures: string[] = [];
-      for (const recording of await this.driver.listPending()) {
-        if (
-          !this.owned(recording) ||
-          recording.uploaded ||
-          recording.status === "recording" ||
-          this.discarded.has(recording.id) ||
-          recording.playable === false
-        )
-          continue;
-        if (!recording.imported && !this.imported.has(recording.id)) continue;
-        if (deviceOffline()) break;
-        try {
-          await this.driver.upload(recording.id, this.url(recording.id), {
-            ...this.headers(),
-            "Content-Type": recording.mimeType,
-          });
-        } catch (error) {
-          if (disconnectedDuringUpload(error)) break;
-          const detail = message(error, "");
-          failures.push(
-            /[А-Яа-яЁё]/.test(detail) && detail.length <= 160
-              ? detail
-              : "Не удалось отправить аудио. Запись на устройстве.",
-          );
-          continue;
-        }
-        try {
-          await this.driver.markUploaded(recording.id);
-        } catch {
-          failures.push("Не удалось обновить статус отправки аудио на устройстве.");
+      const attempted = new Set<string>();
+      while (current()) {
+        const pending = await this.pendingRecordings();
+        if (!current() || deviceOffline()) break;
+        const batch = pending.filter(row =>
+          this.owned(row) && !row.uploaded && row.status !== "recording" &&
+          !this.discarded.has(row.id) && row.playable !== false &&
+          (row.imported || this.imported.has(row.id)) && !attempted.has(row.id));
+        if (!batch.length) break;
+        for (const recording of batch) {
+          if (!current() || deviceOffline()) return;
+          const { id, mimeType, bytes } = recording;
+          attempted.add(id);
+          this.setUploads(changeUpload(this.snapshot.uploads, id, "sending"));
+          try {
+            const response = await this.driver.upload(id, this.url(id), {
+              ...this.headers(), "Content-Type": mimeType,
+            });
+            verifyUpload(response, id, mimeType, bytes);
+          } catch (error) {
+            if (!current()) return;
+            const state = interruptedUpload(error);
+            this.setUploads(changeUpload(this.snapshot.uploads, id, state));
+            if (state === "queued") return;
+            continue;
+          }
+          if (!current()) return;
+          try {
+            await this.driver.markUploaded(id);
+            if (current()) this.setUploads(changeUpload(this.snapshot.uploads, id, "confirmed"));
+          } catch {
+            if (current()) this.setUploads(changeUpload(this.snapshot.uploads, id, "journal"));
+          }
         }
       }
-      const pending = await this.driver.listPending();
-      this.set({
-        uploadError: [...new Set(failures)].slice(0, 2).join(" ") || null,
-        pendingUploads: pending.filter(
-          (recording) =>
-            this.owned(recording) &&
-            !recording.uploaded &&
-            !this.discarded.has(recording.id),
-        ).length,
-      });
     })()
-      .catch((error) => {
-        this.set({
-          uploadError: message(
-            error,
-            "Аудио сохранено на устройстве. Не удалось синхронизировать запись.",
-          ),
-        });
+      .catch(() => {
+        if (current()) this.setUploads({ ...this.snapshot.uploads, unreadable: true });
       })
       .finally(() => {
         this.uploading = undefined;
@@ -623,21 +629,31 @@ export class RecordingController {
     }
   }
   dismissError() {
+    // A failed start has no recording to recover. Closing that message must
+    // leave the original, its export and any import error available.
+    if (this.snapshot.startError) {
+      this.set({ startError: null });
+      return;
+    }
     for (const [id, error] of this.recoveryMessages)
       this.mutedRecoveryErrors.set(id, error);
     this.set({
       error: null,
-      uploadError: null,
       recoveryError: null,
       recentNoteId: undefined,
     });
   }
-  async retry() {
+  retry() {
+    if (this.disposed) return Promise.resolve();
+    return this.retrying ??= this.retryOnce().finally(() => { this.retrying = undefined; });
+  }
+  private async retryOnce() {
     try {
       this.mutedRecoveryErrors.clear();
       this.set({ error: null });
       await this.repository.retry();
       await this.recover();
+      await this.uploading;
     } catch (error) {
       this.set({
         error: message(
@@ -739,6 +755,7 @@ export class RecordingController {
       ...(active
         ? {
             recording: {
+              externalControls: true,
               meetingId: active.kind === "meeting" && (active.noteId ?? active.id) === noteId
                 ? active.meetingId ?? active.id : undefined,
               id: active.id,
@@ -750,6 +767,7 @@ export class RecordingController {
         : {}),
       playback: this.snapshot.playback,
       noteLinks,
+      ...(this.snapshot.startError ? { recordingStartFailed: true } : {}),
       ...(this.snapshot.error ? { error: this.snapshot.error } : {}),
     };
   }

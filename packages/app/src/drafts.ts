@@ -1,4 +1,8 @@
-import type { Storage } from "./model";
+import type { JSONContent } from "@tiptap/core";
+import { blocksFromText, documentText } from "../../editor/src/content";
+import { documentKey } from "../../editor/src/document-key";
+import { validDocument } from "./cache";
+import { type Storage, uuid } from "./model";
 import { localDateKey, validDateKey } from "./daily";
 import { photoMime, type Photos } from "./photos";
 import type { NotesRepository } from "./repository";
@@ -9,6 +13,7 @@ export type DailySession = {
   drafts: Record<string, string>;
   taskDrafts: Record<string, string>;
   photoDrafts: Record<string, string>;
+  documents?: Record<string, JSONContent>;
   taskInputs: Record<string, boolean>;
   scrollOffset: number;
   draftVersion?: number;
@@ -22,6 +27,48 @@ const initialDailySession = (): DailySession => ({
   taskInputs: {},
   scrollOffset: 0,
 });
+
+/** Expansion is a local view. The transient origin lets the existing editor
+ * resume at the end, but no ID is published until the user creates a note. */
+export function draftDocument(text: string, document?: JSONContent): JSONContent {
+  return document ?? {
+    type: "doc",
+    attrs: { editorVersion: 2, inboxOriginId: uuid() },
+    content: [...blocksFromText(text), { type: "paragraph" }],
+  };
+}
+
+export function removeDocument(session: DailySession, date: string) {
+  if (!session.documents?.[date]) return session.documents;
+  const documents = { ...session.documents };
+  delete documents[date];
+  return documents;
+}
+
+/** Only return to a plain input if doing so is lossless. An embedded task,
+ * indent, heading, link or emphasis must survive a collapse and restart. */
+export function updateDraft(session: DailySession, date: string, document: JSONContent): DailySession {
+  const blocks = document.content ?? [];
+  const text = documentText(document).replace(/\n$/, "");
+  const plain = blocksFromText(text);
+  if (blocks.length === plain.length + 1) plain.push({ type: "paragraph" });
+  const structured = documentKey({ type: "doc", content: blocks }) !== documentKey({ type: "doc", content: plain });
+  return {
+    ...session,
+    drafts: { ...session.drafts, [date]: text },
+    documents: structured ? { ...session.documents, [date]: document } : removeDocument(session, date),
+  };
+}
+
+export function clearLocalDraft(session: DailySession, date: string): DailySession {
+  return {
+    ...session,
+    drafts: { ...session.drafts, [date]: "" },
+    photoDrafts: { ...session.photoDrafts, [date]: "" },
+    documents: removeDocument(session, date),
+    draftVersion: (session.draftVersion ?? 0) + (date === session.date ? 1 : 0),
+  };
+}
 
 /** Daily owns its typing state. Only the composer and persistence subscribe to
  * input, so the global navigation and unrelated editors stay quiet. The store
@@ -41,7 +88,7 @@ export class DailySessionStore {
     const next = change(this.snapshot);
     if (this.snapshot === next) return;
     for (const date of this.writing.keys()) {
-      if (next.drafts[date] || next.photoDrafts[date]) this.writing.delete(date);
+      if (next.drafts[date] || next.photoDrafts[date] || next.documents?.[date]) this.writing.delete(date);
     }
     this.snapshot = next;
     for (const listener of this.listeners) listener();
@@ -86,6 +133,7 @@ type Submission = {
   photo: string;
   kind: "message" | "task" | "note";
   inline?: boolean;
+  document?: JSONContent;
 };
 type Pending = Submission & { id: string; failed?: boolean };
 const unconfirmed = new WeakMap<NotesRepository, Map<string, Pending>>();
@@ -125,13 +173,8 @@ export async function confirmRecoveredDrafts(repository: NotesRepository, store:
           taskDrafts: { ...session.taskDrafts, [date]: "" },
           taskInputs: { ...session.taskInputs, [date]: false },
         };
-      if ((session.photoDrafts[date] ?? "") !== photo) return session;
-      return {
-        ...session,
-        drafts: { ...session.drafts, [date]: "" },
-        photoDrafts: { ...session.photoDrafts, [date]: "" },
-        draftVersion: (session.draftVersion ?? 0) + (date === session.date ? 1 : 0),
-      };
+      if ((session.photoDrafts[date] ?? "") !== photo || session.documents?.[date] !== value.document) return session;
+      return clearLocalDraft(session, date);
     });
   }
 }
@@ -155,6 +198,7 @@ export async function sendDraft(
     previous &&
     (!quick || previous.failed) &&
     previous.text === text &&
+    previous.document === input.document &&
     previous.photo === photo &&
     previous.kind === kind;
   let pending: Pending;
@@ -165,7 +209,7 @@ export async function sendDraft(
     const photoId = photo ? await photos.store(photo) : undefined;
     const id =
       kind === "note"
-        ? repository.createFromDraft(date, text, photoId)
+        ? repository.createFromDraft(date, text, photoId, input.document)
         : kind === "task"
           ? !photo && repository.addDailyTask(date, text)
             ? "task"
@@ -193,7 +237,7 @@ export async function sendDraft(
 }
 
 type ByDate = Record<string, string>;
-type Texts = { drafts: ByDate; taskDrafts: ByDate };
+type Texts = { drafts: ByDate; taskDrafts: ByDate; documents?: DailySession["documents"] };
 type Drafts = Texts & { photoDrafts: ByDate };
 
 export const draftPrefix = (account: string, tab = "") => "doompile:drafts:" + account + ":" + tab + ":";
@@ -208,6 +252,17 @@ function map(raw: unknown, image = false): ByDate {
     values[day] = value;
   }
   return values;
+}
+
+function documentMap(raw: unknown) {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Unreadable drafts");
+  const result: Record<string, JSONContent> = {};
+  for (const [day, value] of Object.entries(raw)) {
+    if (!validDateKey(day) || value?.type !== "doc" || !validDocument(value)) throw new Error("Invalid draft");
+    result[day] = value;
+  }
+  return result;
 }
 
 /** Separate photo bytes so a keystroke never re-encodes megabytes of images.
@@ -228,18 +283,19 @@ export class DailyDrafts {
       drafts: map(fields.drafts),
       taskDrafts: map(fields.taskDrafts),
       photoDrafts: map(JSON.parse(images || "{}"), true),
+      ...(fields.documents !== undefined ? { documents: documentMap(fields.documents) } : {}),
     };
     this.previous = result;
     return result;
   }
-  save({ drafts, taskDrafts, photoDrafts }: Drafts) {
+  save({ drafts, taskDrafts, photoDrafts, documents }: Drafts) {
     const work = this.queue.then(async () => {
-      if (this.previous.drafts !== drafts || this.previous.taskDrafts !== taskDrafts) {
+      if (this.previous.drafts !== drafts || this.previous.taskDrafts !== taskDrafts || this.previous.documents !== documents) {
         await this.storage.setItem(
           this.prefix + "text",
-          JSON.stringify({ drafts: map(drafts), taskDrafts: map(taskDrafts) }),
+          JSON.stringify({ drafts: map(drafts), taskDrafts: map(taskDrafts), documents: documentMap(documents) }),
         );
-        this.previous = { ...this.previous, drafts, taskDrafts };
+        this.previous = { ...this.previous, drafts, taskDrafts, documents };
       }
       if (this.previous.photoDrafts !== photoDrafts) {
         await this.storage.setItem(this.prefix + "photos", JSON.stringify(map(photoDrafts, true)));

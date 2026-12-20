@@ -50,6 +50,61 @@ export function selectBlock(editor: Editor, pos: number) {
   editor.view.dispatch(editor.state.tr.setSelection(selection));
 }
 
+/** Reorder siblings, keeping the complete list item (including nested lists)
+ * and its identity. Moving between unrelated parents is deliberately separate
+ * from the horizontal gesture that changes list depth. */
+export function movableBlock(doc: DocumentNode, pos: number) {
+  const resolved = doc.resolve(pos);
+  for (let depth = resolved.depth; depth > 0; depth--) {
+    const type = resolved.node(depth).type.name;
+    if (type === 'listItem' || type === 'taskItem' || type === 'blockquote' && resolved.node(depth).childCount === 1) {
+      pos = resolved.before(depth);
+      break;
+    }
+  }
+  const at = doc.resolve(pos);
+  const siblings: number[] = [];
+  at.parent.forEach((_child, offset) => siblings.push(at.start() + offset));
+  return { siblings, index: at.index() };
+}
+
+export function moveBlock(editor: Editor, pos: number, index: number) {
+  const { state, view } = editor;
+  const group = movableBlock(state.doc, pos);
+  if (index < 0 || index >= group.siblings.length || index === group.index) return false;
+  const from = group.siblings[group.index];
+  const node = state.doc.nodeAt(from)!;
+  const target = group.siblings[index];
+  const to = index < group.index ? target : target + state.doc.nodeAt(target)!.nodeSize - node.nodeSize;
+  const tr = state.tr.delete(from, from + node.nodeSize).insert(to, node);
+  const at = to + pos - from;
+  const moved = tr.doc.nodeAt(at)!;
+  tr.setSelection(moved.isAtom || moved.type.name === 'meeting'
+    ? NodeSelection.create(tr.doc, at)
+    : TextSelection.near(tr.doc.resolve(at + 1)));
+  view.dispatch(closeHistory(tr).scrollIntoView());
+  view.dispatch(closeHistory(view.state.tr));
+  return true;
+}
+
+/** The full Daily editor includes the inbox. Deleting a neighbouring line
+ * must not eat a message or silently detach its ID. Empty legacy paragraphs
+ * are retained and remain repairable. Explicit removal lives in the inbox. */
+export function preservesInbox(before: DocumentNode, after: DocumentNode) {
+  if (!before.attrs.dailyDate) return true;
+  const next = new Map<string, DocumentNode>();
+  after.forEach(node => { if (node.attrs.captureId) next.set(node.attrs.captureId, node); });
+  let valid = true;
+  before.forEach(node => {
+    if (!node.attrs.captureId) return;
+    const changed = next.get(node.attrs.captureId);
+    if (!changed || changed.type !== node.type ||
+        ['audioId', 'photoId', 'noteId'].some(id => node.attrs[id] && changed.attrs[id] !== node.attrs[id]) ||
+        (node.type.name === 'paragraph' && node.textContent.trim() && !changed.textContent.trim())) valid = false;
+  });
+  return valid;
+}
+
 /** Reject an edit before it can make the account cache unreadable on restart. */
 export function fitsDocumentTree(doc: DocumentNode): boolean {
   let count = 0;
@@ -63,7 +118,8 @@ export function fitsDocumentTree(doc: DocumentNode): boolean {
   return visit(doc, 0);
 }
 
-export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
+export const inboxHint = 'Удалить сообщение можно в инбоксе дня.';
+export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?: () => void }>({
   name: 'blockDocument',
   priority: 1100,
   addProseMirrorPlugins() {
@@ -84,8 +140,24 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
         });
         return tr.docChanged ? tr.setMeta('addToHistory', false) : null;
       },
-      filterTransaction: transaction => {
-        if (!transaction.docChanged || fitsDocumentTree(transaction.doc)) return true;
+      filterTransaction: (transaction, state) => {
+        if (!transaction.docChanged) return true;
+        if (!preservesInbox(state.doc, transaction.doc)) {
+          this.options.onProtect?.();
+          return false;
+        }
+        // Some soft keyboards perform joins via beforeinput instead of
+        // Backspace. Never let a join place the caret *inside* the message.
+        const { $from, empty } = state.selection;
+        if (state.doc.attrs.dailyDate && empty && !$from.parentOffset && $from.depth === 1 && $from.index(0)) {
+          const previous = state.doc.child($from.index(0) - 1).attrs.captureId;
+          if (previous && transaction.selection.$from.parent.attrs.captureId === previous &&
+              transaction.doc.childCount < state.doc.childCount) {
+            this.options.onProtect?.();
+            return false;
+          }
+        }
+        if (fitsDocumentTree(transaction.doc)) return true;
         this.options.onLimit?.();
         return false;
       },
@@ -103,12 +175,19 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
         decorations: state => {
           const preview = previewKey.getState(state);
           const node = preview && state.doc.nodeAt(preview.pos);
-          if (!preview || !node) return DecorationSet.empty;
+          const decorations: Decoration[] = [];
+          if (state.doc.attrs.dailyDate) state.doc.forEach((block, pos) => {
+            if (block.type.name === 'paragraph' && block.attrs.captureId)
+              decorations.push(Decoration.node(pos, pos + block.nodeSize, {
+                class: 'inbox-message', title: inboxHint, 'aria-description': inboxHint,
+              }));
+          });
           // Managed decorations survive DOM reconciliation and never enter the
           // saved document. Direct styles on editable nodes would be reset.
-          return DecorationSet.create(state.doc, [Decoration.node(preview.pos, preview.pos + node.nodeSize, {
+          if (preview && node) decorations.push(Decoration.node(preview.pos, preview.pos + node.nodeSize, {
             class: 'swiping', style: `transform:translateX(${preview.offset}px)`,
-          })]);
+          }));
+          return DecorationSet.create(state.doc, decorations);
         },
       },
     })];
@@ -149,9 +228,26 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void }>({
   },
   addKeyboardShortcuts() {
     return {
+      Delete: () => {
+        const { empty, $from } = this.editor.state.selection;
+        if (!empty || !$from.doc.attrs.dailyDate || $from.depth !== 1 || $from.parentOffset < $from.parent.content.size) return false;
+        const protectedRow = Boolean($from.parent.attrs.captureId || $from.doc.maybeChild($from.index(0) + 1)?.attrs.captureId);
+        if (protectedRow) this.options.onProtect?.();
+        return protectedRow;
+      },
       Backspace: () => {
         const { empty, $from } = this.editor.state.selection;
-        return empty && $from.parentOffset === 0 && $from.parent.type.name === 'heading' ? this.editor.commands.setParagraph() : false;
+        if (!empty || $from.parentOffset) return false;
+        // A heading after a capture can turn back into a paragraph without
+        // joining that paragraph to the message on the left.
+        if ($from.parent.type.name === 'heading' && !$from.parent.attrs.captureId)
+          return this.editor.commands.setParagraph();
+        if ($from.depth === 1 && $from.doc.attrs.dailyDate &&
+            ($from.parent.attrs.captureId || $from.index(0) && $from.doc.child($from.index(0) - 1).attrs.captureId)) {
+          this.options.onProtect?.();
+          return true;
+        }
+        return false;
       },
       Tab: () => this.editor.isActive('codeBlock') ? this.editor.commands.insertContent('\t') : indentBlocks(this.editor, 1),
       'Shift-Tab': () => indentBlocks(this.editor, -1),

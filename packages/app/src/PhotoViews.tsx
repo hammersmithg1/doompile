@@ -13,6 +13,9 @@ export async function choosePhoto() {
   if (value) photoMime(value);
   return value;
 }
+export function cancelPhotoChoice() {
+  if (Platform.OS === "ios") NativeModules.DPPhotos.cancelPick();
+}
 
 export async function pastedMacPhoto(uri: string) {
   const value = (await NativeModules.DPPhotos.pastedImage(uri)) as string;
@@ -30,7 +33,7 @@ type VisiblePhoto = Preview & { views: number };
 const visible = new WeakMap<Photos, Map<string, VisiblePhoto>>();
 const InspectedPhoto = createContext<Preview | undefined>(undefined);
 
-function useImages(store: Photos, ids: string[], active: boolean, initial?: Preview) {
+function useImages(store: Photos, ids: string[], active: boolean, initial?: Preview, confirmed?: boolean) {
   const [values, set] = useState<Record<string, string | null>>(() => initial ? { [initial.id]: initial.data } : {});
   const { generation } = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const keys = ids.join(",");
@@ -49,7 +52,9 @@ function useImages(store: Photos, ids: string[], active: boolean, initial?: Prev
     return () => {
       alive = false;
     };
-  }, [store, keys, active, generation, initial]);
+  // An initially missing image can arrive on another device while this row
+  // stays visible. Re-read it when the remote media receipt arrives.
+  }, [store, keys, active, generation, initial, confirmed]);
   return values;
 }
 
@@ -146,6 +151,7 @@ export function PhotoPreview({
   active,
   full = false,
   thumbnail = false,
+  confirmed,
 }: {
   store: Photos;
   id: string;
@@ -153,9 +159,10 @@ export function PhotoPreview({
   active: boolean;
   full?: boolean;
   thumbnail?: boolean;
+  confirmed?: boolean;
 }) {
   const initial = active ? visible.get(store)?.get(id) : undefined;
-  const data = useImages(store, [id], active, initial)[id];
+  const data = useImages(store, [id], active, initial, confirmed)[id];
   useEffect(() => {
     if (!active || !data) return;
     let photos = visible.get(store);
@@ -191,11 +198,13 @@ export function PhotoPreview({
         }}
       >
         <Icon name="image" color={colors.muted} />
-        {data === null && (
+        {data === null && (full ? (
           <Pressable accessibilityRole="button" onPress={() => void store.sync(true)}>
             <Text style={{ color: colors.accent, fontSize: 14 }}>Загрузить ещё раз</Text>
           </Pressable>
-        )}
+        ) : (
+          <Text style={{ color: colors.muted, fontSize: 12 }}>{thumbnail ? "Нет фото" : "Фото пока недоступно"}</Text>
+        ))}
       </View>
     );
   if (!full && !thumbnail) return <NaturalPhoto data={data} colors={colors} id={id} />;

@@ -48,22 +48,31 @@ function OpeningMeeting({ node, dark, width, live }: {
   const empty = plain && !parts.length && node.content?.length === 1;
   const text = plain ? parts.map((part) => part.text?.slice(0, 500)).join("").slice(0, 500) : "";
   const padding = narrow ? 10 : phone ? 12 : 15;
-  const glyph = narrow || (phone && live) ? 18 : 22;
-  const gap = narrow && live ? 5 : phone ? 7 : 9;
+  const glyph = narrow ? 18 : 22;
+  const gap = phone ? 7 : 9;
   const saved = !!node.attrs?.audioId;
-  const controls = width <= 450 || saved ? 44 : live ? 134 : 106;
   return (
     <View style={{ borderWidth: 1, borderRadius: 14, borderColor: colors.line, backgroundColor: colors.surface }}>
       <View style={{ paddingHorizontal: padding, paddingVertical: phone ? padding : 13 }}>
         <View style={{ minHeight: 44, gap: phone ? 1 : 2, justifyContent: "center" }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap, marginRight: controls + gap }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap }}>
             <View style={{ width: glyph }}>
-              <Icon name="calendar" size={narrow ? 18 : 22} color={colors.muted} />
+              <Icon name="calendar" size={glyph} color={colors.muted} />
             </View>
             <Text allowFontScaling={false} numberOfLines={3} style={{
               ...face, flex: 1, color: title ? colors.text : colors.muted, fontSize: titleSize, fontWeight: "600",
               letterSpacing: -0.25, lineHeight: titleSize * 1.35, paddingVertical: 2,
             }}>{title || "Название встречи"}</Text>
+            {/* Match the editor grid. The global recording bar leaves the last
+                column empty. Otherwise size the button to the current font. */}
+            {live || saved || width <= 450 ? (
+              <View style={{ width: live ? 0 : 44 }} />
+            ) : (
+              <Text allowFontScaling={false} numberOfLines={1} style={{
+                ...face, opacity: 0, fontSize: phone ? 12 : 13, fontWeight: "600",
+                paddingLeft: 18 + 6 + 2 * (phone ? 9 : 12),
+              }}>Записать</Text>
+            )}
           </View>
           <Text allowFontScaling={false} numberOfLines={1} style={{
             ...face, marginLeft: glyph + gap, color: colors.muted, fontSize: phone ? 11 : 12, lineHeight: phone ? 16.5 : 18,
@@ -170,9 +179,10 @@ function margins(block: JSONContent, first: boolean, phone: boolean, parent?: st
     case "heading":
       if (block.attrs?.level === 1) return first ? [0, phone ? 22 : 25] : [28, 14];
       return block.attrs?.level === 2 ? [24, 10] : [18, 8];
-    case "paragraph": return [0, parent === "blockquote" ? 0 : parent ? 4 : 9];
+    case "paragraph": return [0, parent === "blockquote" ? 0 : parent ? 4 : phone ? 5 : 9];
     case "taskList": case "bulletList": case "orderedList": return parent === "listItem" ? [4, 8] : [8, 14];
     case "photo": return [14, 14];
+    case "meeting": return [first && phone ? 0 : 18, 18];
     case "codeBlock": case "blockquote": return [16, 16];
     case "horizontalRule": return [26, 26];
     default: return [18, 18];
@@ -212,7 +222,9 @@ function openingLines(props: OpeningProps, width: number, height: number, follow
           } : { fontSize: 17, lineHeight: 28.9 };
         return (
           <Text key={i} allowFontScaling={false} style={[
-            face, space, font, checked ? { color: colors.muted, textDecorationLine: "line-through" } : { color: colors.text },
+            face, space, font, block.attrs?.captureId && block.type === "paragraph" && {
+              paddingLeft: 9, borderLeftWidth: 2, borderLeftColor: colors.line,
+            }, checked ? { color: colors.muted, textDecorationLine: "line-through" } : { color: colors.text },
           ]}>{content.length ? content.map((part, index) => renderInline(part, index, colors)) : " "}</Text>
         );
       }
@@ -250,7 +262,7 @@ function openingLines(props: OpeningProps, width: number, height: number, follow
         return <View key={i} style={[space, { height: 1, backgroundColor: colors.line }]} />;
       if (!["meeting", "photo", "noteLink", "meetingLink", "audio"].includes(block.type ?? "")) return null;
       return (
-        <View key={i} style={space}>
+        <View key={i} style={[space, phone && block.type === "meeting" && !block.attrs?.indent && { marginLeft: -12, marginRight: 12 }]}>
           {block.type === "meeting" ? (
             <OpeningMeeting node={block} dark={dark} width={width} live={!!recordingId && recordingId === block.attrs?.id} />
           ) : block.type === "photo" ? (
@@ -310,7 +322,7 @@ export function OpeningText(props: OpeningProps) {
         testID="opening-text"
         style={{
           width: "100%", maxWidth: 820, paddingTop: phone ? 34 : width >= 800 ? 54 : 42,
-          paddingLeft: phone || Platform.OS === "ios" ? 52 : 48, paddingRight: phone ? 20 : 34,
+          paddingLeft: phone || Platform.OS === "ios" ? 44 : 48, paddingRight: phone ? 20 : 34,
           paddingBottom: phone ? 56 : 120,
         }}
       >

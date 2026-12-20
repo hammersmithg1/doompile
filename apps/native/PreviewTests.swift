@@ -1166,7 +1166,7 @@ final class PreviewTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 15), .completed,
                        "The real audio session must settle before the next gesture", file: file, line: line)
-        XCTAssertFalse(control("retry-recording").exists,
+        XCTAssertFalse(control("retry-recording").exists || control("recording-start-error").exists,
                        "Native microphone/recording failed; inspect the failure screenshot and accessibility tree", file: file, line: line)
         return approved != nil
     }
@@ -1219,6 +1219,43 @@ final class PreviewTests: XCTestCase {
         capture("preview-interrupted-meeting-saved-dark")
     }
 
+#if os(iOS)
+    // The first keyboard tip changes WK's viewport. Recompute the safe
+    // rectangle and find the actual paragraph above both bottom panels.
+    @discardableResult
+    private func focusMeetingBody(_ name: String) -> CGRect {
+        let web = app.webViews.firstMatch
+        for _ in 0..<6 {
+            dismissKeyboardIntroduction()
+            let body = command("Заметки встречи")
+            let paragraph = body.descendants(matching: .other).firstMatch
+            let viewport = web.frame.intersection(app.frame)
+            let toolbarTop = command("Добавить блок").frame.minY - 12
+            let visible = CGRect(x: viewport.minX + 8, y: viewport.minY + 8,
+                                 width: viewport.width - 16,
+                                 height: min(viewport.maxY, toolbarTop) - viewport.minY - 8)
+            XCTAssertGreaterThan(visible.height, 44, "The actual WK viewport must contain a scroll gesture")
+            if paragraph.exists && !paragraph.frame.isEmpty && visible.contains(paragraph.frame) {
+                let box = paragraph.frame
+                paragraph.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: max(1, box.width - 6), dy: box.height / 2)).tap()
+                let bounds = XCTAttachment(string: "viewport=\(viewport); usable=\(visible); paragraph=\(box); outer=\(document().frame)")
+                bounds.name = "preview-meeting-\(name)-bounds"
+                bounds.lifetime = .keepAlways
+                add(bounds)
+                return box
+            }
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: visible.maxX - 8, dy: visible.midY))
+            let delta: CGFloat = paragraph.frame.midY > visible.midY ? -80 : 80
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTFail("The actual meeting paragraph must be visible above the sticky toolbar")
+        return .zero
+    }
+#endif
+
     func testMeetingRecordingPreview() throws {
         // One independent case on each surface. Real AVAudioRecorder is required:
         // denied permission or missing Simulator hardware must fail, never fake a pass.
@@ -1229,6 +1266,12 @@ final class PreviewTests: XCTestCase {
         executionTimeAllowance = 300
 #else
         executionTimeAllowance = 180
+#endif
+#if os(iOS)
+        if let owner = ProcessInfo.processInfo.environment["DOOMPILE_PREVIEW_AUDIO_OWNER"] {
+            guard UUID(uuidString: owner) != nil else { return XCTFail("Invalid isolated preview account") }
+            app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] = "doompile:v2:https://preview.invalid:\(owner)"
+        }
 #endif
         enableInterruptedMeetingFixture()
         do {
@@ -1410,10 +1453,51 @@ final class PreviewTests: XCTestCase {
         require(control("stop-meeting"), "the latched meeting Stop button after converting the recording")
         require(control("resume-recording"), "switching to a meeting preserves the pause")
         tapControl("open-live-meeting")
-        require(command("Заметки встречи"), "the working note before finalization", timeout: 45)
-        require(control("resume-recording"), "the same paused mic in the working note")
-        XCTAssertFalse(control("open-live-meeting").exists)
+        let live = command("Заметки встречи")
+        require(live, "the working note before finalization", timeout: 45)
+        func assertSingleTransport() {
+            require(control("resume-recording"), "the same paused mic in the working note")
+            XCTAssertFalse(control("open-live-meeting").exists)
+            XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "meeting-duration").count, 1)
+            XCTAssertEqual(app.buttons.matching(identifier: "stop-meeting").count, 1)
+            XCTAssertFalse(command("Завершить запись встречи").exists)
+            let mode = control("recording-mode")
+            let modeText = mode.label + (mode.value as? String ?? "")
+            XCTAssertTrue(modeText.contains("Встреча"))
+            XCTAssertTrue(modeText.contains("Пауза"))
+        }
+        assertSingleTransport()
         capture("preview-meeting-live-notes-light")
+        func assertMeetingNotes(_ expected: String) {
+            let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let field = self.command("Заметки встречи")
+                return field.exists && self.normalized(field.value as? String ?? "") == expected
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [exact], timeout: 8), .completed,
+                           "Typed notes must belong to the meeting, not a paragraph outside the block")
+        }
+#if os(iOS)
+        let opening = "План."
+        live.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        focusMeetingBody("live-input")
+        document().typeText(opening)
+        assertMeetingNotes(opening)
+        assertSingleTransport()
+        let line = live.descendants(matching: .other).firstMatch
+        let tools = command("Добавить блок")
+        let stop = control("stop-meeting")
+        let viewport = app.webViews.firstMatch.frame.intersection(app.frame)
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertTrue(line.exists)
+        XCTAssertTrue(viewport.contains(line.frame))
+        XCTAssertGreaterThanOrEqual(tools.frame.minY - line.frame.minY, 84, "Space for at least three lines")
+        XCTAssertLessThanOrEqual(tools.frame.maxY, stop.frame.minY + 1)
+        XCTAssertLessThanOrEqual(stop.frame.maxY, keyboard.frame.minY + 1)
+        capture("preview-meeting-live-keyboard-light")
+        waitForSaved()
+#endif
 #if os(macOS)
         tapControl("nav-daily")
 #else
@@ -1495,58 +1579,19 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(backgroundResult, .completed,
                        "The native recorder duration must advance across a real background transition")
 #endif
-        notes.tap()
-        let thought = "Проверить протокол."
 #if os(iOS)
-        // The keyboard tip changes the real WK viewport. The inner AX TextView
-        // center can then sit beneath the sticky toolbar; reveal its paragraph
-        // and send events through the outer TextView that owns keyboard focus.
-        let webView = app.webViews.firstMatch
-        var revealedParagraph = false
-        for _ in 0..<6 {
-            // The first-run keyboard tip can appear during the initial scroll,
-            // after the keyboard has already rendered its keys. Remeasure after dismissal.
-            dismissKeyboardIntroduction()
-            let body = command("Заметки встречи")
-            let paragraph = body.descendants(matching: .other).firstMatch
-            let viewport = webView.frame.intersection(app.frame)
-            let toolbarTop = command("Добавить блок").frame.minY - 12
-            let visible = CGRect(x: viewport.minX + 8, y: viewport.minY + 8,
-                                 width: viewport.width - 16,
-                                 height: min(viewport.maxY, toolbarTop) - viewport.minY - 8)
-            XCTAssertGreaterThan(visible.height, 44, "The actual WK viewport must contain a scroll gesture")
-            if paragraph.exists && !paragraph.frame.isEmpty && visible.contains(paragraph.frame) {
-                paragraph.coordinate(withNormalizedOffset: .zero)
-                    .withOffset(CGVector(dx: 10, dy: paragraph.frame.height / 2)).tap()
-                let bounds = XCTAttachment(string: "viewport=\(viewport); usable=\(visible); paragraph=\(paragraph.frame); outer=\(document().frame)")
-                bounds.name = "preview-meeting-input-bounds"
-                bounds.lifetime = .keepAlways
-                add(bounds)
-                revealedParagraph = true
-                break
-            }
-            let start = app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: visible.maxX - 8, dy: visible.midY))
-            let delta: CGFloat = paragraph.frame.midY > visible.midY ? -80 : 80
-            start.press(forDuration: 0.05,
-                        thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)),
-                        withVelocity: .slow, thenHoldForDuration: 0.2)
-        }
-        XCTAssertTrue(revealedParagraph, "The actual meeting paragraph must be visible above the sticky toolbar")
+        assertMeetingNotes(opening)
+        let thought = opening + " Проверить протокол."
+        notes.tap()
+        focusMeetingBody("input")
         capture("preview-meeting-body-focused-light")
-        document().typeText(thought)
+        document().typeText(" Проверить протокол.")
 #else
+        let thought = "Проверить протокол."
+        notes.tap()
         enter(thought, in: notes)
 #endif
-        func assertMeetingNotes() {
-            let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                let field = self.command("Заметки встречи")
-                return field.exists && self.normalized(field.value as? String ?? "") == thought
-            }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [exact], timeout: 8), .completed,
-                           "Typed notes must belong to the Meeting body, not a paragraph outside the block")
-        }
-        assertMeetingNotes()
+        assertMeetingNotes(thought)
         waitForSaved()
         capture("preview-meeting-notes-light")
 
@@ -1557,7 +1602,7 @@ final class PreviewTests: XCTestCase {
         capture("preview-meeting-daily-persisted-dark")
         control(linkedID).tap()
         require(command("Заметки встречи"), "the retained dark meeting body", timeout: 45)
-        assertMeetingNotes()
+        assertMeetingNotes(thought)
         let retainedAudio = command("Воспроизвести запись встречи")
         require(retainedAudio, "the retained native meeting recording")
         func playbackSeconds(total: Bool = false) -> Int {
@@ -1640,12 +1685,12 @@ final class PreviewTests: XCTestCase {
         // duplicating that cleanup with two more editor/menu traversals here.
     }
 
-    private func dayKey() -> String {
+    private func dayKey(_ offset: Int = 0) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
+        return formatter.string(from: formatter.calendar.date(byAdding: .day, value: offset, to: Date())!)
     }
 
     private func reveal(_ target: XCUIElement, in feed: XCUIElement) {
@@ -1927,6 +1972,9 @@ final class PreviewTests: XCTestCase {
         let complete = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in rows.count == 4 }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 8), .completed)
         capture("preview-agenda-all-light")
+#if os(iOS)
+        tapControl("calendar-toggle")
+#endif
         tapControl("open-week")
         require(control("week-day-" + day), "today in the weekly agenda")
         capture("preview-agenda-week-light")
@@ -2020,8 +2068,28 @@ final class PreviewTests: XCTestCase {
         tapControl("daily-composer")
         enter(text, in: control("daily-composer"))
         assertInput("daily-composer", equals: text)
+#if os(iOS)
+        // Check the native text field itself. The composer container also
+        // includes two rows of controls that do not hold any draft text.
+        let composer = control("daily-composer")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertGreaterThanOrEqual(composer.frame.height, 5 * 22 + 11 + 10)
+        XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY)
+#endif
         capture("preview-library-multiline-light")
         tapControl("expand-draft")
+        assertLongDocument(text, lastLine: "Смета")
+        require(control("create-draft-note"), "confirmation for a still local draft")
+        XCTAssertGreaterThanOrEqual(app.webViews.firstMatch.frame.minY, control("create-draft-note").frame.maxY)
+        capture("preview-library-expanded-local-light")
+        tapControl("collapse-draft")
+        assertInput("daily-composer", equals: text)
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'"))
+        XCTAssertEqual(rows.count, 0, "Expansion alone cannot create a note or link")
+        tapControl("expand-draft")
+        assertLongDocument(text, lastLine: "Смета")
+        tapControl("create-draft-note")
         assertLongDocument(text, lastLine: "Смета")
         waitForSaved()
         capture("preview-library-draft-note-light")
@@ -2035,17 +2103,26 @@ final class PreviewTests: XCTestCase {
         tapControl("daily-composer")
         enter(message, in: control("daily-composer"))
         assertInput("daily-composer", equals: message)
+#if os(iOS)
+        XCTAssertLessThanOrEqual(control("daily-composer").frame.height, 46, "The next draft starts at one line")
+#endif
         tapControl("send-capture")
         let row = app.buttons.matching(NSPredicate(format: "label == %@", message)).firstMatch
         reveal(row, in: feed)
 #if os(iOS)
         // Drive a horizontal gesture inside the real scroll view, including
         // restoring the same block before filing it into the long note.
+        XCTAssertTrue(keyboard.exists)
+        let composerTop = composer.frame.minY
+        let keyboardTop = keyboard.frame.minY
         let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
-        start.press(forDuration: 0.09, thenDragTo: start.withOffset(CGVector(dx: -134, dy: 1)),
+        start.press(forDuration: 0.09, thenDragTo: start.withOffset(CGVector(dx: -134, dy: 22)),
                     withVelocity: .slow, thenHoldForDuration: 0.14)
         require(control("undo-delete"), "the swipe sent a single message to Trash")
         XCTAssertFalse(row.exists)
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertEqual(composer.frame.minY, composerTop, accuracy: 1)
+        XCTAssertEqual(keyboard.frame.minY, keyboardTop, accuracy: 1)
         capture("preview-inbox-swiped-light")
         tapControl("undo-delete")
         reveal(row, in: feed)
@@ -2085,6 +2162,21 @@ final class PreviewTests: XCTestCase {
         // 108 s on a cold Simulator with one task, now with another input.
         executionTimeAllowance = 165
 #endif
+        func saveTask() {
+            // After typing, three separate AX lookups consumed the entire
+            // 15 s wait before the first tap (50575875890, 50579138706).
+            // Resolve an enabled button and its hit point in one query.
+            let save = app.buttons.matching(NSPredicate(
+                format: "identifier == %@ AND enabled == true", "save-task")).firstMatch
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                save.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed,
+                           "Preview did not expose the enabled task save button")
+            XCTAssertFalse(control("redbox-error").exists, "React Native reported an error")
+            save.tap()
+        }
+
         launch(dark: false, reset: true, awaitDailyEditor: false)
         tapControl("nav-tasks")
         tapControl("new-task")
@@ -2095,7 +2187,7 @@ final class PreviewTests: XCTestCase {
         enter(phrase, in: field)
         assertInput("task-title", equals: phrase)
         capture("preview-task-sheet-light")
-        tapControl("save-task")
+        saveTask()
         let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", phrase)).firstMatch
         require(task, "the standalone task in the unfiltered list")
         capture("preview-tasks-light")
@@ -2103,7 +2195,7 @@ final class PreviewTests: XCTestCase {
         tapControl("task-title")
         enter("Купить билеты", in: field)
         assertInput("task-title", equals: "Купить билеты")
-        tapControl("save-task")
+        saveTask()
         tapControl("tasks-by-note")
         require(task, "the first task grouped without a source note")
         require(control("task-group-standalone"), "standalone tasks must not be filed into today")
@@ -2363,6 +2455,95 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
+#if os(iOS)
+    // Run after testPhotoPreview so the shorter case pays the cold PHPicker
+    // startup cost. Each test still resets the app and seeds its own drafts.
+    func testPhotoRecoveryPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'"))
+        let yesterday = dayKey(-1)
+        let composer = control("daily-composer")
+        let draft = "Список\nБилеты"
+        let cell = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        // The app underneath and the privacy tip each have another close
+        // button. Target PHPicker's own control by identifier.
+        let close = app.buttons.matching(identifier: "Cancel").firstMatch
+        let options = control("capture-options")
+        func pick(alreadyReady: Bool = false) {
+            if !alreadyReady { require(options, "the capture options") }
+            options.tap()
+            tapControl("pick-photo")
+        }
+        func cancelled() {
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !close.exists }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 12), .completed, "PHPicker must really disappear")
+            require(options, "the photo chooser was released")
+            XCTAssertFalse(control("cancel-photo").exists)
+            XCTAssertFalse(control("draft-photo").exists)
+            XCTAssertEqual(rows.count, 0)
+            assertNativeDraftValue("daily-composer", equals: draft, "Cancelling preserves the draft")
+        }
+        XCTAssertFalse(control("quick-photo").exists)
+        let today = control("date-" + dayKey())
+        require(today, "the current date before changing days")
+        let center = today.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.press(forDuration: 0.06, thenDragTo: center.withOffset(CGVector(dx: today.frame.width, dy: 3)),
+                     withVelocity: .slow, thenHoldForDuration: 0.2)
+        require(control("daily-open-note-" + yesterday), "yesterday before choosing a photo")
+        let selected = control("date-" + yesterday)
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertEqual(selected.frame.midX, app.frame.midX, accuracy: 3)
+        capture("preview-picker-previous-date-light")
+        tapControl("daily-composer")
+        enter(draft, in: composer)
+        assertInput("daily-composer", equals: draft)
+        pick()
+        require(close, "cancel in PHPicker", timeout: 55)
+        close.tap()
+        cancelled()
+        XCTAssertGreaterThanOrEqual(composer.frame.height, 2 * 22 + 11 + 10)
+        capture("preview-picker-cancelled-light")
+        pick(alreadyReady: true)
+        require(close, "a second presentation of PHPicker")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        require(close, "the same picker after returning from the background")
+        capture("preview-picker-background-return-light")
+        // Drag the empty sheet margin above Cancel, outside the Photos tabs.
+        let handle = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: app.frame.width * 0.5, dy: close.frame.minY - app.frame.minY - 5))
+        handle.press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)),
+                     withVelocity: .fast, thenHoldForDuration: 0.1)
+        cancelled()
+        capture("preview-picker-dragged-down-light")
+        tapControl("expand-draft")
+        assertDocument(draft)
+        capture("preview-picker-recovered-draft-light")
+        tapControl("collapse-draft")
+        assertInput("daily-composer", equals: draft)
+        tapControl("send-capture")
+        let sent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in rows.count == 1 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [sent], timeout: 10), .completed, "Send once after cancelling twice")
+        capture("preview-picker-recovered-text-light")
+        pick()
+        guard let point = photoCenter(cell, in: app, timeout: 30) else {
+            return XCTFail("No full photo after cancelling twice")
+        }
+        point.tap()
+        let send = control("send-capture")
+        require(send, "sending a photo after cancelling twice")
+        send.tap()
+        let added = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in rows.count == 2 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 10), .completed)
+        capture("preview-picker-recovered-photo-light")
+        tapControl("calendar-today")
+        require(control("daily-open-note-" + dayKey()), "today after two messages yesterday")
+        XCTAssertEqual(rows.count, 0)
+    }
+#endif
+
     func testPhotoPreview() throws {
 #if os(iOS)
         // In 49053051479 the system picker was still loading at t = 78 s.
@@ -2454,6 +2635,26 @@ final class PreviewTests: XCTestCase {
         let composer = control("daily-composer")
         require(composer, "the quick capture input")
         composer.tap()
+#if os(iOS)
+        let single = composer.frame.height
+        XCTAssertLessThanOrEqual(single, 46)
+        let wrapped = String(repeating: "День ", count: 17) + "Планы"
+        enter(wrapped, in: composer)
+        assertNativeDraftValue("daily-composer", equals: wrapped, "Text must wrap at the field width")
+        XCTAssertFalse(control("expand-draft").exists)
+        XCTAssertGreaterThanOrEqual(composer.frame.height, single + 20)
+        let leftEdge = composer.frame.minX
+        app.typeText("!")
+        assertNativeDraftValue("daily-composer", equals: wrapped + "!", "The 91st character must survive")
+        require(control("expand-draft"), "the expansion action above the send button")
+        XCTAssertEqual(leftEdge, composer.frame.minX, accuracy: 1)
+        capture("preview-daily-wrapped-light")
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: wrapped.count + 1))
+        assertNativeDraftValue("daily-composer", equals: "", "Manual deletion must clear the field")
+        XCTAssertEqual(composer.frame.height, single, accuracy: 1)
+        XCTAssertFalse(control("expand-draft").exists)
+        capture("preview-daily-cleared-light")
+#endif
         enter(thought, in: composer)
 #if os(iOS)
         assertNativeDraftValue("daily-composer", equals: thought,
@@ -2542,6 +2743,11 @@ final class PreviewTests: XCTestCase {
         control("nav-profile").tap()
         let themeToggle = control("theme-toggle")
         require(themeToggle, "the dark appearance switch")
+        let storage = control("profile-save-status")
+        XCTAssertTrue(storage.waitForExistence(timeout: 8))
+        let status = storage.label + (storage.value as? String ?? "")
+        XCTAssertTrue(status.contains("Сохранено на устройстве"))
+        XCTAssertTrue(status.contains("Облако не подключено"))
         capture("preview-profile-before-hot-light")
         themeToggle.tap()
         waitForLightAppearance(themeToggle)
@@ -2652,6 +2858,274 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
+#if os(iOS)
+    /// Exercise the inline WebView and the same two blocks in the full Daily note.
+    func testBlockGesturesPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true)
+        let first = "Сначала"
+        let second = "Потом"
+        let original = first + "\n" + second
+        let reversed = second + "\n" + first
+        let field = document()
+        field.tap()
+        dismissKeyboardIntroduction()
+        capture("preview-inline-handle-empty-light")
+        app.typeText(first)
+        assertDocumentValue(first, in: field)
+        let one = command("Блок: " + first)
+        let two = command("Блок: " + second)
+        require(one, "the handle at the first line of the daily editor")
+        capture("preview-inline-handle-typed-light")
+        let text = app.webViews.staticTexts[first].firstMatch
+        if text.exists && !text.frame.isEmpty {
+            XCTAssertEqual(one.frame.midY, text.frame.midY, accuracy: 1)
+        }
+        app.typeText("\n" + second)
+        assertDocumentValue(original, in: field)
+        require(two, "two distinct block handles")
+        capture("preview-inline-two-blocks-light")
+        tapControl("daily-open-note-" + dayKey())
+        let full = requireDocument("the full day for reordering")
+        assertDocumentValue(original, in: full)
+        require(command("Добавить блок"), "the full editor toolbar")
+        require(one, "the first block in the full document")
+        require(two, "the next block in that document")
+        XCTAssertLessThan(one.frame.midY, two.frame.midY)
+        capture("preview-daily-before-drag-light")
+        let center = CGVector(dx: 0.5, dy: 0.5)
+        let source = one.coordinate(withNormalizedOffset: center)
+        let after = two.coordinate(withNormalizedOffset: center).withOffset(CGVector(dx: 2, dy: 13))
+        source.press(forDuration: 0.10, thenDragTo: after, withVelocity: .slow, thenHoldForDuration: 0.45)
+        assertDocumentValue(reversed, in: full)
+        XCTAssertLessThan(two.frame.midY, one.frame.midY)
+        capture("preview-daily-after-drag-light")
+        let origin = one.frame.midX
+        for direction in [CGFloat(1), CGFloat(-1)] {
+            let from = one.coordinate(withNormalizedOffset: center)
+            let to = from.withOffset(CGVector(dx: direction * 35, dy: 1))
+            from.press(forDuration: 0.10, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.4)
+            let expected = origin + (direction > 0 ? 18 : 0)
+            let committed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                one.exists && abs(one.frame.midX - expected) <= 2
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [committed], timeout: 8), .completed)
+            XCTAssertFalse(command("Команды блока").exists)
+            assertDocumentValue(reversed, in: full)
+            capture(direction > 0 ? "preview-block-indent-light" : "preview-block-outdent-light")
+        }
+        waitForSaved()
+        tapControl("back-to-notes")
+        assertDocument(reversed)
+        capture("preview-inline-reordered-light")
+    }
+
+    /// Only vertical scrolling or opening a confirmation may dismiss the
+    /// composer keyboard. A linked note must survive cancelling the sheet.
+    func testInboxSwipesPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        launch(dark: true, reset: true, awaitDailyEditor: false)
+        let message = "Маршрут"
+        let composer = control("daily-composer")
+        let keyboard = app.keyboards.firstMatch
+        let yesterday = dayKey(-1)
+        let previous = control("daily-open-note-" + yesterday)
+        func checkDismissed() {
+            let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !keyboard.exists }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 8), .completed)
+        }
+        tapControl("daily-composer")
+        enter(message, in: composer)
+        assertInput("daily-composer", equals: message)
+        tapControl("send-capture")
+        let row = app.buttons.matching(NSPredicate(format: "label == %@", message)).firstMatch
+        require(row, "the only message in Daily")
+        let identifier = row.identifier
+        XCTAssertTrue(identifier.hasPrefix("daily-capture-"))
+        XCTAssertTrue(keyboard.exists)
+        let vertical = row.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        vertical.press(forDuration: 0.06, thenDragTo: vertical.withOffset(CGVector(dx: 4, dy: -116)),
+                       withVelocity: .slow, thenHoldForDuration: 0.25)
+        checkDismissed()
+        XCTAssertFalse(previous.exists)
+        require(row, "vertical scrolling kept the original message")
+        capture("preview-inbox-vertical-dark")
+        row.press(forDuration: 0.72)
+        tapControl("promote-capture")
+        requireDocument("the note owned by this inbox link")
+        waitForSaved()
+        tapControl("back-to-notes")
+        tapControl("daily-composer")
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        let link = control(identifier)
+        require(link, "the same capture after becoming a note link")
+        let top = composer.frame.minY
+        let y = link.frame.midY
+        let start = link.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
+        start.press(forDuration: 0.09, thenDragTo: start.withOffset(CGVector(dx: -68, dy: 13)),
+                    withVelocity: .slow, thenHoldForDuration: 0.14)
+        let remove = control("swipe-left")
+        require(remove, "the uncovered delete action")
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertEqual(composer.frame.minY, top, accuracy: 1)
+        XCTAssertEqual(link.frame.midY, y, accuracy: 1)
+        capture("preview-inbox-link-revealed-dark")
+        remove.tap()
+        require(control("confirm-remove-capture"), "separate confirmation before moving the note to Trash")
+        checkDismissed()
+        capture("preview-inbox-link-confirm-dark")
+        app.buttons["Отмена"].tap()
+        require(link, "the original link after cancelling")
+        XCTAssertFalse(control("undo-delete").exists)
+        XCTAssertFalse(previous.exists)
+        let boundary = app.buttons["previous-day"]
+        require(boundary, "the bottom of today")
+        let pull = boundary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        pull.press(forDuration: 0.1, thenDragTo: pull.withOffset(CGVector(dx: 0, dy: -145)),
+                   withVelocity: .slow, thenHoldForDuration: 0.7)
+        require(previous, "pulling again with no keyboard opens yesterday")
+        XCTAssertTrue(control("date-" + yesterday).isSelected)
+        capture("preview-inbox-previous-day-dark")
+    }
+
+    /// Cover the full WebView and its software keyboard on a fresh workspace.
+    /// No DOM calls, injected input or system keyboard preferences.
+    func testKeyboardCommandsPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-notes")
+        tapControl("create-note")
+        let field = requireDocument("the empty note for the keyboard sequence")
+        field.tap()
+        enter("ABC", in: field)
+        let keyboard = app.keyboards.firstMatch
+        let hide = command("Скрыть клавиатуру")
+        let toolbar = command("Добавить блок")
+        require(hide, "hiding the software keyboard")
+        hide.tap()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !keyboard.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 8), .completed)
+        capture("preview-keyboard-down-light")
+        // A tap in the middle of the AX TextView can place the caret before
+        // "A". Tap to the right of the actual first line and verify input.
+        let line = command("Блок: ABC")
+        require(line, "the heading after dismissing the keyboard")
+        line.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: app.frame.width * 0.5, dy: 0)).tap()
+        dismissKeyboardIntroduction()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        app.typeText("D")
+        assertDocumentValue("ABCD", in: field)
+        capture("preview-keyboard-caret-light")
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
+        assertDocument("")
+        require(toolbar, "the toolbar below the empty editor")
+        capture("preview-keyboard-empty-light")
+        let y = toolbar.frame.midY
+        for (index, direction) in [CGFloat(-1), CGFloat(1)].enumerated() {
+            let box = app.webViews.firstMatch.frame.intersection(app.frame)
+            let bottom = toolbar.frame.minY - 15
+            let delta = min(CGFloat(145), (bottom - box.minY) * 0.6)
+            XCTAssertGreaterThan(delta, 60)
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: box.midX, dy: direction < 0 ? bottom : bottom - delta))
+            start.press(forDuration: 0.06,
+                        thenDragTo: start.withOffset(CGVector(dx: 0, dy: direction * delta)),
+                        withVelocity: .fast, thenHoldForDuration: 0.15)
+            XCTAssertTrue(keyboard.exists)
+            XCTAssertLessThanOrEqual(toolbar.frame.maxY, keyboard.frame.minY + 1)
+            XCTAssertEqual(toolbar.frame.midY, y, accuracy: 2)
+            capture("preview-keyboard-drag-\(index)-light")
+        }
+        let calendar = command("Вставить встречу")
+        require(calendar, "direct meeting shortcut without scrolling")
+        let anchor = hide.frame
+        let origin = calendar.frame
+        for (index, dx) in [CGFloat(-84), CGFloat(84)].enumerated() {
+            let target = calendar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            target.press(forDuration: 0.08, thenDragTo: target.withOffset(CGVector(dx: dx, dy: 1)),
+                         withVelocity: .slow, thenHoldForDuration: 0.2)
+            let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                index == 0 ? calendar.frame.midX < origin.midX - 2 : abs(calendar.frame.midX - origin.midX) < 2
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 8), .completed)
+            XCTAssertEqual(hide.frame.midX, anchor.midX, accuracy: 1)
+            XCTAssertEqual(hide.frame.midY, anchor.midY, accuracy: 1)
+            XCTAssertTrue(keyboard.exists)
+            XCTAssertFalse(command("Заметки встречи").exists)
+            assertDocument("")
+            capture("preview-keyboard-commands-\(index)-light")
+        }
+        for (index, dx) in [CGFloat(21), CGFloat(76)].enumerated() {
+            field.typeText("/вст")
+            let meeting = command("Встреча")
+            require(meeting, "filtered meeting command")
+            XCTAssertGreaterThan(meeting.frame.width, dx)
+            XCTAssertLessThanOrEqual(meeting.frame.maxY, toolbar.frame.minY + 1)
+            capture("preview-command-\(index)-light")
+            meeting.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: dx, dy: meeting.frame.height / 2)).tap()
+            let notes = command("Заметки встречи")
+            XCTAssertTrue(notes.waitForExistence(timeout: 8))
+            XCTAssertTrue(keyboard.exists)
+            capture("preview-command-inserted-\(index)-light")
+            if index == 0 {
+                let undo = command("Отменить")
+                require(undo, "undo for the inserted meeting")
+                undo.tap()
+                let undone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !notes.exists }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [undone], timeout: 8), .completed)
+                // Depending on input grouping the same undo can restore
+                // the slash query. Clear precisely its maximum length.
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
+            } else {
+                field.typeText("Вопросы")
+                let entered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    (notes.value as? String)?.contains("Вопросы") == true ||
+                    (field.value as? String)?.contains("Вопросы") == true
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [entered], timeout: 8), .completed)
+                capture("preview-command-body-light")
+                // This clean Simulator has no pre-grant in the keyboard case.
+                // Deny only the Doompile microphone prompt, after an explicit tap.
+                let record = command("Записать встречу")
+                require(record, "the microphone in the meeting card")
+                record.tap()
+                let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                let prompt = springboard.alerts.firstMatch
+                let microphone = NSPredicate(format: "label CONTAINS[c] 'microphone' OR label CONTAINS[c] 'микрофон'")
+                guard prompt.waitForExistence(timeout: 10),
+                      prompt.label.localizedCaseInsensitiveContains("microphone") ||
+                      prompt.label.localizedCaseInsensitiveContains("микрофон") || prompt.staticTexts.matching(microphone).firstMatch.exists,
+                      prompt.debugDescription.localizedCaseInsensitiveContains("doompile") else {
+                    XCTFail("Expected the system microphone prompt for Doompile")
+                    return
+                }
+                let deny = prompt.buttons.matching(NSPredicate(format:
+                    "label IN %@", ["Don’t Allow", "Don't Allow", "Не разрешать"])).firstMatch
+                XCTAssertTrue(deny.isHittable)
+                deny.tap()
+                let notice = control("recording-start-error")
+                XCTAssertTrue(notice.waitForExistence(timeout: 10))
+                XCTAssertTrue(notice.label.localizedCaseInsensitiveContains("микрофон"))
+                XCTAssertFalse(control("retry-recording").exists)
+                XCTAssertFalse(control("meeting-recording-bar").exists)
+                XCTAssertTrue((notes.value as? String)?.contains("Вопросы") == true ||
+                              (field.value as? String)?.contains("Вопросы") == true)
+                capture("preview-meeting-start-denied-light")
+                app.buttons["Закрыть уведомление о записи"].tap()
+                let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !notice.exists }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
+                XCTAssertTrue(record.isEnabled)
+                capture("preview-meeting-denied-dismissed-light")
+            }
+        }
+    }
+#endif
+
     func testEditorPreview() {
 #if os(iOS)
         // Cold Simulator took 64s to reach the list and 119s to open
@@ -2687,6 +3161,67 @@ final class PreviewTests: XCTestCase {
         require(command("Добавить блок"), "the restored editor toolbar")
         capture("preview-editor-dark")
         captureSavedInterruptedMeeting()
+    }
+
+    /// Delete through an adjacent heading in the actual daily WebView.
+    func testMessageBoundaryPreview() {
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        let message = "Письмо"
+        let added = "План"
+        tapControl("daily-composer")
+        enter(message, in: control("daily-composer"))
+        assertInput("daily-composer", equals: message)
+        tapControl("send-capture")
+        let row = app.buttons.matching(NSPredicate(format: "label == %@", message)).firstMatch
+        require(row, "one plain message")
+        let original = row.identifier
+        XCTAssertTrue(original.hasPrefix("daily-capture-"))
+        tapControl("daily-open-note-" + dayKey())
+        let field = requireDocument("the full day with the message")
+        assertDocumentValue(message, in: field)
+        let handle = command("Блок: " + message)
+        require(handle, "the message in the document")
+        let end = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: 155, dy: 0))
+#if os(macOS)
+        end.click()
+        app.typeKey(.return, modifierFlags: [])
+        enter("/h2", in: field)
+#else
+        end.tap()
+        dismissKeyboardIntroduction()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        app.typeText("\n/h2")
+#endif
+        let heading = command("Заголовок 2")
+        require(heading, "the filtered heading command")
+        heading.tap()
+        enter(added, in: field)
+        assertDocumentValue(message + "\n" + added, in: field)
+        require(command("Блок: " + added), "a separate heading below the message")
+        capture("preview-boundary-heading-light")
+#if os(macOS)
+        for _ in 0..<(added.count + 4) { app.typeKey(.delete, modifierFlags: []) }
+#else
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: added.count + 4))
+#endif
+        assertDocumentValue(message, in: field)
+        capture("preview-boundary-erased-light")
+        enter(added, in: field)
+        assertDocumentValue(message + "\n" + added, in: field)
+        require(command("Блок: " + added), "a separate line after pressing Backspace")
+        waitForSaved()
+        capture("preview-boundary-paragraph-light")
+#if os(macOS)
+        tapControl("nav-daily")
+#else
+        tapControl("back-to-notes")
+#endif
+        require(row, "the original message after editing the day")
+        XCTAssertEqual(row.identifier, original)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'")).count, 1)
+        capture("preview-boundary-inbox-light")
     }
 
     private func assertInput(_ identifier: String, equals text: String) {
@@ -3065,6 +3600,19 @@ final class PreviewTests: XCTestCase {
         capture("preview-navigation-profile-light")
         switchToDarkAppearance()
         capture("preview-navigation-profile-dark")
+        for attempt in 1...3 {
+            tapControl("nav-search")
+            tapControl("search-close")
+            let profile = control("nav-profile")
+            require(profile, "the current profile after closing search")
+            let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                profile.isSelected && profile.frame.width >= 44 && self.app.frame.contains(profile.frame)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 8), .completed)
+            XCTAssertEqual(profile.label, "Профиль")
+            require(control("theme-toggle"), "still on the same profile")
+            capture("preview-profile-from-search-\(attempt)-dark")
+        }
 
         control("nav-notes").tap()
         require(control("create-note"), "Notes after closing the profile tab")

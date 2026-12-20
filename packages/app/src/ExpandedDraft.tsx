@@ -1,0 +1,108 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Image, Platform, Pressable, Text, View } from "react-native";
+import { Action, Sheet } from "./Controls";
+import { draftDocument, updateDraft, type DailySessionStore } from "./drafts";
+import { newNote } from "./model";
+import type { EditorMediaAction } from "./recording-types";
+import type { RecordingController } from "./recordings";
+import type { AppColors } from "./theme";
+import { IconButton } from "./Ui";
+import type { EditorProps } from "./Workspace";
+
+/** The same editor, backed only by this account's per-day draft store.
+ * No repository write (including a photo upload) until explicit confirmation. */
+export function ExpandedDraft({
+  date, store, colors, dark, desktop, active, sending, error, render, recordings, collapse, discard, create,
+}: {
+  date: string;
+  store: DailySessionStore;
+  colors: AppColors;
+  dark: boolean;
+  desktop: boolean;
+  active: boolean;
+  sending: boolean;
+  error: string;
+  render: (editor: EditorProps) => ReactNode;
+  recordings: RecordingController | null;
+  collapse: () => void;
+  discard: () => void;
+  create: (record?: EditorMediaAction) => void;
+}) {
+  const { drafts, documents, photoDrafts } = store.getSnapshot();
+  const [note] = useState(() => ({
+    ...newNote(), content: draftDocument(drafts[date] ?? "", documents?.[date]),
+  }));
+  const current = useRef(note.content);
+  const [confirm, setConfirm] = useState<"discard" | EditorMediaAction | null>(null);
+  const photo = photoDrafts[date];
+  const empty = !drafts[date]?.trim() && !photo && !documents?.[date];
+  const close = useRef(collapse);
+  close.current = collapse;
+  useEffect(() => {
+    if (!active || sending || confirm || Platform.OS !== "web") return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) close.current();
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [active, sending, confirm]);
+  return (
+    <View testID="expanded-draft" onAccessibilityEscape={collapse}
+      style={{ flex: 1, minHeight: 0, backgroundColor: colors.background }}>
+      <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingVertical: 4 }}>
+        <IconButton testID="collapse-draft" name="minimize2" label="Свернуть черновик" colors={colors}
+          onPress={collapse} disabled={sending} />
+        <Text accessibilityRole="header" numberOfLines={1}
+          style={{ color: colors.muted, fontSize: 15, flex: 1, marginLeft: 4 }}>Черновик</Text>
+        {!!photo && <Image accessibilityLabel="Выбранное фото" testID="expanded-draft-photo"
+          source={{ uri: photo }} style={{ width: 36, height: 36, borderRadius: 9 }} />}
+        <IconButton testID="discard-draft" name="trash2" label="Убрать черновик" colors={colors}
+          disabled={sending} onPress={() => empty ? discard() : setConfirm("discard")} />
+        <Pressable testID="create-draft-note" accessibilityRole="button" disabled={empty || sending}
+          onPress={() => create()} style={({ pressed }) => ({
+            borderRadius: 22, minHeight: 44, paddingHorizontal: 14, maxWidth: "48%",
+            justifyContent: "center", backgroundColor: colors.lime,
+            opacity: empty || sending || pressed ? 0.55 : 1,
+          })}>
+          <Text style={{ color: colors.onLime, fontWeight: "600", fontSize: 15 }}>
+            {sending ? "Сохраняем…" : "Создать заметку"}
+          </Text>
+        </Pressable>
+      </View>
+      {!!error && <Text accessibilityRole="alert" style={{ color: colors.danger, padding: 8 }}>{error}</Text>}
+      {/* The native opening preview fills its nearest pane. Bound both the
+          preview and WebView below the header, even while following the tail. */}
+      <View style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+        {render({
+          note: { ...note, content: current.current }, dark, desktop, active: active && !sending && !confirm,
+          autoFocus: true,
+          getCurrentDocument: () => ({ content: current.current, resetKey: 0 }),
+          onChange: (content) => {
+            current.current = content;
+            store.update((session) => updateDraft(session, date, content));
+          },
+          ...(recordings ? {
+            mediaState: recordings.editorState(note),
+            onMediaAction: (action: EditorMediaAction) => {
+              if (action.type === "meeting-record" && action.action === "start") setConfirm(action);
+            },
+          } : {}),
+        })}
+      </View>
+      {confirm && (
+        <Sheet colors={colors} title={confirm === "discard" ? "Убрать черновик?" : "Создать заметку для записи?"}
+          close={() => setConfirm(null)}>
+          {confirm === "discard" ? (
+            <Action colors={colors} label="Убрать черновик" testID="confirm-discard-draft"
+              detail="В инбоксе и заметках ничего не появится" icon="trash2" onPress={discard} />
+          ) : (
+            <Action colors={colors} label="Создать и начать запись" icon="mic"
+              detail="В инбоксе останется ссылка на заметку со встречей"
+              onPress={() => { setConfirm(null); create(confirm); }} />
+          )}
+          <Action colors={colors} label="Отмена" icon="x" onPress={() => setConfirm(null)} />
+        </Sheet>
+      )}
+    </View>
+  );
+}

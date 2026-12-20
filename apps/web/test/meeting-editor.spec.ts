@@ -117,6 +117,113 @@ test('meeting title wraps above the date beside a running timer, and Enter goes 
   await expect(title).toHaveValue('Планирование недели');
 });
 
+async function openLiveMeeting(page: Page) {
+  await page.setViewportSize({width:390, height:640});
+  const frame = await open(page);
+  await page.evaluate(meetingId => (window as unknown as {meetingHarness: MediaHarness}).meetingHarness.state({
+    recording:{id:meetingId, meetingId, status:'recording', paused:true, externalControls:true, durationMs:6000},
+  }), meetingId);
+  const notes = frame.locator('.meeting-notes');
+  const scroller = frame.locator('.editor-scroll');
+  const editor = frame.locator('.tiptap');
+  await expect(frame.locator('.meeting-controls')).toBeHidden();
+  await frame.getByRole('textbox', {name:'Название встречи', exact:true}).press('Enter');
+  await expect(editor).toBeFocused();
+  const resize = async (width: number, height: number) => {
+    await page.setViewportSize({width, height});
+    await expect.poll(() => scroller.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height]);
+    await scroller.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  };
+  return {notes, scroller, editor, resize};
+}
+
+test('a shrinking live meeting keeps the caret in view without following manual scroll or a selection', async ({page}, info) => {
+  const {notes, scroller, editor, resize} = await openLiveMeeting(page);
+  for (const line of ['Первый пункт', 'Второй пункт']) {
+    await page.keyboard.insertText(line);
+    await page.keyboard.press('Enter');
+  }
+  await page.keyboard.insertText('Третий пункт. ');
+  const lines = ['Первый пункт', 'Второй пункт', 'Третий пункт. Обсудить релиз.'];
+  await expect(notes.locator('p')).toHaveText(lines);
+  await expect.poll(async () => JSON.stringify(await content(page))).toContain('Третий пункт');
+  const before = await content(page);
+  // Match the space between the app header and the transport at 740 × 370.
+  await resize(740, 230);
+  await expect(editor).toBeFocused();
+  await expect.poll(() => scroller.evaluate(el => {
+    const view = el.getBoundingClientRect();
+    const caret = getSelection()!.getRangeAt(0).getBoundingClientRect();
+    return caret.height > 0 && caret.top >= view.top && caret.bottom <= view.bottom;
+  })).toBe(true);
+  await expect(notes.locator('p').first()).toBeInViewport({ratio:1});
+  await expect(notes.locator('p').last()).toBeInViewport({ratio:1});
+  expect(await content(page)).toEqual(before);
+  await page.screenshot({path: info.outputPath('meeting-live-landscape.png')});
+  const position = await scroller.evaluate(el => el.scrollTop);
+  await resize(740, 226);
+  expect(await scroller.evaluate(el => el.scrollTop)).toBe(position);
+  await resize(740, 230);
+  await page.keyboard.insertText('А');
+  await expect(notes.locator('p').last()).toContainText('АОбсудить');
+  await page.keyboard.press('Backspace');
+  await expect(notes.locator('p')).toHaveText(lines);
+  expect(Math.abs(await scroller.evaluate(el => el.scrollTop) - position)).toBeLessThanOrEqual(1);
+
+  // Keep the focused insertion point, but deliberately scroll it out of view.
+  await scroller.evaluate(el => { el.scrollTop = 0; });
+  await expect(notes.locator('p').last()).not.toBeInViewport();
+  await resize(740, 206);
+  expect(await scroller.evaluate(el => el.scrollTop)).toBe(0);
+  await resize(390, 640);
+  await page.keyboard.press('Shift+ArrowLeft');
+  const selected = () => notes.evaluate(() => getSelection()?.toString());
+  const selection = await selected();
+  expect(selection).toHaveLength(1);
+  await resize(740, 230);
+  expect(await selected()).toBe(selection);
+  expect(await scroller.evaluate(el => el.scrollTop)).toBe(0);
+  await resize(390, 640);
+  await expect(editor).toBeFocused();
+  await expect(notes.locator('p')).toHaveText(lines);
+  expect(await content(page)).toEqual(before);
+  await page.keyboard.insertText(' ');
+  await page.keyboard.insertText('Далее. ');
+  await expect(notes.locator('p').last()).toHaveText('Третий пункт. Далее. Обсудить релиз.');
+});
+
+test('rotating a live meeting preserves manual scroll when a long paragraph reflows', async ({page}, info) => {
+  const {notes, scroller, editor, resize} = await openLiveMeeting(page);
+  await page.keyboard.insertText('Вопросы для обсуждения. '.repeat(22));
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('Выводы. ');
+  await expect(notes.locator('p').last()).toHaveText('Выводы. Обсудить релиз.');
+  await expect.poll(async () => JSON.stringify(await content(page))).toContain('Выводы.');
+  const before = await content(page);
+  await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(42);
+  // The caret is below the reading position in portrait. After reflow the
+  // same line fits in the former height, but still lies below the viewport.
+  await scroller.evaluate(el => { el.scrollTop = 42; });
+  await expect(notes.locator('p').last()).not.toBeInViewport();
+  const height = await scroller.evaluate(el => el.clientHeight);
+  await resize(740, 230);
+  await expect(editor).toBeFocused();
+  expect(await scroller.evaluate(el => el.scrollTop)).toBe(42);
+  const last = await notes.locator('p').last().boundingBox();
+  expect(last!.y).toBeLessThan(height);
+  await expect(notes.locator('p').last()).not.toBeInViewport();
+  await page.screenshot({path: info.outputPath('meeting-reading-landscape.png')});
+  await resize(390, 640);
+  expect(await scroller.evaluate(el => el.scrollTop)).toBe(42);
+
+  // Scrolling back to the same caret restores normal keyboard avoidance.
+  await scroller.evaluate(el => { el.scrollTop = 500; });
+  await expect(notes.locator('p').last()).toBeInViewport({ratio:1});
+  await resize(390, 230);
+  await expect(notes.locator('p').last()).toBeInViewport({ratio:1});
+  expect(await content(page)).toEqual(before);
+});
+
 test('interrupted meeting explains what was kept without crowding the title', async ({ page }, info) => {
   const frame = await open(page, '?dark&interrupted');
   const message = 'Запись прервана · сохранена доступная часть';
@@ -131,6 +238,24 @@ test('interrupted meeting explains what was kept without crowding the title', as
   const available = await notice.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight > 15);
   expect(available).toBe(true);
   await page.screenshot({path: info.outputPath('meeting-interrupted-dark.png')});
+});
+
+test('a denied meeting start does not claim the next voice playback error', async ({ page }, info) => {
+  const frame = await open(page);
+  await frame.getByRole('button', { name: 'Записать встречу', exact: true }).click();
+  await expect.poll(() => actions(page)).toEqual([{ type: 'meeting-record', meetingId, action: 'start' }]);
+  await page.evaluate(() => (window as unknown as {meetingHarness: MediaHarness}).meetingHarness.state({recordingStartFailed:true}));
+  // Wait for the iframe to receive the state before triggering the next action.
+  await expect.poll(() => frame.locator('.meeting-card').evaluate(() =>
+    (window as unknown as {__DOOMPILE_MEDIA_STATE__?: {recordingStartFailed?: boolean}}).__DOOMPILE_MEDIA_STATE__?.recordingStartFailed,
+  )).toBe(true);
+  await frame.getByRole('button', { name: 'Воспроизвести голосовое сообщение', exact: true }).click();
+  await expect.poll(async () => (await actions(page)).at(-1)).toEqual({ type: 'audio-playback', audioId: voiceAudioId, action: 'play' });
+  const message = 'Не удалось воспроизвести аудио.';
+  await page.evaluate(error => (window as unknown as {meetingHarness: MediaHarness}).meetingHarness.state({error}), message);
+  await expect(frame.locator('.audio-card .media-error:visible')).toHaveText(message);
+  await expect(frame.locator('.meeting-card .media-error:visible')).toHaveCount(0);
+  await page.screenshot({path: info.outputPath('voice-only-playback-error.png')});
 });
 
 test('recording and playback state preserves notes and never writes transient status', async ({ page }, info) => {

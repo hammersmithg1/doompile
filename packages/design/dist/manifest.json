@@ -253,14 +253,26 @@
     "packages/design/dist/icons/user.svg": "5de113def087adcc2c0f381a236e2ba558f0f12e5adab671f8aa9e8ee0b5523c",
     "packages/design/BrandAssets.xcassets/dp-user.imageset/user.svg": "5de113def087adcc2c0f381a236e2ba558f0f12e5adab671f8aa9e8ee0b5523c",
     "packages/design/BrandAssets.xcassets/dp-user.imageset/Contents.json": "1f79f4521fd6f80d059712613655fcda84ebd7883f7c94ddb2b3f0abac1003c1",
+    "packages/design/dist/icons/smartphone.svg": "e6cdd01293ae13acca2e4e68762c7d6fb68957b1d1097540d1e8f9b8772763df",
+    "packages/design/BrandAssets.xcassets/dp-smartphone.imageset/smartphone.svg": "e6cdd01293ae13acca2e4e68762c7d6fb68957b1d1097540d1e8f9b8772763df",
+    "packages/design/BrandAssets.xcassets/dp-smartphone.imageset/Contents.json": "9b6d584dd1aa3c5758b1d56f0b64ba9f8736f8538df32e3690bbff72bfb0aea2",
+    "packages/design/dist/icons/cloud.svg": "18b14c945c9adf8ecb1449571484b304f897f737dfe5b1580ae457a65b3b33f7",
+    "packages/design/BrandAssets.xcassets/dp-cloud.imageset/cloud.svg": "18b14c945c9adf8ecb1449571484b304f897f737dfe5b1580ae457a65b3b33f7",
+    "packages/design/BrandAssets.xcassets/dp-cloud.imageset/Contents.json": "e328973b1527912b7bf52e1375fa561346846a644efeb0ce0b20f26d0d71cd8e",
+    "packages/design/dist/icons/cloud-upload.svg": "2ea2341f5899b6066d3f5df98b3adefb50c91f35a531d2168c54a860ceff44b6",
+    "packages/design/BrandAssets.xcassets/dp-cloud-upload.imageset/cloud-upload.svg": "2ea2341f5899b6066d3f5df98b3adefb50c91f35a531d2168c54a860ceff44b6",
+    "packages/design/BrandAssets.xcassets/dp-cloud-upload.imageset/Contents.json": "d1640a5460b946edf0243be17b1ef6a49a33ab93c399bc81bb65a11148d435e0",
+    "packages/design/dist/icons/circle-alert.svg": "f348e732082bbcb1187895d2dc323c3c34a74f0c1b215fa1ac965291b1092bdc",
+    "packages/design/BrandAssets.xcassets/dp-circle-alert.imageset/circle-alert.svg": "f348e732082bbcb1187895d2dc323c3c34a74f0c1b215fa1ac965291b1092bdc",
+    "packages/design/BrandAssets.xcassets/dp-circle-alert.imageset/Contents.json": "0281b42952cbacae39023b8b5f2d7d0ae7d5e35febf8bf32c0fad892bf1ce1cf",
     "apps/web/public/brand/void.png": "9a0677a57bd29a8de8d90da5d214fd0eb44a9f2190880a6b61c7f73cdc66439a",
     "packages/design/BrandAssets.xcassets/dp-void.imageset/void.png": "9a0677a57bd29a8de8d90da5d214fd0eb44a9f2190880a6b61c7f73cdc66439a",
     "packages/design/BrandAssets.xcassets/dp-void.imageset/Contents.json": "886c31f6eb42ce8e0e58437f85ed62893a7ab509ed546993e6ad43c8e3084794",
     "apps/web/public/brand/cat.png": "4c4f726a2aab548e680c2cc26f02bf46cee09f8e042131b9affbe054c6edaca8",
     "packages/design/BrandAssets.xcassets/dp-cat.imageset/cat.png": "4c4f726a2aab548e680c2cc26f02bf46cee09f8e042131b9affbe054c6edaca8",
     "packages/design/BrandAssets.xcassets/dp-cat.imageset/Contents.json": "ed5a4ab6b1d568723c7e813ab2c961f0162b4f3e2b1197d7c94c1f1a84e4c067",
-    "packages/design/ui-icons.tsx": "5b903a1bf45c02440bbffa7c867ef0326d54dc57c88422d3b17deb1ea39a0928",
+    "packages/design/ui-icons.tsx": "3dcc77aaea861387da5c3d700d16a0f683715b4dfe1aa6be7218769b399a0643",
     "packages/design/copy.ts": "370cdc8edde0622a188aca540207fbe722a39b5d1a9063fb1decf47e3a574503",
-    "docs/design/preview.html": "1fc3426eeb236a466c63825f4ecf57a1ec22054a81d551e65d20e572858386dc"
+    "docs/design/preview.html": "23e302a07e515163356dfae8fda75da7308a8d452ddc16ce21cd3ad9cd4aafeb"
   }
 }

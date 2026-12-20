@@ -14,7 +14,9 @@ WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/native-previ
 CASES = {
     ('ios', 'daily'): ['testDailyPreview'],
     ('ios', 'both'): ['testDailyPreview', 'testEditorPreview'],
-    ('ios', 'editor'): ['testEditorPreview'],
+    ('ios', 'editor'): ['testEditorPreview', 'testMessageBoundaryPreview'],
+    ('ios', 'keyboard'): ['testKeyboardCommandsPreview'],
+    ('ios', 'gestures'): ['testBlockGesturesPreview', 'testInboxSwipesPreview'],
     ('ios', 'history'): ['testHistoryPreview'],
     ('ios', 'navigation'): ['testNavigationPreview'],
     ('ios', 'task'): ['testNativeTaskInputPreview'],
@@ -23,13 +25,13 @@ CASES = {
     ('ios', 'agenda'): ['testAgendaPreview'],
     ('ios', 'library'): ['testLibraryPreview', 'testOutlinePreview'],
     ('ios', 'links'): ['testLinksPreview'],
-    ('ios', 'photo'): ['testPhotoPreview'],
+    ('ios', 'photo'): ['testPhotoPreview', 'testPhotoRecoveryPreview'],
     ('ios', 'share'): ['testSharePreview'],
     ('ios', 'safari'): ['testSafariSearchPreview'],
     ('ios', 'safari-recovery'): ['testSafariSearchRecoveryPreview'],
     ('macos', 'daily'): ['testDailyPreview'],
     ('macos', 'both'): ['testDailyPreview', 'testEditorPreview'],
-    ('macos', 'editor'): ['testEditorPreview'],
+    ('macos', 'editor'): ['testEditorPreview', 'testMessageBoundaryPreview'],
     ('macos', 'navigation'): ['testNavigationPreview'],
     ('macos', 'meeting'): ['testMeetingRecordingPreview'],
     ('macos', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
@@ -144,6 +146,22 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 if fail != 'bootstatus':
                     expected.append('simctl addmedia test-device apps/web/public/brand/app-192.png')
                 self.assertEqual((root / 'calls').read_text().splitlines(), expected)
+
+    def test_preview_transport_only_runs_for_ios_meeting_and_requires_the_probe_and_xctest(self):
+        source = self.source
+        setup = source.split('Prepare microphone for meeting preview', 1)[1].split('      - name:', 1)[0]
+        self.assertIn("if: matrix.platform == 'ios' && inputs.scenario == 'meeting'", setup)
+        self.assertIn('apps/native/AudioRecordingStore.swift', setup)
+        self.assertIn('scripts/preview-upload.swift -o "$RUNNER_TEMP/preview-upload"', setup)
+        start = source.index('node --import tsx scripts/preview-audio.ts')
+        self.assertEqual(source[:start].rstrip().splitlines()[-1].strip(),
+                         'if [ "$PREVIEW_PLATFORM/$PREVIEW_SCENARIO" = ios/meeting ]; then')
+        test = source.index('xcodebuild test-without-building -xctestrun "$run_file"')
+        self.assertLess(start, test)
+        self.assertIn('test -s "$run_file"', source[start:test])
+        self.assertIn('wait "$coordinator" || probe_status=$?', source[test:])
+        self.assertIn('test "${probe_status:-0}" -eq 0', source[test:])
+        self.assertNotIn('preview-audio.ts', (WORKFLOW.parent / 'web.yml').read_text())
 
     def test_only_extended_ios_scenarios_have_larger_per_test_caps(self):
         self.assertIn('-maximum-test-execution-time-allowance "$maximum"', self.source)
@@ -311,14 +329,19 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                     ['bash', '-e', '-c', script], capture_output=True, text=True,
                     env={**os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH'],
                          'PREVIEW_XCRUN_TRACE': str(trace), 'PREVIEW_GRANT_RESULT': str(grant_result),
-                         'PREVIEW_SIMULATOR': 'selected-simulator',
+                         'PREVIEW_SIMULATOR': 'selected-simulator', 'RUNNER_TEMP': directory,
                          'PREVIEW_CURRENT_APP': '/validated shell/Doompile.app'},
                 )
                 self.assertEqual(result.returncode, grant_result, result.stderr)
-                self.assertEqual([json.loads(line) for line in trace.read_text().splitlines()], [
+                expected = [
                     ['simctl', 'install', 'selected-simulator', '/validated shell/Doompile.app'],
                     ['simctl', 'privacy', 'selected-simulator', 'grant', 'microphone', 'app.doompile'],
-                ])
+                ]
+                if grant_result == 0:
+                    expected.append(['swiftc', '-swift-version', '5', '-parse-as-library',
+                                     'apps/native/AudioRecordingStore.swift', 'scripts/preview-upload.swift',
+                                     '-o', str(root / 'preview-upload')])
+                self.assertEqual([json.loads(line) for line in trace.read_text().splitlines()], expected)
 
     def test_safari_setup_installs_the_hydrated_app_and_exports_only_metadata(self):
         step = re.search(
@@ -397,7 +420,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
 
     def test_ios_only_scenarios_reject_other_platforms_before_native_cache_access(self):
         self.assertLess(self.guard_position, self.source.index('- uses: actions/cache/restore@'))
-        for scenario in ('history', 'share', 'safari', 'safari-recovery'):
+        for scenario in ('keyboard', 'gestures', 'history', 'share', 'safari', 'safari-recovery'):
             for requested, actual in (('macos', 'macos'), ('both', 'ios'), ('both', 'macos'), ('ios', 'macos')):
                 with self.subTest(scenario=scenario, requested=requested, actual=actual):
                     result = self.check_options(requested, actual, scenario)
