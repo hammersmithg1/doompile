@@ -1,4 +1,4 @@
-import { deletionLabels, fragmentText, resolveCapture } from "./trash";
+import { captureDeletion, fragmentText, resolveCapture } from "./trash";
 import { useState } from "react";
 import { LinkChoices } from "./LinkChoices";
 import { documentLinks } from "../../editor/src/external-links";
@@ -10,11 +10,15 @@ import { assets, deliveryLabels, messageDelivery, type DeliveryContext } from ".
 import { normalize, sourceLabel, type OpenSource } from "./library";
 import type { Photos } from "./photos";
 import type { NotesRepository } from "./repository";
+import type { Note } from "./model";
+import { equal } from "./merge";
 import type { AppColors } from "./theme";
 
 export function CaptureActions({
   item,
   deleting,
+  target,
+  recording,
   onDeleted,
   day,
   colors,
@@ -27,6 +31,8 @@ export function CaptureActions({
 }: {
   item: DailyCapture;
   deleting?: boolean;
+  target?: Note;
+  recording?: boolean;
   onDeleted: (id: string) => void;
   day: string;
   colors: AppColors;
@@ -37,13 +43,12 @@ export function CaptureActions({
   delivery?: DeliveryContext;
   onRetry?: () => void;
 }) {
-  const [mode, setMode] = useState<"read" | "edit" | "delete" | "file">(deleting ? "delete" : "read");
+  const [mode, setMode] = useState<"read" | "edit" | "delete" | "file" | "unlink">(deleting ? "delete" : "read");
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(16);
   const [text, setText] = useState(item.text);
   const [error, setError] = useState("");
   const targets = repository.getSnapshot().notes.filter((note) => !dailyNoteDate(note));
-  const [target] = useState(() => targets.find((n) => n.id === item.noteId));
   const { kind, fragment } = resolveCapture(item, day, target);
   const liveDay = repository.getSnapshot().notes.find(note => dailyNoteDate(note) === day);
   const liveTarget = targets.find(note => note.id === item.noteId);
@@ -53,10 +58,16 @@ export function CaptureActions({
     liveTarget, !!liveFragment,
   );
   const image = item.photoId || (fragment?.type === "photo" ? fragment.attrs?.photoId : undefined);
-  const remove = deletionLabels[kind];
-  const unlink = () => done(repository.changeCapture(day, item.id, null, item.node));
+  const unlink = mode === "unlink" || kind === "unlink";
+  const confirming = mode === "delete" || mode === "unlink";
+  const remove = captureDeletion(unlink ? "unlink" : kind, target);
   const erase = () => {
-    if (kind === "unlink") return unlink();
+    if (unlink) {
+      const current = item.noteId && repository.getSnapshot().notes.find(note => note.id === item.noteId);
+      if (!equal(target?.content, current && current.content)) return done(false);
+      return done(repository.changeCapture(day, item.id, null, item.node));
+    }
+    if (recording) return;
     const id = repository.deleteCapture(day, item, kind, target);
     if (id) onDeleted(id);
     done(!!id);
@@ -142,7 +153,7 @@ export function CaptureActions({
       colors={colors}
       close={close}
       title={
-        mode === "delete"
+        confirming
           ? remove.title
           : mode === "edit"
             ? "Изменить сообщение"
@@ -175,7 +186,7 @@ export function CaptureActions({
         <Text
           style={{ color: colors.text, fontSize: 17, lineHeight: 24 }}
           selectable
-          numberOfLines={mode === "delete" ? 3 : undefined}
+          numberOfLines={confirming ? 3 : undefined}
         >
           {empty ? "Пустое сообщение" : fragment ? fragmentText(fragment) : target?.title || item.text}
         </Text>
@@ -260,7 +271,7 @@ export function CaptureActions({
               colors={colors}
               icon="inbox"
               testID="unlink-capture"
-              onPress={unlink}
+              onPress={() => setMode("unlink")}
             />
           )}
           <Action
@@ -283,21 +294,25 @@ export function CaptureActions({
           onPress={() => done(repository.changeCapture(day, item.id, text, item.node))}
         />
       )}
-      {mode === "delete" && (
+      {confirming && (
         <>
-          <Text style={{ color: colors.muted }}>{remove.detail}</Text>
+          <Text style={{ color: colors.muted }}>
+            {recording && !unlink ? "Сначала заверши запись встречи." : remove.detail}
+          </Text>
           <Action
-            label={kind === "unlink" ? "Убрать" : "В корзину"}
-            danger={kind !== "unlink"}
+            label={unlink ? "Убрать" : "В корзину"}
+            danger={!unlink}
+            disabled={!!error || (!!recording && !unlink)}
             colors={colors}
-            icon={kind === "unlink" ? "inbox" : "trash2"}
+            icon={unlink ? "inbox" : "trash2"}
             testID="confirm-remove-capture"
             onPress={erase}
           />
         </>
       )}
       {mode !== "read" && (
-        <Action label="Отмена" colors={colors} onPress={() => (deleting ? close() : setMode("read"))} />
+        <Action label="Отмена" colors={colors} testID="cancel-remove-capture"
+          onPress={() => (deleting || confirming ? close() : setMode("read"))} />
       )}
     </Sheet>
   );

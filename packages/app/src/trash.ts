@@ -2,6 +2,9 @@ import type { JSONContent } from "@tiptap/core";
 import { dailyNoteDate, isCaptureNode, validDateKey, uuidPattern, type DailyCapture } from "./daily";
 import { documentText, type Note } from "./model";
 import { audioTime } from "./recording-types";
+import { eventForNote } from "./agenda";
+import { isTaskNote } from "./task-pages";
+import type { NoteSummary } from "./types";
 
 export type Deletion = "note" | "meeting" | "fragment" | "message" | "unlink";
 
@@ -54,16 +57,36 @@ export function trashTitle(note: Note) {
   return note.title.trim() || "Без названия";
 }
 
-export const deletionLabels = {
+const deletionLabels = {
+  daily: {
+    title: "Удалить заметку дня?",
+    label: "Удалить заметку дня",
+    detail: "В корзину попадёт весь день вместе с сообщениями инбокса.",
+  },
+  series: {
+    title: "Удалить серию встреч?",
+    label: "Удалить серию встреч",
+    detail: "В корзину попадёт заметка со всем повторяющимся расписанием. Уже открытые встречи останутся.",
+  },
+  sourceTask: {
+    title: "Удалить страницу задачи?",
+    label: "Удалить страницу задачи",
+    detail: "Страница попадёт в корзину. Чекбокс в исходной заметке останется.",
+  },
+  task: {
+    title: "Удалить задачу?",
+    label: "Удалить задачу",
+    detail: "Задачу можно будет восстановить из корзины.",
+  },
   note: {
     title: "Удалить заметку?",
     label: "Удалить заметку",
-    detail: "Заметка целиком попадёт в корзину, а ссылка исчезнет из инбокса.",
+    detail: "Заметка целиком попадёт в корзину. Её можно будет восстановить.",
   },
   meeting: {
     title: "Удалить встречу?",
     label: "Удалить встречу",
-    detail: "В корзину попадут аудио и заметки этой встречи.",
+    detail: "В корзину попадут заметка встречи и её вложения.",
   },
   fragment: {
     title: "Удалить фрагмент?",
@@ -77,6 +100,23 @@ export const deletionLabels = {
   },
   unlink: { title: "Убрать ссылку?", label: "Убрать из инбокса", detail: "Содержимое заметки не изменится." },
 };
+
+/** Ownership determines what gets archived. The live document can acquire
+ * a schedule or become a task long after its Inbox link was created. */
+export function noteDeletion(note: Pick<NoteSummary, "dailyDate" | "sourceTask" | "series" | "task" | "meeting">) {
+  return deletionLabels[note.dailyDate ? "daily" : note.series ? "series" : note.sourceTask ? "sourceTask" :
+    note.meeting ? "meeting" : note.task ? "task" : "note"];
+}
+export function captureDeletion(kind: Deletion, target?: Note) {
+  if (!target || (kind !== "meeting" && kind !== "note")) return deletionLabels[kind];
+  const event = eventForNote(target);
+  return noteDeletion({
+    series: !!event && event.rootId === target.id && event.repeat !== "none",
+    meeting: !!event || kind === "meeting",
+    task: isTaskNote(target),
+    sourceTask: !!target.content.attrs?.taskSourceId,
+  });
+}
 
 /** Recreate exactly the original inbox entry. Stored fragments contain their
  * actual blocks. An owned page only needs a compact receipt for its link. */

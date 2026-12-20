@@ -1,7 +1,13 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps, type ReactNode } from "react";
-import { Animated, Pressable, Platform, StyleSheet, View, type PressableProps } from "react-native";
-import { haptic, Icon, IconButton, useListAction } from "./Ui";
-import { useHorizontalDrag } from "./horizontal";
+import {
+  createContext, forwardRef, useCallback, useContext, useEffect, useImperativeHandle,
+  useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps, type ReactNode,
+} from "react";
+import {
+  Animated, Pressable, Platform, ScrollView, StyleSheet, View,
+  type PressableProps, type ScrollViewProps,
+} from "react-native";
+import { haptic, Icon, useListAction, webA11y } from "./Ui";
+import { ActiveHorizontalDrag, HorizontalScrollLock, useHorizontalDrag } from "./horizontal";
 import { useReducedMotion } from "./useReducedMotion";
 import type { AppColors } from "./theme";
 
@@ -9,10 +15,14 @@ type Command = {
   icon: ComponentProps<typeof Icon>["name"];
   label: string;
   hint: string;
-  run: () => void;
   danger?: boolean;
-};
-type RowControl = Pick<
+  quick?: boolean;
+} & ({ run: () => void; prepare?: never } | { prepare: () => () => void; run?: never });
+
+function commandFor(action?: Command) {
+  return action?.prepare ? action.prepare() : action?.run;
+}
+export type RowControl = Pick<
   PressableProps,
   | "onLongPress"
   | "delayLongPress"
@@ -20,8 +30,6 @@ type RowControl = Pick<
   | "accessibilityActions"
   | "accessibilityHint"
   | "onPress"
-  | "onFocus"
-  | "onBlur"
 >;
 
 const width = 80;
@@ -33,13 +41,55 @@ export const SwipeScope = createContext<{ exposed: MutableRefObject<Dismiss | nu
 export function SwipeGroup({ children, route }: { children: ReactNode; route: string }) {
   const reduce = useReducedMotion();
   const exposed = useRef<Dismiss | null>(null);
+  const active = useRef<Dismiss | null>(null);
   const value = useMemo(() => ({ exposed, reduce }), [reduce]);
-  useEffect(() => { exposed.current?.(); }, [route]);
-  return <SwipeScope.Provider value={value}>{children}</SwipeScope.Provider>;
+  useLayoutEffect(() => {
+    active.current?.();
+    exposed.current?.();
+  }, [route]);
+  return (
+    <ActiveHorizontalDrag.Provider value={active}>
+      <SwipeScope.Provider value={value}>{children}</SwipeScope.Provider>
+    </ActiveHorizontalDrag.Provider>
+  );
 }
 
-/** Claim horizontal intent only. The list retains vertical scroll, including
- * diagonal flicks. Cancelling, reversing or losing the pointer never commits. */
+/** Call on sheet mount or when the visible day/week changes. */
+export function useDismissSwipe(context?: string) {
+  const active = useContext(ActiveHorizontalDrag);
+  const exposed = useContext(SwipeScope)?.exposed;
+  useLayoutEffect(() => {
+    active?.current?.();
+    exposed?.current?.();
+  }, [active, exposed, context]);
+}
+
+// A descendant responder alone cannot keep an iOS UIScrollView from taking
+// over during vertical drift. Lock only its owning scroll view after grant.
+export const SwipeScrollView = forwardRef<ScrollView, ScrollViewProps>(function SwipeScrollView(props, ref) {
+  const scroll = useRef<ScrollView>(null);
+  const enabled = useRef(true);
+  const owners = useRef(0);
+  useImperativeHandle(ref, () => scroll.current!, []);
+  useLayoutEffect(() => {
+    enabled.current = props.scrollEnabled !== false;
+    if (owners.current) scroll.current?.setNativeProps({ scrollEnabled: false });
+  }, [props.scrollEnabled]);
+  const lock = useCallback(() => {
+    const node = scroll.current;
+    if (++owners.current === 1) node?.setNativeProps({ scrollEnabled: false });
+    return () => {
+      owners.current--;
+      if (!owners.current && node === scroll.current) node?.setNativeProps({ scrollEnabled: enabled.current });
+    };
+  }, []);
+  return (
+    <HorizontalScrollLock.Provider value={Platform.OS === "ios" ? lock : null}>
+      <ScrollView directionalLockEnabled {...props} ref={scroll} />
+    </HorizontalScrollLock.Provider>
+  );
+});
+
 export function SwipeActions({
   colors,
   left,
@@ -47,18 +97,20 @@ export function SwipeActions({
   menu,
   menuLabel,
   menuID,
+  menuButton = true,
+  revision,
   open,
   disabled,
-  hoverActions = true,
   children,
 }: {
   colors: AppColors;
   left?: Command;
   right?: Command;
-  menu: () => void;
-  menuLabel: string;
+  menu?: () => void;
+  menuLabel?: string;
   menuID?: string;
-  hoverActions?: boolean;
+  menuButton?: boolean;
+  revision?: string;
   open: () => void;
   disabled?: boolean;
   children: (props: RowControl, canTap: () => boolean) => ReactNode;
@@ -72,11 +124,15 @@ export function SwipeActions({
   const dragging = useRef(false);
   const distance = useRef(0);
   const start = useRef(0);
+  const direction = useRef(0);
   const opened = useRef(0);
   const armed = useRef(false);
   const suppress = useRef(0);
+  const snapshot = useRef(revision);
+  const revealed = useRef<(() => void) | undefined>(undefined);
   const settle = useListAction((sign: number) => {
     opened.current = sign;
+    if (!sign) revealed.current = undefined;
     dragging.current = false;
     armed.current = false;
     setHot(false);
@@ -101,122 +157,126 @@ export function SwipeActions({
     if (group?.exposed.current === close) group.exposed.current = null;
     offset.stopAnimation();
   }, [group?.exposed, close, offset]);
-  useEffect(() => {
-    if (opened.current && (disabled || !(opened.current > 0 ? right : left))) close();
-  }, [disabled, Boolean(left), Boolean(right), close]);
-  const showMenu = useListAction(() => {
-    if (disabled || dragging.current || Date.now() < suppress.current) return;
-    haptic();
+  useLayoutEffect(() => {
+    if (!dragging.current && !opened.current) return;
+    if (disabled || revision !== snapshot.current || !(direction.current > 0 ? right : left)) {
+      suppress.current = Date.now() + 300;
+      close();
+    }
+  }, [revision, disabled, Boolean(left), Boolean(right), close]);
+  const canTap = () => {
+    if (disabled || dragging.current || Date.now() < suppress.current) return false;
     closeOthers();
-    if (opened.current) close();
+    if (!opened.current) return true;
+    close();
+    return false;
+  };
+  const showMenu = useListAction(() => {
+    if (!menu || !canTap()) return;
+    haptic();
     suppress.current = Date.now() + 400;
     menu();
   });
   const handlers = useHorizontalDrag({
-    canStart: dx => !disabled && Boolean(opened.current || (dx > 0 ? right : left)),
+    enabled: !disabled,
+    begin: () => {
+      suppress.current = 0;
+      snapshot.current = revision;
+    },
+    moved: moving => { suppress.current = moving ? Infinity : Date.now() + 300; },
+    canStart: dx => revision === snapshot.current && Boolean(opened.current || (dx > 0 ? right : left)),
     move: dx => {
-      if (disabled) return;
+      if (disabled || snapshot.current !== revision) return;
       if (!dragging.current) {
         closeOthers();
         if (group) group.exposed.current = close;
         offset.stopAnimation();
         dragging.current = true;
         start.current = opened.current;
+        direction.current = start.current || Math.sign(dx);
         setUncovered(false);
       }
-      // A reverse drag first closes the exposed button. Crossing the centre
-      // does not activate the opposite (possibly destructive) operation.
-      const base = start.current;
-      const travel = base ? base * Math.max(0, width + base * dx) : dx;
-      const sign = Math.sign(travel);
-      distance.current = (sign > 0 ? right : left) ? travel : 0;
-      const amount = Math.abs(distance.current);
-      const ready = amount >= trigger && (!base || amount >= width + 44);
+      // Crossing the origin closes the row. It cannot arm the other command.
+      const sign = direction.current;
+      const button = sign > 0 ? right : left;
+      const amount = Math.max(0, (start.current ? width : 0) + sign * dx);
+      distance.current = amount;
+      const quick = button?.quick && !button.danger;
+      const ready = Boolean(quick && amount >= (start.current ? width + 44 : trigger));
       if (armed.current !== ready) {
         if (ready) haptic();
         armed.current = ready;
         setHot(ready);
       }
       setSide(sign);
-      suppress.current = Date.now() + 300;
-      offset.setValue(sign * Math.min(115, Math.min(amount, trigger) + Math.max(0, amount - trigger) * .19));
+      const travel = quick ? Math.min(115, Math.min(amount, trigger) + Math.max(0, amount - trigger) * .19) : Math.min(amount, width);
+      offset.setValue(sign * travel);
     },
     finish: (commit, speed) => {
       if (!dragging.current) return;
-      const sign = Math.sign(distance.current);
-      const amount = Math.abs(distance.current);
+      const sign = direction.current;
+      const amount = distance.current;
       const button = sign > 0 ? right : left;
-      const command = commit && !disabled && armed.current ? button : undefined;
       const forward = speed * sign;
+      const valid = button && !disabled && revision === snapshot.current;
+      const command = valid && commit && armed.current && button.quick && !button.danger && forward > -.55
+        ? button.run : undefined;
       const hold = (amount >= 32 && forward > -.55) || (amount >= 20 && forward >= .55);
       const next = !commit ? start.current : hold ? sign : 0;
-      suppress.current = Date.now() + 240;
-      settle(command || disabled || (!button && commit) ? 0 : next);
-      command?.run();
+      // Capture the original command once, including the repository snapshot
+      // used to confirm deletion. A re-render cannot retarget an exposed button.
+      if (valid && next && !command && !start.current) revealed.current = commandFor(button);
+      settle(command || !valid ? 0 : next);
+      command?.();
     },
   });
   const desktop = {
     onMouseEnter: () => setHover(true),
     onMouseLeave: () => setHover(false),
   };
-  const hoverHandlers = Platform.OS === "web" ? {
-    onPointerEnter: (e: React.PointerEvent) => {
-      if (e.pointerType === "mouse") setHover(true);
-    },
-    onPointerLeave: (e: React.PointerEvent) => {
-      setHover(false);
-      (handlers.onPointerLeave as ((event: React.PointerEvent) => void) | undefined)?.(e);
-    },
+  const shortcuts = Platform.OS === "web" ? {
+    ...desktop,
     onContextMenu: (e: React.MouseEvent) => {
-      if (disabled) return;
+      if (disabled || !menu) return;
       e.preventDefault();
       showMenu();
     },
+    onKeyDownCapture: (e: React.KeyboardEvent) => {
+      if (disabled) return;
+      if (!dragging.current) suppress.current = 0;
+      if (e.key === "Escape" && opened.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      } else if (menu && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        showMenu();
+      }
+    },
   } as unknown as ComponentProps<typeof View> : Platform.OS === "macos" ? desktop : {};
   const action = side > 0 ? right : side < 0 ? left : null;
-  const tray = hoverActions && hover && !disabled && !side;
-  const canTap = () => !disabled && !dragging.current && Date.now() >= suppress.current;
   const control: RowControl = {
-    onPress: () => {
-      if (!canTap()) return;
-      closeOthers();
-      if (opened.current) close();
-      else open();
-    },
-    onLongPress: showMenu,
+    onPress: () => { if (canTap()) open(); },
+    onLongPress: menu ? showMenu : undefined,
     delayLongPress: 415,
-    accessibilityHint: "Удерживай, чтобы показать действия",
+    accessibilityHint: menu ? "Удерживай, чтобы показать действия" : undefined,
     accessibilityActions: [
-      { name: "menu", label: menuLabel },
+      ...(menu ? [{ name: "menu", label: menuLabel }] : []),
       ...(right ? [{ name: "right", label: right.label }] : []),
-      ...(left ? [{ name: "left", label: left.label }] : []),
+      ...(left && (!menu || left.run !== menu) ? [{ name: "left", label: left.label }] : []),
     ],
     onAccessibilityAction: ({ nativeEvent: { actionName } }) => {
-      if (disabled) return;
+      if (disabled || dragging.current) return;
       closeOthers();
       if (opened.current) close();
-      if (actionName === "menu") menu();
-      else if (actionName === "right") right?.run();
-      else if (actionName === "left") left?.run();
+      if (actionName === "menu") menu?.();
+      else if (actionName === "right") commandFor(right)?.();
+      else if (actionName === "left") commandFor(left)?.();
     },
-    ...(Platform.OS === "web"
-      ? {
-          onContextMenu: (e: React.MouseEvent) => {
-            e.preventDefault();
-            e.stopPropagation();
-            showMenu();
-          },
-          onKeyDown: (e: React.KeyboardEvent) => {
-            if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
-              e.preventDefault();
-              showMenu();
-            }
-          },
-        }
-      : {}),
   };
   return (
-    <View {...handlers} {...hoverHandlers} style={[s.clip, Platform.OS === "web" && ({ touchAction: "pan-y" } as never)]}>
+    <View {...handlers} {...shortcuts} style={[s.clip, Platform.OS === "web" && ({ touchAction: "pan-y" } as never)]}>
       {action && (
         <Animated.View
           pointerEvents={uncovered ? "auto" : "none"}
@@ -238,12 +298,15 @@ export function SwipeActions({
             accessibilityLabel={action.label}
             accessibilityElementsHidden={!uncovered}
             importantForAccessibility={uncovered ? "auto" : "no-hide-descendants"}
+            {...webA11y({ hidden: !uncovered })}
             disabled={!uncovered || disabled}
             testID={uncovered ? (side > 0 ? "swipe-right" : "swipe-left") : undefined}
             onPress={() => {
-              if (disabled || side !== opened.current || dragging.current) return;
+              if (disabled || side !== opened.current || dragging.current || revision !== snapshot.current ||
+                Date.now() < suppress.current) return;
+              const run = revealed.current;
               close();
-              action.run();
+              run?.();
             }}
             style={({ pressed }) => [s.action, { opacity: pressed ? .6 : 1 }]}
           >
@@ -270,47 +333,34 @@ export function SwipeActions({
           </Pressable>
         </Animated.View>
       )}
-      <Animated.View style={{ transform: [{ translateX: offset }],
-        backgroundColor: side ? colors.background : undefined }}>
-        {children(control, canTap)}
+      <Animated.View style={[s.main, { transform: [{ translateX: offset }],
+        backgroundColor: side ? colors.background : undefined }]}>
+        <View style={s.body}>{children(control, canTap)}</View>
+        {menu && menuButton && (
+          <View style={s.trailing}>
+            <Pressable
+              testID={menuID}
+              disabled={disabled}
+              accessibilityLabel={menuLabel}
+              accessibilityRole="button"
+              onPress={showMenu}
+              style={({ pressed }) => [s.menu, { backgroundColor: pressed ? colors.tool : "transparent" }]}
+            >
+              <Icon name="more-horizontal" size={19} color={hover ? colors.text : colors.muted} />
+            </Pressable>
+          </View>
+        )}
       </Animated.View>
-      {tray && (
-        <View style={[s.tray, { backgroundColor: colors.surface, borderColor: colors.line }]}>
-          {right && (
-            <IconButton
-              style={s.hoverButton}
-              name={right.icon}
-              label={right.label}
-              colors={colors}
-              onPress={right.run}
-            />
-          )}
-          {left && (
-            <IconButton
-              style={s.hoverButton}
-              name={left.icon}
-              label={left.label}
-              colors={colors}
-              onPress={left.run}
-              iconColor={left.danger ? colors.danger : colors.muted}
-            />
-          )}
-          <IconButton
-            style={s.hoverButton}
-            name="settings2"
-            colors={colors}
-            label={menuLabel}
-            testID={menuID}
-            onPress={menu}
-          />
-        </View>
-      )}
     </View>
   );
 }
 
 const s = StyleSheet.create({
   clip: { overflow: "hidden", justifyContent: "center" },
+  main: { flexDirection: "row", alignItems: "center" },
+  body: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
+  trailing: { width: Platform.OS === "macos" ? 34 : 44, minHeight: 34, alignSelf: "stretch", justifyContent: "center" },
+  menu: { flex: 1, maxHeight: 44, justifyContent: "center", alignItems: "center", borderRadius: 12 },
   band: {
     position: "absolute",
     top: 0,
@@ -323,14 +373,5 @@ const s = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     gap: 2,
-  },
-  hoverButton: { width: 31, height: 32, borderRadius: 10 },
-  tray: {
-    position: "absolute",
-    right: 1,
-    borderRadius: 11,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: "row",
-    alignItems: "center",
   },
 });

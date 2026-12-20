@@ -30,7 +30,7 @@ export function haptic() {
 }
 /** A list row can keep its event handler across renders while opening the
  * current version of a message. Invoke only from user input after layout. */
-export function useListAction<Args extends unknown[]>(callback: (...args: Args) => void) {
+export function useListAction<Args extends unknown[], Result>(callback: (...args: Args) => Result) {
   const latest = useRef(callback);
   useLayoutEffect(() => {
     latest.current = callback;

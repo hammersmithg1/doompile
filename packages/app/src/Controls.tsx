@@ -26,6 +26,7 @@ import { addDays, dateFromKey, localDateKey } from "./daily";
 import { Icon, IconButton, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import { dayLabel } from "./library";
+import { SwipeScrollView, useDismissSwipe } from "./SwipeActions";
 
 type PanelOutlet = (id: string, sheet: ReactNode) => void;
 const SheetOutlet = createContext<PanelOutlet | null>(null);
@@ -90,6 +91,7 @@ function Panel({
 }) {
   const { width } = useWindowDimensions();
   const wide = width >= 650;
+  useDismissSwipe();
   const dialog = useRef<View>(null);
   const scroll = useRef<ScrollView>(null);
   const offset = useRef(0);
@@ -215,7 +217,7 @@ function Panel({
           <Text style={{ flex: 1, color: colors.text, fontSize: 21, fontWeight: "700" }}>{title}</Text>
           <IconButton colors={colors} name="x" label="Закрыть" onPress={close} />
         </View>
-        <ScrollView
+        <SwipeScrollView
           ref={scroll}
           onLayout={reveal}
           scrollEventThrottle={16}
@@ -229,7 +231,7 @@ function Panel({
           contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 20, gap: 12 }}
         >
           <SheetFocus.Provider value={focus}>{children}</SheetFocus.Provider>
-        </ScrollView>
+        </SwipeScrollView>
         {footer && (
           <View
             style={{

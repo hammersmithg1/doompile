@@ -1,9 +1,9 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
 import { addDays, dailyNoteDate, localDateKey } from "./daily";
-import { SwipeActions } from "./SwipeActions";
+import { SwipeScrollView } from "./SwipeActions";
+import { TaskActions } from "./PlanActions";
 import { CollapsingRows } from "./CollapsingRows";
-import { ListUndo } from "./UndoDeletion";
 import { deadline, Segment, TaskCheck, TaskSheet } from "./TaskProperties";
 import { Action, Choice, controls, Field, LibraryHeader, Sheet } from "./Controls";
 import { Icon, IconButton, webA11y } from "./Ui";
@@ -95,7 +95,6 @@ export function SearchResults({
         <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.8} style={[controls.pageTitle, { color: colors.text, flexShrink: 1 }]}>
           {scope === "tasks" ? "Задачи" : browse ? "Заметки" : query.trim() ? "Результаты" : "Недавние"}
         </Text>
-        <ListUndo />
         {browse && onCreate && scope !== "tasks" ? (
           <View style={controls.row}>
             {trash}
@@ -107,7 +106,7 @@ export function SearchResults({
           </Text>
         )}
       </View>
-      <ScrollView
+      <SwipeScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         directionalLockEnabled
@@ -192,7 +191,7 @@ export function SearchResults({
                       : dayLabel(localDateKey(new Date(note.updatedAt)))}
                 </Text>
               </View>
-              <Icon name="chevron-right" color={colors.muted} size={16} />
+              {!commands && <Icon name="chevron-right" color={colors.muted} size={16} />}
             </Pressable>
           );
           return commands ? (
@@ -226,7 +225,7 @@ export function SearchResults({
           />
         ))}
         {total > limit && <More colors={colors} onPress={() => setLimit((n) => n + 60)} />}
-      </ScrollView>
+      </SwipeScrollView>
       {scope === "tasks" && actions.editing && (
         <TaskSheet
           colors={colors}
@@ -245,6 +244,7 @@ export function SearchResults({
 }
 
 const taskScopes = { all: "Все", open: "Открытые", done: "Готово" };
+const standalone = { id: "standalone", label: "Самостоятельные" };
 const timeScopes = {
   any: "Любой срок",
   now: "Сегодня и просроченные",
@@ -296,34 +296,22 @@ function TaskRow({
   const { update, open, setEditing } = actions;
   const late = !!task.date && task.date < today && !task.checked;
   const showDate = !!task.date && (fullDate || late || task.checked || task.pinned);
-  const pin = task.pinned ? "Открепить" : "Закрепить";
   const toggle = () => update(task, { checked: !task.checked });
   return (
-    <SwipeActions
+    <TaskActions
+      task={task}
       colors={colors}
-      hoverActions={false}
+      menuButton={false}
       open={() => open(task)}
       menu={() => setEditing(task)}
-      menuLabel="Свойства задачи"
-      right={{
-        icon: task.checked ? "undo2" : "check",
-        label: task.checked ? "Вернуть в работу" : "Выполнить",
-        hint: task.checked ? "Вернуть" : "Готово",
-        run: toggle,
-      }}
-      left={{
-        icon: "pin",
-        label: pin,
-        hint: pin,
-        run: () => update(task, { pinned: !task.pinned }),
-      }}
+      update={patch => update(task, patch)}
     >
-      {(control) => (
+      {(control, canTap) => (
         <View
           testID={"task-" + task.key}
           style={[styles.task, { borderColor: colors.line, backgroundColor: colors.background }]}
         >
-          <TaskCheck colors={colors} task={task} onPress={toggle} />
+          <TaskCheck colors={colors} task={task} onPress={() => { if (canTap()) toggle(); }} />
           <View style={{ flex: 1, minWidth: 0, paddingVertical: 5 }}>
             <Pressable
               {...control}
@@ -362,7 +350,7 @@ function TaskRow({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={"Открыть источник " + task.source}
-                onPress={() => onOpen(task.noteId, { task })}
+                onPress={() => { if (canTap()) onOpen(task.noteId, { task }); }}
                 style={styles.origin}
               >
                 <Icon name="arrow-up-right" size={14} color={colors.muted} />
@@ -378,7 +366,7 @@ function TaskRow({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={"Настроить задачу " + task.text + ", " + deadline(task.date, today)}
-            onPress={() => setEditing(task)}
+            onPress={() => { if (canTap()) setEditing(task); }}
             testID={"edit-task-" + task.key}
             style={({ pressed }) => [
               styles.properties,
@@ -399,7 +387,7 @@ function TaskRow({
           </Pressable>
         </View>
       )}
-    </SwipeActions>
+    </TaskActions>
   );
 }
 
@@ -446,8 +434,8 @@ export function TaskPanel({
     for (const task of ordered) {
       const folder =
         !task.path && !notesById.get(task.noteId)?.content.attrs?.parentId
-          ? { id: "standalone", label: "Самостоятельные" }
-          : folders.get(task.noteId);
+          ? standalone
+          : folders.get(task.noteId) ?? standalone;
       const hit = taskSearchHit(
         task,
         terms,
@@ -465,8 +453,8 @@ export function TaskPanel({
       counts.all++;
       counts[task.checked ? "done" : "open"]++;
       if ((filter === "open" && task.checked) || (filter === "done" && !task.checked)) continue;
-      const label = byNote && folder ? folder.label : taskGroup(task, today);
-      const key = byNote && folder ? folder.id : label;
+      const label = byNote ? folder.label : taskGroup(task, today);
+      const key = byNote ? folder.id : label;
       const group = groups.get(key) ?? { label, tasks: [] };
       group.tasks.push(hit);
       groups.set(key, group);
@@ -519,7 +507,6 @@ export function TaskPanel({
       <LibraryHeader title="Задачи" createLabel="Новая задача" testID="new-task"
         colors={colors} disabled={!repository.getSnapshot().ready}
         create={() => { setNotice(""); setAdding(true); }}>
-        <ListUndo />
           <IconButton
             name="search"
             label="Поиск по задачам"
@@ -532,7 +519,7 @@ export function TaskPanel({
             }}
           />
       </LibraryHeader>
-      <ScrollView
+      <SwipeScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         directionalLockEnabled
@@ -671,7 +658,7 @@ export function TaskPanel({
           </View>
         )}
         {more && <More colors={colors} onPress={() => setLimit((n) => n + 60)} />}
-      </ScrollView>
+      </SwipeScrollView>
       {active && filters && (
         <Sheet colors={colors} title="Срок" close={() => setFilters(false)}>
           {(Object.keys(timeScopes) as TimeFilter[]).map((key) => (

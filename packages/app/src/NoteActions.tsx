@@ -8,11 +8,11 @@ import type { NoteSummary } from "./types";
 import type { NotesRepository } from "./repository";
 import { normalize, dayLabel } from "./library";
 import { dailyNoteDate, localDateKey } from "./daily";
-import { trashTitle } from "./trash";
+import { noteDeletion, trashTitle } from "./trash";
 
 export type NoteCommands = {
   pin: (id: string, value: boolean) => void;
-  remove: (id: string) => void;
+  prepareDelete: (id: string) => () => void;
   child: (id: string) => void;
   asTask?: (id: string) => void;
 };
@@ -28,37 +28,38 @@ export function NoteActions({
   colors: AppColors;
   commands: NoteCommands;
   open: () => void;
-  children: (props: PressableProps) => ReactNode;
+  children: (props: PressableProps, canTap: () => boolean) => ReactNode;
 }) {
-  const [menu, setMenu] = useState(false);
+  const [menu, setMenu] = useState<{ note: NoteSummary; requestDelete: () => void }>();
   const favorite = note.favorite;
   const label = favorite ? "Убрать из избранного" : "В избранное";
   const toggle = () => commands.pin(note.id, !favorite);
   const run = (action: () => void) => {
-    setMenu(false);
+    setMenu(undefined);
     action();
   };
   return (
     <>
       <SwipeActions
         colors={colors}
-        menu={() => setMenu(true)}
+        revision={JSON.stringify([note.id, note.updatedAt, note.title, note.favorite])}
+        menu={() => setMenu({ note, requestDelete: commands.prepareDelete(note.id) })}
         menuID={"actions-" + note.id}
         menuLabel={"Действия · " + (note.title || "Без названия")}
         open={open}
         right={{ icon: "pin", label, hint: favorite ? "Открепить" : "Закрепить", run: toggle }}
         left={{
           icon: "trash2",
-          label: "В корзину",
-          hint: "В корзину",
+          label: "Удалить",
+          hint: "Удалить",
           danger: true,
-          run: () => commands.remove(note.id),
+          prepare: () => commands.prepareDelete(note.id),
         }}
       >
         {children}
       </SwipeActions>
       {menu && (
-        <Sheet colors={colors} title={note.title || "Без названия"} close={() => setMenu(false)}>
+        <Sheet colors={colors} title={menu.note.title || "Без названия"} close={() => setMenu(undefined)}>
           <Action colors={colors} label="Открыть" icon="file-text" onPress={() => run(open)} />
           <Action
             colors={colors}
@@ -88,15 +89,45 @@ export function NoteActions({
           )}
           <Action
             colors={colors}
-            label="В корзину"
+            label="Удалить"
             icon="trash2"
             danger
             testID="row-delete"
-            onPress={() => run(() => commands.remove(note.id))}
+            onPress={() => run(menu.requestDelete)}
           />
         </Sheet>
       )}
     </>
+  );
+}
+
+export function ConfirmNoteDeletion({ note, colors, close, confirm, recording }: {
+  note: NoteSummary;
+  colors: AppColors;
+  close: () => void;
+  confirm: () => boolean;
+  recording?: boolean;
+}) {
+  const [changed, setChanged] = useState(false);
+  const { title, detail } = noteDeletion(note);
+  return (
+    <Sheet colors={colors} title={title} close={close}>
+      <Text style={{ color: colors.text, fontSize: 17, lineHeight: 24 }} numberOfLines={3}>
+        {note.dailyDate ? dayLabel(note.dailyDate) : note.title.trim() || "Без названия"}
+      </Text>
+      {recording || changed ? (
+        <Text accessibilityRole="alert" style={{ color: colors.danger }}>
+          {recording ? "Сначала заверши запись встречи." : "Запись изменилась или недоступна. Открой её заново."}
+        </Text>
+      ) : (
+        <>
+          <Text style={{ color: colors.muted }}>{detail}</Text>
+          <Action colors={colors} label="В корзину" icon="trash2" danger testID="confirm-delete-note"
+            onPress={() => { if (!confirm()) setChanged(true); }} />
+        </>
+      )}
+      <Action colors={colors} label="Отмена" testID="cancel-delete-note" onPress={close} />
+    </Sheet>
   );
 }
 

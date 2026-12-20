@@ -24,8 +24,10 @@ export function Segment<T extends string>({
   value,
   onChange,
   prefix,
+  emphasize = false,
 }: {
   colors: AppColors;
+  emphasize?: boolean;
   options: { key: T; label: string; count?: number }[];
   value: T;
   onChange: (value: T) => void;
@@ -54,7 +56,7 @@ export function Segment<T extends string>({
               stacked && { flexDirection: "column", gap: 0 },
               {
                 opacity: pressed ? 0.65 : 1,
-                backgroundColor: selected ? colors.surface : "transparent",
+                backgroundColor: selected ? (emphasize ? colors.lime : colors.surface) : "transparent",
               },
             ]}
           >
@@ -63,7 +65,7 @@ export function Segment<T extends string>({
               minimumFontScale={0.85}
               numberOfLines={1}
               style={{
-                color: selected ? colors.text : colors.muted,
+                color: selected ? (emphasize ? colors.onLime : colors.text) : colors.muted,
                 fontSize: width < 360 ? 13 : 14,
                 fontWeight: selected ? "600" : "500",
                 flexShrink: 1,
@@ -100,6 +102,14 @@ export function TaskCheck({
       accessibilityState={{ checked: task.checked, disabled }}
       disabled={disabled}
       {...webA11y({ checked: task.checked, disabled })}
+      {...(Platform.OS === "web" && {
+        onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+          // RN Web maps Enter to onPress but handles Space only for buttons.
+          if (disabled || event.defaultPrevented || event.key !== " " || event.currentTarget.tagName === "BUTTON") return;
+          event.preventDefault();
+          if (!event.repeat) onPress();
+        },
+      })}
       onPress={() => {
         haptic();
         onPress();
@@ -147,7 +157,9 @@ export function TaskSheet({
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const link = webLink(url.trim());
-  const canEdit = !task || task.canRename;
+  const canEdit = !task || (!inPage && task.canRename);
+  const canDetach = !!task && inPage && !task.path &&
+    !repository.getSnapshot().notes.find((n) => n.id === task.noteId)?.content.attrs?.taskSourceId;
   const save = (title = text, openPage = false) => {
     if (canEdit && !title.trim()) return;
     if (url.trim() && !link) return setError("Введи полный адрес с http:// или https://.");
@@ -191,10 +203,10 @@ export function TaskSheet({
           label="Оставить заметку"
           testID="confirm-note-only"
           onPress={() => {
-            if (repository.removeTaskProperties(task.noteId)) close();
+            if (repository.removeTaskProperties(task.noteId, task)) close();
             else {
               setConfirm(false);
-              setError("Не удалось изменить свойства заметки.");
+              setError("Не удалось изменить свойства. Открой задачу заново.");
             }
           }}
         />
@@ -244,6 +256,7 @@ export function TaskSheet({
       <View style={controls.row}>
         <Segment
           colors={colors}
+          emphasize
           prefix="task-status"
           value={status}
           onChange={setStatus}
@@ -291,6 +304,9 @@ export function TaskSheet({
           {link && <LinkChoices links={[link]} colors={colors} testID="open-task-url" />}
         </>
       )}
+      {task && (!inPage || task.path || canDetach) && (
+        <View style={{ borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth, marginTop: 6 }} />
+      )}
       {!!task?.path && (
         <Action
           colors={colors}
@@ -304,10 +320,7 @@ export function TaskSheet({
           }}
         />
       )}
-      {task &&
-        inPage &&
-        !task.path &&
-        !repository.getSnapshot().notes.find((n) => n.id === task.noteId)?.content.attrs?.taskSourceId && (
+      {canDetach && (
           <Action
             colors={colors}
             label="Убрать из задач"
@@ -340,7 +353,7 @@ export function TaskContext({
   repository: NotesRepository;
   onOpen: OpenSource;
 }) {
-  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<Task>();
   const overdue = task.date && task.date < localDateKey() && !task.checked;
   return (
     <View testID="task-properties" style={[styles.context, { borderColor: colors.line }]}>
@@ -351,7 +364,7 @@ export function TaskContext({
         style={[controls.row, { minHeight: 44, flexShrink: 1 }]}
         onPress={() => {
           Keyboard.dismiss();
-          setOpen(true);
+          setEditing(task);
         }}
       >
         <View style={[styles.status, { backgroundColor: task.checked ? colors.limeSoft : colors.tool }]}>
@@ -387,12 +400,12 @@ export function TaskContext({
       {task.sourceUrl && (
         <LinkChoices links={[webLink(task.sourceUrl)!]} colors={colors} testID="task-external-source" />
       )}
-      {open && (
+      {editing && (
         <TaskSheet
           colors={colors}
-          task={task}
+          task={editing}
           inPage
-          close={() => setOpen(false)}
+          close={() => setEditing(undefined)}
           repository={repository}
           onOpen={onOpen}
         />

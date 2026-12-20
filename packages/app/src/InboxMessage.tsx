@@ -5,11 +5,11 @@ import {
   StyleSheet,
   Text,
   View,
-  type GestureResponderEvent,
   type PressableProps,
 } from "react-native";
 import { PhotoPreview } from "./PhotoViews";
 import { SwipeActions } from "./SwipeActions";
+import { useHorizontalDrag } from "./horizontal";
 import { Icon } from "./Ui";
 import type { DailyCapture } from "./daily";
 import { deliveryIcons, deliveryLabels, type Delivery } from "./delivery";
@@ -36,6 +36,7 @@ export const InboxMessage = memo(function InboxMessage({
   recording,
   position,
   act,
+  revision,
   favorite,
   seek,
   caption,
@@ -61,9 +62,11 @@ export const InboxMessage = memo(function InboxMessage({
   deviceIcon?: "monitor" | "smartphone";
   position?: number;
   seek: (id: string, milliseconds: number) => void;
-  act: (id: string, action: MessageAction) => void;
+  revision: string;
+  act: (id: string, action: MessageAction, revision: string) => void;
 }) {
   const voice = item.kind === "audio";
+  const command = (action: MessageAction) => act(item.id, action, revision);
   const duration = item.durationMs ?? 0;
   const scrubbable =
     !!item.audioId && !interactionDisabled && !recording && position !== undefined && duration > 0;
@@ -101,11 +104,11 @@ export const InboxMessage = memo(function InboxMessage({
       <SwipeActions
         colors={colors}
         disabled={interactionDisabled}
-        hoverActions={!voice && !photoOnly}
+        revision={revision}
         menuID={"capture-actions-" + item.id}
-        menuLabel="Действия с сообщением"
-        open={() => act(item.id, missing || (voice && recording) ? "menu" : "open")}
-        menu={() => act(item.id, "menu")}
+        menuLabel={"Действия с сообщением · " + (label.slice(0, 60) || time)}
+        open={() => command(missing || (voice && recording) ? "menu" : "open")}
+        menu={() => command("menu")}
         right={
           missing || scrubbable || empty
             ? undefined
@@ -114,20 +117,21 @@ export const InboxMessage = memo(function InboxMessage({
                   icon: "pin",
                   label: pin,
                   hint: pin,
-                  run: () => act(item.id, "pin"),
+                  run: () => command("pin"),
                 }
               : item.kind === "text"
                 ? {
                     icon: "circle-check",
                     label: "Сделать задачей",
-                    hint: "В задачи",
-                    run: () => act(item.id, "task"),
+                    hint: "В задачу",
+                    quick: true,
+                    run: () => command("task"),
                   }
                 : {
                     icon: "file-text",
                     label: "Продолжить в заметке",
                     hint: "В заметку",
-                    run: () => act(item.id, "note"),
+                    run: () => command("note"),
                   }
         }
         left={
@@ -138,7 +142,7 @@ export const InboxMessage = memo(function InboxMessage({
                 label: "Удалить",
                 hint: "Удалить",
                 danger: true,
-                run: () => act(item.id, "delete"),
+                run: () => command("delete"),
               }
         }
       >
@@ -168,6 +172,7 @@ export const InboxMessage = memo(function InboxMessage({
                 </View>
               </Pressable>
               <VoiceTrack
+                key={item.audioId}
                 id={item.id}
                 colors={colors}
                 duration={duration}
@@ -279,61 +284,35 @@ function VoiceTrack({
   const [preview, setPreview] = useState<number>();
   const elapsed = scrubbable ? (preview ?? position) : 0;
   const progress = Math.max(0, Math.min(1, elapsed / Math.max(1, duration)));
-  const drag = useRef<{
-    x: number;
-    y: number;
-    left: number;
-    dragging: boolean;
-  } | null>(null);
-  const at = (e: GestureResponderEvent) => {
-    const start = drag.current;
-    if (!start || !track.current || !scrubbable) return;
-    return Math.max(0, Math.min(1, (e.nativeEvent.pageX - start.left) / track.current)) * duration;
-  };
-  const cancel = () => {
-    drag.current = null;
-    setPreview(undefined);
-  };
+  const drag = useRef<{ x: number; moved: boolean; ms?: number }>({ x: 0, moved: false });
+  const handlers = useHorizontalDrag({
+    enabled: scrubbable,
+    begin: x => { drag.current = { x, moved: false }; },
+    canStart: () => track.current > 0,
+    moved: () => { drag.current.moved = true; },
+    move: dx => {
+      const progress = (drag.current.x + dx) / track.current;
+      drag.current.ms = Math.max(0, Math.min(1, progress)) * duration;
+      setPreview(drag.current.ms);
+    },
+    finish: commit => {
+      setPreview(undefined);
+      if (commit && scrubbable && drag.current.ms !== undefined) jump(drag.current.ms);
+    },
+  });
   return (
     <>
       <View
+        {...handlers}
         style={styles.track}
         onLayout={(e) => {
           track.current = e.nativeEvent.layout.width;
         }}
-        onStartShouldSetResponderCapture={(event) => {
-          if (!scrubbable || !canTap()) return false;
-          const { pageX: x, pageY: y, locationX } = event.nativeEvent;
-          const left =
-            Platform.OS === "web"
-              ? (event.currentTarget as unknown as HTMLElement).getBoundingClientRect().left + window.scrollX
-              : x - locationX;
-          drag.current = { x, y, left, dragging: false };
-          return false;
-        }}
-        onMoveShouldSetResponderCapture={({ nativeEvent: e }) => {
-          const start = drag.current;
-          if (!start || !scrubbable || !canTap()) return false;
-          const dx = Math.abs(e.pageX - start.x),
-            dy = Math.abs(e.pageY - start.y);
-          if (dy > 8 && dy >= dx) drag.current = null;
-          return dx > 6 && dx > dy * 1.35;
-        }}
-        onResponderGrant={(event) => {
-          if (drag.current) drag.current.dragging = true;
-          setPreview(at(event));
-        }}
-        onResponderMove={(event) => setPreview(at(event))}
-        onResponderRelease={(event) => {
-          const ms = at(event);
-          cancel();
-          if (ms !== undefined && canTap()) jump(ms);
-        }}
-        onResponderTerminate={cancel}
       >
         <Pressable
           testID={"voice-progress-" + id}
           accessible={scrubbable}
+          {...(Platform.OS === "web" && !scrubbable ? { tabIndex: -1 as const, "aria-hidden": true } : {})}
           accessibilityLabel="Позиция в голосовом сообщении"
           disabled={disabled}
           accessibilityRole={scrubbable ? "adjustable" : undefined}
@@ -372,11 +351,13 @@ function VoiceTrack({
                 },
               }
             : {})}
-          onLongPress={open.onLongPress}
+          onLongPress={event => {
+            if (!scrubbable || !drag.current.moved) open.onLongPress?.(event);
+          }}
           delayLongPress={open.delayLongPress}
           onPress={(event) => {
-            if (!canTap() || drag.current?.dragging) return;
             if (!scrubbable) return open.onPress?.(event);
+            if (drag.current.moved || !canTap()) return;
             if (Platform.OS === "web") {
               const rect = (event.currentTarget as unknown as HTMLElement).getBoundingClientRect();
               const x = (event.nativeEvent as unknown as MouseEvent).clientX - rect.left;

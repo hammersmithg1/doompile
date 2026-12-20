@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { EventActions } from "./PlanActions";
+import { useDismissSwipe } from "./SwipeActions";
 import { LinkChoices } from "./LinkChoices";
 import { documentLinks } from "../../editor/src/external-links";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
@@ -12,6 +14,7 @@ import {
   initialMeeting,
   localTime,
   meetingBrief,
+  occurrenceDraft,
   overlaps,
   planValid,
   repeats,
@@ -65,14 +68,15 @@ export function MeetingSheet({
   const [wholeDay, setWholeDay] = useState(allDay(values));
   const [customDuration, setCustomDuration] = useState(false);
   const [more, setMore] = useState(false);
-  const child = event && event.rootId !== event.note.id;
+  const child = event && (event.virtual || event.rootId !== event.note.id);
   const draft = {
     ...values,
     time: wholeDay ? "00:00" : formattedTime(time),
     minutes: wholeDay ? 1440 : values.minutes,
   };
   const valid = planValid(draft);
-  const conflicts = overlaps(index, draft, event);
+  const startConflict = !!event && index.seriesStartConflict(event, draft);
+  const conflicts = startConflict ? [] : overlaps(index, draft, event);
   const change = (patch: Partial<MeetingDraft>) => {
     setFailed(false);
     set((prev) => ({ ...prev, ...patch }));
@@ -91,26 +95,28 @@ export function MeetingSheet({
     <Sheet
       colors={colors}
       close={close}
-      title={event ? "Изменить встречу" : "Новая встреча"}
+      title={removingSeries ? "Изменить серию" : event ? "Изменить встречу" : "Новая встреча"}
       footer={
         <>
-          {failed && (
+          {(failed || startConflict) && (
             <Text
               accessibilityRole="alert"
               testID="meeting-save-error"
               style={{ color: colors.danger, marginBottom: 8 }}
             >
-              Не удалось сохранить встречу. Проверь размер заметки и параметры повтора.
+              {startConflict
+                ? "Эта дата уже занята или исключена из серии. Выбери другую дату начала."
+                : "Не удалось сохранить встречу. Проверь, не изменились ли заметка или параметры повтора."}
             </Text>
           )}
           <Action
             colors={colors}
             icon={event ? "check" : "calendar"}
             primary
-            disabled={!valid}
+            disabled={!valid || startConflict}
             testID="meeting-save"
             label={event ? "Сохранить" : "Создать встречу"}
-            onPress={() => valid && submit(() => save(draft))}
+            onPress={() => valid && !startConflict && submit(() => save(draft))}
           />
         </>
       }
@@ -383,6 +389,45 @@ export function MeetingSheet({
   );
 }
 
+export function OccurrenceSheet({
+  event, colors, index, repository, close,
+}: {
+  event: Event;
+  colors: AppColors;
+  index: AgendaIndex;
+  repository: NotesRepository;
+  close: () => void;
+}) {
+  const [series, setSeries] = useState(false);
+  if (!event.virtual && event.repeat !== "none" && !series) {
+    return (
+      <Sheet colors={colors} title="Первая встреча серии" close={close}>
+        <Text style={{ color: colors.text, fontSize: 17, fontWeight: "600" }}>{event.title}</Text>
+        <Text style={{ color: colors.muted, fontSize: 16, lineHeight: 23 }}>
+          Эта встреча задаёт расписание серии. Уже открытые встречи сохранят свои даты и заметки.
+        </Text>
+        <Action colors={colors} icon="calendar" label="Изменить расписание серии"
+          testID="edit-series" onPress={() => setSeries(true)} />
+        <Action colors={colors} label="Отмена" onPress={close} />
+      </Sheet>
+    );
+  }
+  return (
+    <MeetingSheet
+      index={index}
+      colors={colors}
+      date={event.date}
+      event={occurrenceDraft(event)}
+      close={close}
+      save={(draft) => {
+        if (!repository.editOccurrence(event, draft, series)) return false;
+        close();
+        return true;
+      }}
+    />
+  );
+}
+
 export function DayActions({ colors, disabled, date, onCreate, quickTask }: {
   colors: AppColors;
   disabled: boolean;
@@ -416,6 +461,7 @@ export function DayAgenda({
   events,
   colors,
   onOpen,
+  onEdit,
   onCreate,
   disabled,
   date,
@@ -425,6 +471,7 @@ export function DayAgenda({
 }: {
   events: Event[];
   colors: AppColors;
+  onEdit: (event: Event) => void;
   onOpen: (event: Event) => void;
   onCreate: () => void;
   disabled: boolean;
@@ -459,51 +506,61 @@ export function DayAgenda({
       {shown.map((item) => {
         const current = happeningNow(item, today, now);
         return (
-          <Pressable
+          <EventActions
             key={item.rootId + item.occurrence}
-            testID={"event-" + item.rootId + "-" + item.occurrence}
+            event={item}
+            colors={colors}
             disabled={disabled}
-            accessibilityLabel={(allDay(item) ? "Весь день" : item.time) + " " + item.title}
-            accessibilityRole="button"
-            onPress={() => onOpen(item)}
-            style={({ pressed }) => [
-              styles.event,
-              { backgroundColor: current ? colors.limeSoft : colors.surface, opacity: pressed ? 0.65 : 1 },
-            ]}
+            open={() => onOpen(item)}
+            menu={() => onEdit(item)}
           >
-            <View style={{ gap: 3, width: 61 }}>
-              <Text
-                style={{ color: colors.text, fontVariant: ["tabular-nums"], fontSize: 16, fontWeight: "600" }}
+            {(control) => (
+              <Pressable
+                {...control}
+                testID={"event-" + item.rootId + "-" + item.occurrence}
+                disabled={disabled}
+                accessibilityLabel={(allDay(item) ? "Весь день" : item.time) + " " + item.title}
+                accessibilityRole="button"
+                style={({ pressed }) => [
+                  styles.event,
+                  { backgroundColor: current ? colors.limeSoft : colors.surface, opacity: pressed ? 0.65 : 1 },
+                ]}
               >
-                {allDay(item) ? "Весь" : item.time}
-              </Text>
-              <Text style={{ color: colors.muted, fontVariant: ["tabular-nums"], fontSize: 12 }}>
-                {allDay(item) ? "день" : endsAt(item)}
-              </Text>
-            </View>
-            <View
-              style={{
-                width: 3,
-                height: 34,
-                borderRadius: 3,
-                backgroundColor: current ? colors.accent : colors.send,
-              }}
-            />
-            <View style={{ flex: 1, gap: 3 }}>
-              <Text
-                numberOfLines={2}
-                style={{ color: colors.text, fontSize: 16, fontWeight: "600", lineHeight: 21 }}
-              >
-                {item.title}
-              </Text>
-              {(item.repeat !== "none" || item.note.id !== item.rootId || current) && (
-                <Text style={{ color: colors.muted, fontSize: 12 }}>
-                  {current ? "Сейчас" : item.note.id !== item.rootId ? "Встреча серии" : repeats[item.repeat]}
-                </Text>
-              )}
-            </View>
-            <Icon name="chevron-right" size={18} color={colors.muted} />
-          </Pressable>
+                <View style={{ gap: 3, width: 61 }}>
+                  <Text
+                    style={{ color: colors.text, fontVariant: ["tabular-nums"], fontSize: 16, fontWeight: "600" }}
+                  >
+                    {allDay(item) ? "Весь" : item.time}
+                  </Text>
+                  <Text style={{ color: colors.muted, fontVariant: ["tabular-nums"], fontSize: 12 }}>
+                    {allDay(item) ? "день" : endsAt(item)}
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    width: 3,
+                    height: 34,
+                    borderRadius: 3,
+                    backgroundColor: current ? colors.accent : colors.send,
+                  }}
+                />
+                <View style={{ flex: 1, gap: 3 }}>
+                  <Text
+                    numberOfLines={2}
+                    style={{ color: colors.text, fontSize: 16, fontWeight: "600", lineHeight: 21 }}
+                  >
+                    {item.title}
+                  </Text>
+                  {(item.repeat !== "none" || item.note.id !== item.rootId || current) && (
+                    <Text style={{ color: colors.muted, fontSize: 12 }}>
+                      {current ? "Сейчас" : item.note.id !== item.rootId ? "Встреча серии" : repeats[item.repeat]}
+                    </Text>
+                  )}
+                </View>
+                <Icon name="chevron-right" size={18} color={colors.muted} />
+              </Pressable>
+            )}
+          </EventActions>
         );
       })}
       {events.length > limit && (
@@ -708,11 +765,13 @@ export function Upcoming({
   date,
   colors,
   onOpen,
+  onEdit,
   onDay,
 }: {
   index: AgendaIndex;
   date: string;
   colors: AppColors;
+  onEdit: (event: Event) => void;
   onOpen: (event: Event) => void;
   onDay: (day: string) => void;
 }) {
@@ -724,19 +783,28 @@ export function Upcoming({
         В ближайшие 7 дней
       </Text>
       {items.slice(0, 6).map((item) => (
-        <Pressable
+        <EventActions
           key={item.rootId + item.occurrence}
-          accessibilityRole="button"
-          onPress={() => onOpen(item)}
-          style={({ pressed }) => [controls.row, { minHeight: 46, opacity: pressed ? 0.6 : 1 }]}
+          event={item}
+          colors={colors}
+          open={() => onOpen(item)}
+          menu={() => onEdit(item)}
         >
-          <Text style={{ fontVariant: ["tabular-nums"], fontSize: 13, color: colors.muted, width: 80 }}>
-            {dayLabel(item.date).replace(/ \d{4}$/, "") + "\n" + (allDay(item) ? "Весь день" : item.time)}
-          </Text>
-          <Text numberOfLines={2} style={{ flex: 1, color: colors.text, fontSize: 15, lineHeight: 20 }}>
-            {item.title}
-          </Text>
-        </Pressable>
+          {(control) => (
+            <Pressable
+              {...control}
+              accessibilityRole="button"
+              style={({ pressed }) => [controls.row, { minHeight: 46, opacity: pressed ? 0.6 : 1 }]}
+            >
+              <Text style={{ fontVariant: ["tabular-nums"], fontSize: 13, color: colors.muted, width: 80 }}>
+                {dayLabel(item.date).replace(/ \d{4}$/, "") + "\n" + (allDay(item) ? "Весь день" : item.time)}
+              </Text>
+              <Text numberOfLines={2} style={{ flex: 1, color: colors.text, fontSize: 15, lineHeight: 20 }}>
+                {item.title}
+              </Text>
+            </Pressable>
+          )}
+        </EventActions>
       ))}
       {items.length > 6 && (
         <Choice label={"Ещё " + (items.length - 6)} colors={colors} onPress={() => onDay(items[6].date)} />
@@ -775,6 +843,7 @@ export function WeekAgenda({
   colors,
   onDay,
   onOpen,
+  onEdit,
   add,
   close,
 }: {
@@ -783,11 +852,13 @@ export function WeekAgenda({
   day: string;
   colors: AppColors;
   onDay: (date: string) => void;
+  onEdit: (event: Event) => void;
   onOpen: (item: Event) => void;
   add: (date: string) => void;
   close: () => void;
 }) {
   const [start, setStart] = useState(day);
+  useDismissSwipe(start);
   const today = localDateKey();
   function label(date: string) {
     const value = shortDay.format(dateFromKey(date));
@@ -861,30 +932,39 @@ export function WeekAgenda({
               />
             </View>
             {events.map((item) => (
-              <Pressable
+              <EventActions
                 key={item.rootId + item.occurrence}
-                accessibilityRole="button"
-                testID={"week-event-" + item.rootId + "-" + item.occurrence}
-                onPress={() => onOpen(item)}
-                style={({ pressed }) => [
-                  controls.row,
-                  {
-                    minHeight: 46,
-                    backgroundColor: pressed ? colors.line : colors.tool,
-                    paddingVertical: 9,
-                    paddingHorizontal: 12,
-                    borderRadius: 12,
-                  },
-                ]}
+                event={item}
+                colors={colors}
+                open={() => onOpen(item)}
+                menu={() => onEdit(item)}
               >
-                <Text style={{ fontVariant: ["tabular-nums"], fontSize: 13, color: colors.muted, width: 61 }}>
-                  {allDay(item) ? "Весь день" : item.time + "\n" + endsAt(item)}
-                </Text>
-                <Text style={{ flex: 1, fontSize: 16, color: colors.text, lineHeight: 21 }} numberOfLines={2}>
-                  {item.title}
-                </Text>
-                <Icon name="chevron-right" size={16} color={colors.muted} />
-              </Pressable>
+                {(control) => (
+                  <Pressable
+                    {...control}
+                    accessibilityRole="button"
+                    testID={"week-event-" + item.rootId + "-" + item.occurrence}
+                    style={({ pressed }) => [
+                      controls.row,
+                      {
+                        minHeight: 46,
+                        backgroundColor: pressed ? colors.line : colors.tool,
+                        paddingVertical: 9,
+                        paddingHorizontal: 12,
+                        borderRadius: 12,
+                      },
+                    ]}
+                  >
+                    <Text style={{ fontVariant: ["tabular-nums"], fontSize: 13, color: colors.muted, width: 61 }}>
+                      {allDay(item) ? "Весь день" : item.time + "\n" + endsAt(item)}
+                    </Text>
+                    <Text style={{ flex: 1, fontSize: 16, color: colors.text, lineHeight: 21 }} numberOfLines={2}>
+                      {item.title}
+                    </Text>
+                    <Icon name="chevron-right" size={16} color={colors.muted} />
+                  </Pressable>
+                )}
+              </EventActions>
             ))}
           </View>
         );

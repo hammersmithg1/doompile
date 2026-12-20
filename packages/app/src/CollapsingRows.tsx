@@ -7,7 +7,7 @@ type Exit = { child: ReactElement; index: number };
 export const RemovedRows = createContext<readonly string[] | undefined>(undefined);
 
 /** Keep a removed row only while its old space closes. Data and its receipt
- * must have left the source list first. An immediate Undo reuses the same key. */
+ * must have left the source list first. Restoration reuses the same key. */
 export function CollapsingRows({ children }: { children: ReactElement[] }) {
   const reduce = useContext(SwipeScope)?.reduce;
   const removed = useContext(RemovedRows);
