@@ -239,7 +239,15 @@ export function agendaIndex(notes: Note[]) {
     events
       .filter((e) => e.rootId === current.rootId && e.occurrence < current.occurrence)
       .sort((a, b) => b.occurrence.localeCompare(a.occurrence));
-  return { on, nearby, series, events, before };
+  // A moved occurrence owns its original slot even on a different day.
+  // Allow edits to an older root already hidden by an exception.
+  const seriesStartConflict = (original: Event, draft: Plan) => {
+    if (original.virtual || original.rootId !== original.note.id || original.date === draft.date ||
+        draft.repeat === "none") return false;
+    return slots.has(original.rootId + "/" + draft.date) ||
+      !!(original.except?.includes(draft.date) || draft.except?.includes(draft.date));
+  };
+  return { on, nearby, series, events, before, seriesStartConflict };
 }
 export type AgendaIndex = ReturnType<typeof agendaIndex>;
 

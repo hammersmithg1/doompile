@@ -614,7 +614,8 @@ export class NotesRepository {
     const target = item.noteId ? this.notes.get(item.noteId) : undefined;
     const kind = deletionFor(item, date, target);
     if (kind !== expected || kind === "unlink" || (expectedTarget &&
-        (!target || target.id !== expectedTarget.id || !equal(target.content, expectedTarget.content)))) return "";
+        (!target || target.id !== expectedTarget.id || target.title !== expectedTarget.title ||
+          !equal(target.content, expectedTarget.content)))) return "";
     const changed = this.changedDocument(daily, { ...daily.content, content: blocks.filter((_, i) => i !== index) });
     const trashedAt = new Date().toISOString();
     const receipt = { trashedAt, trashKind: kind, trashDay: date, trashIndex: index };
@@ -813,9 +814,11 @@ export class NotesRepository {
     }));
   }
 
-  removeTaskProperties(id: string) {
+  removeTaskProperties(id: string, expected?: Task) {
     const note = this.notes.get(id);
-    if (!note || note.deletedAt || inTrash(note) || !isTaskNote(note) || taskOriginKey(note)) return false;
+    if (!note || note.deletedAt || inTrash(note) || taskOriginKey(note)) return false;
+    const task = pageTask(note);
+    if (!task || (expected && (expected.key !== task.key || !currentTask(task, expected)))) return false;
     const attrs = { ...note.content.attrs };
     for (const field of ["taskOnly", "taskPinned", "taskStatus", "taskDeadline", "taskUrl"]) delete attrs[field];
     return this.saveDraftNotes(this.changedDocument(note, { ...note.content, attrs }));
@@ -910,16 +913,27 @@ export class NotesRepository {
     return edits;
   }
 
-  schedule(plan: MeetingDraft, id?: string): string {
+  // Validate document forms against the note itself. A series root can
+  // still be opened from the library when its first slot is hidden.
+  private scheduleTarget(id: string, expected?: Note) {
+    const note = this.notes.get(id);
+    if (!note || note.deletedAt || inTrash(note) || dailyNoteDate(note)) return;
+    if (expected && (expected.id !== id || expected.title !== note.title || !equal(expected.content, note.content))) return;
+    return note;
+  }
+
+  schedule(plan: MeetingDraft, id?: string, expected?: Note): string {
     if (!this.writable) return "";
     if (!id) {
       const note = newNote();
       return this.saveDraftNotes(this.changedDocument(note, meetingDocument(note.id, plan))) ? note.id : "";
     }
-    const note = this.notes.get(id);
-    if (!note || note.deletedAt || inTrash(note)) return "";
+    const note = this.scheduleTarget(id, expected);
+    if (!note) return "";
     const current = eventForNote(note);
-    if (dailyNoteDate(note) || (current && current.rootId !== id && plan.repeat !== "none")) return "";
+    if (current && current.rootId !== id && plan.repeat !== "none") return "";
+    if (current && current.rootId === id && current.date !== plan.date &&
+        agendaIndex(this.currentIndex().notes).seriesStartConflict(current, plan)) return "";
     const template = meetingDocument(id, plan);
     const first = note.content.content?.[0]?.type === "meeting" ? note.content.content[0] : undefined;
     const block = template.content![0];
@@ -1007,8 +1021,8 @@ export class NotesRepository {
     });
   }
   // Removing a date from the agenda preserves any existing minutes and audio.
-  unschedule(id: string) {
-    const note = this.notes.get(id);
+  unschedule(id: string, expected?: Note) {
+    const note = this.scheduleTarget(id, expected);
     if (!note || !eventForNote(note)) return false;
     const root = this.skippedOccurrence(note, true);
     const updates: Note[] = root ? [root] : [];

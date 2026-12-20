@@ -399,6 +399,22 @@ test("normal notes can gain task properties without replacing rich content or th
   assert.equal(find(id).content.attrs?.taskDeadline, undefined);
 });
 
+test("a stale task sheet cannot overwrite or remove newer properties", async () => {
+  const { repo, notes, find } = await fixture();
+  const id = repo.createTask("Черновик");
+  const [shown] = library(notes()).tasks;
+  assert.ok(repo.patchTask(shown, { sourceUrl: "https://example.org/a" }));
+  const updated = find(id);
+  assert.equal(repo.patchTask(shown, { pinned: true }), false);
+  assert.equal(repo.removeTaskProperties(id, shown), false);
+  assert.deepEqual(find(id), updated);
+  const [fresh] = library(notes()).tasks;
+  const body = [...updated.content.content!, paragraph("Текст из другого окна")];
+  repo.update(id, { content: { ...updated.content, content: body } });
+  assert.equal(repo.removeTaskProperties(id, fresh), true);
+  assert.deepEqual(find(id).content.content, body);
+});
+
 test("restoring a day rejoins task pages and preserves new arrivals on the reused day", async () => {
   const { repo, notes } = await fixture();
   const day = repo.ensureDaily(date);
@@ -868,6 +884,60 @@ test("series changes require explicit scope and stale properties cannot overwrit
   assert.equal(repo.editOccurrence(occurrence, { ...occurrence, time: "14:00" }), false);
   assert.equal(eventForNote(find(single))!.time, "18:00");
   assert.equal(eventForNote(find(id))!.time, "12:00");
+});
+
+test("a stale meeting sheet cannot replace a newer schedule on the same document", async () => {
+  const { repo, find } = await fixture();
+  const id = repo.create();
+  const shown = find(id);
+  assert.equal(repo.schedule(plan, id, shown), id);
+  const updated = find(id);
+  assert.equal(repo.schedule({ ...plan, repeat: "none" }, id, shown), "");
+  assert.deepEqual(find(id), updated);
+  assert.equal(repo.schedule({ ...plan, time: "15:00" }, id, updated), id);
+  assert.equal(repo.schedule({ ...plan, time: "16:00" }, id, updated), "");
+  assert.equal(eventForNote(find(id))?.time, "15:00");
+});
+
+test("a stale meeting removal cannot cancel a new series or change a trashed document", async () => {
+  const { repo, find } = await fixture();
+  const id = repo.schedule({ ...plan, repeat: "none" });
+  const shown = find(id);
+  assert.equal(repo.schedule(plan, id), id);
+  const updated = find(id);
+  assert.equal(repo.unschedule(id, shown), false);
+  assert.deepEqual(find(id), updated);
+  assert.ok(repo.trashNote(id));
+  assert.equal(repo.unschedule(id, updated), false);
+  assert.ok(repo.restoreTrash(id));
+  assert.equal(eventForNote(find(id))?.repeat, "weekly");
+});
+
+for (const state of ["opened", "moved", "excluded"] as const) {
+  test("a series start cannot replace an occurrence that was " + state, async () => {
+    const { repo, notes, find } = await fixture();
+    const id = repo.schedule(plan);
+    const child = repo.openOccurrence(agendaIndex(notes()).on(next)[0]);
+    if (state === "moved") {
+      assert.equal(repo.schedule({ ...plan, date: "2026-12-19", repeat: "none" }, child), child);
+    } else if (state === "excluded") assert.ok(repo.unschedule(child));
+    const root = eventForNote(find(id))!;
+    const before = notes();
+    assert.equal(repo.editOccurrence(root, { ...root, date: next }, true), false);
+    assert.deepEqual(notes(), before);
+    assert.equal(repo.editOccurrence(root, { ...root, date: "2026-12-25" }, true), true);
+    assert.equal(agendaIndex(notes()).on("2026-12-25")[0].note.id, id);
+  });
+}
+
+test("a hidden series root can still be edited from its document", async () => {
+  const { repo, notes, find } = await fixture();
+  const id = repo.schedule({ ...plan, except: [date] });
+  assert.equal(agendaIndex(notes()).on(date).length, 0);
+  const root = eventForNote(find(id))!;
+  assert.equal(repo.schedule({ ...root, time: "15:00" }, id, root.note), id);
+  assert.equal(agendaIndex(notes()).on(next)[0].time, "15:00");
+  assert.equal(repo.unschedule(id, find(id)), true);
 });
 
 test("one meeting per occurrence, carry only preparation, reschedule just one and retain audio", async () => {
