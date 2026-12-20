@@ -1,6 +1,7 @@
 import { NativeEventEmitter, NativeModules } from "react-native";
 import type {
   AudioRecording,
+  PendingRecordings,
   RecordingDriver,
   RecordingDriverState,
   RecordingKind,
@@ -16,7 +17,7 @@ type Bridge = {
   cancel(): Promise<void>;
   discard(id: string): Promise<void>;
   getState(): Promise<RecordingDriverState>;
-  listPending(): Promise<AudioRecording[]>;
+  listPending(): Promise<PendingRecordings>;
   acknowledge(id: string): Promise<void>;
   markUploaded(id: string): Promise<void>;
   claim(id: string, userId: string, apiOrigin: string): Promise<void>;

@@ -64,6 +64,8 @@ export type RecordingDriverState = {
   recording: AudioRecording | null;
   playback?: AudioPlayback;
 };
+/** Legacy drivers and a healthy native queue both return the plain array. */
+export type PendingRecordings = AudioRecording[] | { records: AudioRecording[]; unreadable: true };
 export interface RecordingDriver {
   configureAccount(userId: string, apiOrigin: string): Promise<void>;
   start(recording: AudioRecording): Promise<AudioRecording>;
@@ -74,7 +76,7 @@ export interface RecordingDriver {
   cancel(): Promise<void>;
   discard(id: string): Promise<void>;
   getState(): Promise<RecordingDriverState>;
-  listPending(): Promise<AudioRecording[]>;
+  listPending(): Promise<PendingRecordings>;
   acknowledge(id: string): Promise<void>;
   markUploaded(id: string): Promise<void>;
   claim?(id: string, userId: string, apiOrigin: string): Promise<void>;

@@ -1,5 +1,8 @@
 import Foundation
 import AVFoundation
+#if !os(watchOS)
+import CryptoKit
+#endif
 #if os(iOS)
 import UIKit
 #endif
@@ -68,7 +71,6 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         super.init()
         account = defaults.dictionary(forKey: "DoompileRecordingAccount") as? [String: String] ?? [:]
         try? files.createDirectory(at: directory, withIntermediateDirectories: true)
-        recoverInterruptedFiles()
         #if os(iOS) || os(watchOS)
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)), name: AVAudioSession.interruptionNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(mediaServicesReset(_:)), name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
@@ -81,8 +83,10 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     func fileURL(_ id: String) -> URL { directory.appendingPathComponent(id).appendingPathExtension("m4a") }
     private func journalURL(_ id: String) -> URL { directory.appendingPathComponent(id).appendingPathExtension("json") }
     func metadata(_ id: String) -> [String: Any]? {
-        guard Self.validID(id), let data = try? Data(contentsOf: journalURL(id)) else { return nil }
-        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard Self.validID(id), let data = try? Data(contentsOf: journalURL(id)),
+              let item = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              item["id"] as? String == id else { return nil }
+        return item
     }
     func persist(_ metadata: [String: Any]) throws {
         guard let id = metadata["id"] as? String, Self.validID(id) else { throw failure("Некорректный идентификатор записи") }
@@ -117,16 +121,61 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         if let id = item["id"] as? String { item["bytes"] = (try? files.attributesOfItem(atPath: fileURL(id).path)[.size]) ?? 0 }
         return item
     }
-    func pending() -> [[String: Any]] {
-        let urls = (try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return urls.filter { $0.pathExtension == "json" }.compactMap { url -> [String: Any]? in
-            guard let data = try? Data(contentsOf: url), let item = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], !(item["imported"] as? Bool == true && item["uploaded"] as? Bool == true), item["status"] as? String != "recording" else { return nil }
-            return item
-        }.sorted { ($0["startedAt"] as? String ?? "") < ($1["startedAt"] as? String ?? "") }
+    // An unreadable journal must neither hide healthy siblings nor count as
+    // an empty queue. Never use an embedded ID to open a different file.
+    func readPending() -> (records: [[String: Any]], unreadable: Bool) {
+        guard let urls = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+            return ([], true)
+        }
+        let journals = Set(urls.filter { $0.pathExtension == "json" }.map { $0.deletingPathExtension().lastPathComponent })
+        var records = [[String: Any]]()
+        var unreadable = urls.contains { url in
+            let id = url.deletingPathExtension().lastPathComponent
+            return url.pathExtension == "m4a" && UUID(uuidString: id) != nil && !journals.contains(id)
+        }
+        for id in journals {
+            guard var item = metadata(id),
+                  ["recording", "ready", "interrupted"].contains(item["status"] as? String ?? ""),
+                  ["voice", "meeting"].contains(item["kind"] as? String ?? ""),
+                  item["imported"] as? Bool == true || item["startedAt"] is String,
+                  item["mimeType"] is String, validOwner(item) else {
+                unreadable = true
+                continue
+            }
+            if item["status"] as? String == "recording" {
+                if current?["id"] as? String == id { continue }
+                // A failed final journal write can leave a completed file
+                // behind while the app stays open. Retry on the next scan.
+                do { try recoverInterruptedFile(id, item: &item) }
+                catch { unreadable = true; continue }
+            }
+            if item["imported"] as? Bool == true && item["uploaded"] as? Bool == true { continue }
+            records.append(item)
+        }
+        records.sort { ($0["startedAt"] as? String ?? "") < ($1["startedAt"] as? String ?? "") }
+        return (records, unreadable)
+    }
+    func pending() -> [[String: Any]] { readPending().records }
+    private func validOwner(_ item: [String: Any]) -> Bool {
+        if let owner = item["userId"] as? String, !owner.isEmpty, item["apiOrigin"] is String { return true }
+        return item["source"] as? String == "watch" &&
+            (item["userId"] == nil || item["userId"] as? String == "") &&
+            (item["apiOrigin"] == nil || item["apiOrigin"] as? String == "")
+    }
+    private func isFinishedWatchMeeting(_ item: [String: Any]) -> Bool {
+        guard item["source"] as? String == "watch", item["kind"] as? String == "meeting",
+              item["mimeType"] as? String == "audio/mp4", item["playable"] as? Bool == true,
+              ["ready", "interrupted"].contains(item["status"] as? String ?? ""),
+              let started = item["startedAt"] as? String, Self.parseTimestamp(started) != nil,
+              let duration = item["durationMs"] as? Int, duration >= 0 else { return false }
+        return validOwner(item)
+    }
+    private func unused(_ id: String) -> Bool {
+        !files.fileExists(atPath: journalURL(id).path) && !files.fileExists(atPath: fileURL(id).path)
     }
     func start(_ options: [String: Any], completion: @escaping (Result<[String: Any], Error>) -> Void) {
         guard current == nil, !preparing else { completion(.failure(failure("Запись уже идёт"))); return }
-        guard let id = options["id"] as? String, Self.validID(id), metadata(id) == nil else { completion(.failure(failure("Некорректный или уже использованный идентификатор записи"))); return }
+        guard let id = options["id"] as? String, Self.validID(id), unused(id) else { completion(.failure(failure("Некорректный или уже использованный идентификатор записи"))); return }
         pause()
         #if !os(watchOS)
         // Recording owns the audio session. A paused AVPlayer still retains an
@@ -140,6 +189,11 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         let ownerSnapshot = account
         let begin = {
             guard self.startGeneration == generation else { completion(.failure(self.failure("Запуск записи отменён"))); return }
+            guard self.unused(id) else {
+                self.preparing = false
+                completion(.failure(self.failure("Этот номер записи уже занят")))
+                return
+            }
             do {
                 self.pause()
                 #if os(iOS) || os(watchOS)
@@ -228,20 +282,24 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     }
     @discardableResult func stop(interruption: String? = nil) throws -> [String: Any] {
         guard var item = snapshot(), let id = item["id"] as? String else { throw failure("Запись не идёт") }
+        defer { deactivate(); notify() }
         let active = recorder
         recorder = nil; current = nil
         active?.delegate = nil; active?.stop()
         item.removeValue(forKey: "paused")
         item["status"] = interruption == nil ? "ready" : "interrupted"
         item["bytes"] = (try? files.attributesOfItem(atPath: fileURL(id).path)[.size]) ?? 0
-        if let audio = try? AVAudioPlayer(contentsOf: fileURL(id)) {
+        if let duration = recordingDuration(fileURL(id)) {
             item["playable"] = true
-            item["durationMs"] = max(item["durationMs"] as? Int ?? 0, Int(audio.duration * 1000))
+            item["durationMs"] = max(item["durationMs"] as? Int ?? 0, duration)
         } else { item["playable"] = false }
         if let interruption { item["error"] = interruption }
-        if item["playable"] as? Bool == false { item["error"] = "Не удалось завершить аудиофайл. Исходник сохранён на устройстве." }
-        try persist(item)
-        deactivate(); notify(); return item
+        if item["playable"] as? Bool == false {
+            item["error"] = item["bytes"] as? Int == 0 ? "В записи нет аудиоданных." : "Не удалось завершить аудиофайл."
+        }
+        do { try persist(item) }
+        catch { throw failure("Запись остановлена. Не удалось сохранить сведения о файле. Проверь свободное место.") }
+        return item
     }
     func cancel() throws {
         startGeneration += 1; preparing = false
@@ -263,6 +321,11 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     }
     func acknowledge(_ id: String) throws {
         guard ownedByCurrentAccount(id), var item = metadata(id), item["status"] as? String != "recording" else { throw failure("Запись не найдена или ещё идёт") }
+        #if !os(watchOS)
+        // Write the intent first. A crash here leaves imported=false, so
+        // recovery must finish the document before an ACK can be sent.
+        if item["source"] as? String == "watch" { try requestWatchReply(id, item: item) }
+        #endif
         item["imported"] = true; try persist(item); notify()
     }
     func markUploaded(_ id: String) throws {
@@ -284,59 +347,245 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         defaults.set(account, forKey: "DoompileRecordingAccount")
     }
     func claim(_ id: String, userId: String, apiOrigin: String) throws -> [String: Any] {
-        guard var item = metadata(id), (item["userId"] as? String ?? "").isEmpty, !userId.isEmpty else { throw failure("Запись уже принадлежит аккаунту") }
+        guard var item = metadata(id), item["source"] as? String == "watch",
+              item["userId"] == nil || item["userId"] as? String == "",
+              item["apiOrigin"] == nil || item["apiOrigin"] as? String == "",
+              !userId.isEmpty, account["userId"] == userId, account["apiOrigin"] == apiOrigin
+        else { throw failure("Выбери исходный аккаунт для записи с часов.") }
         item["userId"] = userId; item["apiOrigin"] = apiOrigin
         try persist(item); notify(); return item
     }
-    /// Called synchronously from WCSession before the temporary transfer file disappears.
-    func receive(_ source: URL, metadata original: [String: Any]) throws {
-        guard let id = original["id"] as? String, Self.validID(id), original["kind"] as? String == "meeting" else { throw failure("Некорректная запись с часов") }
-        guard let size = (try source.resourceValues(forKeys: [.fileSizeKey])).fileSize, size > 0, size <= 512 * 1024 * 1024 else { throw failure("Некорректный размер записи с часов") }
-        if metadata(id) != nil { return } // Idempotent retry; never overwrite a phone-owned file.
-        let target = fileURL(id)
+    #if !os(watchOS)
+    private func watchFileIsReadable(_ url: URL, bytes: Int) -> Bool {
+        guard bytes > 0, bytes <= 512 * 1024 * 1024,
+              let info = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+              info.isRegularFile == true, info.fileSize == bytes else { return false }
+        return recordingDuration(url) != nil
+    }
+
+    // Only undelivered responses get a marker. Its fingerprint binds the
+    // recording and account without duplicating their metadata or credentials.
+    private var replyDirectory: URL { directory.appendingPathComponent("WatchReplies", isDirectory: true) }
+    private func replyURL(_ id: String) -> URL { replyDirectory.appendingPathComponent(id) }
+    private func writeReply(_ id: String, data: Data) throws {
+        guard UUID(uuidString: id) != nil else { throw failure("Некорректный номер записи с часов") }
+        try files.createDirectory(at: replyDirectory, withIntermediateDirectories: true)
+        #if os(iOS)
+        try data.write(to: replyURL(id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: replyURL(id), options: .atomic)
+        #endif
+    }
+    private func watchIdentity(_ item: [String: Any]) -> Data? {
+        guard let id = item["id"] as? String, UUID(uuidString: id) != nil,
+              isFinishedWatchMeeting(item),
+              let owner = item["userId"] as? String, !owner.isEmpty,
+              let origin = item["apiOrigin"] as? String, !origin.isEmpty,
+              let started = item["startedAt"] as? String,
+              let bytes = item["bytes"] as? Int,
+              let info = try? files.attributesOfItem(atPath: fileURL(id).path),
+              let inode = info[.systemFileNumber] as? NSNumber,
+              let data = try? JSONSerialization.data(withJSONObject: [id, owner, origin, started, String(bytes), inode.stringValue])
+        else { return nil }
+        return Data(SHA256.hash(data: data))
+    }
+    private func requestWatchReply(_ id: String, item: [String: Any]) throws {
+        guard let data = watchIdentity(item), let bytes = item["bytes"] as? Int,
+              watchFileIsReadable(fileURL(id), bytes: bytes) else {
+            throw failure("Не удалось проверить аудио. Повтори передачу с часов.")
+        }
+        try writeReply(id, data: data)
+    }
+
+    struct WatchReplies {
+        private static let refused = Data([0])
+        private var volatileRefusals = Set<String>()
+        private var inFlight = Set<String>()
+        private var retryAfter = [String: Date]()
+        mutating func activated() { inFlight.removeAll() }
+        mutating func verified(_ id: String) {
+            volatileRefusals.remove(id)
+            retryAfter[id] = nil
+        }
+        mutating func refuse(_ id: String, in store: AudioRecordingStore) {
+            guard UUID(uuidString: id) != nil else { return }
+            do { try store.writeReply(id, data: Self.refused) }
+            catch {
+                // If even a refusal cannot be written, invalidate a stale
+                // positive marker and retain the refusal in memory.
+                if let ticket = try? Data(contentsOf: store.replyURL(id)), ticket != Self.refused {
+                    try? store.files.removeItem(at: store.replyURL(id))
+                }
+                volatileRefusals.insert(id)
+            }
+        }
+        mutating func drain(_ store: AudioRecordingStore, outstanding: [[String: Any]]?,
+                            now: Date = Date()) -> [[String: String]] {
+            guard let outstanding else { return [] }
+            let busy = Set(outstanding.compactMap { $0["id"] as? String })
+            let saved = (try? store.files.contentsOfDirectory(atPath: store.replyDirectory.path)) ?? []
+            let waiting = volatileRefusals.union(saved).subtracting(busy).subtracting(inFlight)
+            let batch = waiting.compactMap { id -> [String: String]? in
+                guard UUID(uuidString: id) != nil, (retryAfter[id] ?? .distantPast) <= now else { return nil }
+                let refusal = ["type": "recordingTransferFailed", "id": id]
+                if volatileRefusals.contains(id) { return refusal }
+                guard let ticket = try? Data(contentsOf: store.replyURL(id)) else { return nil }
+                if ticket == Self.refused { return refusal }
+                guard let item = store.metadata(id) else { refuse(id, in: store); return refusal }
+                guard store.ownedByCurrentAccount(id) else { return nil }
+                guard store.watchIdentity(item) == ticket,
+                      let bytes = item["bytes"] as? Int, store.watchFileIsReadable(store.fileURL(id), bytes: bytes) else {
+                    refuse(id, in: store)
+                    return refusal
+                }
+                guard item["imported"] as? Bool == true else { return nil }
+                return ["type": "recordingAcknowledged", "id": id]
+            }
+            inFlight.formUnion(batch.compactMap { $0["id"] })
+            return batch
+        }
+        // transferUserInfo only queues work. Keep the marker until WCSession
+        // reports success, including across relaunches and account changes.
+        @discardableResult
+        mutating func finished(_ reply: [String: Any], succeeded: Bool, in store: AudioRecordingStore,
+                               now: Date = Date()) -> TimeInterval? {
+            guard let id = reply["id"] as? String, UUID(uuidString: id) != nil,
+                  let type = reply["type"] as? String,
+                  ["recordingAcknowledged", "recordingTransferFailed"].contains(type) else { return nil }
+            inFlight.remove(id)
+            guard succeeded else {
+                // A reconnect during the cooldown may be the last event this
+                // process sees. Wake once per failed transfer, never in a loop.
+                let delay: TimeInterval = 60
+                let previous = retryAfter.updateValue(now.addingTimeInterval(delay), forKey: id)
+                return previous == nil ? delay : nil
+            }
+            retryAfter[id] = nil
+            let failed = type == "recordingTransferFailed"
+            if failed { volatileRefusals.remove(id) }
+            guard let ticket = try? Data(contentsOf: store.replyURL(id)),
+                  (ticket == Self.refused) == failed else { return nil }
+            do { try store.files.removeItem(at: store.replyURL(id)) }
+            catch { retryAfter[id] = now.addingTimeInterval(60) }
+            return nil
+        }
+    }
+
+    struct WatchFile { fileprivate let url: URL }
+    func stageWatchFile(_ source: URL, moving: Bool) throws -> WatchFile {
         let staging = directory.appendingPathComponent(".incoming-" + UUID().uuidString).appendingPathExtension("m4a")
+        if moving { try files.moveItem(at: source, to: staging) }
+        else { try files.copyItem(at: source, to: staging) }
+        return WatchFile(url: staging)
+    }
+
+    // Validate and compare large files on the delivery queue. Only the final
+    // identity check, atomic moves and journal update need the main queue.
+    func receive(_ file: WatchFile, metadata original: [String: Any]) throws {
+        let staging = file.url
         defer { try? files.removeItem(at: staging) }
-        try files.copyItem(at: source, to: staging)
-        // A terminated receive may leave a partial file without its journal.
-        // Preserve that orphan and let the still-retained Watch original repair
-        // the canonical copy, instead of failing every subsequent retry.
+        let invalid = failure("Некорректная запись с часов")
+        let owner = original["userId"] as? String ?? "", origin = original["apiOrigin"] as? String ?? ""
+        guard let id = original["id"] as? String, UUID(uuidString: id) != nil,
+              isFinishedWatchMeeting(original), owner.isEmpty == origin.isEmpty,
+              let size = original["bytes"] as? Int, watchFileIsReadable(staging, bytes: size) else { throw invalid }
+        #if os(iOS)
+        try files.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: staging.path)
+        #endif
+        let target = fileURL(id)
+        let info = try? files.attributesOfItem(atPath: target.path)
+        let matches = info?[.size] as? Int == size && files.contentsEqual(atPath: target.path, andPath: staging.path)
+        let install = {
+            try self.installWatchFile(staging, id: id, metadata: original, owner: owner, origin: origin,
+                                      matchingFile: matches ? info?[.systemFileNumber] as? NSNumber : nil)
+        }
+        if Thread.isMainThread { try install() } else { try DispatchQueue.main.sync(execute: install) }
+    }
+    private func installWatchFile(_ staging: URL, id: String, metadata original: [String: Any],
+                                  owner: String, origin: String, matchingFile: NSNumber?) throws {
+        let invalid = failure("Не удалось сверить запись с часов")
+        let target = fileURL(id)
+        let existing = metadata(id)
+        if let existing {
+            // A claim on iPhone survives a replay of an initially unassigned recording.
+            guard isFinishedWatchMeeting(existing),
+                  existing["startedAt"] as? String == original["startedAt"] as? String,
+                  existing["durationMs"] as? Int == original["durationMs"] as? Int,
+                  existing["dailyDate"] as? String == original["dailyDate"] as? String,
+                  let size = original["bytes"] as? Int, existing["bytes"] as? Int == size,
+                  owner.isEmpty || (existing["userId"] as? String == owner &&
+                                    existing["apiOrigin"] as? String == origin) else { throw invalid }
+            if watchFileIsReadable(target, bytes: size) {
+                guard let matchingFile,
+                      try files.attributesOfItem(atPath: target.path)[.systemFileNumber] as? NSNumber == matchingFile
+                else { throw invalid }
+                if existing["imported"] as? Bool == true { try requestWatchReply(id, item: existing) }
+                return
+            }
+        } else if files.fileExists(atPath: journalURL(id).path) {
+            throw invalid // Never replace an unreadable journal of unknown ownership.
+        }
+        // Preserve the existing partial or orphan under a separate name.
         var recovered: URL?
         if files.fileExists(atPath: target.path) {
             let backup = directory.appendingPathComponent(".recovered-" + UUID().uuidString).appendingPathExtension("m4a")
             try files.moveItem(at: target, to: backup); recovered = backup
         }
-        var item = original
-        item["source"] = "watch"; item["fileURI"] = target.absoluteString; item["bytes"] = size; item["imported"] = false; item["uploaded"] = false
-        if item["status"] as? String == "recording" { item["status"] = "interrupted" }
-        do { try files.moveItem(at: staging, to: target); try persist(item) }
-        catch {
+        do {
+            try files.moveItem(at: staging, to: target)
+            if existing == nil {
+                // Only the Watch recording fields belong in a fresh journal.
+                // The phone chooses its own local path, import and upload state.
+                let keys: Set<String> = ["id", "kind", "status", "source", "mimeType", "startedAt", "dailyDate",
+                                         "durationMs", "playable", "bytes", "userId", "apiOrigin",
+                                         "sentAt", "deliveryState", "deliveryError", "error"]
+                var item = original.filter { keys.contains($0.key) }
+                item["fileURI"] = target.absoluteString
+                item["imported"] = false
+                item["uploaded"] = false
+                try persist(item)
+            }
+        } catch {
+            if existing == nil { try? files.removeItem(at: journalURL(id)) }
             try? files.removeItem(at: target)
             if let recovered { try? files.moveItem(at: recovered, to: target) }
             throw error
         }
-        #if os(iOS)
-        try files.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: target.path)
-        #endif
+        if let existing, existing["imported"] as? Bool == true { try requestWatchReply(id, item: existing) }
         notify()
     }
+    #endif
     func removeAcknowledgedWatchFile(_ id: String) {
-        guard Self.validID(id), metadata(id)?["source"] as? String == "watch" else { return }
-        try? files.removeItem(at: fileURL(id)); try? files.removeItem(at: journalURL(id)); notify()
-    }
-    private func recoverInterruptedFiles() {
-        let urls = (try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        for url in urls where url.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: url), var item = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], item["status"] as? String == "recording", let id = item["id"] as? String else { continue }
-            item["status"] = "interrupted"
-            item["error"] = "Запись была прервана системой. Сохранена доступная часть."
-            item["bytes"] = (try? files.attributesOfItem(atPath: fileURL(id).path)[.size]) ?? 0
-            if let audio = try? AVAudioPlayer(contentsOf: fileURL(id)) { item["durationMs"] = Int(audio.duration * 1000); item["playable"] = true }
-            else { item["error"] = "Запись была прервана до завершения файла. Файл сохранён на устройстве, но может не воспроизводиться."; item["playable"] = false }
-            try? persist(item)
+        guard current?["id"] as? String != id, let item = metadata(id),
+              isFinishedWatchMeeting(item),
+              ["queued", "delivered", "failed"].contains(item["deliveryState"] as? String ?? "") else { return }
+        if files.fileExists(atPath: fileURL(id).path) {
+            do { try files.removeItem(at: fileURL(id)) } catch { return }
         }
+        try? files.removeItem(at: journalURL(id)); notify()
+    }
+    private func recordingDuration(_ url: URL) -> Int? {
+        guard let audio = try? AVAudioPlayer(contentsOf: url), audio.duration.isFinite,
+              audio.duration > 0, audio.duration < Double(Int.max / 1000) else { return nil }
+        return Int(audio.duration * 1000)
+    }
+    private func recoverInterruptedFile(_ id: String, item: inout [String: Any]) throws {
+        let url = fileURL(id)
+        let info = try files.attributesOfItem(atPath: url.path)
+        item["status"] = "interrupted"
+        item["bytes"] = info[.size] ?? 0
+        if let duration = recordingDuration(url) {
+            item["error"] = "Запись прервана. Сохранена доступная часть."
+            item["durationMs"] = duration
+            item["playable"] = true
+        } else {
+            item["error"] = "Запись была прервана до завершения файла. Файл сохранён на устройстве, но может не воспроизводиться."
+            item["playable"] = false
+        }
+        try persist(item)
     }
     private func ownedByCurrentAccount(_ id: String) -> Bool {
-        guard let item = metadata(id) else { return !files.fileExists(atPath: fileURL(id).path) }
+        guard let item = metadata(id) else { return Self.validID(id) && unused(id) }
         return !(account["userId"] ?? "").isEmpty && item["userId"] as? String == account["userId"] && item["apiOrigin"] as? String == account["apiOrigin"]
     }
     #if DEBUG
@@ -357,9 +606,12 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
     }
     #endif
     func exportURL(_ id: String) throws -> URL {
+        let url = fileURL(id)
         guard Self.validID(id), ownedByCurrentAccount(id), current?["id"] as? String != id,
-              metadata(id) != nil, files.fileExists(atPath: fileURL(id).path) else { throw failure("Файл записи недоступен") }
-        return fileURL(id)
+              metadata(id) != nil, files.isReadableFile(atPath: url.path),
+              let info = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+              info.isRegularFile == true, (info.fileSize ?? 0) > 0 else { throw failure("Файл записи недоступен") }
+        return url
     }
     private func invalidatePlaybackDownload() {
         playbackGeneration += 1; playbackDownload?.cancel(); playbackDownload = nil
@@ -369,6 +621,30 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         if pendingPlayback != nil { player?.pause() }
         finishPendingPlayback()
         #endif
+    }
+    func cachePlayback(_ id: String, from staging: URL) throws {
+        let local = fileURL(id)
+        // A Watch delivery or recovery may have completed during the GET.
+        // Never replace its account, import state or receipt with a cache hit.
+        guard Self.validID(id), ownedByCurrentAccount(id) else { throw failure("Аудио недоступно для этого аккаунта") }
+        if files.fileExists(atPath: local.path) { return }
+        guard let size = try files.attributesOfItem(atPath: staging.path)[.size] as? Int, size > 0 else {
+            throw failure("В записи нет аудиоданных.")
+        }
+        if let original = metadata(id) {
+            guard original["bytes"] as? Int == size else { throw failure("Размер файла не совпадает с исходным.") }
+            try files.moveItem(at: staging, to: local)
+            return
+        }
+        try files.moveItem(at: staging, to: local)
+        let item: [String: Any] = [
+            "id": id, "kind": "voice", "source": "remote", "status": "ready", "startedAt": Self.timestamp(),
+            "dailyDate": Self.localDate(), "durationMs": 0, "mimeType": "audio/mp4", "fileURI": local.absoluteString,
+            "bytes": size, "imported": true, "uploaded": true, "playable": true,
+            "userId": account["userId"] ?? "", "apiOrigin": account["apiOrigin"] ?? ""
+        ]
+        do { try persist(item) }
+        catch { try? files.removeItem(at: local); throw error }
     }
     func play(_ id: String, remote: URL?, headers: [String: String], completion: @escaping (Result<[String: Any], Error>) -> Void) {
         guard current == nil, !preparing else { completion(.failure(failure("Сначала завершите запись"))); return }
@@ -405,9 +681,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
                 guard self.playbackGeneration == generation, self.account == playbackAccount, self.current == nil, !self.preparing else { completion(.success(self.playback)); return }
                 self.playbackDownload = nil
                 do {
-                    if !self.files.fileExists(atPath: local.path) { try self.files.moveItem(at: staging, to: local) }
-                    let item: [String: Any] = ["id": id, "kind": "voice", "source": "remote", "status": "ready", "startedAt": Self.timestamp(), "dailyDate": Self.localDate(), "durationMs": 0, "mimeType": "audio/mp4", "fileURI": local.absoluteString, "bytes": (try? self.files.attributesOfItem(atPath: local.path)[.size]) ?? 0, "imported": true, "uploaded": true, "playable": true, "userId": playbackAccount["userId"] ?? "", "apiOrigin": playbackAccount["apiOrigin"] ?? ""]
-                    try self.persist(item)
+                    try self.cachePlayback(id, from: staging)
                     self.beginPlayback(id, url: local, completion: completion)
                 } catch { completion(.failure(error)) }
             }

@@ -361,14 +361,11 @@ export class RecordingController {
         await this.driver.cancel();
         cancelled = true;
       }
-      if (
-        (await this.driver.listPending()).some(
-          (recording) => recording.id === id,
-        )
-      ) {
+      const { pending, unreadable } = await this.pendingRecordings();
+      if (pending.some(recording => recording.id === id && this.owned(recording))) {
         await this.driver.discard(id);
         cancelled = true;
-      }
+      } else if (unreadable && !cancelled) throw new Error("Не удалось проверить отмену записи. Проверь хранилище.");
       this.set({ active: null, held: false, phase: "idle", ...(cancelled ? { error: null } : {}) });
     })()
       .catch((error) => {
@@ -387,8 +384,10 @@ export class RecordingController {
     return this.cancelling;
   }
   private importRecording(recording: AudioRecording): Promise<void> {
+    const lifecycle = this.lifecycle;
+    const current = () => !this.disposed && lifecycle === this.lifecycle && !this.discarded.has(recording.id);
     if (
-      this.discarded.has(recording.id) ||
+      !current() ||
       !this.owned(recording) ||
       recording.status === "recording" ||
       recording.imported ||
@@ -437,7 +436,7 @@ export class RecordingController {
             "Не удалось открыть заметки. Аудио сохранено отдельно на устройстве.",
           );
       }
-      if (this.discarded.has(recording.id)) return;
+      if (!current()) return;
       this.committing.add(recording.id);
       let noteId: string | undefined;
       const metadata = {
@@ -460,16 +459,30 @@ export class RecordingController {
             recording.meetingId,
             metadata,
           );
-        noteId = attached
-          ? recording.noteId
-          : this.repository.createDailyMeeting(date, metadata);
+        // The user may have trashed the meeting after the document was
+        // committed but before the recorder could update its own journal.
+        // A missing attachment still needs the ordinary fallback meeting.
+        const archived = !attached && recording.noteId && this.repository.getSnapshot().trash.some(note =>
+          note.id === recording.noteId && contains(note.content, node => node.attrs?.audioId === recording.id));
+        if (!archived) noteId = attached ? recording.noteId : this.repository.createDailyMeeting(date, metadata);
       } else this.repository.appendDailyVoice(date, metadata);
-      await this.repository.flush();
-      if (this.discarded.has(recording.id)) return;
-      await this.driver.acknowledge(recording.id);
+      try {
+        await this.repository.flush();
+      } catch {
+        throw new Error("Не удалось сохранить заметку. Проверь свободное место и повтори сохранение.");
+      }
+      if (!current()) return;
+      try {
+        await this.driver.acknowledge(recording.id);
+      } catch {
+        throw new Error(recording.source === "watch"
+          ? "Не удалось подтвердить импорт с часов. Проверь место на iPhone и повтори передачу."
+          : "Не удалось подтвердить сохранение аудио. Проверь свободное место и повтори попытку.");
+      }
+      if (!current()) return;
       this.imported.add(recording.id);
       this.set({
-        recentNoteId: noteId,
+        recentNoteId: noteId && this.repository.getSnapshot().notes.some(note => note.id === noteId) ? noteId : undefined,
         ...(recording.status === "interrupted"
           ? {
               error:
@@ -488,21 +501,35 @@ export class RecordingController {
     if (this.disposed) return Promise.resolve();
     if (this.recovering) return this.recovering;
     this.lastRecovery = performance.now();
+    const lifecycle = this.lifecycle;
+    const current = () => !this.disposed && lifecycle === this.lifecycle;
     this.recovering = (async () => {
       await this.configure();
-      const pending = await this.pendingRecordings();
-      if (this.disposed) return;
+      if (!current()) return;
+      const { pending, unreadable } = await this.pendingRecordings();
+      if (!current()) return;
       this.set({
         unassigned: pending.filter(
           (recording) =>
             recording.source === "watch" &&
-            !recording.userId &&
+            !recording.userId && !recording.apiOrigin &&
             recording.status !== "recording",
         ),
       });
       const errors = new Map<string, string>();
       const retained: AudioRecording[] = [];
+      if (unreadable) {
+        const found = new Set(pending.map(file => file.id));
+        for (const file of this.snapshot.retained ?? []) {
+          const reason = this.recoveryMessages.get(file.id);
+          if (!found.has(file.id) && reason) {
+            retained.push(file);
+            errors.set(file.id, reason);
+          }
+        }
+      }
       for (const recording of pending) {
+        if (!current()) return;
         try {
           await this.importRecording(recording);
         } catch (error) {
@@ -516,6 +543,7 @@ export class RecordingController {
           retained.push(recording);
         }
       }
+      if (!current()) return;
       this.recoveryMessages = errors;
       const visible = retained.filter(
         (recording) =>
@@ -535,7 +563,7 @@ export class RecordingController {
       if (!this.environment.offline && !deviceOffline()) void this.upload();
     })()
       .catch(() => {
-        if (!this.disposed) this.setUploads({ ...this.snapshot.uploads, unreadable: true });
+        if (current()) this.setUploads({ ...this.snapshot.uploads, unreadable: true });
       })
       .finally(() => {
         this.recovering = undefined;
@@ -548,16 +576,30 @@ export class RecordingController {
 
   private async pendingRecordings() {
     const previous = this.snapshot.uploads;
-    const pending = await this.driver.listPending();
+    const lifecycle = this.lifecycle;
+    const result = await this.driver.listPending();
+    const unreadable = !Array.isArray(result);
+    const pending = unreadable ? result.records : result;
     // A microphone release may have enqueued another recording while the
     // journal was being read. An older list must not remove that new entry.
-    if (!this.disposed && previous === this.snapshot.uploads) {
-      this.setUploads(uploadList(previous, pending
+    if (!this.disposed && lifecycle === this.lifecycle && previous === this.snapshot.uploads) {
+      const ids = pending
         .filter(row => this.owned(row) && !row.uploaded && row.status !== "recording" &&
           !this.discarded.has(row.id))
-        .map(row => row.id)));
+        .map(row => row.id);
+      // An incomplete scan is not a receipt for files that disappeared.
+      const uploads = uploadList(previous, ids);
+      if (unreadable) {
+        const items = new Map(uploads.items);
+        for (const [id, state] of previous.items) {
+          if (!items.has(id) && !this.discarded.has(id))
+            items.set(id, state === "queued" || state === "sending" ? "missing" : state);
+        }
+        uploads.items = items;
+      }
+      this.setUploads(unreadable ? { ...uploads, unreadable: true } : uploads);
     }
-    return pending;
+    return { pending, unreadable };
   }
 
   private upload(): Promise<void> {
@@ -567,7 +609,7 @@ export class RecordingController {
     this.uploading = (async () => {
       const attempted = new Set<string>();
       while (current()) {
-        const pending = await this.pendingRecordings();
+        const { pending } = await this.pendingRecordings();
         if (!current() || deviceOffline()) break;
         const batch = pending.filter(row =>
           this.owned(row) && !row.uploaded && row.status !== "recording" &&
@@ -663,13 +705,18 @@ export class RecordingController {
       });
     }
   }
-  async exportRecording(id: string) {
+  async exportRecording(id: string, { inline = false } = {}) {
+    if (this.disposed) return false;
+    const lifecycle = this.lifecycle;
     try {
       await this.driver.exportRecording(id);
-    } catch (error) {
-      this.set({
-        error: message(error, "Не удалось открыть исходный аудиофайл."),
-      });
+      // The driver starts a download or opens a share sheet. Cancelling
+      // that sheet doesn't indicate a failed export or remove the original.
+      return true;
+    } catch {
+      if (!inline && !this.disposed && lifecycle === this.lifecycle)
+        this.set({ error: "Не удалось открыть оригинал. Проверь файл на устройстве." });
+      return false;
     }
   }
   viewed(id: string) {

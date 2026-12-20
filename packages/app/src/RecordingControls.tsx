@@ -47,9 +47,9 @@ export function RecordingMicrophone({
       ? "Запускается микрофон"
       : state.phase === "saving"
         ? "Сохраняется запись"
-        : state.active
-          ? "Идёт запись"
-          : "Готов к записи";
+        : state.active?.paused
+          ? "Запись на паузе"
+          : state.active ? "Идёт запись" : "Готов к записи";
   const reduced = useReducedMotion();
   const current = useRef({ controller, state, date, disabled });
   current.current = { controller, state, date, disabled };
@@ -491,6 +491,7 @@ export function RecordingStatus({
       />
     );
   const error = state.startError || state.error || state.recoveryError;
+  const original = !state.startError && state.recoveryError ? state.retained?.[0] : undefined;
   const unassigned = !error && state.unassigned[0];
   if (!error && !unassigned && !state.recentNoteId) return null;
   return (
@@ -517,14 +518,14 @@ export function RecordingStatus({
         {error || (unassigned ? "Запись с часов готова. Добавить в этот аккаунт?" : "Встреча сохранена")}
       </Text>
       <View style={styles.resultActions}>
-        {!state.startError && error && state.retained?.[0] && (
+        {original && (
           <IconButton
             name="arrow-down-to-line"
             label="Сохранить исходный аудиофайл"
             testID="export-recording"
             colors={colors}
             onPress={() => {
-              void controller.exportRecording(state.retained![0].id);
+              void controller.exportRecording(original.id);
             }}
           />
         )}

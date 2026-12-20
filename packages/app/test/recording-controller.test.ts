@@ -5,6 +5,7 @@ import type { Storage } from "../src/model";
 import { RecordingController } from "../src/recordings";
 import type {
   AudioRecording,
+  PendingRecordings,
   RecordingDriver,
   RecordingDriverState,
   RecordingKind,
@@ -150,7 +151,7 @@ class Driver implements RecordingDriver {
     }
     return { recording: this.active };
   }
-  async listPending() {
+  async listPending(): Promise<PendingRecordings> {
     return [...this.pending.values()].filter(
       (value) => !value.imported || !value.uploaded,
     );
@@ -325,6 +326,75 @@ test("crashed voice with unknown duration retains its original and export action
   assert.match(controller.getSnapshot().recoveryError!, /Unfinalized original retained/);
   await controller.exportRecording(first);
   assert.deepEqual(driver.exported, [first]);
+});
+
+test("exporting one pending original preserves a second file, the active voice and its pause", async () => {
+  const { controller, driver } = await setup({ offline: false });
+  driver.pending.set(first, recording(first, { kind: "voice", playable: false }));
+  driver.pending.set(second, recording(second));
+  driver.uploadFailures.add(second);
+  await controller.retry();
+  controller.dismissError();
+  assert.equal(controller.getSnapshot().recoveryError, null);
+  assert.equal(controller.getSnapshot().retained?.[0].id, first);
+  assert.equal(controller.getSnapshot().uploads.items.get(second), "unavailable");
+  await controller.start({ kind: "voice", dailyDate: "2026-11-29" });
+  driver.active!.durationMs = 27000;
+  await controller.setPaused(true);
+  const active = controller.getSnapshot().active!;
+  assert.equal(active.durationMs, 27000);
+  assert.equal(active.paused, true);
+  assert.equal(await controller.exportRecording(second, { inline: true }), true);
+  assert.equal(await controller.exportRecording(first, { inline: true }), true);
+  assert.deepEqual(driver.exported, [second, first]);
+  assert.deepEqual(driver.uploadCalls, [second]);
+  assert.deepEqual(driver.discarded, []);
+  assert.equal(controller.getSnapshot().active, active);
+  assert.equal(controller.getSnapshot().error, null);
+  assert.equal(driver.stopCalls, 0);
+  await controller.setPaused(false);
+  assert.equal(controller.getSnapshot().active?.id, active.id);
+  await controller.cancel();
+});
+
+test("an unavailable export is reported at its source without exposing the driver error", async () => {
+  const { controller, driver } = await setup();
+  driver.pending.set(first, recording(first, { playable: false }));
+  await controller.recover();
+  driver.exportRecording = async () => { throw new Error("file:///private/identity.m4a"); };
+  assert.equal(await controller.exportRecording(first, { inline: true }), false);
+  assert.equal(controller.getSnapshot().error, null);
+  assert.equal(await controller.exportRecording(first), false);
+  assert.equal(controller.getSnapshot().error, "Не удалось открыть оригинал. Проверь файл на устройстве.");
+  assert.equal(controller.getSnapshot().retained?.[0].id, first);
+  assert.equal(driver.pending.has(first), true);
+  assert.deepEqual(driver.acknowledged, []);
+  assert.deepEqual(driver.discarded, []);
+});
+
+test("disk and Watch acknowledgement failures keep the original and never display storage paths", async () => {
+  const { controller, driver, storage, repository } = await setup();
+  const write = storage.setItem.bind(storage);
+  const acknowledge = driver.acknowledge.bind(driver);
+  const fail = async () => { throw new Error("file:///private/identity.m4a"); };
+  storage.setItem = fail;
+  driver.pending.set(first, recording(first, { source: "watch" }));
+  await controller.recover();
+  assert.match(controller.getSnapshot().recoveryError!, /свободное место/);
+  assert.doesNotMatch(controller.getSnapshot().recoveryError!, /identity|private/);
+  assert.deepEqual(driver.acknowledged, []);
+  storage.setItem = write;
+  driver.acknowledge = fail;
+  await controller.retry();
+  assert.match(controller.getSnapshot().recoveryError!, /с часов/);
+  assert.doesNotMatch(controller.getSnapshot().recoveryError!, /identity|private/);
+  assert.equal(controller.getSnapshot().retained?.[0].id, first);
+  assert.deepEqual(driver.acknowledged, []);
+  driver.acknowledge = acknowledge;
+  await controller.retry();
+  assert.deepEqual(driver.acknowledged, [first]);
+  assert.equal(repository.getSnapshot().notes.length, 2);
+  assert.equal(controller.getSnapshot().recoveryError, null);
 });
 
 test("hands-free keeps the voice identity and stores one measured waveform after pause and resume", async () => {
@@ -630,7 +700,7 @@ test("dismissing one broken file does not hide a later file or its export action
 
 test("meeting links resolve a current title and report a deleted target", async () => {
   const { controller, repository } = await setup();
-  repository.createDailyMeeting("2026-11-29", recording(first));
+  repository.createDailyMeeting("2026-11-29", { ...recording(first), status: "ready" });
   const note = repository
     .getSnapshot()
     .notes.find((note) => note.id === first)!;
@@ -749,6 +819,96 @@ test("a detached controller never acknowledges an upload after changing accounts
   await retry;
   assert.notEqual(driver.pending.get(first)?.uploaded, true);
   assert.equal(controller.getSnapshot().uploads.confirmed.size, 0);
+});
+
+test("replaying an attached recording after a failed journal ACK keeps the original meeting in Trash", async () => {
+  const { driver, controller, storage, repository } = await setup();
+  repository.createDailyMeeting("2026-11-29", { ...recording(first), status: "ready" });
+  await repository.flush();
+  driver.pending.set(second, recording(second, { noteId: first, meetingId: first }));
+  const acknowledge = driver.acknowledge.bind(driver);
+  driver.acknowledge = async () => { throw new Error("journal failed"); };
+  await controller.recover();
+  const attached = repository.getSnapshot().notes.find(note => note.id === first)!;
+  assert.equal(attached.content.content![0].attrs?.audioId, second);
+  assert.equal(repository.trashNote(first), true);
+  await repository.flush();
+  controller.dispose();
+  driver.acknowledge = acknowledge;
+  const resumed = new NotesRepository(storage, "recording-test");
+  await resumed.load();
+  const recovery = new RecordingController(resumed, environment, driver, () => {});
+  await recovery.recover();
+  assert.deepEqual(driver.acknowledged, [second]);
+  assert.equal(resumed.getSnapshot().notes.some(note => note.id === second), false);
+  assert.equal(resumed.getSnapshot().trash.find(note => note.id === first)?.content.content?.[0].attrs?.audioId, second);
+  assert.equal(recovery.getSnapshot().recentNoteId, undefined);
+  assert.deepEqual(driver.discarded, []);
+});
+
+test("a trashed target without this attachment still creates a fallback meeting", async () => {
+  const { driver, controller, repository } = await setup();
+  repository.createDailyMeeting("2026-11-29", { ...recording(first), status: "ready" });
+  assert.equal(repository.trashNote(first), true);
+  driver.pending.set(second, recording(second, { noteId: first, meetingId: first }));
+  await controller.recover();
+  assert.deepEqual(driver.acknowledged, [second]);
+  assert.equal(repository.getSnapshot().notes.find(note => note.id === second)?.content.content?.[0].attrs?.audioId, second);
+  assert.equal(repository.getSnapshot().trash.find(note => note.id === first)?.content.content?.[0].attrs?.audioId, first);
+  assert.equal(controller.getSnapshot().recentNoteId, second);
+});
+
+test("a partial journal still imports healthy rows and never clears a missing original or its error", async () => {
+  const { driver, controller } = await setup({ offline: false });
+  const broken = recording(first, { playable: false, error: "Не удалось восстановить аудио" });
+  driver.pending.set(first, broken);
+  await controller.retry();
+  controller.dismissError();
+  const initial = driver.listPending.bind(driver);
+  driver.pending.set(second, recording(second));
+  driver.listPending = async () => ({
+    unreadable: true,
+    records: [...driver.pending.values()].filter(row => row.id !== first && !row.uploaded),
+  });
+  await controller.recover();
+  await until(() => controller.getSnapshot().uploads.confirmed.has(second));
+  const state = controller.getSnapshot();
+  assert.equal(state.uploads.unreadable, true);
+  assert.equal(state.uploads.items.get(first), "missing");
+  assert.equal(state.retained?.[0].id, first);
+  assert.equal(state.recoveryError, null);
+  assert.deepEqual(driver.acknowledged, [second]);
+  assert.deepEqual(driver.uploadCalls, [second]);
+  assert.deepEqual(driver.discarded, []);
+  driver.listPending = initial;
+  await controller.recover();
+  assert.ok(!controller.getSnapshot().uploads.unreadable);
+  assert.equal(controller.getSnapshot().retained?.[0].id, first);
+  assert.equal(controller.getSnapshot().recoveryError, null);
+});
+
+test("changing account during a Watch import cannot acknowledge the old account after flush", async () => {
+  const { driver, controller, repository, storage } = await setup();
+  const gate = deferred<void>();
+  const write = storage.setItem.bind(storage);
+  let writing = false;
+  storage.setItem = async (key, value) => {
+    writing = true;
+    await gate.promise;
+    await write(key, value);
+  };
+  driver.pending.set(first, recording(first, { source: "watch" }));
+  const recovering = controller.recover();
+  await until(() => writing);
+  controller.dispose();
+  gate.resolve();
+  await recovering;
+  assert.deepEqual(driver.acknowledged, []);
+  assert.equal(driver.pending.get(first)?.userId, userId);
+  controller.activate();
+  await controller.recover();
+  assert.deepEqual(driver.acknowledged, [first]);
+  assert.equal(repository.getSnapshot().notes.length, 2);
 });
 
 test("the recorder retains independent errors while a failed media queue recovers in the background", async () => {

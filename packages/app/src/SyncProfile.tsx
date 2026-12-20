@@ -1,91 +1,174 @@
 import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import type { JSONContent } from "@tiptap/core";
 import { Action, Choice } from "./Controls";
-import { assets, deliveryIcons, deliveryLabels, type Delivery, type DeliveryContext } from "./delivery";
+import { deliveryIcons, deliveryLabels, type Delivery, type DeliveryContext } from "./delivery";
 import { sourceLabel, type OpenSource } from "./library";
 import type { Note } from "./model";
+import { audioTime, type AudioRecording } from "./recording-types";
+import type { RecordingController } from "./recordings";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
 import { inTrash } from "./trash";
-import { Icon } from "./Ui";
+import { Icon, IconButton } from "./Ui";
 import { uploadIssue, type UploadIssue, type UploadState } from "./uploads";
 
 const time = new Intl.DateTimeFormat("ru", {
   day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
 });
 
-const explanation: Record<UploadIssue | "absent", string> = {
-  access: "Нет доступа. Войди в этот аккаунт ещё раз.",
-  large: "Файл слишком большой. Сохрани оригинал на устройстве.",
-  format: "Сервер не принял формат файла. Сохрани оригинал.",
-  conflict: "На сервере уже есть другая версия. Сохрани оригинал.",
-  server: "Сервер не принял файл. Повтори позже.",
-  connection: "Нет связи с сервером. Проверь подключение.",
-  receipt: "Сервер не подтвердил файл. Повтори отправку.",
-  journal: "Не удалось записать подтверждение. Проверь свободное место.",
-  missing: "Не удалось прочитать оригинал. Проверь файл на устройстве.",
-  unavailable: "Не удалось отправить файл. Повтори позже.",
-  absent: "Файла пока нет в облаке. Проверь устройство, где его создали.",
+type Explanation = [reason: string, advice?: string];
+const explanation: Record<UploadIssue | "absent", Explanation> = {
+  access: ["Нет доступа.", "Войди в этот аккаунт ещё раз."],
+  large: ["Файл слишком большой.", "Сохрани оригинал на устройстве."],
+  format: ["Сервер не принял формат файла.", "Сохрани оригинал."],
+  conflict: ["На сервере уже есть другая версия.", "Сохрани оригинал."],
+  server: ["Сервер не принял файл.", "Повтори позже."],
+  connection: ["Нет связи с сервером.", "Проверь подключение."],
+  receipt: ["Сервер не подтвердил файл.", "Повтори отправку."],
+  journal: ["Не удалось записать подтверждение.", "Проверь свободное место."],
+  missing: ["Не удалось прочитать оригинал.", "Проверь файл на устройстве."],
+  unavailable: ["Не удалось отправить файл.", "Повтори позже."],
+  absent: ["Файла пока нет в облаке.", "Проверь устройство, где его создали."],
 };
 function noteIssue(status: number) {
   if (status === 426) return "Обнови Doompile для синхронизации.";
   if (status === 413) return "Сократи слишком большую заметку.";
   if (status === 400) return "Проверь содержимое заметки.";
-  if (uploadIssue(status) === "access") return explanation.access;
+  if (uploadIssue(status) === "access") return explanation.access.join(" ");
   return "Сервер не принял изменения. Повтори позже.";
 }
 
-type Problem = { id: string; state: UploadState | "checking" | "absent" };
-type Destination = { note: Note; assetId?: string };
+const clock = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+type MediaState = UploadState | "checking" | "absent";
+type Target = { note: Note; at?: string; durationMs?: number };
+type Item = {
+  id: string;
+  title: string;
+  note?: Note;
+  detail?: string;
+  exportReason?: string;
+  failed?: boolean;
+  exportable?: boolean;
+};
 type Section = {
   kind: "notes" | "photo" | "audio";
   label: string;
   detail: string;
   state: Delivery;
-  links: { id: string; target: Destination; detail?: string }[];
+  items: Item[];
   lastConfirmed?: number;
 };
 
-function media(context: DeliveryContext, kind: "photo" | "audio", targets: Map<string, Note>): Section {
-  const queue = context[kind];
-  const pending: Problem[] = Array.from(queue.items, ([id, state]) => ({ id, state }));
-  for (const { asset, state } of context.checks.unresolved()) {
-    if (asset.kind === kind && state !== "confirmed" && !queue.items.has(asset.id) &&
-      !queue.confirmed.has(asset.id)) pending.push({ id: asset.id, state });
+function mediaIssue(state: MediaState, local: boolean, file?: AudioRecording): Explanation | undefined {
+  if (file) {
+    if (file.bytes === 0) return ["В записи нет аудиоданных."];
+    if (file.playable === false) return ["Запись не воспроизводится.", "Попробуй сохранить оригинал."];
+    return ["Не удалось добавить запись в заметки.", "Повтори попытку."];
   }
-  const descriptions = new Set<string>();
-  const links: Section["links"] = [];
-  let sending = 0, archived = 0, checking = !queue.checked;
-  if (queue.unreadable) descriptions.add("Очередь недоступна. Проверь хранилище и повтори.");
-  for (const { id, state } of pending) {
-    if (state === "sending") sending++;
-    if (state === "checking") checking = true;
-    const issue = state === "sending" || state === "queued" || state === "checking" ? undefined : explanation[state];
-    if (issue) descriptions.add(issue);
-    const note = targets.get(id);
-    if (note && inTrash(note)) archived++;
-    else if (note) links.push({
-      id, target: { note, assetId: id },
-      detail: issue ? deliveryLabels.failed : state === "sending" ? deliveryLabels.sending :
-        state === "checking" ? deliveryLabels.checking : deliveryLabels.local,
-    });
-  }
-  const state = descriptions.size ? "failed" : sending ? "sending" : checking ? "checking" :
-    pending.length ? "local" : "confirmed";
-  const detail = [
-    ...(pending.length ? ["Ожидают подтверждения · " + pending.length] :
-      !queue.unreadable ? [checking ? "Проверяем очередь…" : "Очередь пуста"] : []),
-    ...(sending ? ["Отправляется · " + sending] : []),
-    ...(archived ? ["В корзине · " + archived + ". Можно восстановить. Отправка продолжится."] : []),
-    ...descriptions,
-    ...(state === "local" ? ["На устройстве. Повторим при подключении."] : []),
-  ].join("\n");
-  return { kind, label: kind === "photo" ? "Фото" : "Аудио", state, detail, links, lastConfirmed: queue.lastConfirmed };
+  if (state === "sending" || state === "queued" || state === "checking") return;
+  if (!local && state !== "absent" && state !== "access" && state !== "connection")
+    return ["Не удалось проверить файл в облаке.", "Повтори проверку позже."];
+  return explanation[state];
 }
 
-function Group({ section, colors, onOpen }: { section: Section; colors: AppColors; onOpen: OpenSource }) {
+function media(context: DeliveryContext | undefined, kind: "photo" | "audio", targets: Map<string, Target>,
+  retained: AudioRecording[] = []): Section {
+  const queue = context?.[kind];
+  const pending = new Map<string, MediaState>(queue?.items);
+  for (const { asset, state } of context?.checks.unresolved() ?? []) {
+    if (asset.kind === kind && state !== "confirmed" && !pending.has(asset.id) &&
+      !queue?.confirmed.has(asset.id)) pending.set(asset.id, state);
+  }
+  const originals = new Map(retained.map(file => [file.id, file]));
+  for (const id of originals.keys()) pending.set(id, "queued");
+  const items: Item[] = [];
+  let sending = 0, archived = 0, checking = !!queue && !queue.checked;
+  for (const [id, state] of pending) {
+    if (state === "sending") sending++;
+    if (state === "checking") checking = true;
+    const file = originals.get(id);
+    // HEAD failures on a second device don't imply a local original.
+    const local = !!file || !!queue?.items.has(id);
+    const issue = mediaIssue(state, local, file);
+    const target = targets.get(kind + ":" + id);
+    const note = target?.note;
+    const trashed = note && inTrash(note);
+    if (trashed) archived++;
+    const at = file?.startedAt ?? target?.at;
+    const started = typeof at === "string" ? Date.parse(at) : NaN;
+    const duration = file?.durationMs ?? target?.durationMs;
+    const source = trashed ? "В корзине" : note ? sourceLabel(note) :
+      kind === "photo" ? "Фото" : file?.kind === "voice" ? "Голосовое" : file ? "Встреча" : "Аудио";
+    const title = [
+      Number.isFinite(started) && (note && !trashed ? clock : time).format(started),
+      kind === "audio" && duration && Number.isFinite(duration) && audioTime(duration),
+      source,
+    ].filter(Boolean).join(" · ");
+    items.push({
+      id, title, note: trashed ? undefined : note, failed: !!issue,
+      detail: issue?.join(" ") ?? (state === "sending" ? deliveryLabels.sending :
+        state === "checking" ? deliveryLabels.checking : "На устройстве. Повторим при подключении."),
+      exportReason: state === "missing" ? undefined : issue?.[0],
+      exportable: kind === "audio" && local && file?.bytes !== 0,
+    });
+  }
+  const state = queue?.unreadable || items.some(item => item.failed) ? "failed" :
+    sending ? "sending" : checking ? "checking" :
+    pending.size ? "local" : "confirmed";
+  const detail = [
+    ...(queue?.unreadable ? ["Не удалось проверить всю очередь. Проверь хранилище и повтори."] : []),
+    ...(!pending.size && !queue?.unreadable ? [checking ? "Проверяем очередь…" : "Очередь пуста"] : []),
+    ...(originals.size ? ["Не добавлено в заметки · " + originals.size] : []),
+    ...(pending.size > originals.size ? ["Ожидают подтверждения · " + (pending.size - originals.size)] : []),
+    ...(sending ? ["Отправляется · " + sending] : []),
+    ...(archived ? ["В корзине · " + archived + ". Можно восстановить."] : []),
+  ].join("\n");
+  return { kind, label: kind === "photo" ? "Фото" : "Аудио", state, detail, items, lastConfirmed: queue?.lastConfirmed };
+}
+
+type Actions = { colors: AppColors; onOpen: OpenSource; recordings?: RecordingController | null };
+
+function TransferItem({ item, kind, colors, onOpen, recordings }: Actions & { item: Item; kind: Section["kind"] }) {
+  const { id, title, note, detail } = item;
+  const [exporting, setExporting] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const message = unavailable
+    ? [item.exportReason, "Не удалось открыть оригинал. Проверь файл на устройстве."].filter(Boolean).join(" ")
+    : detail;
+  const caption = <Text style={{ color: note ? colors.link : colors.text, flexShrink: 1, lineHeight: 20 }}
+    numberOfLines={2}>{title}</Text>;
+  return (
+    <View testID={"sync-item-" + kind}>
+      <View style={styles.row}>
+        {note ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={title}
+            testID={"sync-open-" + kind}
+            onPress={() => onOpen(note.id, kind === "notes" ? undefined : { assetId: id })}
+            style={({ pressed }) => [styles.link, { opacity: pressed ? 0.6 : 1 }]}>
+            {caption}
+            <Icon name="chevron-right" color={colors.muted} size={16} />
+          </Pressable>
+        ) : <View style={styles.link}>{caption}</View>}
+        {item.exportable && recordings && (
+          <IconButton name="arrow-down-to-line" colors={colors} testID="sync-export-audio"
+            label={"Сохранить оригинал, " + title} disabled={exporting}
+            onPress={async () => {
+              setExporting(true);
+              setUnavailable(!(await recordings.exportRecording(id, { inline: true })));
+              setExporting(false);
+            }} />
+        )}
+      </View>
+      {!!message && <Text accessibilityRole={unavailable ? "alert" : undefined}
+        style={[styles.info, { color: item.failed || unavailable ? colors.danger : colors.muted }]}>{message}</Text>}
+    </View>
+  );
+}
+
+function Group({ section, colors, onOpen, recordings }: Actions & { section: Section }) {
   const [limit, setLimit] = useState(3);
-  const { kind, state, detail, links, label, lastConfirmed } = section;
+  const { kind, state, detail, items, label, lastConfirmed } = section;
   const last = lastConfirmed !== undefined ? "Последнее подтверждение · " + time.format(lastConfirmed) : "";
   return (
     <View testID={"sync-" + kind} style={styles.group}>
@@ -96,45 +179,46 @@ function Group({ section, colors, onOpen }: { section: Section; colors: AppColor
           <Text style={[styles.info, { color: colors.muted }]}>{detail}</Text>
           {!!last && <Text style={[styles.info, { color: colors.muted }]}>{last}</Text>}
         </View>
-        {links.slice(0, limit).map(({ id, target: { note, assetId }, detail }) => (
-          <Pressable key={id} accessibilityRole="button"
-            testID={"sync-open-" + kind}
-            onPress={() => onOpen(note.id, assetId ? { assetId } : undefined)}
-            style={({ pressed }) => [styles.link, { opacity: pressed ? 0.6 : 1 }]}>
-            <Text style={{ color: colors.link, flexShrink: 1, lineHeight: 20 }} numberOfLines={2}>
-              {sourceLabel(note)}{detail && links.length > 1 ? " · " + detail : ""}
-            </Text>
-            <Icon name="chevron-right" color={colors.muted} size={16} />
-          </Pressable>
+        {items.slice(0, limit).map(item => (
+          <TransferItem key={item.id} kind={kind} item={item} colors={colors} onOpen={onOpen} recordings={recordings} />
         ))}
-        {links.length > limit && <Choice colors={colors} label="Показать ещё" onPress={() => setLimit(n => n + 10)} />}
+        {items.length > limit && <Choice colors={colors} label="Показать ещё" onPress={() => setLimit(n => n + 10)} />}
       </View>
     </View>
   );
 }
 
-export function SyncProfile({ repository, context, colors, onRetry, retrying, onOpen }: {
+export function SyncProfile({ repository, context, colors, onRetry, retrying, onOpen, recordings, retained }: Actions & {
   repository: NotesRepository;
   context?: DeliveryContext;
-  colors: AppColors;
+  retained?: AudioRecording[];
   onRetry: () => void;
   retrying: boolean;
-  onOpen: OpenSource;
 }) {
   const { notes, trash, status } = repository.getSnapshot();
   const summary = repository.transferSummary();
   const pending = new Set(summary.pending);
-  const needsLinks = context && !!(context.audio.items.size || context.photo.items.size ||
-    context.checks.unresolved().length);
+  const needsLinks = !!(retained?.length || context?.audio.items.size || context?.photo.items.size ||
+    context?.checks.unresolved().length);
   const targets = useMemo(() => {
-    const index = new Map<string, Note>();
-    if (needsLinks) for (const note of [...notes, ...trash])
-      for (const asset of assets(note.content)) if (!index.has(asset.id)) index.set(asset.id, note);
+    const index = new Map<string, Target>();
+    // Two messages can share the same day. Keep the time of the exact
+    // attachment and prefer a visible reference over one in Trash.
+    function visit(node: JSONContent, note: Note) {
+      const attrs = node.attrs;
+      if (attrs) for (const kind of ["audio", "photo"]) {
+        const id = attrs[kind + "Id"];
+        if (typeof id !== "string" || index.has(kind + ":" + id)) continue;
+        index.set(kind + ":" + id, { note, at: attrs.startedAt ?? attrs.capturedAt, durationMs: attrs.durationMs });
+      }
+      node.content?.forEach(child => visit(child, note));
+    }
+    if (needsLinks) for (const note of [...notes, ...trash]) visit(note.content, note);
     return index;
   }, [needsLinks, notes, trash]);
   const archived = trash.filter(note => pending.has(note.id)).length;
   const saved = status === "saved";
-  const local = saved ? "Сохранено на устройстве" : status === "error" ?
+  const local = saved ? (retained?.length ? "Заметки сохранены на устройстве" : "Сохранено на устройстве") : status === "error" ?
     "Не удалось сохранить. Проверь свободное место." : "Сохраняем на устройстве…";
   const documents: Section = {
     kind: "notes", label: "Заметки", lastConfirmed: summary.lastConfirmed,
@@ -147,9 +231,10 @@ export function SyncProfile({ repository, context, colors, onRetry, retrying, on
       ...(pending.size ? ["Ожидают подтверждения · " + pending.size] : []),
       ...(archived ? ["В корзине · " + archived + ". Можно восстановить."] : []),
     ].join("\n"),
-    links: notes.filter(note => pending.has(note.id)).map(note => ({ id: note.id, target: { note } })),
+    items: notes.filter(note => pending.has(note.id)).map(note => ({ id: note.id, note, title: sourceLabel(note) })),
   };
-  const sections = context ? [documents, media(context, "photo", targets), media(context, "audio", targets)] : [];
+  const sections = context ? [documents, media(context, "photo", targets)] : [];
+  if (context || retained?.length) sections.push(media(context, "audio", targets, retained));
   const allDone = sections.every(group => group.state === "confirmed");
   const heading = !context ? local + (saved ? ". " : " ") + "Облако не подключено." : retrying ? "Синхронизируем…" :
     allDone ? "Синхронизировано" : "Синхронизация не завершена";
@@ -158,10 +243,11 @@ export function SyncProfile({ repository, context, colors, onRetry, retrying, on
       <View testID="profile-save-status" accessible accessibilityLabel={heading} accessibilityLiveRegion="polite">
         <Text style={[styles.info, { color: colors.muted }]}>{heading}</Text>
       </View>
-      {sections.map(section => <Group key={section.kind} section={section} colors={colors} onOpen={onOpen} />)}
-      {(context || status === "error") && (
+      {sections.map(section => <Group key={section.kind} section={section} colors={colors}
+        onOpen={onOpen} recordings={recordings} />)}
+      {(context || status === "error" || !!retained?.length) && (
         <Action testID="sync-retry" icon="refresh-cw" colors={colors} disabled={retrying}
-          label={retrying ? "Синхронизируем…" : !context ? "Повторить сохранение" :
+          label={retrying ? (context ? "Синхронизируем…" : "Сохраняем…") : !context ? "Повторить сохранение" :
             allDone ? "Синхронизировать" : "Повторить синхронизацию"} onPress={onRetry} />
       )}
     </View>
@@ -171,6 +257,7 @@ export function SyncProfile({ repository, context, colors, onRetry, retrying, on
 const styles = StyleSheet.create({
   group: { flexDirection: "row", alignItems: "flex-start", marginTop: 16, gap: 12 },
   body: { flex: 1, minWidth: 0, gap: 3 },
-  link: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 44 },
+  row: { flexDirection: "row", alignItems: "center", gap: 4 },
+  link: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 4, minHeight: 44 },
   info: { fontSize: 13, lineHeight: 18 },
 });

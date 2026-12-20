@@ -22,7 +22,11 @@ final class DPAudioRecorder: RCTEventEmitter {
         }
     }
     override func stopObserving() { observing = false }
-    private func reject(_ reject: RCTPromiseRejectBlock, _ error: Error) { reject("recording_error", error.localizedDescription, error) }
+    private func reject(_ reject: RCTPromiseRejectBlock, _ error: Error) {
+        let detail = (error as NSError).domain == "DoompileRecording"
+            ? error.localizedDescription : "Не удалось открыть аудио. Проверь доступ к файлу и свободное место."
+        reject("recording_error", detail, nil)
+    }
     @objc func start(_ options: NSDictionary, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         store.start(options as? [String: Any] ?? [:]) { result in switch result { case .success(let value): resolve(value); case .failure(let error): self.reject(reject, error) } }
     }
@@ -37,15 +41,24 @@ final class DPAudioRecorder: RCTEventEmitter {
     @objc func cancel(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) { do { try store.cancel(); resolve(nil) } catch { self.reject(reject, error) } }
     @objc func discard(_ id: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) { do { try store.discard(id); resolve(nil) } catch { self.reject(reject, error) } }
     @objc func getState(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) { resolve(store.state()) }
-    @objc func listPending(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) { resolve(store.pending()) }
+    @objc func listPending(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        let batch = store.readPending()
+        if batch.unreadable { resolve(["unreadable": true, "records": batch.records] as [String: Any]) }
+        else { resolve(batch.records) }
+    }
     @objc func acknowledge(_ id: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         do {
             try store.acknowledge(id)
             #if os(iOS)
-            DoompileWatchTransport.shared.acknowledge(id)
+            DoompileWatchTransport.shared.importFinished(id, succeeded: true)
             #endif
             resolve(nil)
-        } catch { self.reject(reject, error) }
+        } catch {
+            #if os(iOS)
+            DoompileWatchTransport.shared.importFinished(id, succeeded: false)
+            #endif
+            self.reject(reject, error)
+        }
     }
     @objc func markUploaded(_ id: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) { do { try store.markUploaded(id); resolve(nil) } catch { self.reject(reject, error) } }
     @objc func configureAccount(_ userId: String, apiOrigin: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {

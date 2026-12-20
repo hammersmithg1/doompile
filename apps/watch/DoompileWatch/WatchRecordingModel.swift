@@ -7,7 +7,12 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
     static let shared = WatchRecordingModel()
     @Published private(set) var recording: [String: Any]?
     @Published private(set) var pending: [[String: Any]] = []
-    @Published private(set) var error: String?
+    @Published private var issue: String?
+    @Published private var unreadable = false
+    private(set) var error: String? {
+        get { issue ?? (unreadable ? "Не удалось прочитать все записи. Проверь свободное место и открой приложение снова." : nil) }
+        set { issue = newValue }
+    }
     @Published private(set) var starting = false
     private let store = AudioRecordingStore.shared
     private var session: WCSession?
@@ -18,10 +23,10 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
         super.init()
         store.onChange = { [weak self] in
             guard let self else { return }
-            let ended = self.recording != nil && self.store.snapshot() == nil
+            let previous = self.recording?["id"] as? String
             self.refresh()
-            if ended {
-                self.error = self.pending.last?["error"] as? String
+            if let previous, self.recording == nil {
+                self.error = self.pending.first { $0["id"] as? String == previous }?["error"] as? String
                 self.queueFinished()
             }
         }
@@ -52,7 +57,12 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
         let waiting = connectivityWaiters; connectivityWaiters.removeAll()
         waiting.values.forEach { $0.resume() }
     }
-    private func refresh() { recording = store.snapshot(); pending = store.pending() }
+    private func refresh() {
+        recording = store.snapshot()
+        let batch = store.readPending()
+        pending = batch.records
+        unreadable = batch.unreadable
+    }
     func begin() {
         guard recording == nil, !starting else { return }
         starting = true; error = nil
@@ -62,13 +72,17 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
             self.starting = false
             switch result {
             case .success: WKInterfaceDevice.current().play(.start)
-            case .failure(let error): self.error = error.localizedDescription; WKInterfaceDevice.current().play(.failure)
+            case .failure(let error):
+                self.error = (error as NSError).domain == "DoompileRecording"
+                    ? error.localizedDescription : "Не удалось начать запись. Проверь микрофон и свободное место."
+                WKInterfaceDevice.current().play(.failure)
             }
             self.refresh()
         }
     }
     func finish() {
-        do { _ = try store.stop(); WKInterfaceDevice.current().play(.stop); refresh() }
+        defer { refresh() }
+        do { _ = try store.stop(); WKInterfaceDevice.current().play(.stop) }
         catch { self.error = error.localizedDescription }
     }
     func retryTransfers() { error = nil; queueFinished(force: true) }
@@ -89,6 +103,9 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
         if playable.contains(where: { $0["deliveryState"] as? String == "failed" }) {
             return "Не удалось передать на iPhone"
         }
+        if playable.contains(where: { $0["deliveryState"] as? String != "delivered" }) {
+            return "Ждём передачи на iPhone"
+        }
         if playable.contains(where: { ($0["userId"] as? String ?? "").isEmpty }) {
             return "Выбери аккаунт на iPhone"
         }
@@ -97,7 +114,10 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
 
     private func queueFinished(force: Bool = false) {
         #if !targetEnvironment(simulator)
-        guard let session, session.activationState == .activated else { return }
+        guard let session, session.activationState == .activated else {
+            if force { error = "Нет связи с iPhone. Повтори передачу позже." }
+            return
+        }
         let outstanding = Set(session.outstandingFileTransfers.compactMap { $0.file.metadata?["id"] as? String })
         for var item in store.pending() {
             guard let id = item["id"] as? String, item["playable"] as? Bool != false, !outstanding.contains(id) else { continue }
@@ -116,8 +136,8 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
     }
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         DispatchQueue.main.async {
-            if let error {
-                self.error = error.localizedDescription
+            if error != nil {
+                self.error = "Нет связи с iPhone. Повтори передачу позже."
                 let waiting = self.connectivityWaiters; self.connectivityWaiters.removeAll()
                 waiting.values.forEach { $0.resume() }
             }
@@ -150,10 +170,11 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
             guard let id = userInfo["id"] as? String else { return }
             if userInfo["type"] as? String == "recordingAcknowledged" {
                 self.store.removeAcknowledgedWatchFile(id); self.refresh()
-            } else if userInfo["type"] as? String == "recordingTransferFailed", var item = self.store.metadata(id) {
+            } else if userInfo["type"] as? String == "recordingTransferFailed",
+                      var item = self.store.metadata(id), item["deliveryState"] != nil {
                 item["deliveryState"] = "failed"; item["deliveryError"] = true
                 try? self.store.persist(item)
-                self.error = "iPhone не удалось сохранить запись. Откройте Doompile на iPhone и повторите передачу. Оригинал остался на часах."
+                self.error = "Открой Doompile на iPhone и повтори передачу. Оригинал остался на часах."
                 self.refresh()
             }
         }
@@ -161,10 +182,11 @@ final class WatchRecordingModel: NSObject, ObservableObject, WCSessionDelegate {
     func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
         DispatchQueue.main.async {
             defer { self.completeConnectivityIfReady() }
-            guard let id = fileTransfer.file.metadata?["id"] as? String, var item = self.store.metadata(id) else { return }
-            if let error {
+            guard let id = fileTransfer.file.metadata?["id"] as? String, var item = self.store.metadata(id),
+                  fileTransfer.file.metadata?["sentAt"] as? Double == item["sentAt"] as? Double else { return }
+            if error != nil {
                 item["deliveryState"] = "failed"
-                self.error = "Не удалось передать запись. Она сохранена на часах. \(error.localizedDescription)"
+                self.error = "Не удалось передать запись. Она сохранена на часах."
             } else if item["deliveryError"] as? Bool != true {
                 item["deliveryState"] = "delivered"
             }
