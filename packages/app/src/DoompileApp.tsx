@@ -786,13 +786,16 @@ export function DoompileApp(props: DoompileAppProps) {
                       {...webA11y({ hidden: Boolean(history) })}
                     >
                       {active && noteContext}
-                      {props.renderEditor({
-                        noteId: note.id,
-                        dark,
-                        autoFocus: fresh && active,
-                        active: active && !history && !searchOpen,
-                        desktop: true,
-                      })}
+                      {/* Keep the absolute opening layer below the task or meeting header. */}
+                      <View style={s.document}>
+                        {props.renderEditor({
+                          noteId: note.id,
+                          dark,
+                          autoFocus: fresh && active,
+                          active: active && !history && !searchOpen,
+                          desktop: true,
+                        })}
+                      </View>
                     </View>
                     {history ? props.renderHistory!({ dark }) : null}
                   </View>

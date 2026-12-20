@@ -13,6 +13,7 @@ import type { Note } from "../../../packages/app/src/model";
 async function microphone(page: Page) {
   await page.addInitScript(() => {
     if (!navigator.mediaDevices || typeof MediaRecorder === "undefined") return;
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: navigator.mediaDevices });
     Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
       configurable: true,
       value: async () => {
@@ -376,6 +377,84 @@ async function denyFirstStart(page: Page) {
   });
   return () => page.evaluate(() => Number(document.body.dataset.microphoneRequests || 0));
 }
+
+// The opening layer can disappear in the same frame the editor mounts.
+// Measure both versions relative to the pane, even during a page transition.
+isolated("Opening a meeting with a wrapped title keeps the first line of notes aligned", async ({
+  page, browserName,
+}, info) => {
+  const day = "2030-05-15";
+  await setBrowserDate(page, dateFromKey(day));
+  await microphone(page);
+  await page.goto("/doompile");
+  const id = (name: string) => page.getByTestId(name);
+  const title = browserName === "chromium"
+    ? "Рабочая встреча по подготовке материалов о путешествии и обсуждению предложений для летнего выпуска журнала о культуре"
+    : "Рабочая встреча по подготовке летнего выпуска журнала";
+  const agenda = "Проверить даты";
+  const check = async (button: "meeting-save" | "open-live-meeting") => {
+    await page.evaluate(({ title, agenda }) => {
+      delete document.body.dataset.meetingOpening;
+      const observer = new MutationObserver(() => {
+        const card = document.querySelector('[data-testid="opening-text"]')?.firstElementChild;
+        const frame = document.querySelector('iframe[title="Редактор заметки"]');
+        if (!card || !frame) return;
+        const labels = Array.from(card.querySelectorAll("*")).filter(el => !el.childElementCount);
+        const name = labels.find(el => el.textContent === title)?.getBoundingClientRect();
+        const text = labels.find(el => el.textContent === agenda)?.getBoundingClientRect();
+        if (!name || !text) return;
+        const pane = frame.getBoundingClientRect(), box = card.getBoundingClientRect();
+        document.body.dataset.meetingOpening = JSON.stringify({
+          x: box.x - pane.x, y: box.y - pane.y, width: box.width,
+          titleX: name.x - pane.x, titleY: name.y - pane.y, titleHeight: name.height, titleWidth: name.width,
+          textX: text.x - pane.x, textY: text.y - pane.y,
+        });
+        observer.disconnect();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    }, { title, agenda });
+    await id(button).click();
+    const card = editorFrame(page).locator(".meeting-card");
+    await expect(card.locator(".meeting-title")).toHaveValue(title);
+    await expect(card.locator(".meeting-notes p")).toHaveText(agenda);
+    await expect(id("opening-text")).toHaveCount(0);
+    const first = await page.evaluate(() => JSON.parse(document.body.dataset.meetingOpening ?? "null"));
+    expect(first).not.toBeNull();
+    const loaded = await card.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const name = el.querySelector(".meeting-title")!.getBoundingClientRect();
+      const text = el.querySelector(".meeting-notes p")!.getBoundingClientRect();
+      return {
+        x: box.x, y: box.y, width: box.width,
+        titleX: name.x, titleY: name.y, titleHeight: name.height, titleWidth: name.width,
+        textX: text.x, textY: text.y,
+      };
+    });
+    expect(loaded.titleHeight).toBeGreaterThan(40);
+    for (const [part, value] of Object.entries(loaded)) {
+      expect(Math.abs(first[part] - value), `${button} ${part}`).toBeLessThan(2);
+    }
+    await capture(page, info, "wrapped-title-" + button + "-" + page.viewportSize()!.width);
+  };
+
+  await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
+  await id("add-meeting-" + day).click();
+  await id("meeting-title").fill(title);
+  await id("meeting-add-agenda").click();
+  await id("meeting-agenda").fill(agenda);
+  await check("meeting-save");
+  if (browserName !== "chromium") return;
+  await editorFrame(page).getByRole("button", { name: "Записать встречу" }).click();
+  await expect(id("stop-meeting")).toBeEnabled();
+  for (const width of [page.viewportSize()!.width, 390]) {
+    await page.locator('[data-testid^="desktop-close-tab-"]').last().click();
+    await expect(id("open-live-meeting")).toBeVisible();
+    if (width !== page.viewportSize()!.width) await page.setViewportSize({ width, height: 844 });
+    await check("open-live-meeting");
+  }
+  await id("stop-meeting").click();
+  await expect(id("meeting-recording-bar")).toHaveCount(0);
+});
 
 isolated("Voice alias keeps the meeting after a microphone denial and records only on explicit retry", async ({
   page, browserName,
