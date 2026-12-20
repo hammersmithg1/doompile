@@ -170,7 +170,6 @@ export function installLinks(active: () => boolean, openWeb: (href: string) => v
   document.addEventListener(
     "keydown",
     (event) => {
-      if (event.key === "Escape") dismiss();
       if (
         event.key !== "Enter" ||
         !(event.target instanceof Element) ||
@@ -200,4 +199,11 @@ export function installLinks(active: () => boolean, openWeb: (href: string) => v
       dismiss();
   });
   editor.addEventListener("beforeinput", dismiss);
+  return () => {
+    if (!current) return false;
+    const restore = panel.contains(document.activeElement) ? current.closest<HTMLElement>(".tiptap") : null;
+    dismiss();
+    restore?.focus({ preventScroll: true });
+    return true;
+  };
 }

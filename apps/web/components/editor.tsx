@@ -29,12 +29,15 @@ export function RichEditor({
   embedded = false,
   placeholder,
   onScrollAttempt,
+  visibleViewport,
+  onCaretChange,
+  onCollapseDraft,
   mediaState,
   onMediaAction,
   getCurrentDocument,
 }: EditorProps) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(60);
+  const [height, setHeight] = useState(44);
   const document = useEditorDocument(
     note,
     dark,
@@ -43,6 +46,8 @@ export function RichEditor({
     readOnly,
     {
       embedded,
+      trackCaret: embedded,
+      collapseDraft: !!onCollapseDraft,
       placeholder,
       mediaEnabled: Boolean(onMediaAction),
       initialReveal: active ? mediaState?.reveal : undefined,
@@ -51,6 +56,20 @@ export function RichEditor({
   );
   const liveDocument = useRef(document);
   liveDocument.current = document;
+  const viewport = useRef(visibleViewport);
+  viewport.current = visibleViewport;
+  const caret = useRef(onCaretChange);
+  caret.current = onCaretChange;
+  const collapse = useRef(onCollapseDraft);
+  collapse.current = onCollapseDraft;
+  const updateViewport = () => {
+    if (!caret.current) return;
+    frame.current?.contentWindow?.postMessage({
+      type: "editor-viewport",
+      documentToken: liveDocument.current.documentToken,
+      viewport: viewport.current ?? null,
+    }, "*");
+  };
   const scrollAttempt = useRef(onScrollAttempt);
   scrollAttempt.current = onScrollAttempt;
   const currentActive = useRef(active);
@@ -78,6 +97,7 @@ export function RichEditor({
       { type: "editor-document-patch", patch: liveDocument.current.documentPatch }, "*",
     );
   };
+  useEffect(updateViewport, [visibleViewport, document.html]);
   useEffect(updateActivity, [active, document.html]);
   useEffect(updateMedia, [mediaState, dark, document.html]);
   useEffect(updateDocumentPatch, [document.documentPatch, document.html]);
@@ -87,7 +107,20 @@ export function RichEditor({
       if (event.data?.type === "ready") {
         if (event.data.documentToken !== liveDocument.current.documentToken) return;
         if (!event.data.waitingForPhoto) liveDocument.current.ready();
-        updateActivity(); updateMedia(); updateDocumentPatch();
+        updateActivity(); updateMedia(); updateDocumentPatch(); updateViewport();
+      }
+      else if (event.data?.type === "collapse-draft") {
+        if (currentActive.current && event.data.documentToken === liveDocument.current.documentToken)
+          collapse.current?.();
+      }
+      else if (event.data?.type === "caret") {
+        const { documentToken, focused, top, bottom, menuTop, menuBottom, reveal } = event.data;
+        if (!currentActive.current || documentToken !== liveDocument.current.documentToken ||
+            typeof focused !== "boolean" || !Number.isFinite(top) || !Number.isFinite(bottom) ||
+            top <= -100000 || bottom < top || bottom >= 100000) return;
+        const menu = Number.isFinite(menuTop) && Number.isFinite(menuBottom) &&
+          menuTop > -100000 && menuBottom >= menuTop && menuBottom < 100000;
+        caret.current?.({ focused, top, bottom, reveal: reveal === true, ...(menu ? { menuTop, menuBottom } : {}) });
       }
       else if (event.data?.type === "photo-ready") {
         if (event.data.documentToken === liveDocument.current.documentToken) liveDocument.current.ready();
@@ -112,10 +145,11 @@ export function RichEditor({
         scrollAttempt.current?.(event.data.deltaY);
       } else if (
         event.data?.type === "height" &&
+        event.data.documentToken === liveDocument.current.documentToken &&
         typeof event.data.height === "number" &&
         Number.isFinite(event.data.height)
       ) {
-        setHeight(Math.max(60, Math.min(100000, event.data.height)));
+        setHeight(Math.max(44, Math.min(100000, event.data.height)));
       } else if (
         event.data?.type === "change" &&
         event.data.content?.type === "doc"
@@ -142,7 +176,7 @@ export function RichEditor({
       data-note-id={note.id}
       aria-hidden={!active}
       tabIndex={active ? undefined : -1}
-      onLoad={() => { updateActivity(); updateMedia(); updateDocumentPatch(); }}
+      onLoad={() => { updateActivity(); updateMedia(); updateDocumentPatch(); updateViewport(); }}
       title={
         embedded
           ? "Заметка дня"
@@ -157,7 +191,7 @@ export function RichEditor({
         position: "relative",
         // WebKit can paint a solid canvas before the frame gets its theme.
         ...(active && document.openingContent?.content?.[0]?.type === "photo" ? { opacity: 0 } : {}),
-        ...(embedded ? { height, minHeight: 60, flex: "none" } : {}),
+        ...(embedded ? { height, minHeight: 44, flex: "none" } : {}),
         ...(!active ? { pointerEvents: "none" } : {}),
       }}
     />

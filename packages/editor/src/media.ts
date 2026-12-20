@@ -1,6 +1,7 @@
 import { Node, Extension, mergeAttributes, type Editor, type JSONContent, type NodeViewRenderer } from '@tiptap/core';
 import { Fragment, Slice, type Node as DocumentNode } from '@tiptap/pm/model';
 import { Plugin } from '@tiptap/pm/state';
+import { blockIndent } from './content';
 import { editorIcon } from './icons';
 import './bridge';
 
@@ -146,6 +147,20 @@ function watchMeetingCaret(editor: Editor, notes: HTMLElement) {
   };
 }
 
+// Custom node views own their DOM. Tiptap's renderHTML attributes only
+// cover serialization, so carry the same indentation into the live view.
+function showIndent(element: HTMLElement, node: DocumentNode) {
+  const steps = blockIndent(node.attrs.indent);
+  if (steps === Number(element.dataset.indent ?? 0)) return;
+  if (steps) {
+    element.dataset.indent = String(steps);
+    element.style.setProperty('--indent', String(steps));
+  } else {
+    delete element.dataset.indent;
+    element.style.removeProperty('--indent');
+  }
+}
+
 const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, editor }) => {
   let current = node;
   let requested: 'recording' | 'playback' | null = null;
@@ -262,6 +277,7 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
   } else dom.contentEditable = 'false';
 
   const render = () => {
+    showIndent(dom, current);
     const state = window.__DOOMPILE_MEDIA_STATE__ ?? {};
     const meetingId = identifier(current.attrs.id);
     const audioId = identifier(current.attrs.audioId);
@@ -396,6 +412,7 @@ const linkedNote = (name: 'meetingLink' | 'noteLink') => Node.create({
     const title = document.createElement('strong'); const detail = document.createElement('small');
     copy.append(title, detail); open.append(copy); dom.append(open);
     const render = () => {
+      showIndent(dom, current);
       const noteId = identifier(current.attrs.noteId);
       const linked = noteId ? window.__DOOMPILE_MEDIA_STATE__?.noteLinks?.[noteId] : undefined;
       dom.dataset.unavailable = String(linked?.available === false);
@@ -448,6 +465,7 @@ export const Photo = Node.create({
       fit();
     });
     const render = () => {
+      showIndent(figure, current);
       const id = identifier(current.attrs.photoId);
       const data = id && window.__DOOMPILE_MEDIA_STATE__?.photos?.[id];
       const available = Boolean(data && /^data:image\/(png|jpeg);base64,/.test(data));

@@ -40,23 +40,45 @@ let lastHeight = 0;
 let caretFrame = 0;
 let lastCaret = '';
 let pendingCaretReveal = false;
+// In a short embedded view the active item may fit while every other row
+// is clipped. Ask the feed to reveal the first few rows with the caret.
+// The feed caps the movement at the space available above the keyboard.
+function menuReveal(menu: HTMLElement, caret: { top: number; bottom: number }) {
+  if (menu.hidden) return;
+  const focusedCommand = document.activeElement?.closest('[role="menuitem"]');
+  const activeCommand = focusedCommand && menu.contains(focusedCommand) ? focusedCommand :
+    menu.querySelector('[data-selected="true"]') ?? menu.querySelector('[role="menuitem"]');
+  if (!activeCommand) return;
+  const command = activeCommand.getBoundingClientRect();
+  const bounds = menu.getBoundingClientRect();
+  const options = document.getElementById('block-options')!;
+  const preferred = Math.min(options.scrollHeight, 5 * command.height);
+  if (preferred > options.clientHeight + 1 && options.scrollTop < 1) {
+    const room = preferred + bounds.height - options.clientHeight + 8;
+    if (caret.top < room || bounds.top >= caret.bottom)
+      return { menuTop: caret.top, menuBottom: caret.bottom + room };
+    return { menuTop: caret.top - room, menuBottom: caret.bottom };
+  }
+  return { menuTop: command.top, menuBottom: command.bottom };
+}
+
 function reportCaret() {
   caretFrame = 0;
   const reveal = pendingCaretReveal;
   pendingCaretReveal = false;
   if (!options.trackCaret) return;
   const menu = document.getElementById('block-menu')!;
-  const focused = editor.isFocused || !menu.hidden;
-  const rect = editor.view.coordsAtPos(editor.state.selection.from);
-  const focusedCommand = document.activeElement?.closest('[role="menuitem"]');
-  const activeCommand = focusedCommand && menu.contains(focusedCommand) ? focusedCommand : menu.querySelector('[data-selected="true"]') ?? menu.querySelector('[role="menuitem"]');
-  const commandRect = !menu.hidden ? activeCommand?.getBoundingClientRect() : undefined;
+  const field = document.activeElement;
+  const focused = active && !readOnly && document.hasFocus() && (editor.isFocused || !menu.hidden ||
+    !!field?.closest('.tiptap, .selection-tools, .block-handle, .block-menu'));
+  const rect = field?.matches('.tiptap textarea, .tiptap input') ? field.getBoundingClientRect() :
+    editor.view.coordsAtPos(editor.state.selection.head);
   const geometry = {
     focused, top: rect.top, bottom: rect.bottom,
-    ...(commandRect ? { menuTop: commandRect.top, menuBottom: commandRect.bottom } : {}),
+    ...(focused ? menuReveal(menu, rect) : {}),
   };
   const key = JSON.stringify(geometry);
-  if (reveal || key !== lastCaret) { lastCaret = key; send({ type: 'caret', ...geometry, reveal }); }
+  if (reveal || key !== lastCaret) { lastCaret = key; send({ type: 'caret', documentToken, ...geometry, reveal: reveal && focused }); }
 }
 function scheduleCaret(reveal = true) {
   if (!options.trackCaret) return;
@@ -67,12 +89,12 @@ function reportHeight() {
   if (!options.embedded) return;
   const menuOpen = !document.getElementById('block-menu')!.hidden;
   const toolsOpen = !document.getElementById('selection-tools')!.hidden;
-  const body = Math.max(60, Math.ceil(document.querySelector('.editor-stage')!.getBoundingClientRect().height));
+  const body = Math.max(44, Math.ceil(document.querySelector('.editor-stage')!.getBoundingClientRect().height));
   // A one-result slash query should not push the entire inbox off screen.
   const menuHeight = menuOpen ? document.getElementById('block-options')!.scrollHeight +
     (matchMedia('(max-width:600px)').matches ? 20 : 88) : 0;
-  const height = Math.max(body, menuOpen ? Math.min(440, body + menuHeight) : toolsOpen ? 180 : 60);
-  if (height !== lastHeight) { lastHeight = height; send({ type: 'height', height }); }
+  const height = Math.max(body, menuOpen ? Math.min(440, body + menuHeight) : toolsOpen ? 180 : 44);
+  if (height !== lastHeight) { lastHeight = height; send({ type: 'height', documentToken, height }); }
   scheduleCaret(false);
 }
 let warningTimer = 0;
@@ -135,7 +157,7 @@ const editor = new Editor({
       view.dispatch(closeHistory(view.state.tr));
       return true;
     },
-    handleKeyDown: (_view, event) => controls?.keyDown(event) ?? false,
+    handleKeyDown: (_view, event) => controls?.keyDown(event) || handleEscape(event),
   },
   onUpdate: ({ editor }) => { reportChange(editor); controls?.update(true); scheduleCaret(); },
   onSelectionUpdate: () => { controls?.update(); scheduleCaret(); },
@@ -192,6 +214,15 @@ function setActive(next: boolean) {
 }
 window.addEventListener('message', event => {
   if (event.source !== window.parent) return;
+  if (event.data?.type === 'editor-viewport' && options.embedded && options.trackCaret &&
+      documentToken && event.data.documentToken === documentToken) {
+    const viewport = event.data.viewport;
+    if (viewport !== null && !(Number.isFinite(viewport?.top) && viewport.top >= 0 && viewport.top < 100000 &&
+        Number.isFinite(viewport.height) && viewport.height > 0 && viewport.height < 100000)) return;
+    window.__DOOMPILE_VISIBLE_VIEWPORT__ = viewport;
+    window.dispatchEvent(new Event('doompile-viewport'));
+    return;
+  }
   if (event.data?.type === 'editor-activity' && typeof event.data.active === 'boolean') setActive(event.data.active);
   if (event.data?.type === 'media-state') {
     window.__DOOMPILE_MEDIA_STATE__ = event.data;
@@ -207,7 +238,21 @@ if (!readOnly && !options.embedded) {
   installEndTap(editor, resumeDraft);
   installSourceNavigation(editor, () => active);
 }
-installLinks(() => active, href => send({ type: 'url-open', documentToken, href }));
+const dismissLink = installLinks(() => active, href => send({ type: 'url-open', documentToken, href }));
+// ProseMirror consumes every Escape before a key can bubble. Handle it in
+// the view, and also at document level for standalone controls and menus.
+function handleEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || !active || event.repeat ||
+      event.isComposing || event.keyCode === 229 || editor.view.composing ||
+      event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+  if (dismissLink() || controls?.dismissLayer()) return true;
+  if (!options.collapseDraft || options.embedded || !editor.isEditable || !documentToken) return false;
+  send({ type: 'collapse-draft', documentToken });
+  return true;
+}
+document.addEventListener('keydown', event => {
+  if (handleEscape(event)) event.preventDefault();
+});
 // Only a new document requests focus. Daily keeps an empty editing line
 // after the captured text, so resume at the last character before it.
 // A photo needs the empty line, while a blank document begins at its title.
@@ -289,6 +334,8 @@ if (options.embedded) {
     });
     menuSelection.observe(document.getElementById('block-options')!, { subtree: true, attributes: true, attributeFilter: ['data-selected'], attributeOldValue: true });
     window.addEventListener('resize', () => scheduleCaret(false));
+    window.addEventListener('focus', () => scheduleCaret());
+    window.addEventListener('blur', () => scheduleCaret(false));
     window.addEventListener('doompile-viewport', () => { controls?.update(true); scheduleCaret(false); });
     document.addEventListener('focusin', () => scheduleCaret());
     document.addEventListener('focusout', () => scheduleCaret());

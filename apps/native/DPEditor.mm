@@ -26,6 +26,7 @@
 @property (nonatomic, copy) RCTDirectEventBlock onHeightChange;
 @property (nonatomic, copy) RCTDirectEventBlock onScrollAttempt;
 @property (nonatomic, copy) RCTDirectEventBlock onCaretChange;
+@property (nonatomic, copy) RCTDirectEventBlock onDraftCollapse;
 @property (nonatomic, copy) RCTDirectEventBlock onReady;
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, strong) WKNavigation *currentNavigation;
@@ -205,7 +206,6 @@
 }
 - (void)applyVisibleViewport
 {
-#if !TARGET_OS_OSX
   if (!_embedded || !_webView || !_visibleViewport) return;
   // The host sends geometry separately so keyboard changes never reload HTML.
   NSData *data = [_visibleViewport dataUsingEncoding:NSUTF8StringEncoding];
@@ -219,7 +219,6 @@
   }
   NSString *script = [NSString stringWithFormat:@"window.__DOOMPILE_VISIBLE_VIEWPORT__=%@;window.dispatchEvent(new Event('doompile-viewport'));", _visibleViewport];
   [_webView evaluateJavaScript:script completionHandler:nil];
-#endif
 }
 - (void)recoverBeforeEditingForEvent:(NSString *)event
 {
@@ -315,11 +314,15 @@
     [self markBridgeReady];
     return;
   }
+  if ([payload[@"type"] isEqual:@"collapse-draft"]) {
+    if (_active && self.onDraftCollapse && [payload[@"documentToken"] isKindOfClass:NSString.class])
+      self.onDraftCollapse(@{@"documentToken": payload[@"documentToken"]});
+    return;
+  }
   if ([payload[@"type"] isEqual:@"height"] && [payload[@"height"] isKindOfClass:NSNumber.class]) {
     if (self.onHeightChange) self.onHeightChange(@{@"height": payload[@"height"]});
     return;
   }
-#if !TARGET_OS_OSX
   if (self.embedded && [payload[@"type"] isEqual:@"caret"] && self.onCaretChange) {
     if (![payload[@"focused"] isKindOfClass:NSNumber.class] ||
         ![payload[@"top"] isKindOfClass:NSNumber.class] ||
@@ -336,7 +339,6 @@
     self.onCaretChange(geometry);
     return;
   }
-#endif
   if (self.embedded && [payload[@"type"] isEqual:@"scrollAttempt"] && [payload[@"deltaY"] isKindOfClass:NSNumber.class]) {
     double deltaY = [payload[@"deltaY"] doubleValue];
     if (deltaY > -100000 && deltaY < 100000 && self.onScrollAttempt) self.onScrollAttempt(@{@"deltaY": @(deltaY)});
@@ -425,6 +427,7 @@ RCT_EXPORT_VIEW_PROPERTY(onDocumentChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onHeightChange, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onScrollAttempt, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onCaretChange, RCTDirectEventBlock)
+RCT_EXPORT_VIEW_PROPERTY(onDraftCollapse, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onReady, RCTDirectEventBlock)
 RCT_EXPORT_METHOD(selectionHaptic)
 {

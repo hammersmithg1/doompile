@@ -1,12 +1,12 @@
 import type { Node as DocumentNode } from '@tiptap/pm/model';
-import { maxDocumentDepth, maxDocumentNodes, metadataFields } from './content';
+import { blockIndent, maxDocumentDepth, maxDocumentNodes, metadataFields } from './content';
 import { Extension, type Editor } from '@tiptap/core';
 import { NodeSelection, TextSelection, Plugin, PluginKey } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
 import { mediaBlockId } from './media';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
-export const maxIndent = 6;
+export { maxIndent } from './content';
 export const blockTypes = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'bulletList', 'orderedList', 'taskList', 'meeting', 'audio', 'meetingLink', 'noteLink', 'photo'];
 type Preview = { pos: number; offset: number } | null;
 const previewKey = new PluginKey<Preview>('blockSwipePreview');
@@ -25,22 +25,46 @@ export function previewBlock(editor: Editor, preview: Preview) {
   editor.view.dispatch(editor.state.tr.setMeta(previewKey, preview).setMeta('addToHistory', false));
 }
 
-/** List indentation changes the tree; ordinary blocks retain a bounded visual indent. */
-export function indentBlocks(editor: Editor, direction: 1 | -1): boolean {
-  const item = editor.isActive('taskItem') ? 'taskItem' : editor.isActive('listItem') ? 'listItem' : null;
-  if (item) return direction === 1 ? editor.commands.sinkListItem(item) : editor.commands.liftListItem(item);
+/** Match the nearest actual item, including in mixed lists. A quote or meeting
+ * around an outer list does not make that list nested. */
+export function selectedListItem(editor: Editor) {
+  const { $from } = editor.state.selection;
+  for (let depth = $from.depth; depth > 0; depth--) {
+    const type = $from.node(depth).type.name;
+    if (type === 'taskItem' || type === 'listItem') return type;
+  }
+  return null;
+}
+
+/** The gesture preview, menu and keyboard share the same boundaries. */
+export function indentBlocks(editor: Editor, direction: 1 | -1, apply = true): boolean {
   const { state, view } = editor;
+  const item = selectedListItem(editor);
+  if (item) {
+    if (direction < 0) {
+      const { $from, $to } = state.selection;
+      const list = $from.blockRange($to, node => node.firstChild?.type.name === item);
+      // ProseMirror otherwise unwraps the item into text, dropping the
+      // checkbox, task identity, deadline and status.
+      if (!list || list.depth < 1 || $from.node(list.depth - 1).type.name !== item) return false;
+    }
+    const commands = apply ? editor.commands : editor.can();
+    return direction > 0 ? commands.sinkListItem(item) : commands.liftListItem(item);
+  }
   const tr = state.tr;
+  let changed = false;
   state.doc.nodesBetween(state.selection.from, state.selection.to, (node, pos) => {
     if (!blockTypes.includes(node.type.name)) return;
-    const current = Number(node.attrs.indent) || 0;
-    const indent = Math.max(0, Math.min(maxIndent, current + direction));
-    if (indent !== current) tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent });
+    const current = blockIndent(node.attrs.indent);
+    const indent = blockIndent(current + direction);
+    if (indent !== current) {
+      changed = true;
+      if (apply) tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent });
+    }
     return false;
   });
-  if (!tr.docChanged) return false;
-  view.dispatch(closeHistory(tr).scrollIntoView());
-  return true;
+  if (apply && changed) view.dispatch(closeHistory(tr).scrollIntoView());
+  return changed;
 }
 
 export function selectBlock(editor: Editor, pos: number) {
@@ -219,8 +243,8 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?
         attributes: {
           indent: {
             default: 0,
-            parseHTML: element => Math.max(0, Math.min(maxIndent, Number(element.getAttribute('data-indent')) || 0)),
-            renderHTML: attrs => attrs.indent ? { 'data-indent': attrs.indent, style: `--indent:${Math.max(0, Math.min(maxIndent, Number(attrs.indent) || 0))}` } : {},
+            parseHTML: element => blockIndent(element.getAttribute('data-indent')),
+            renderHTML: attrs => attrs.indent ? { 'data-indent': attrs.indent, style: `--indent:${blockIndent(attrs.indent)}` } : {},
           },
         },
       },
@@ -250,9 +274,11 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?
         return false;
       },
       Tab: () => this.editor.isActive('codeBlock') ? this.editor.commands.insertContent('\t') : indentBlocks(this.editor, 1),
-      'Shift-Tab': () => indentBlocks(this.editor, -1),
+      // Consume a blocked outdent in a list. A lower priority Shift-Tab
+      // handler would otherwise lift the outer item out of its list.
+      'Shift-Tab': () => indentBlocks(this.editor, -1) || !!selectedListItem(this.editor),
       'Mod-]': () => indentBlocks(this.editor, 1),
-      'Mod-[': () => indentBlocks(this.editor, -1),
+      'Mod-[': () => indentBlocks(this.editor, -1) || !!selectedListItem(this.editor),
     };
   },
 });

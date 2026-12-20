@@ -262,7 +262,7 @@ function openingLines(props: OpeningProps, width: number, height: number, follow
         return <View key={i} style={[space, { height: 1, backgroundColor: colors.line }]} />;
       if (!["meeting", "photo", "noteLink", "meetingLink", "audio"].includes(block.type ?? "")) return null;
       return (
-        <View key={i} style={[space, phone && block.type === "meeting" && !block.attrs?.indent && { marginLeft: -12, marginRight: 12 }]}>
+        <View key={i} style={[space, phone && !parent && block.type === "meeting" && { marginLeft: space.marginLeft - 12, marginRight: 12 }]}>
           {block.type === "meeting" ? (
             <OpeningMeeting node={block} dark={dark} width={width} live={!!recordingId && recordingId === block.attrs?.id} />
           ) : block.type === "photo" ? (
@@ -295,6 +295,8 @@ export function OpeningText(props: OpeningProps) {
   const pane = useContext(DocumentPaneSize);
   const [{ width, height }, setArea] = useState(pane ?? { width: viewport.width, height: viewport.height });
   const phone = width <= 600;
+  const touch = Platform.OS === "ios" ||
+    (Platform.OS === "web" && typeof matchMedia === "function" && matchMedia("(pointer:coarse)").matches);
   const followEnd = opensAtEnd(content, continuing, revealPath);
   const lines = useMemo(
     () => openingLines({ content, continuing, dark, recordingId, photos, noteLinks }, width, height, followEnd),
@@ -322,7 +324,7 @@ export function OpeningText(props: OpeningProps) {
         testID="opening-text"
         style={{
           width: "100%", maxWidth: 820, paddingTop: phone ? 34 : width >= 800 ? 54 : 42,
-          paddingLeft: phone || Platform.OS === "ios" ? 44 : 48, paddingRight: phone ? 20 : 34,
+          paddingLeft: phone || touch ? 44 : 48, paddingRight: phone ? 20 : 34,
           paddingBottom: phone ? 56 : 120,
         }}
       >

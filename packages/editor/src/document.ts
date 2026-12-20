@@ -5,6 +5,7 @@ import type { EditorMediaState } from './media';
 
 export type EditorOptions = {
   embedded?: boolean;
+  collapseDraft?: boolean;
   placeholder?: string;
   trackCaret?: boolean;
   mediaEnabled?: boolean;

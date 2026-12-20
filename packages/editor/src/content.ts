@@ -3,6 +3,8 @@ import type { JSONContent } from '@tiptap/core';
 // The same structural limits apply in the editor, local cache and sync API.
 export const maxDocumentNodes = 20_000;
 export const maxDocumentDepth = 40;
+export const maxIndent = 6;
+export const blockIndent = (value: unknown) => Math.max(0, Math.min(maxIndent, Number(value) || 0));
 
 // The editor must round-trip properties even when only the body is edited.
 export const pageFields = [

@@ -1,7 +1,7 @@
 import type { Editor } from '@tiptap/core';
-import { NodeSelection, TextSelection } from '@tiptap/pm/state';
+import { NodeSelection, TextSelection, type Selection } from '@tiptap/pm/state';
 import type { Node as DocumentNode } from '@tiptap/pm/model';
-import { indentBlocks, selectBlock, previewBlock, moveBlock, movableBlock, maxIndent, inboxHint } from './blocks';
+import { indentBlocks, selectBlock, previewBlock, moveBlock, movableBlock, selectedListItem, inboxHint } from './blocks';
 import { createMeetingBlock, duplicateBlock } from './media';
 import { editorIcon } from './icons';
 
@@ -60,6 +60,7 @@ export class EditorControls {
   private signature = '';
   private blockPos = 0;
   private selectedRange: Range | null = null;
+  private dismissedSelection?: Selection;
   private gesture: { pointerId: number; x: number; y: number; dx: number; dy: number; pos: number; handle: HTMLButtonElement;
     doc: DocumentNode; initialScroll: number; axis?: 'horizontal' | 'vertical'; destination?: number } | null = null;
 
@@ -118,6 +119,10 @@ export class EditorControls {
       else this.apply(tap.id, true);
     }, true);
     this.menu.addEventListener('focusout', () => this.update());
+    this.menu.addEventListener('keydown', event => {
+      if (!event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+          (event.key === 'ArrowDown' || event.key === 'ArrowUp') && this.keyDown(event)) event.preventDefault();
+    });
     this.options.addEventListener('click', event => {
       if (event.detail !== 0) return; // Real pointers commit on pointerup. Keep keyboard and assistive activation.
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-block-command]');
@@ -149,12 +154,6 @@ export class EditorControls {
     });
     this.linkInput.addEventListener('keydown', event => {
       if (event.key === 'Enter') { event.preventDefault(); element('apply-link').click(); }
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        this.linkForm.hidden = true;
-        this.editor.view.focus();
-        this.update();
-      }
     });
     document.addEventListener('pointerdown', event => {
       const target = event.target as HTMLElement;
@@ -164,6 +163,9 @@ export class EditorControls {
       if (!target.closest('.tiptap, .selection-tools, .block-handle, .block-menu, #editor-toolbar')) this.tools.hidden = true;
     });
     this.scroll.addEventListener('scroll', () => this.update(), { passive: true });
+    // A decoded photo or a reflowing meeting title can move later handles
+    // without an editing transaction or a window resize.
+    new ResizeObserver(() => this.update()).observe(editor.view.dom);
     window.addEventListener('resize', () => this.update());
     window.visualViewport?.addEventListener('resize', () => this.update());
     window.visualViewport?.addEventListener('scroll', () => this.update());
@@ -200,7 +202,7 @@ export class EditorControls {
 
   private viewport() {
     const viewport = window.visualViewport;
-    const bounds = { top: viewport?.offsetTop ?? 0, left: viewport?.offsetLeft ?? 0, width: viewport?.width ?? window.innerWidth, height: viewport?.height ?? window.innerHeight, constrained: false };
+    const bounds = { top: viewport?.offsetTop ?? 0, left: viewport?.offsetLeft ?? 0, width: viewport?.width ?? window.innerWidth, height: viewport?.height ?? window.innerHeight };
     const visible = window.__DOOMPILE_VISIBLE_VIEWPORT__;
     if (!window.__DOOMPILE_OPTIONS__?.embedded && !this.toolbar.hidden) {
       const top = this.toolbar.getBoundingClientRect().top;
@@ -212,7 +214,6 @@ export class EditorControls {
       if (bottom > top) {
         bounds.top = top;
         bounds.height = bottom - top;
-        bounds.constrained = true;
       }
     }
     return bounds;
@@ -220,16 +221,19 @@ export class EditorControls {
 
   private place(popover: HTMLElement, rect: { left: number; right: number; top: number; bottom: number }, preferAbove = false) {
     const viewport = this.viewport();
-    if (popover === this.menu) this.menu.dataset.compact = String(viewport.constrained && viewport.height < 180);
     const margin = Math.min(8, viewport.height / 2);
     const maxHeight = Math.max(0, viewport.height - 2 * margin);
-    popover.style.maxHeight = `${maxHeight}px`;
-    const size = popover.getBoundingClientRect();
     const below = viewport.top + viewport.height - rect.bottom - margin;
     const above = rect.top - viewport.top - margin;
+    // The usable side can be short even on a wide window or when the
+    // entire host viewport is tall. Leave a full target before adding hints.
     const mobileMenu = popover === this.menu && viewport.width <= 600;
-    const useAbove = preferAbove || mobileMenu ? above >= size.height + margin || above > below : below < Math.min(size.height, 200) && above > below;
-    const available = Math.max(Math.min(80, maxHeight), useAbove ? above - margin : below - margin);
+    const compact = popover === this.menu && Math.min(maxHeight, Math.max(above, below) - margin) < (mobileMenu ? 220 : 280);
+    if (popover === this.menu) this.menu.dataset.compact = String(compact);
+    popover.style.maxHeight = `${maxHeight}px`;
+    const size = popover.getBoundingClientRect();
+    const useAbove = preferAbove || mobileMenu ? above >= size.height + margin || above > below : below < size.height + margin && above > below;
+    const available = Math.max(Math.min(compact ? 44 : 80, maxHeight), useAbove ? above - margin : below - margin);
     popover.style.maxHeight = `${Math.min(maxHeight, available)}px`;
     const height = Math.min(size.height, available, maxHeight);
     popover.style.left = `${clamp(preferAbove ? (rect.left + rect.right - size.width) / 2 : rect.left, viewport.left + margin, viewport.left + viewport.width - size.width - margin)}px`;
@@ -239,7 +243,8 @@ export class EditorControls {
   private renderSelection() {
     const editingLink = !this.linkForm.hidden && this.tools.contains(document.activeElement);
     const { selection } = this.editor.state;
-    const visible = (this.formatOpen || (this.editor.isFocused || editingLink) && !selection.empty && Boolean(this.editor.state.doc.textBetween(selection.from, selection.to).trim())) && this.mode === null && !this.gesture;
+    if (!this.dismissedSelection?.eq(selection)) this.dismissedSelection = undefined;
+    const visible = (this.formatOpen || !this.dismissedSelection && (this.editor.isFocused || editingLink) && !selection.empty && Boolean(this.editor.state.doc.textBetween(selection.from, selection.to).trim())) && this.mode === null && !this.gesture;
     this.tools.hidden = !visible;
     if (!visible) { this.linkForm.hidden = true; return; }
     this.selectedRange = { from: selection.from, to: selection.to };
@@ -268,10 +273,12 @@ export class EditorControls {
   }
 
   private toolbarAction(action: string, trustedTap = false) {
-    if (action === 'meeting') {
+    const selection = this.editor.state.selection;
+    const addTask = action === 'task' && (selection instanceof NodeSelection || selection.$from.parent.attrs.captureId);
+    if (action === 'meeting' || addTask) {
       this.formatOpen = false;
       if (this.mode !== 'slash') this.mode = 'insert';
-      this.apply('meeting', trustedTap);
+      this.apply(addTask ? 'taskList' : 'meeting', trustedTap);
       return;
     }
     if (action === 'keyboard') {
@@ -323,6 +330,9 @@ export class EditorControls {
     const { $from, empty } = this.editor.state.selection;
     const focused = trustedTap || this.editor.isFocused || this.menu.contains(document.activeElement);
     if (!empty || !$from.parent.isTextblock || this.editor.isActive('codeBlock') || !focused) return null;
+    // A slash at the start of an inbox message is literal text. Replacing
+    // this paragraph with another block would detach its capture ID.
+    if ($from.doc.attrs.dailyDate && $from.parent.attrs.captureId) return null;
     const text = $from.parent.textBetween(0, $from.parentOffset, '\n');
     const match = /^\/([^/\n]{0,50})$/.exec(text);
     return match ? { from: $from.start(), to: $from.pos, query: match[1] } : null;
@@ -339,12 +349,29 @@ export class EditorControls {
     this.signature = '';
   }
 
+  dismissLayer() {
+    if (this.gesture) this.cancelGesture();
+    else if (!this.linkForm.hidden) this.linkForm.hidden = true;
+    else if (this.mode) this.closeMenu();
+    else if (this.formatOpen || !this.tools.hidden) {
+      this.formatOpen = false;
+      this.tools.hidden = true;
+      this.dismissedSelection = this.editor.state.selection;
+    } else return false;
+    this.tap = undefined;
+    this.editor.view.focus();
+    this.update();
+    return true;
+  }
+
   private renderMenu() {
     if (this.tap) return;
     const slash = this.currentSlash();
     if (this.mode !== 'block' && this.mode !== 'insert') {
       const key = slash ? `${slash.from}:${slash.query}` : '';
-      if (!slash) this.dismissed = '';
+      // Temporarily focusing the link field or another toolbar control
+      // must not reopen an explicitly dismissed query on return.
+      if (this.editor.isFocused && key !== this.dismissed) this.dismissed = '';
       this.slash = slash && key !== this.dismissed ? slash : null;
       this.mode = this.slash ? 'slash' : null;
     }
@@ -380,6 +407,8 @@ export class EditorControls {
           const { siblings, index } = movableBlock(this.editor.state.doc, this.blockPos);
           button.disabled = command.id === 'moveUp' ? index === 0 : index === siblings.length - 1;
         }
+        if (command.id === 'indent' || command.id === 'outdent')
+          button.disabled = !indentBlocks(this.editor, command.id === 'indent' ? 1 : -1, false);
         if (command.id === 'delete') button.classList.add('danger');
         const icon = document.createElement('span');
         icon.className = 'command-icon';
@@ -400,32 +429,51 @@ export class EditorControls {
     if (opening) this.options.scrollTop = 0;
     this.menu.querySelector('.menu-heading')!.firstChild!.textContent = this.mode === 'insert' ? 'Добавить блок ' : entity ? 'Действия блока ' : 'Тип блока ';
     this.editor.view.dom.setAttribute('aria-controls', 'block-menu');
-    if (this.mode === 'insert') {
-      this.place(this.menu, this.toolbar.getBoundingClientRect(), true);
-      return;
+    const previousHeight = this.options.clientHeight;
+    const previousTop = this.options.scrollTop;
+    if (this.mode === 'insert') this.place(this.menu, this.toolbar.getBoundingClientRect(), true);
+    else {
+      const pos = this.mode === 'slash' ? this.slash!.to : Math.min(this.blockPos + 1, this.editor.state.doc.content.size);
+      this.place(this.menu, this.editor.view.coordsAtPos(pos));
     }
-    const pos = this.mode === 'slash' ? this.slash!.to : Math.min(this.blockPos + 1, this.editor.state.doc.content.size);
-    this.place(this.menu, this.editor.view.coordsAtPos(pos));
+    // place() measures at the full viewport height first. WebKit clamps
+    // scrollTop during that measurement, even when the final height is
+    // unchanged. Preserve manual scrolling as well as keyboard navigation.
+    if (this.options.scrollTop !== previousTop) this.options.scrollTop = previousTop;
+    if (opening || this.options.clientHeight !== previousHeight) this.revealOption();
   }
 
-  private selectOption(index: number) {
+  private revealOption(focus = false) {
+    const option = this.options.querySelector<HTMLButtonElement>('[data-selected=true]');
+    if (!option) return;
+    if (focus) option.focus({ preventScroll: true });
+    // scrollIntoView can also move the entire Daily feed around its iframe.
+    const box = option.getBoundingClientRect(), clip = this.options.getBoundingClientRect();
+    if (box.top < clip.top) this.options.scrollTop += box.top - clip.top;
+    else if (box.bottom > clip.bottom) this.options.scrollTop += box.bottom - clip.bottom;
+  }
+
+  private selectOption(index: number, step = 1) {
+    const buttons = [...this.options.querySelectorAll<HTMLButtonElement>('button')];
     this.selected = Math.max(0, index);
-    for (const [i, button] of [...this.options.querySelectorAll<HTMLButtonElement>('button')].entries()) button.dataset.selected = String(i === this.selected);
+    for (let i = 0; i < buttons.length && buttons[this.selected]?.disabled; i++)
+      this.selected = (this.selected + step + buttons.length) % buttons.length;
+    for (const [i, button] of buttons.entries()) button.dataset.selected = String(i === this.selected);
     const option = this.filtered[this.selected];
     if (option) this.editor.view.dom.setAttribute('aria-activedescendant', `block-command-${option.id}`);
+    else this.editor.view.dom.removeAttribute('aria-activedescendant');
   }
 
   keyDown(event: KeyboardEvent): boolean {
     if (event.isComposing) return false;
     // Read the live selection: key events can arrive before a scheduled paint.
     if (this.mode !== 'block' && this.mode !== 'insert') this.renderMenu();
-    if (event.key === 'Escape' && this.formatOpen) { this.formatOpen = false; this.update(); return true; }
-    if (!this.mode) return false;
-    if (event.key === 'Escape') { this.closeMenu(); return true; }
+    if (!this.mode || event.key === 'Escape') return false;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (this.filtered.length) {
-        this.selectOption((this.selected + (event.key === 'ArrowDown' ? 1 : this.filtered.length - 1)) % this.filtered.length);
-        this.options.querySelectorAll('button')[this.selected]?.scrollIntoView({ block: 'nearest' });
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        this.selectOption((this.selected + step + this.filtered.length) % this.filtered.length, step);
+        this.revealOption(this.options.contains(document.activeElement));
       }
       return true;
     }
@@ -455,13 +503,17 @@ export class EditorControls {
       this.editor.view.focus();
       return;
     }
-    if (insert) {
-      const { $from } = this.editor.state.selection;
-      // Reuse an empty paragraph; otherwise create a sibling at the top level.
-      if (!$from.parent.isTextblock || $from.parent.content.size) {
-        const pos = $from.depth ? $from.after(1) : this.editor.state.doc.content.size;
-        this.editor.chain().insertContentAt(pos, { type: 'paragraph' }).setTextSelection(pos + 1).run();
-      }
+    // Reuse an ordinary empty text block. Selection of a photo, recording
+    // or whole meeting places the new block immediately after the selection.
+    const current = this.editor.state.selection;
+    const { $from } = current;
+    const sibling = insert && (!$from.parent.isTextblock || $from.parent.content.size || $from.parent.attrs.captureId)
+      ? $from.depth ? $from.after(1) : current.to
+      : null;
+    if (sibling !== null && id !== 'meeting') {
+      const before = this.editor.state.doc;
+      this.editor.chain().insertContentAt(sibling, { type: 'paragraph' }).setTextSelection(sibling + 1).run();
+      if (before === this.editor.state.doc) return;
     }
     const chain = this.editor.chain();
     if (slash) chain.deleteRange({ from: slash.from, to: slash.to });
@@ -491,7 +543,8 @@ export class EditorControls {
     const selection = this.editor.state.selection;
     if (id === 'meeting') {
       const meeting = createMeetingBlock();
-      if (selection instanceof NodeSelection) chain.insertContentAt({ from: selection.from, to: selection.to }, meeting);
+      if (sibling !== null) chain.insertContentAt(sibling, meeting);
+      else if (selection instanceof NodeSelection) chain.insertContentAt({ from: selection.from, to: selection.to }, meeting);
       else if (block && selection.$from.depth > 0) {
         const original = selection.$from.node(1);
         const pos = selection.$from.before(1);
@@ -541,6 +594,7 @@ export class EditorControls {
     const selection = this.editor.state.selection;
     const selected = selection instanceof NodeSelection ? selection.from : selection.$from.start() - 1;
     const existing = new Map([...this.handles.querySelectorAll<HTMLButtonElement>('button')].map(button => [Number(button.dataset.pos), button]));
+    const grips: { handle: HTMLButtonElement; center: number; half: number }[] = [];
     this.editor.state.doc.descendants((node, pos) => {
       if (!node.isTextblock && !['horizontalRule', 'meeting', 'audio', 'meetingLink', 'noteLink', 'photo'].includes(node.type.name)) return;
       const dom = this.editor.view.nodeDOM(pos);
@@ -578,10 +632,20 @@ export class EditorControls {
       const width = Math.max(20, Math.min(standard, left - stageRect.left - 2));
       handle.style.width = `${width}px`;
       handle.style.left = `${Math.max(0, left - stageRect.left - width - 2)}px`;
-      handle.style.top = `${center - stageRect.top - handle.offsetHeight / 2}px`;
+      const half = handle.offsetHeight / 2;
+      handle.style.top = `${center - stageRect.top - half}px`;
+      grips.push({ handle, center, half });
       handle.dataset.active = String(pos === selected);
       return false;
     });
+    // On compact lines two 44 px hit targets can overlap by 10 px or
+    // more. Split the overlap at the midpoint instead of letting the
+    // most recently mounted handle intercept its neighbour's taps.
+    for (const [index, {handle, center, half}] of grips.entries()) {
+      const above = index ? Math.max(0, half - (center - grips[index - 1].center) / 2) : 0;
+      const below = index + 1 < grips.length ? Math.max(0, half - (grips[index + 1].center - center) / 2) : 0;
+      handle.style.clipPath = above || below ? `inset(${above}px 0 ${below}px)` : '';
+    }
     for (const handle of existing.values()) handle.remove();
   }
 
@@ -619,27 +683,13 @@ export class EditorControls {
       this.placement();
       return;
     }
-    const item = this.editor.isActive('taskItem') ? 'taskItem' : this.editor.isActive('listItem') ? 'listItem' : null;
+    const item = selectedListItem(this.editor);
     const width = item === 'taskItem' ? 34 : item ? 27 :
       parseFloat(getComputedStyle(this.stage).getPropertyValue('--indent-step'));
-    const dx = this.canIndent(gesture.pos, gesture.dx > 0 ? 1 : -1) ?
+    const dx = indentBlocks(this.editor, gesture.dx > 0 ? 1 : -1, false) ?
       clamp(gesture.dx / 28, -1, 1) * width : 0;
     previewBlock(this.editor, { pos: gesture.pos, offset: dx });
     gesture.handle.style.transform = `translateX(${dx}px)`;
-  }
-
-  private canIndent(pos: number, direction: 1 | -1) {
-    const { doc } = this.editor.state;
-    const resolved = doc.resolve(pos);
-    for (let depth = resolved.depth; depth > 0; depth--) {
-      const type = resolved.node(depth).type.name;
-      if (type !== 'listItem' && type !== 'taskItem') continue;
-      if (direction > 0) return this.editor.can().sinkListItem(type);
-      // Outdenting a top-level checklist would turn it into plain text.
-      return depth > 2 && this.editor.can().liftListItem(type);
-    }
-    const current = Number(doc.nodeAt(pos)?.attrs.indent) || 0;
-    return direction > 0 ? current < maxIndent : current > 0;
   }
 
   private placement() {
@@ -704,7 +754,7 @@ export class EditorControls {
     } else if (swipe) {
       selectBlock(this.editor, gesture.pos);
       const direction = gesture.dx > 0 ? 1 : -1;
-      const changed = this.canIndent(gesture.pos, direction) && indentBlocks(this.editor, direction);
+      const changed = indentBlocks(this.editor, direction);
       this.feedback.textContent = changed ? gesture.dx > 0 ? 'Отступ увеличен' : 'Отступ уменьшен' : 'Блок уже у границы отступа';
     } else if (!gesture.axis) this.openBlock(gesture.pos);
   }

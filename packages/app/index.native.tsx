@@ -34,6 +34,7 @@ const EditorView = requireNativeComponent<ViewProps & {
   onScrollAttempt: (event: NativeSyntheticEvent<{ deltaY: number }>) => void;
   visibleViewport?: string;
   onCaretChange?: (event: NativeSyntheticEvent<EditorCaret>) => void;
+  onDraftCollapse?: (event: NativeSyntheticEvent<{ documentToken: string }>) => void;
   mediaState?: string;
   documentPatch?: string;
   onMediaAction?: (event: NativeSyntheticEvent<{ message: string }>) => void;
@@ -49,13 +50,13 @@ function RichEditor({
   placeholder,
   onScrollAttempt,
   onCaretChange,
+  onCollapseDraft,
   visibleViewport,
   mediaState,
   onMediaAction,
   getCurrentDocument,
 }: EditorProps) {
-  const [height, setHeight] = useState(60);
-  const trackCaret = Platform.OS === 'ios' && embedded;
+  const [height, setHeight] = useState(44);
   const document = useEditorDocument(
     note,
     dark,
@@ -67,7 +68,8 @@ function RichEditor({
       placeholder,
       mediaEnabled: Boolean(onMediaAction),
       initialReveal: active ? mediaState?.reveal : undefined,
-      ...(trackCaret ? { trackCaret: true } : {}),
+      trackCaret: embedded,
+      collapseDraft: !!onCollapseDraft,
     },
     getCurrentDocument,
   );
@@ -90,14 +92,14 @@ function RichEditor({
     <>
       {backdrop}
       <EditorView
-        style={embedded ? { height, minHeight: 60 } : { flex: 1, minHeight: 0 }}
+        style={embedded ? { height, minHeight: 44 } : { flex: 1, minHeight: 0 }}
         html={document.html}
         dark={dark}
         embedded={embedded}
         active={active}
         pointerEvents={active ? 'auto' : 'none'}
         accessibilityElementsHidden={!active}
-        visibleViewport={trackCaret ? JSON.stringify(visibleViewport ?? null) : undefined}
+        visibleViewport={embedded ? JSON.stringify(visibleViewport ?? null) : undefined}
         mediaState={JSON.stringify({ ...mediaState, dark })}
         documentPatch={JSON.stringify(document.documentPatch ?? {})}
         onMediaAction={(event) => {
@@ -111,11 +113,14 @@ function RichEditor({
             /* Ignore malformed media bridge events. */
           }
         }}
-        onCaretChange={trackCaret ? (event) => onCaretChange?.(event.nativeEvent) : undefined}
+        onCaretChange={embedded ? (event) => onCaretChange?.(event.nativeEvent) : undefined}
+        onDraftCollapse={onCollapseDraft ? (event) => {
+          if (active && event.nativeEvent.documentToken === document.documentToken) onCollapseDraft();
+        } : undefined}
         onScrollAttempt={(event) => onScrollAttempt?.(event.nativeEvent.deltaY)}
         onHeightChange={(event) => {
           const next = event.nativeEvent.height;
-          if (Number.isFinite(next)) setHeight(Math.max(60, Math.min(100000, next)));
+          if (Number.isFinite(next)) setHeight(Math.max(44, Math.min(100000, next)));
         }}
         onDocumentChange={(event) => {
           try {
