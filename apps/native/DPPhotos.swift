@@ -13,28 +13,36 @@ import AppKit
 @objc(DPPhotos)
 final class DPPhotos: NSObject {
     private var completion: ((String?, Error?) -> Void)?
+    private var requestID: UUID?
 #if os(iOS)
     private var presentedPicker: PHPickerViewController?
     private var loading: Progress?
-    private var requestID: UUID?
 
     @MainActor private func finish(_ picker: PHPickerViewController) {
         guard presentedPicker === picker else { return }
         presentedPicker = nil
         completion?(nil, nil)
     }
+#else
+    private var presentedPanel: NSOpenPanel?
+#endif
 
-    // The provider may still call back after cancellation. That result must
-    // never settle a new picker or attach to a different draft.
+    // Both the panel and a background decoder may still call back after
+    // cancellation. Invalidate their request before dismissing the picker.
     @MainActor @objc func cancelPick() {
+        requestID = nil
+        #if os(iOS)
         presentedPicker?.dismiss(animated: true)
         presentedPicker = nil
-        requestID = nil
         loading?.cancel()
         loading = nil
+        #else
+        let panel = presentedPanel
+        presentedPanel = nil
+        panel?.cancel(nil)
+        #endif
         completion?(nil, nil)
     }
-#endif
 
     @MainActor @objc func pick(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         guard completion == nil else {
@@ -75,12 +83,22 @@ final class DPPhotos: NSObject {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
+        let token = UUID()
+        requestID = token
+        presentedPanel = panel
         panel.begin { [weak self] response in
-            guard response == .OK, let url = panel.url else { self?.completion?(nil, nil); return }
-            DispatchQueue.global(qos: .userInitiated).async {
+            guard let self, self.requestID == token else { return }
+            let selected = response == .OK ? self.presentedPanel?.url : nil
+            self.presentedPanel = nil
+            guard let url = selected else {
+                self.requestID = nil
+                self.completion?(nil, nil)
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                self?.prepare(url)
+                self?.prepare(url, token: token)
             }
         }
         #endif
@@ -97,14 +115,16 @@ final class DPPhotos: NSObject {
             resolve("data:image/jpeg;base64," + data.base64EncodedString())
         }
     }
-#endif
 
-    private func prepare(_ url: URL) {
+    private func prepare(_ url: URL, token: UUID) {
         let photo = PhotoData.encode(url).map { "data:image/jpeg;base64," + $0.base64EncodedString() }
         DispatchQueue.main.async { [weak self] in
-            self?.completion?(photo, photo == nil ? CocoaError(.fileReadCorruptFile) : nil)
+            guard let self, self.requestID == token else { return }
+            self.requestID = nil
+            self.completion?(photo, photo == nil ? CocoaError(.fileReadCorruptFile) : nil)
         }
     }
+#endif
 }
 
 #if os(iOS)

@@ -14,7 +14,7 @@ export async function choosePhoto() {
   return value;
 }
 export function cancelPhotoChoice() {
-  if (Platform.OS === "ios") NativeModules.DPPhotos.cancelPick();
+  if (Platform.OS === "ios" || Platform.OS === "macos") NativeModules.DPPhotos.cancelPick();
 }
 
 export async function pastedMacPhoto(uri: string) {

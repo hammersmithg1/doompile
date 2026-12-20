@@ -232,7 +232,9 @@ export class Photos {
           const response = await this.request(id, "PUT", data);
           if (!response.ok) {
             this.set(changeUpload(this.state.uploads, id, uploadIssue(response.status)));
-            if (response.status === 401 || response.status === 403 || response.status >= 500) return;
+            // Access errors affect the whole account. An HTTP failure on one
+            // photo must not block later IDs. The seen set defers its retry.
+            if (response.status === 401 || response.status === 403) return;
             continue;
           }
           verifyUpload(await response.json(), id, photoMime(data), byteLength(data.slice(data.indexOf(",") + 1)));
