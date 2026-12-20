@@ -23,7 +23,31 @@ struct PreviewUpload {
     // Simulate file delivery and session activation on an isolated copy of
     // the Simulator's AAC. This does not claim a physical WCSession transfer.
     struct ReceiptFailure: Error {}
+    static func verifyWatchIssues() throws {
+        var issues = WatchRecordingIssues()
+        let a: [String: Any] = ["id": UUID().uuidString, "deliveryState": "failed", "deliveryError": true]
+        let b: [String: Any] = ["id": UUID().uuidString, "deliveryState": "failed"]
+        var queued = a
+        queued["deliveryState"] = "queued"
+        queued.removeValue(forKey: "deliveryError")
+        let refused = issues.message(for: [a])
+        let failed = issues.message(for: [b])
+        guard refused?.contains("Оригинал остался на часах") == true,
+              failed?.contains("Не удалось передать запись") == true,
+              issues.message(for: [a, b]) != nil,
+              issues.message(for: [b]) == failed,
+              issues.message(for: []) == nil,
+              issues.message(for: [queued]) == nil,
+              issues.message(for: [queued, b]) == failed else { throw ReceiptFailure() }
+        issues.recording = "Микрофон недоступен"
+        guard issues.message(for: [a]) == issues.recording,
+              issues.message(for: []) == issues.recording else { throw ReceiptFailure() }
+        issues.recording = nil
+        guard issues.message(for: [], unreadable: true) != nil else { throw ReceiptFailure() }
+    }
+
     static func verifyWatchReceipt(_ input: Input, source: URL, origin: String, duration: Double) throws {
+        try verifyWatchIssues()
         let suite = "DoompilePreview.Watch." + UUID().uuidString
         let root = source.deletingLastPathComponent().appendingPathComponent(suite, isDirectory: true)
         guard let defaults = UserDefaults(suiteName: suite) else { exit(2) }
@@ -219,6 +243,36 @@ struct PreviewUpload {
         store.removeAcknowledgedWatchFile(id)
         guard store.metadata(id) == nil, !FileManager.default.fileExists(atPath: target.path),
               try Data(contentsOf: source) == bytes else { throw ReceiptFailure() }
+        // A late receipt removes the matching Watch journal even without a
+        // manual retry. It must not clear a second transfer or a mic failure.
+        var issues = WatchRecordingIssues()
+        var other = delivered
+        let second = UUID().uuidString
+        other["id"] = second
+        other["fileURI"] = store.fileURL(second).absoluteString
+        other["deliveryState"] = "failed"
+        delivered["deliveryState"] = "failed"
+        delivered["deliveryError"] = true
+        try bytes.write(to: target)
+        try bytes.write(to: store.fileURL(second))
+        try store.persist(delivered)
+        try store.persist(other)
+        guard store.pending().count == 2,
+              issues.message(for: store.pending())?.contains("Оригинал остался на часах") == true else {
+            throw ReceiptFailure()
+        }
+        issues.interrupted = id
+        store.removeAcknowledgedWatchFile(id)
+        guard store.pending().count == 1, store.pending().first?["id"] as? String == second,
+              issues.message(for: store.pending())?.contains("Не удалось передать запись") == true,
+              try Data(contentsOf: store.fileURL(second)) == bytes else { throw ReceiptFailure() }
+        issues.recording = "Микрофон недоступен"
+        store.removeAcknowledgedWatchFile(second)
+        guard store.pending().isEmpty, issues.message(for: store.pending()) == issues.recording else {
+            throw ReceiptFailure()
+        }
+        issues.recording = nil
+        guard issues.message(for: store.pending()) == nil else { throw ReceiptFailure() }
     }
 
     static func main() throws {

@@ -965,3 +965,32 @@ private final class RecordingNetworkDelegate: NSObject, URLSessionTaskDelegate {
         completionHandler(request)
     }
 }
+
+/// Transfer errors follow the live Watch journals through automatic retries
+/// and late acknowledgements. Only a failed journal write needs a local flag.
+struct WatchRecordingIssues {
+    var recording: String?
+    var interrupted: String?
+    var disconnected = false
+    var unsaved = Set<String>()
+
+    func message(for pending: [[String: Any]], unreadable: Bool = false) -> String? {
+        if let recording { return recording }
+        if unreadable { return "Не удалось прочитать все записи. Проверь свободное место и открой приложение снова." }
+        if let interrupted, let warning = pending.first(where: { $0["id"] as? String == interrupted })?["error"] as? String {
+            return warning
+        }
+        let playable = pending.filter { $0["playable"] as? Bool != false }
+        guard !playable.isEmpty else { return nil }
+        if disconnected { return "Нет связи с iPhone. Повтори передачу позже." }
+        if playable.contains(where: { unsaved.contains($0["id"] as? String ?? "") }) {
+            return "Не удалось подготовить передачу. Оригинал остался на часах."
+        }
+        let failed = playable.filter { $0["deliveryState"] as? String == "failed" }
+        guard !failed.isEmpty else { return nil }
+        if failed.contains(where: { $0["deliveryError"] as? Bool == true }) {
+            return "Открой Doompile на iPhone и повтори передачу. Оригинал остался на часах."
+        }
+        return "Не удалось передать запись. Она сохранена на часах."
+    }
+}
