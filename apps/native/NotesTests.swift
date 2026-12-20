@@ -430,6 +430,56 @@ final class NotesTests: XCTestCase {
         capture("history-restored-\(theme)")
     }
 
+    private func reviewTrashRestore() {
+        noteAction("delete-note")
+        let confirm = control("confirm-delete-note")
+        let cancel = control("cancel-delete-note")
+        waitForInteraction(confirm)
+        waitForInteraction(cancel)
+        capture("note-delete-confirm-dark")
+        cancel.tap()
+        assertBodyEquals(originalDocument)
+
+        noteAction("delete-note")
+        waitForInteraction(confirm)
+        confirm.tap()
+        waitForInteraction(control("nav-notes"))
+        XCTAssertFalse(control("undo-delete").exists)
+#if os(macOS)
+        waitForInteraction(control("nav-profile"))
+        control("nav-profile").tap()
+#else
+        let search = control("nav-search")
+        waitForInteraction(search)
+        search.press(forDuration: 0.9)
+#endif
+        waitForInteraction(control("theme-toggle"))
+        let trash = control("trash")
+        XCTAssertTrue(trash.waitForExistence(timeout: 10))
+        // Reminders and delivery details can put the trash below the fold.
+        let profile = app.scrollViews.containing(.button, identifier: "trash").firstMatch
+        for _ in 0..<4 {
+            if trash.isHittable { break }
+#if os(macOS)
+            profile.scroll(byDeltaX: 0, deltaY: -180)
+#else
+            profile.swipeUp(velocity: .slow)
+#endif
+        }
+        waitForInteraction(trash)
+        trash.tap()
+        let restore = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@",
+                                                       "restore-trash-", "Восстановить С чистого листа")).firstMatch
+        waitForInteraction(restore)
+        capture("note-trash-dark")
+        restore.tap()
+        waitForInteraction(control("nav-notes"))
+        control("nav-notes").tap()
+        waitForInteraction(app.buttons["create-note"])
+        openCreatedNote()
+        capture("note-restored-from-trash-dark")
+    }
+
     func testAuthenticationScreen() {
         app.launchArguments = ["--doompile-light"]
         app.launch()
@@ -523,11 +573,7 @@ final class NotesTests: XCTestCase {
         openCreatedNote()
         capture("note-editor-dark")
         reviewHistory("dark")
-        noteAction("delete-note")
-        XCTAssertTrue(app.buttons["undo-delete"].waitForExistence(timeout: 10))
-        capture("note-delete-undo")
-        app.buttons["undo-delete"].tap()
-        assertBodyEquals(originalDocument)
+        reviewTrashRestore()
         let longDocument = "С чистого листа — очень длинная первая строка заметки, которая занимает несколько строк и прокручивается вместе со всем документом\n" + expectedBodyText + "\nПродолжаем писать с открытой клавиатурой."
         replaceDocument(longDocument, previous: originalDocument)
         capture("long-first-block-keyboard-dark")
@@ -686,10 +732,12 @@ final class NotesTests: XCTestCase {
 #if os(iOS)
         capture("daily-body-caret-keyboard-light")
 #endif
+        let focusComposer = control("focus-composer")
+        waitForInteraction(focusComposer)
+        focusComposer.tap()
         let composer = app.descendants(matching: .any).matching(identifier: "daily-composer").firstMatch
         waitForInteraction(composer)
         XCTAssertFalse(app.buttons["send-capture"].exists)
-        composer.tap()
 #if os(macOS)
         let multiline = (1...8).map { "Строка \($0) длинной быстрой заметки" }.joined(separator: "\n")
         // The composer is outside the daily feed. This enclosing NSScrollView

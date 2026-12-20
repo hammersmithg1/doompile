@@ -12,7 +12,7 @@ import unittest
 
 WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/native-preview.yml'
 CASES = {
-    ('ios', 'daily'): ['testDailyPreview'],
+    ('ios', 'daily'): ['testDailyPreview', 'testDailyComposerPreview'],
     ('ios', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('ios', 'editor'): ['testEditorPreview', 'testMessageBoundaryPreview'],
     ('ios', 'keyboard'): ['testKeyboardCommandsPreview'],
@@ -22,20 +22,20 @@ CASES = {
     ('ios', 'task'): ['testNativeTaskInputPreview'],
     ('ios', 'meeting'): ['testMeetingRecordingPreview'],
     ('ios', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
-    ('ios', 'agenda'): ['testAgendaPreview'],
+    ('ios', 'agenda'): ['testAgendaPreview', 'testPlanActionsPreview'],
     ('ios', 'library'): ['testLibraryPreview', 'testOutlinePreview'],
     ('ios', 'links'): ['testLinksPreview'],
     ('ios', 'photo'): ['testPhotoPreview', 'testPhotoRecoveryPreview'],
     ('ios', 'share'): ['testSharePreview'],
     ('ios', 'safari'): ['testSafariSearchPreview'],
     ('ios', 'safari-recovery'): ['testSafariSearchRecoveryPreview'],
-    ('macos', 'daily'): ['testDailyPreview'],
+    ('macos', 'daily'): ['testDailyPreview', 'testDailyComposerPreview'],
     ('macos', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('macos', 'editor'): ['testEditorPreview', 'testMessageBoundaryPreview'],
     ('macos', 'navigation'): ['testNavigationPreview'],
     ('macos', 'meeting'): ['testMeetingRecordingPreview'],
     ('macos', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
-    ('macos', 'agenda'): ['testAgendaPreview'],
+    ('macos', 'agenda'): ['testAgendaPreview', 'testPlanActionsPreview'],
     ('macos', 'library'): ['testLibraryPreview', 'testOutlinePreview'],
     ('macos', 'links'): ['testLinksPreview'],
     ('macos', 'photo'): ['testPhotoPreview', 'testClipboardPreview'],
@@ -88,7 +88,11 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         check = source.index('run: bash .agents/ci/preview_photo.sh check')
         self.assertLess(source.index('Start preview destination'), start)
         self.assertLess(start, source.index('id: shell'))
-        self.assertLess(group_check, check)
+        compile_probe = source.index('apps/ios/Share/SharedInbox.swift scripts/preview-share.swift')
+        run_probe = source.index('xcrun simctl spawn "$PREVIEW_SIMULATOR" "$RUNNER_TEMP/preview-share"')
+        self.assertLess(group_check, compile_probe)
+        self.assertLess(compile_probe, run_probe)
+        self.assertLess(run_probe, check)
         self.assertLess(check, source.index('Exercise selected native UI'))
         selector = "if: matrix.platform == 'ios' && (inputs.scenario == 'photo' || inputs.scenario == 'share')"
         for position in (start, check):

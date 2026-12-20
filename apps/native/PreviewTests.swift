@@ -1940,6 +1940,102 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'event-'")).count, 0)
     }
 
+    /// A meeting created first must move below the first task. Check the
+    /// diagonal approach to both types of action in the real Daily scroll view.
+    func testPlanActionsPreview() {
+#if os(iOS)
+        executionTimeAllowance = 180
+#endif
+        resetWorkspaceAfterTest = true
+        launch(dark: true, reset: true, awaitDailyEditor: false)
+        let day = dayKey()
+        let title = "Обсуждение"
+        let task = "План"
+        tapControl("add-meeting-" + day)
+        tapControl("meeting-title")
+        enter(title, in: control("meeting-title"))
+        assertInput("meeting-title", equals: title)
+#if os(iOS)
+        control("meeting-title").typeText("\n")
+#endif
+        tapControl("meeting-now")
+        tapControl("meeting-save")
+        require(control("edit-event"), "scheduled note")
+#if os(macOS)
+        tapControl("nav-daily")
+#else
+        tapControl("back-to-notes")
+#endif
+        let event = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                    "event-", title)).firstMatch
+        require(event, "the only scheduled meeting")
+        capture("preview-plan-meeting-dark")
+        tapControl("add-task-" + day)
+#if os(iOS)
+        let input = app.textFields["daily-task-input"]
+#else
+        let input = control("daily-task-input")
+        input.tap()
+#endif
+        require(input, "inline task input")
+        enter(task, in: input)
+        assertInput("daily-task-input", equals: task)
+        tapControl("save-daily-task")
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                  "daily-task-", task)).firstMatch
+        require(row, "saved task above meetings")
+        require(event, "meeting below the task")
+        XCTAssertLessThan(row.frame.maxY, event.frame.minY)
+        XCTAssertFalse(control("recording-mode").exists)
+        XCTAssertFalse(control("locked-voice").exists)
+        capture("preview-plan-task-first-dark")
+#if os(iOS)
+        let y = row.frame.midY
+        let eventY = event.frame.midY
+        let lead = row.coordinate(withNormalizedOffset: CGVector(dx: 0.17, dy: 0.5))
+        lead.press(forDuration: 0.08, thenDragTo: lead.withOffset(CGVector(dx: 137, dy: -45)),
+                   withVelocity: .slow, thenHoldForDuration: 0.22)
+        let complete = control("swipe-right")
+        require(complete, "the task can still be completed")
+        XCTAssertEqual(complete.label, "Выполнить")
+        XCTAssertEqual(row.frame.midY, y, accuracy: 1)
+        XCTAssertEqual(event.frame.midY, eventY, accuracy: 1)
+        XCTAssertFalse(control("save-task").exists)
+        capture("preview-plan-task-revealed-dark")
+        let trail = event.coordinate(withNormalizedOffset: CGVector(dx: 0.81, dy: 0.5))
+        trail.press(forDuration: 0.08, thenDragTo: trail.withOffset(CGVector(dx: -155, dy: 58)),
+                    withVelocity: .slow, thenHoldForDuration: 0.22)
+        let edit = control("swipe-left")
+        require(edit, "only the meeting's parameters")
+        XCTAssertFalse(complete.exists)
+        XCTAssertFalse(control("meeting-title").exists)
+        XCTAssertEqual(row.frame.midY, y, accuracy: 1)
+        XCTAssertEqual(event.frame.midY, eventY, accuracy: 1)
+        XCTAssertFalse(control("daily-open-note-" + dayKey(-1)).exists)
+        capture("preview-plan-meeting-revealed-dark")
+        edit.tap()
+#else
+        let edit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "actions-event-")).firstMatch
+        require(edit, "meeting properties without a drag")
+        edit.tap()
+#endif
+        assertInput("meeting-title", equals: title)
+        capture("preview-plan-meeting-properties-dark")
+        app.buttons["Закрыть"].firstMatch.tap()
+        require(event, "unchanged meeting after cancelling properties")
+        let properties = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "actions-task-")).firstMatch
+        require(properties, "task properties without a drag")
+        properties.tap()
+        require(control("task-status-todo"), "current status")
+        require(control("save-task"), "save the properties")
+        capture("preview-plan-task-properties-dark")
+        tapControl("save-task")
+        require(row, "unchanged task")
+        XCTAssertLessThan(row.frame.maxY, event.frame.minY)
+        XCTAssertFalse(control("recording-mode").exists)
+        XCTAssertFalse(control("locked-voice").exists)
+    }
+
     /// Four ordinary meetings safely exceed both the phone and desktop summary.
     func testAgendaPreview() {
 #if os(iOS)
@@ -2063,6 +2159,32 @@ final class PreviewTests: XCTestCase {
 #endif
     }
 
+#if os(iOS)
+    private func restoreFromTrash(_ title: String, sample: String) {
+        XCTAssertFalse(control("undo-delete").exists)
+        let search = control("nav-search")
+        require(search, "return to profile from navigation")
+        search.press(forDuration: 0.9)
+        require(control("theme-toggle"), "profile")
+        let trash = control("trash")
+        XCTAssertTrue(trash.waitForExistence(timeout: 10))
+        let profile = app.scrollViews.containing(.button, identifier: "trash").firstMatch
+        for _ in 0..<4 {
+            if trash.isHittable { break }
+            profile.swipeUp(velocity: .slow)
+        }
+        tapControl("trash")
+        let restore = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@",
+                                                       "restore-trash-", "Восстановить " + title)).firstMatch
+        require(restore, "the archived item with the original title")
+        capture(sample)
+        restore.tap()
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !restore.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 8), .completed)
+        require(trash, "profile after restoring the archived item")
+    }
+#endif
+
     /// Exercise both paths into the same ordinary note, starting with no data.
     func testLibraryPreview() {
 #if os(iOS)
@@ -2088,9 +2210,16 @@ final class PreviewTests: XCTestCase {
         tapControl("expand-draft")
         assertLongDocument(text, lastLine: "Смета")
         require(control("create-draft-note"), "confirmation for a still local draft")
+        assertHidden("nav-daily")
+        assertHidden("nav-search")
+        assertHidden("nav-notes")
         XCTAssertGreaterThanOrEqual(app.webViews.firstMatch.frame.minY, control("create-draft-note").frame.maxY)
         capture("preview-library-expanded-local-light")
+#if os(macOS)
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+#else
         tapControl("collapse-draft")
+#endif
         assertInput("daily-composer", equals: text)
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'"))
         XCTAssertEqual(rows.count, 0, "Expansion alone cannot create a note or link")
@@ -2125,13 +2254,23 @@ final class PreviewTests: XCTestCase {
         let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
         start.press(forDuration: 0.09, thenDragTo: start.withOffset(CGVector(dx: -134, dy: 22)),
                     withVelocity: .slow, thenHoldForDuration: 0.14)
-        require(control("undo-delete"), "the swipe sent a single message to Trash")
-        XCTAssertFalse(row.exists)
+        let remove = control("swipe-left")
+        require(remove, "a long swipe exposes the delete command without executing it")
+        XCTAssertTrue(row.exists)
+        XCTAssertFalse(control("confirm-remove-capture").exists)
+        XCTAssertFalse(control("undo-delete").exists)
         XCTAssertTrue(keyboard.exists)
         XCTAssertEqual(composer.frame.minY, composerTop, accuracy: 1)
         XCTAssertEqual(keyboard.frame.minY, keyboardTop, accuracy: 1)
         capture("preview-inbox-swiped-light")
-        tapControl("undo-delete")
+        remove.tap()
+        require(control("confirm-remove-capture"), "separate message confirmation")
+        capture("preview-inbox-confirm-light")
+        tapControl("confirm-remove-capture")
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !row.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 8), .completed)
+        restoreFromTrash(message, sample: "preview-inbox-trash-light")
+        tapControl("nav-daily")
         reveal(row, in: feed)
         row.press(forDuration: 0.72)
 #else
@@ -2609,6 +2748,118 @@ final class PreviewTests: XCTestCase {
         XCTAssertFalse(row.exists)
     }
 
+    /// One active input at a time. Both editors and the native keyboard are
+    /// real, so the gap, the caret and the command rows can be reviewed together.
+    func testDailyComposerPreview() {
+#if os(iOS)
+        executionTimeAllowance = 180
+#endif
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true)
+        let day = dayKey()
+        let draft = "Сохранить черновик"
+        let field = control("daily-composer")
+        field.tap()
+        enter(draft, in: field)
+        assertInput("daily-composer", equals: draft)
+#if os(iOS)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        let shell = control("composer-shell")
+        XCTAssertTrue(shell.waitForExistence(timeout: 8))
+        XCTAssertEqual(shell.frame.height, 48, accuracy: 1)
+        XCTAssertLessThanOrEqual(field.frame.maxY, keyboard.frame.minY)
+        XCTAssertLessThanOrEqual(keyboard.frame.minY - shell.frame.maxY, 9)
+#endif
+        capture("preview-daily-composer-single-light")
+        let body = requireDocument("the empty inline note")
+        body.tap()
+        require(control("focus-composer"), "return from the inline editor")
+        assertHidden("daily-composer")
+        capture("preview-daily-inline-focused-light")
+        enter("/", in: body)
+        let first = command("Текст")
+        let fourth = command("Заголовок 3")
+        require(first, "paragraph in the embedded slash menu")
+        require(fourth, "four whole commands next to the insertion point")
+#if os(iOS)
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertLessThanOrEqual(fourth.frame.maxY, keyboard.frame.minY)
+#endif
+        capture("preview-daily-command-rows-light")
+        first.tap()
+        let text = "Читать"
+        enter(text, in: body)
+        assertDocumentValue(text, in: body)
+        capture("preview-daily-inline-text-light")
+        tapControl("focus-composer")
+        assertInput("daily-composer", equals: draft)
+        require(field, "the same Inbox draft")
+#if os(iOS)
+        XCTAssertTrue(keyboard.exists)
+#endif
+        capture("preview-daily-composer-return-light")
+        tapControl("nav-notes")
+        require(control("create-note"), "leave the current day without sending")
+        tapControl("nav-daily")
+        assertInput("daily-composer", equals: draft)
+#if os(iOS)
+        let selected = control("date-" + day)
+        require(selected, "the selected day before browsing")
+        let origin = selected.frame.midX
+        let start = selected.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: 100, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            selected.exists && selected.isSelected && selected.frame.midX > origin + 40 &&
+                self.control("date-" + self.dayKey(-4)).exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 8), .completed)
+#else
+        tapControl("calendar-toggle")
+        tapControl("next-month")
+#endif
+        assertInput("daily-composer", equals: draft)
+        XCTAssertTrue(control("daily-open-note-" + day).exists)
+        capture("preview-calendar-browsed-light")
+#if os(iOS)
+        tapControl("date-" + dayKey(-1))
+#else
+        tapControl("calendar-toggle")
+        tapControl("calendar-previous-day")
+#endif
+        require(control("daily-open-note-" + dayKey(-1)), "explicit selection of yesterday")
+        XCTAssertNotEqual(control("daily-composer").value as? String, draft)
+        tapControl("calendar-today")
+        assertInput("daily-composer", equals: draft)
+        capture("preview-calendar-selected-light")
+#if os(macOS)
+        // The system Notes menu must remain usable while all app navigation
+        // is hidden. Neither shortcut confirms a local draft.
+        let expanded = draft + "\nСписок"
+        field.tap()
+        app.typeKey("a", modifierFlags: .command)
+        enter(expanded, in: field)
+        assertInput("daily-composer", equals: expanded)
+        for key in ["n", "k"] {
+            tapControl("expand-draft")
+            require(control("create-draft-note"), "local draft before a system command")
+            assertHidden("desktop-toggle-sidebar")
+            assertDocument(expanded)
+            app.typeKey(key, modifierFlags: .command)
+            if key == "k" {
+                require(control("desktop-close-search"), "Find from the system menu")
+                capture("preview-daily-draft-search-light")
+                tapControl("desktop-close-search")
+            }
+            assertInput("daily-composer", equals: expanded)
+            assertHidden("create-draft-note")
+            XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'")).count, 0)
+        }
+        capture("preview-daily-draft-menu-return-light")
+#endif
+    }
+
     func testDailyPreview() {
         resetWorkspaceAfterTest = true
 #if os(iOS)
@@ -2655,6 +2906,7 @@ final class PreviewTests: XCTestCase {
         let bodyText = "Сегодня довести одну хорошую идею до конца."
         enter(bodyText, in: body)
         assertDocumentValue(bodyText, in: body)
+        tapControl("focus-composer")
 #endif
         let composer = control("daily-composer")
         require(composer, "the quick capture input")
@@ -2890,10 +3142,16 @@ final class PreviewTests: XCTestCase {
         app.buttons["note-more"].tap()
         require(app.buttons["delete-note"], "delete the restored note")
         app.buttons["delete-note"].tap()
-        XCTAssertTrue(app.buttons["undo-delete"].waitForExistence(timeout: 10))
-        app.buttons["undo-delete"].tap()
+        require(control("confirm-delete-note"), "delete the named note only after confirmation")
+        capture("preview-history-confirm-dark")
+        tapControl("confirm-delete-note")
+        restoreFromTrash(title, sample: "preview-history-trash-dark")
+        tapControl("nav-notes")
+        let restoredNote = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        require(restoredNote, "the restored original in the library")
+        restoredNote.tap()
         assertDocument(original)
-        replace(title + " — очень длинная первая строка заметки, которая занимает несколько строк и прокручивается вместе со всем документом\n" + body + "\nПродолжаем писать с открытой клавиатурой.", sample: "undo-dark")
+        replace(title + " — очень длинная первая строка заметки, которая занимает несколько строк и прокручивается вместе со всем документом\n" + body + "\nПродолжаем писать с открытой клавиатурой.", sample: "restored-dark")
         let toolbar = command("Добавить блок")
         require(toolbar, "the editor toolbar after scrolling")
         let keyboard = app.keyboards.firstMatch
@@ -3026,10 +3284,30 @@ final class PreviewTests: XCTestCase {
         require(control("confirm-remove-capture"), "separate confirmation before moving the note to Trash")
         checkDismissed()
         capture("preview-inbox-link-confirm-dark")
-        app.buttons["Отмена"].tap()
+        tapControl("cancel-remove-capture")
         require(link, "the original link after cancelling")
         XCTAssertFalse(control("undo-delete").exists)
         XCTAssertFalse(previous.exists)
+        // Leave the row towards the top edge of the feed. Even with the
+        // keyboard down, this must not arm a pull to the previous day.
+        let settledY = link.frame.midY
+        let across = link.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.5))
+        across.press(forDuration: 0.08, thenDragTo: across.withOffset(CGVector(dx: -192, dy: -75)),
+                     withVelocity: .slow, thenHoldForDuration: 0.22)
+        require(remove, "a long horizontal pull leaves only the delete button")
+        XCTAssertFalse(control("confirm-remove-capture").exists)
+        XCTAssertFalse(previous.exists)
+        XCTAssertEqual(link.frame.midY, settledY, accuracy: 1)
+        capture("preview-inbox-link-drift-dark")
+        let reverse = link.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5))
+        reverse.press(forDuration: 0.08, thenDragTo: reverse.withOffset(CGVector(dx: 125, dy: 32)),
+                      withVelocity: .slow, thenHoldForDuration: 0.2)
+        assertHidden("swipe-left")
+        assertHidden("swipe-right")
+        require(link, "closing the action neither opens the note nor pins it")
+        XCTAssertFalse(previous.exists)
+        XCTAssertEqual(link.frame.midY, settledY, accuracy: 1)
+        capture("preview-inbox-link-closed-dark")
         let boundary = app.buttons["previous-day"]
         require(boundary, "the bottom of today")
         let pull = boundary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
