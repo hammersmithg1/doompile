@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { addDays, dailyCaptures, dailyNoteDate, localDateKey } from "../src/daily";
 import { NotesRepository } from "../src/repository";
 import type { Storage } from "../src/model";
 import { RecordingController } from "../src/recordings";
@@ -845,6 +846,37 @@ test("replaying an attached recording after a failed journal ACK keeps the origi
   assert.equal(recovery.getSnapshot().recentNoteId, undefined);
   assert.deepEqual(driver.discarded, []);
 });
+
+for (const daily of [true, false]) {
+  test(`an editor meeting losing its block keeps ${daily ? "the selected Daily date" : "today for an ordinary note"}`, async () => {
+    const { driver, controller, repository } = await setup();
+    const day = daily ? addDays(localDateKey(), -1) : localDateKey();
+    const id = daily ? repository.ensureDaily(day) : repository.create();
+    const source = () => repository.getSnapshot().notes.find(note => note.id === id)!;
+    const initial = source().content;
+    repository.update(id, { content: { ...initial, content: [
+      { type: "meeting", attrs: { id: first, title: "Встреча" }, content: [{ type: "paragraph" }] },
+    ] } });
+
+    const gate = deferred<void>();
+    driver.pauseGate = gate.promise;
+    const start = controller.editorAction({ type: "meeting-record", action: "start", meetingId: first }, source());
+    await until(() => driver.pauseCalls === 1);
+    repository.update(id, { content: initial });
+    gate.resolve();
+    await start;
+    const recordingId = driver.active!.id;
+    await controller.finish();
+    await controller.recover();
+
+    const notes = repository.getSnapshot().notes;
+    assert.deepEqual(notes.flatMap(note => dailyCaptures(note)
+      .filter(item => item.noteId === recordingId).map(() => dailyNoteDate(note))), [day]);
+    assert.equal(driver.pending.get(recordingId)?.dailyDate, day);
+    assert.equal(notes.find(note => note.id === recordingId)?.content.content?.[0].attrs?.audioId, recordingId);
+    assert.deepEqual(driver.acknowledged, [recordingId]);
+  });
+}
 
 test("a trashed target without this attachment still creates a fallback meeting", async () => {
   const { driver, controller, repository } = await setup();

@@ -1,5 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
-import { localDateKey, validDateKey } from "./daily";
+import { dailyNoteDate, localDateKey, validDateKey } from "./daily";
 import { deviceOffline } from "./network";
 import { changeUpload, emptyUploads, interruptedUpload, uploadList, verifyUpload, type Uploads } from "./uploads";
 import { uuid, type Note } from "./model";
@@ -861,7 +861,8 @@ export class RecordingController {
       } else
         await this.start({
           kind: "meeting",
-          dailyDate: localDateKey(),
+          // Keep the original day if the block disappears before attachment.
+          dailyDate: dailyNoteDate(note) ?? localDateKey(),
           noteId: note.id,
           meetingId: action.meetingId,
         });
