@@ -4,7 +4,7 @@ import { addDays, dateFromKey, localDateKey } from "./daily";
 
 export type AlertTime = 0 | 5 | 10 | 15 | 30;
 export type MeetingAlert = { key: string; date: string; at: number; time: string };
-export type InboxCommand = { kind: "capture" | "photo" | "meeting"; date: string; text?: string };
+export type InboxCommand = { kind: "day" | "capture" | "photo" | "meeting"; date: string; text?: string };
 
 export function meetingAlerts(index: AgendaIndex, lead: AlertTime, now = new Date()): MeetingAlert[] {
   const today = localDateKey(now);

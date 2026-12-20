@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { addDays, dailyNoteDate, dateFromKey } from "../../../packages/app/src/daily";
 import { setBrowserDate } from "./browser-date";
-import { editFirstLine, editorFrame, enterParagraph, noteEditor, observeOpening, openNotes } from "./editor-helpers";
+import { editFirstLine, editorFrame, enterParagraph, noteEditor, observeOpening, openNotes, restoreFromTrash } from "./editor-helpers";
 import { isolated } from "./isolated";
 import type { Note } from "../../../packages/app/src/model";
 
@@ -160,7 +160,7 @@ for (const width of [390, 1440])
       await expect(voiceRow).toBeVisible();
       await capture(page, info, "voice-seek-paused");
       // A horizontal drag across an active track is a seek, even beyond
-      // the inbox's deletion threshold. It must leave the player paused.
+      // the inbox's reveal threshold. It must leave the player paused.
       const rail = (await track.boundingBox())!;
       const railY = rail.y + rail.height / 2;
       await page.mouse.move(rail.x + rail.width * .9, railY);
@@ -171,6 +171,8 @@ for (const width of [390, 1440])
       await expect.poll(async () => Number(await track.getAttribute("aria-valuenow")) /
         Number(await track.getAttribute("aria-valuemax"))).toBeCloseTo(.15, 1);
       await expect(page.getByText("Перемещено в корзину", {exact:true})).toHaveCount(0);
+      await expect(page.getByTestId("swipe-left")).toHaveCount(0);
+      await expect(page.getByTestId("confirm-remove-capture")).toHaveCount(0);
 
       await expect
         .poll(async () =>
@@ -673,8 +675,16 @@ test("Uploaded audio needs two receipts, remains playable across retries, Trash,
     await page.mouse.down();
     await page.mouse.move(x - 118, y - 2, { steps: 10 });
     await page.mouse.up();
+    await expect(voice(page)).toHaveCount(1);
+    await expect(control("swipe-left")).toHaveAccessibleName("Удалить");
+    await expect(control("confirm-remove-capture")).toHaveCount(0);
+    await control("swipe-left").click();
+    await expect(page.getByRole("dialog", { name: "Удалить сообщение?" })).toContainText("Голосовое сообщение");
+    await expect(control("confirm-remove-capture")).toHaveAccessibleName("В корзину");
+    await control("confirm-remove-capture").click();
     await expect(voice(page)).toHaveCount(0);
-    await control("undo-delete").click();
+    await restoreFromTrash(page);
+    await control("nav-daily").click();
     await expect(voice(page)).toHaveCount(1);
     await expect(statuses(page)).toHaveAccessibleName("Нужен повтор");
     const point = await start();

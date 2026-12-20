@@ -43,6 +43,33 @@ function MacDownload() {
 
 function Notes({ userId, initialNoteId, onUnauthorized }: { userId: string; initialNoteId?: string; onUnauthorized: () => void }) {
   const repository = useMemo(() => new NotesRepository(webStorage, `doompile:v2:${userId}`, apiRemote('', userId, undefined, onUnauthorized)), [userId]);
+  // Mobile keyboards can shrink and pan the visual viewport while leaving
+  // the layout viewport unchanged. Let the feed measure the visible height.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const style = document.body.style;
+    const restore = () => {
+      style.removeProperty("height");
+      style.removeProperty("position");
+      style.removeProperty("top");
+    };
+    const resize = () => {
+      if (viewport.scale !== 1 || viewport.height <= 0 ||
+          (viewport.height >= window.innerHeight - 1 && viewport.offsetTop < 1)) return restore();
+      style.height = Math.round(viewport.height) + "px";
+      style.position = "relative";
+      style.top = Math.round(viewport.offsetTop) + "px";
+    };
+    resize();
+    viewport.addEventListener("resize", resize);
+    viewport.addEventListener("scroll", resize);
+    return () => {
+      viewport.removeEventListener("resize", resize);
+      viewport.removeEventListener("scroll", resize);
+      restore();
+    };
+  }, []);
   useEffect(() => {
     const sync = () => { void repository.sync(); };
     window.addEventListener('online', sync); window.addEventListener('focus', sync);

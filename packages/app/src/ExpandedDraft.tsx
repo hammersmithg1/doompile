@@ -38,16 +38,44 @@ export function ExpandedDraft({
   const empty = !drafts[date]?.trim() && !photo && !documents?.[date];
   const close = useRef(collapse);
   close.current = collapse;
+  const canCollapse = active && !sending && !confirm;
+  const available = useRef(canCollapse);
+  available.current = canCollapse;
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    // Let browser Back return to the same day. The history entry carries
+    // no draft, note or account data and is removed on explicit collapse.
+    const key = crypto.randomUUID();
+    const frame = requestAnimationFrame(() => {
+      history.pushState({ ...history.state, doompileDraft: key }, "");
+    });
+    const back = () => {
+      if (available.current) close.current();
+      else {
+        setConfirm(null);
+        history.pushState({ ...history.state, doompileDraft: key }, "");
+      }
+    };
+    window.addEventListener("popstate", back);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("popstate", back);
+      if (history.state?.doompileDraft === key) history.back();
+    };
+  }, []);
   useEffect(() => {
     if (!active || sending || confirm || Platform.OS !== "web") return;
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) close.current();
+      if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.isComposing ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      close.current();
     };
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [active, sending, confirm]);
   return (
-    <View testID="expanded-draft" onAccessibilityEscape={collapse}
+    <View testID="expanded-draft" onAccessibilityEscape={canCollapse ? collapse : undefined}
       style={{ flex: 1, minHeight: 0, backgroundColor: colors.background }}>
       <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingVertical: 4 }}>
         <IconButton testID="collapse-draft" name="minimize2" label="Свернуть черновик" colors={colors}
@@ -76,6 +104,7 @@ export function ExpandedDraft({
         {render({
           note: { ...note, content: current.current }, dark, desktop, active: active && !sending && !confirm,
           autoFocus: true,
+          onCollapseDraft: collapse,
           getCurrentDocument: () => ({ content: current.current, resetKey: 0 }),
           onChange: (content) => {
             current.current = content;

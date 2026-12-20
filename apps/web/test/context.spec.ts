@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { strToU8, strFromU8, unzipSync, zipSync } from "fflate";
 import type { Note } from "../../../packages/app/src/model";
 import { setBrowserDate } from "./browser-date";
-import { noteEditor, editorFrame, observeOpening, selectText, setAppTheme, expectSettledMobilePage } from "./editor-helpers";
+import { noteEditor, editorFrame, observeOpening, selectText, setAppTheme, expectSettledMobilePage, restoreFromTrash } from "./editor-helpers";
 
 const day = "2030-05-15";
 const notes = async (page: Page): Promise<Note[]> =>
@@ -78,13 +78,22 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await expect(message("Забрать посылку")).toHaveCount(0);
   const input = (await composer.boundingBox())!;
   await drag("Книжный на углу", -115);
+  await expect(message("Книжный на углу")).toHaveCount(1);
+  await expect(id("swipe-left")).toHaveAccessibleName("Удалить");
+  await expect(id("confirm-remove-capture")).toHaveCount(0);
+  await id("swipe-left").click();
+  await expect(page.getByRole("dialog", { name: "Удалить сообщение?" })).toContainText("Книжный на углу");
+  await expect(id("confirm-remove-capture")).toHaveAccessibleName("В корзину");
+  await expect(id("cancel-remove-capture")).toHaveAccessibleName("Отмена");
+  await capture(page, info, "confirm-remove-message");
+  await id("confirm-remove-capture").click();
   await expect(message("Книжный на углу")).toHaveCount(0);
-  await expect(id("undo-delete")).toBeVisible();
+  await expect(id("undo-delete")).toHaveCount(0);
   expect((await composer.boundingBox())!.y).toBeCloseTo(input.y, 0);
-  await expect(id("undo-delete")).toHaveAccessibleName("Отменить удаление");
   await expect(page.getByText("Перемещено в корзину", { exact: true })).toHaveCount(0);
-  await capture(page, info, "undo-action");
-  await id("undo-delete").click();
+  await restoreFromTrash(page, "Книжный на углу");
+  await id("nav-daily").click();
+  if (info.project.name === "iphone") await expectSettledMobilePage(page, "daily");
   await expect(message("Книжный на углу")).toHaveCount(1);
   const idea = message("Идея для поездки");
   await idea.scrollIntoViewIfNeeded();
@@ -100,10 +109,12 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await expect(noteEditor(page)).toContainText("Идея для поездки");
   await back(page, info);
   await drag("Идея для поездки", -56);
+  await expect(id("swipe-left")).toHaveAccessibleName("Удалить");
+  await expect(id("confirm-remove-capture")).toHaveCount(0);
   await capture(page, info, "delete-button");
   await id("swipe-left").click();
-  await expect(page.getByText("Удалить заметку?", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Удалить заметку?" })).toContainText("Идея для поездки");
+  await id("cancel-remove-capture").click();
   await expect(message("Идея для поездки")).toHaveCount(1);
   await expect(id("undo-delete")).toHaveCount(0);
   await drag("Идея для поездки", -49);
@@ -112,6 +123,7 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await capture(page, info, "delete-owned-note");
   await id("confirm-remove-capture").click();
   await expect(message("Идея для поездки")).toHaveCount(0);
+  await expect(id("undo-delete")).toHaveCount(0);
   // Wait for both sides on the server. A reload during the outgoing fetch
   // aborts it in WebKit and would exercise only the local archive.
   await expect.poll(async () => {
@@ -156,6 +168,14 @@ test("A Daily with a checklist opens with the task and its message visible toget
   await id("send-capture").click();
   await expect(page.locator('[data-testid^="daily-capture-"]')).toHaveCount(1);
 
+  const bodyEditor = id("daily-day-" + day).frameLocator('iframe[title="Заметка дня"]').locator(".tiptap");
+  await bodyEditor.locator(":scope > p").first().click();
+  await expect(bodyEditor).toBeFocused();
+  await expect(id("daily-composer")).toBeHidden();
+  await expect(id("focus-composer")).toHaveAccessibleName("К вводу в Инбоксе");
+  await id("focus-composer").click();
+  await expect(id("daily-composer")).toBeFocused();
+  await expect(id("focus-composer")).toHaveCount(0);
   await observeOpening(page);
   await id("daily-open-note-" + day).click();
   const editor = noteEditor(page);
@@ -187,6 +207,11 @@ test("A long draft is visible through editor startup without a second editable c
   await page.getByTestId("expand-draft").click();
   const editor = noteEditor(page);
   await expect(editor.locator("h1")).toHaveText(title);
+  await expect(page.getByTestId("expanded-draft")).toBeVisible();
+  await expect(page.getByTestId("nav-bar")).toBeHidden();
+  await expect(page.getByTestId("desktop-toggle-sidebar")).toBeHidden();
+  await expect(page.getByTestId("desktop-new-tab")).toBeHidden();
+  await expect(page.getByTestId("daily-composer")).toBeHidden();
   await expect(page.locator("body")).toHaveAttribute("data-opening", /День 43Смета/);
   await expect(page.getByTestId("opening-text")).toHaveCount(0);
   expect((await editor.locator("p").allTextContents()).filter(Boolean)).toEqual(body);
@@ -348,11 +373,17 @@ test("Filing two messages in the same note retains distinct, actionable rows", a
   await expect(id("remove-capture")).toHaveAccessibleName("Удалить фрагмент");
   await page.mouse.up();
   await id("remove-capture").click();
-  await expect(page.getByText(fragments[0], { exact: true }).last()).toBeVisible();
+  const confirmation = page.getByRole("dialog", { name: "Удалить фрагмент?" });
+  await expect(confirmation).toContainText(title);
+  await expect(confirmation.getByText(fragments[0], { exact: true })).toBeVisible();
+  await expect(id("confirm-remove-capture")).toHaveAccessibleName("В корзину");
   await id("confirm-remove-capture").click();
   await expect(filed[0]).toHaveCount(0);
   await expect(filed[1]).toHaveCount(1);
-  await id("undo-delete").click();
+  await expect(pageLink).toHaveCount(1);
+  await restoreFromTrash(page, fragments[0]);
+  await id("nav-daily").click();
+  if (info.project.name === "iphone") await expectSettledMobilePage(page, "daily");
   await expect(filed[0]).toContainText(fragments[0]);
   await filed[0].click();
   const doc = noteEditor(page);
@@ -376,6 +407,7 @@ test("Task pages show all statuses, deadline and a persistent body without creat
   await id("new-task").click();
   await id("task-title").fill("Купить билеты");
   await id("task-status-doing").click();
+  await expect(id("task-status-doing")).toHaveAttribute("aria-pressed", "true");
   await id("choose-tomorrow").click();
   await id("add-task-source").click();
   await id("task-url").fill("https://example.org/train");

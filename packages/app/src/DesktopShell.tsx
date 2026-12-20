@@ -17,12 +17,14 @@ import type { AppColors } from "./theme";
 import type { NoteSummary } from "./types";
 import type { AppPage, OpenDocumentTab } from "./navigation";
 import { libraryOutline } from "./library";
+import { SwipeScrollView } from "./SwipeActions";
 import { NoteActions, type NoteCommands } from "./NoteActions";
 import { Choice } from "./Controls";
 import { DocumentPaneSize } from "./OpeningText";
 import { Icon, IconButton, useListAction, webA11y } from "./Ui";
 
 export interface DesktopShellProps {
+  enabled: boolean;
   commands: NoteCommands;
   colors: AppColors;
   dark: boolean;
@@ -90,7 +92,7 @@ const NoteTree = memo(
       const selected = selectedId === note.id;
       return (
         <NoteActions key={note.id} note={note} colors={colors} commands={commands} open={() => onSelect(note.id)}>
-          {(control) => <View
+          {(control, canTap) => <View
             style={[
               styles.treeRow,
               {
@@ -105,7 +107,7 @@ const NoteTree = memo(
                 accessibilityLabel={`${expanded ? "Свернуть" : "Развернуть"} ${label(note)}`}
                 accessibilityState={{ expanded }}
                 {...webA11y({ expanded })}
-                onPress={() => onToggle(note.id, !expanded)}
+                onPress={() => { if (canTap()) onToggle(note.id, !expanded); }}
                 style={styles.treeChevron}
               >
                 <Icon name="chevron-right" size={14} rotate={expanded ? 90 : 0} color={colors.muted} />
@@ -136,7 +138,7 @@ const NoteTree = memo(
       );
     }
     return (
-      <ScrollView
+      <SwipeScrollView
         testID="desktop-note-tree"
         style={{ flex: 1 }}
         contentContainerStyle={styles.treeContent}
@@ -179,7 +181,7 @@ const NoteTree = memo(
             </Text>
           )}
         </View>
-      </ScrollView>
+      </SwipeScrollView>
     );
   },
   (a, b) =>
@@ -221,6 +223,7 @@ export function DesktopShell({
   onSearchChange,
   searchOpen,
   searchQuery,
+  enabled,
   loading = false,
   children,
   headerActions,
@@ -241,7 +244,8 @@ export function DesktopShell({
   const search = useRef<TextInput>(null);
   const tabScroll = useRef<ScrollView>(null);
   const tabPositions = useRef<Record<string, number>>({});
-  const shown = compact ? overlayOpen : !collapsed;
+  // Search temporarily reveals a hidden sidebar without overwriting the preference.
+  const shown = enabled && (searchOpen || (compact ? overlayOpen : !collapsed));
   const [sectionIcon, sectionTitle] = sectionTabs[searchOpen ? "search" : activePage];
   useEffect(() => {
     if (!compact || selectedNoteId) setOverlayOpen(false);
@@ -252,8 +256,6 @@ export function DesktopShell({
   useEffect(() => {
     if (!searchOpen) return;
     if (shown) search.current?.focus();
-    else if (compact) setOverlayOpen(true);
-    else setCollapsed(false);
   }, [searchOpen, shown, compact]);
   useEffect(() => {
     const x = !searchOpen && selectedNoteId ? tabPositions.current[selectedNoteId] : 0;
@@ -332,14 +334,10 @@ export function DesktopShell({
   };
   const toggleSidebar = () => {
     if (shown && searchOpen) closeSearch();
-    if (compact) setOverlayOpen((value) => !value);
-    else setCollapsed((value) => !value);
+    if (compact) setOverlayOpen(!shown);
+    else setCollapsed(shown);
   };
-  const openSearch = () => {
-    if (compact) setOverlayOpen(true);
-    else setCollapsed(false);
-    onSearchOpen();
-  };
+  const openSearch = onSearchOpen;
   const sidebar = (
     <View
       style={[
@@ -454,8 +452,8 @@ export function DesktopShell({
           testID="nav-profile"
           accessibilityRole="button"
           accessibilityLabel="Настройки"
-          accessibilityState={{ selected: activePage === "profile" }}
-          {...webA11y({ selected: activePage === "profile" })}
+          accessibilityState={{ selected: !searchOpen && activePage === "profile" }}
+          {...webA11y({ selected: !searchOpen && activePage === "profile" })}
           onPress={() => selectPage("profile")}
           style={({ pressed }) => [
             styles.footerLink,
@@ -495,7 +493,7 @@ export function DesktopShell({
         }
       : {};
   return (
-    <View testID="desktop-shell" style={[styles.root, { backgroundColor: colors.background }]}>
+    <View testID={enabled ? "desktop-shell" : undefined} style={[styles.root, { backgroundColor: colors.background }]}>
       {!compact && shown && sidebar}
       {!compact && shown && (
         <View
@@ -540,7 +538,7 @@ export function DesktopShell({
         importantForAccessibility={compact && shown ? "no-hide-descendants" : "auto"}
         {...webA11y({ hidden: compact && shown })}
       >
-        <View
+        {enabled && <View
           style={[
             styles.tabBar,
             {
@@ -656,7 +654,7 @@ export function DesktopShell({
             />
           </ScrollView>
           {!searchOpen && headerActions && <View style={styles.headerActions}>{headerActions}</View>}
-        </View>
+        </View>}
         <View
           style={styles.content}
           onLayout={Platform.OS !== "macos" ? undefined : ({ nativeEvent }) => {
@@ -667,6 +665,7 @@ export function DesktopShell({
           accessibilityElementsHidden={searchOpen}
           importantForAccessibility={searchOpen ? "no-hide-descendants" : "auto"}
           {...webA11y({ hidden: searchOpen })}
+          {...(Platform.OS === "web" && { inert: searchOpen })}
         >
           <DocumentPaneSize.Provider value={pane}>{children}</DocumentPaneSize.Provider>
         </View>

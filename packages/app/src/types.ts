@@ -16,6 +16,8 @@ export interface NoteSummary {
   task?: boolean;
   taskOnly?: boolean;
   sourceTask?: boolean;
+  meeting?: boolean;
+  series?: boolean;
 }
 
 export type SaveStatus = "saved" | "saving" | "offline" | "error";
@@ -31,6 +33,8 @@ export interface EditorRenderProps {
 export interface DoompileAppProps {
   notes: NoteSummary[];
   selectedNote: NoteSummary | null;
+  searchOpen: boolean;
+  setSearchOpen: (open: boolean) => void;
   loading?: boolean;
   error?: string | null;
   saveStatus?: SaveStatus;
@@ -51,6 +55,7 @@ export interface DoompileAppProps {
   renderDaily?: (props: {
     onTasks: () => void;
     onOpenDraft: (id: string) => void;
+    onExpandedChange: (expanded: boolean) => void;
     dark: boolean;
     desktop?: boolean;
     active?: boolean;
@@ -72,11 +77,8 @@ export interface DoompileAppProps {
   renderHistory?: (props: { dark: boolean }) => ReactNode;
   renderRecording?: (props: { dark: boolean }) => ReactNode;
   onRetry?: () => void;
-  onUndo?: () => void;
-  onDismissUndo?: () => void;
-  canUndo?: boolean;
+  recordingNoteId?: string;
   removedRows?: readonly string[];
-  undoMessage?: string;
   brandImageSource?: ImageSourcePropType;
   renderEditor: (props: EditorRenderProps) => ReactNode;
 }

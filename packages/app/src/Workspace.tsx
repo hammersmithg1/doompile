@@ -50,6 +50,7 @@ export type EditorProps = {
   placeholder?: string;
   onScrollAttempt?: (deltaY: number) => void;
   onCaretChange?: (caret: EditorCaret) => void;
+  onCollapseDraft?: () => void;
   visibleViewport?: EditorViewport;
   onChange: (content: JSONContent) => void;
   onMediaAction?: (message: EditorMediaAction) => void;
@@ -93,6 +94,8 @@ export function Workspace({
   const openSource =
     (open: (id: string) => void): OpenSource =>
     (id, source) => {
+      // Selecting a result in the current document must also leave history.
+      setHistoryOpen(false);
       const note = source && repository.getSnapshot().notes.find((item) => item.id === id);
       const path = note && source ? sourcePath(note, source) : undefined;
       setDestination(path ? { noteId: id, path, key: uuid() } : null);
@@ -176,7 +179,7 @@ export function Workspace({
     };
   }, [drafts, draftState, dailySession]);
   const [today, setToday] = useState(localDateKey);
-  const [scheduleSelected, setScheduleSelected] = useState(false);
+  const [scheduleSelected, setScheduleSelected] = useState<Note | null>(null);
   const [editing, setEditing] = useState<Event | null>(null);
   const [photoError, setPhotoError] = useState("");
   const index = useMemo(() => library(state.notes), [state.notes]);
@@ -224,11 +227,14 @@ export function Workspace({
           task: isTaskNote(note),
           taskOnly: note.content.attrs?.taskOnly === true,
           sourceTask: !!note.content.attrs?.taskSourceId,
+          meeting: !!event || (note.content.attrs?.inboxOriginId === note.id &&
+            note.content.content?.some(block => block.type === "meeting")),
+          series: !!event && event.rootId === note.id && event.repeat !== "none",
         };
       }),
     [state.notes],
   );
-  const [deleted, setDeleted] = useState<{ id: string; reopen?: string } | null>(null);
+  const [deleted, setDeleted] = useState<{ id: string } | null>(null);
   const onDeleted = (id: string) => setDeleted({ id });
   const archived = deleted && state.trash.find(note => note.id === deleted.id);
   const removedRows = useMemo(() => {
@@ -239,17 +245,28 @@ export function Workspace({
     return [archived.id, attrs?.trashDayId, capture].filter((id): id is string => typeof id === "string");
   }, [archived]);
   const remove = (id: string) => {
-    if (!repository.trashNote(id)) return false;
+    // The confirmation belongs to the version shown when the menu opened,
+    // even if another device updates this note while the sheet is visible.
+    const expected = state.notes.find(note => note.id === id);
+    if (!expected || !repository.trashNote(id, expected)) return false;
     const saved = repository.getSnapshot().trash.find((n) => n.id === id || n.content.attrs?.trashDayId === id);
-    if (selectedId === id) setSelectedId(null);
-    if (saved) setDeleted({ id: saved.id, reopen: selectedId === id ? id : undefined });
+    setSelectedId(current => current === id ? null : current);
+    if (saved) onDeleted(saved.id);
   };
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const editorReset = useRef(new Map<string, number>());
   const { controller: recordings, state: audio } = useRecordings(
     repository,
     recordingEnvironment,
-    setSelectedId,
+    (id) => {
+      // The transport can reopen an already-selected document from search.
+      // No selected-ID change would fire in that case.
+      setSearchOpen(false);
+      setHistoryOpen(false);
+      setDestination(null);
+      setSelectedId(id);
+    },
   );
   const delivery = useMemo(() => synced
     ? { checks, audio: audio.uploads, photo: images.uploads }
@@ -328,13 +345,13 @@ export function Workspace({
   useEffect(() => {
     setHistoryOpen(false);
     setEditing(null);
-    setScheduleSelected(false);
+    setScheduleSelected(null);
   }, [selectedId]);
   useEffect(() => {
     if (!deleted) return;
-    if (!state.trash.some((note) => note.id === deleted.id)) setDeleted(null);
-    const timeout = setTimeout(() => setDeleted(null), 15000);
-    return () => clearTimeout(timeout);
+    // Keep only the removal identity for the row exit animation.
+    const frame = requestAnimationFrame(() => setDeleted(current => current === deleted ? null : current));
+    return () => cancelAnimationFrame(frame);
   }, [deleted]);
   useEffect(() => {
     void repository.load();
@@ -394,10 +411,22 @@ export function Workspace({
       saveStatus={display.status}
       statusLabel={display.label}
       onSelect={setSelectedId}
+      searchOpen={searchOpen}
+      setSearchOpen={setSearchOpen}
       onCreate={(parentId) => setSelectedId(repository.create(parentId))}
       onMetadata={(id, metadata) => repository.updateNoteMetadata(id, metadata)}
-      onMakeTask={(id) => { if (repository.makeTask(id)) setSelectedId(id); }}
-      onDay={openDay}
+      onMakeTask={(id) => {
+        if (repository.makeTask(id)) {
+          setSearchOpen(false);
+          setSelectedId(id);
+        }
+      }}
+      onDay={(date) => {
+        openDay(date);
+        // A notification can target today's already selected day underneath
+        // a draft or a calendar that has been scrolled to another month.
+        setCommand({ kind: "day", date });
+      }}
       shortcutsReady={state.ready && draftState === "ready"}
       onShortcut={(action) => {
         openDay(action.date);
@@ -466,19 +495,19 @@ export function Workspace({
             )
           : undefined
       }
-      onScheduleNote={selected && !eventForNote(selected) ? () => setScheduleSelected(true) : undefined}
+      onScheduleNote={selected && !eventForNote(selected) ? () => setScheduleSelected(selected) : undefined}
       renderOverlay={
-        scheduleSelected && selected
+        scheduleSelected && selected?.id === scheduleSelected.id
           ? ({ dark }) => (
               <MeetingSheet
                 colors={appColors(dark)}
                 date={today}
                 index={agenda}
-                seed={selected.title}
-                close={() => setScheduleSelected(false)}
+                seed={scheduleSelected.title}
+                close={() => setScheduleSelected(null)}
                 save={(draft) => {
-                  if (!repository.schedule(draft, selected.id)) return false;
-                  setScheduleSelected(false);
+                  if (!repository.schedule(draft, scheduleSelected.id, scheduleSelected)) return false;
+                  setScheduleSelected(null);
                   return true;
                 }}
               />
@@ -498,12 +527,12 @@ export function Workspace({
                   close={() => setEditing(null)}
                   event={editing}
                   unschedule={() => {
-                    if (!repository.unschedule(editing.note.id)) return false;
+                    if (!repository.unschedule(editing.note.id, editing.note)) return false;
                     setEditing(null);
                     return true;
                   }}
                   save={(draft) => {
-                    if (!repository.schedule(draft, editing.note.id)) return false;
+                    if (!repository.schedule(draft, editing.note.id, editing.note)) return false;
                     setEditing(null);
                     return true;
                   }}
@@ -524,11 +553,12 @@ export function Workspace({
           setPhotoError("Не удалось добавить фото. Проверь файл и свободное место.");
         }
       }}
-      renderDaily={({ dark, desktop, active, onOpen, onOpenDraft, onTasks }) => (
+      renderDaily={({ dark, desktop, active, onOpen, onOpenDraft, onExpandedChange, onTasks }) => (
         <DailyInbox
           delivery={delivery}
           onRetry={retry}
           onOpenDraft={onOpenDraft}
+          onExpandedChange={onExpandedChange}
           onTasks={() => {
             setOpenDue(true);
             onTasks();
@@ -576,25 +606,17 @@ export function Workspace({
       }
       renderTrash={({ dark }) => <TrashButton colors={appColors(dark)} repository={repository} />}
       renderSync={({ dark, onOpen }) => (
-        <SyncProfile repository={repository} context={delivery}
+        <SyncProfile repository={repository} context={delivery} recordings={recordings} retained={audio.retained}
           colors={appColors(dark)} onOpen={openSource(onOpen)}
           onRetry={retry} retrying={retrying} />
       )}
       onDelete={remove}
       onRetry={retry}
       renderRecording={({ dark }) => (
-        <RecordingStatus controller={recordings} state={audio} selectedId={selectedId} colors={appColors(dark)} />
+        <RecordingStatus controller={recordings} state={audio} selectedId={searchOpen || historyOpen ? null : selectedId} colors={appColors(dark)} />
       )}
-      canUndo={!!archived}
+      recordingNoteId={audio.active?.kind === "meeting" ? audio.active.noteId ?? audio.active.id : undefined}
       removedRows={removedRows}
-      onDismissUndo={deleted ? () => setDeleted(current => current === deleted ? null : current) : undefined}
-      undoMessage="Перемещено в корзину"
-      onUndo={() => {
-        if (deleted && repository.restoreTrash(deleted.id)) {
-          if (deleted.reopen) setSelectedId(deleted.reopen);
-          setDeleted(null);
-        }
-      }}
       brandImageSource={brandImageSource}
       renderEditor={({ noteId, dark, autoFocus, active, desktop }) => {
         // Retained desktop panes can render a note other than the selected tab.

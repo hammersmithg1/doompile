@@ -1,10 +1,10 @@
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { dailyNoteId, quickCaptureNode } from "../../../packages/app/src/daily";
+import { dailyCaptures, dailyNoteId, quickCaptureNode } from "../../../packages/app/src/daily";
 import { isolated as test } from "./isolated";
 import { setBrowserDate } from "./browser-date";
-import { editorFrame, expectSettledMobilePage, noteEditor, selectText, setAppTheme } from "./editor-helpers";
+import { editorFrame, expectSettledMobilePage, noteEditor, restoreFromTrash, selectText, setAppTheme } from "./editor-helpers";
 import type { Note } from "../../../packages/app/src/model";
 
 const today = "2030-05-15";
@@ -30,11 +30,18 @@ test("Expand, collapse and discard belong to one local draft until confirmation"
     await id("expand-draft").click();
     await expect(noteEditor(page)).toContainText(title);
     await expect(id("collapse-draft")).toBeVisible();
+    for (const control of ["nav-daily", "nav-search", "nav-notes", "nav-tasks", "desktop-toggle-sidebar"])
+      await expect(id(control)).toBeHidden();
     if (i === 0) await shot(page, info, "local-draft");
     await id("collapse-draft").click();
     await expect(id("daily-composer")).toHaveValue(draft);
     expect(await notes(page)).toEqual([]);
   }
+  await id("expand-draft").click();
+  await expect.poll(() => page.evaluate(() => Boolean(history.state?.doompileDraft))).toBe(true);
+  await page.evaluate(() => history.back());
+  await expect(id("daily-composer")).toHaveValue(draft);
+  expect(await notes(page)).toEqual([]);
   await id("expand-draft").click();
   await selectText(page, "время");
   await page.keyboard.press("Control+b");
@@ -52,6 +59,9 @@ test("Expand, collapse and discard belong to one local draft until confirmation"
   await id("structured-draft").click();
   await expect(noteEditor(page).locator("strong")).toHaveText("время");
   expect(await notes(page)).toEqual([]);
+  await id("discard-draft").click();
+  await page.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(noteEditor(page).locator("strong")).toHaveText("время");
   await id("discard-draft").click();
   await id("confirm-discard-draft").click();
   await expect(id("daily-composer")).toHaveValue("");
@@ -111,6 +121,14 @@ test("Cancel a photo, clear a growing field, attach a photo and continue a local
   await (await choose()).setFiles(resolve("apps/web/public/brand/app-192.png"));
   await expect(id("draft-photo")).toBeVisible();
   await composer.fill(text);
+  if (info.project.name === "iphone") {
+    await id("date-" + today).press("ArrowLeft");
+    await expect(id("date-2030-05-14")).toBeFocused();
+    await expect(id("date-" + today)).toHaveAttribute("aria-pressed", "true");
+    await expect(id("draft-photo")).toBeVisible();
+    await expect(composer).toHaveValue(text);
+    await expect(page.locator('[data-testid^="daily-capture-"]')).toHaveCount(1);
+  }
   await setAppTheme(page, "dark");
   await id("expand-draft").click();
   await expect(id("expanded-draft-photo")).toBeVisible();
@@ -209,51 +227,60 @@ test("Backspacing across a message does not erase it and a legacy empty row can 
     ?.content?.[0]?.text).toBe("Вторая строка");
 });
 
-test("The date strip snaps across a year and does not navigate on a short pull or reversal", async ({ page }, info) => {
+test("The date strip browses across a year and selects only on explicit activation", async ({ page }, info) => {
   test.skip(info.project.name !== "iphone", "The desktop has calendar arrows");
   const id = (value: string) => page.getByTestId(value);
   const strip = id("calendar-week");
+  const composer = id("daily-composer");
+  const feed = id("daily-scroll");
   const position = () => strip.evaluate(element => {
-    const day = element.querySelector<HTMLElement>('[aria-pressed="true"]')!;
-    const cell = day.getBoundingClientRect();
+    const days = [...element.querySelectorAll<HTMLElement>('[data-testid^="date-"]')];
+    const center = days[3];
+    if (!center) return;
+    const rect = center.getBoundingClientRect();
     const box = element.getBoundingClientRect();
-    const transform = getComputedStyle(day.parentElement!).transform;
+    const transform = getComputedStyle(center.parentElement!).transform;
     return {
-      selected: day.dataset.testid,
-      delta: cell.x + cell.width / 2 - box.x - box.width / 2,
+      center: center.dataset.testid,
+      selected: days.filter(d => d.getAttribute("aria-pressed") === "true").map(d => d.dataset.testid),
+      delta: rect.x + rect.width / 2 - box.x - box.width / 2,
       translateX: transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m41,
     };
   });
-  const select = async (date: string) => {
-    await expect(id("date-" + date)).toHaveAttribute("aria-pressed", "true");
+  const settled = async (date: string, center = date, visible = true) => {
     await expect(id("daily-open-note-" + date)).toBeVisible();
-    // The last 2 px of a snap-back look centered, but the strip still rejects
-    // a new gesture until its moving row has returned to zero.
     await expect.poll(async () => {
-      const { selected, delta, translateX } = await position();
-      return { selected, centered: Math.abs(delta) < 2, translateX };
-    }).toEqual({ selected: "date-" + date, centered: true, translateX: 0 });
+      const current = await position();
+      return current && { center: current.center, selected: current.selected,
+        centered: Math.abs(current.delta) < 2, translateX: current.translateX };
+    }).toEqual({ center: "date-" + center, selected: visible ? ["date-" + date] : [],
+      centered: true, translateX: 0 });
   };
-  const drag = async (steps: number, options: { reverse?: boolean; file?: string; reduce?: boolean } = {}) => {
+  const drag = async (steps: number, options: { reverse?: boolean; file?: string; reduce?: boolean; cancel?: boolean } = {}) => {
     const rect = (await strip.boundingBox())!;
     const x = rect.x + rect.width * .5, y = rect.y + rect.height * .5;
     const dx = rect.width / 7 * steps;
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + dx, y, { steps: 10 });
-    expect(Math.abs((await position()).delta - (options.reduce ? 0 : dx))).toBeLessThan(2);
+    const moved = (await position())!;
+    expect(Math.abs(moved.delta - (options.reduce ? 0 : dx))).toBeLessThan(2);
+    expect(Math.abs(moved.translateX - (options.reduce ? 0 : dx))).toBeLessThan(2);
     if (options.file) await shot(page, info, options.file);
     if (options.reverse) await page.mouse.move(x + 2, y, { steps: 8 });
-    // Hold still before release so momentum has decayed for this slow drag.
-    await page.waitForTimeout(110);
+    else if (options.cancel) await strip.dispatchEvent("pointercancel", { pointerId: 1, bubbles: true });
+    else {
+      // Finish with a vertical-only sample so this slow drag has no horizontal momentum.
+      await page.mouse.move(x + dx, y + 4, { steps: 3 });
+    }
     await page.mouse.up();
   };
-  await select(today);
+  await settled(today);
   expect((await strip.boundingBox())!.height).toBeLessThanOrEqual(50);
   await expect(id("daily-date")).toHaveCount(0);
-  await id("daily-composer").fill("Купить билеты");
-  // Open search when lifting the finger to start the snap. Returning to the
-  // mounted page must leave an operable strip, centered on the same day.
+  const draft = "Купить билеты";
+  await composer.fill(draft);
+  // Interrupt a real in-flight snap by opening search at pointer release.
   await page.evaluate(() => {
     window.addEventListener("pointerup", () =>
       document.querySelector<HTMLElement>('[data-testid="nav-search"]')!.click(), { once: true });
@@ -262,36 +289,126 @@ test("The date strip snaps across a year and does not navigate on a short pull o
   await expect(id("search-close")).toBeVisible();
   await expect(id("date-" + today)).toHaveCount(0);
   await id("search-close").click();
-  await select(today);
-  await expect(id("daily-composer")).toHaveValue("Купить билеты");
+  await settled(today);
+  await expect(composer).toHaveValue(draft);
   await drag(.25);
-  await select(today);
+  await settled(today);
   await drag(1.7, { reverse: true, file: "date-reverse" });
-  await select(today);
+  await settled(today);
+  await drag(-2, { cancel: true });
+  await settled(today);
+  const top = await feed.evaluate(el => el.scrollTop);
+  const yesterday = "2030-05-14";
   await drag(1, { file: "date-midpoint" });
-  await select("2030-05-14");
-  await expect(id("daily-composer")).toHaveValue("");
+  await settled(today, yesterday);
+  await expect(composer).toHaveValue(draft);
+  expect(await feed.evaluate(el => el.scrollTop)).toBe(top);
+  await shot(page, info, "date-browsed");
+  await id("date-" + yesterday).tap();
+  await settled(yesterday);
+  await expect(composer).toHaveValue("");
   await drag(-1);
-  await select(today);
-  await expect(id("daily-composer")).toHaveValue("Купить билеты");
+  await settled(yesterday, today);
+  await expect(composer).toHaveValue("");
+  await id("date-" + today).click();
+  await settled(today);
+  await expect(composer).toHaveValue(draft);
   await id("calendar-toggle").click();
   await expect(id("open-week")).toBeVisible();
   for (let i = 0; i < 4; i++) await id("previous-month").click();
+  await expect(id("daily-open-note-" + today)).toBeVisible();
+  await expect(composer).toHaveValue(draft);
+  await expect(id("calendar-current")).toHaveText("Выбрано 15.05.2030");
+  await expect(id("calendar-current")).toBeInViewport({ ratio: 1 });
+  await shot(page, info, "month-away-from-selection");
   await id("date-2030-01-01").click();
   await id("calendar-toggle").click();
-  await select("2030-01-01");
+  await settled("2030-01-01");
   await drag(1);
-  await select("2029-12-31");
+  await settled("2030-01-01", "2029-12-31");
+  await expect(id("calendar-current")).toHaveText("01.01");
   await shot(page, info, "year-end");
+  await id("date-2029-12-31").focus();
+  await page.keyboard.press("Enter");
+  await settled("2029-12-31");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await drag(-1, { reduce: true });
-  await select("2030-01-01");
+  await settled("2029-12-31", "2030-01-01");
+  await id("date-2030-01-01").click();
+  await settled("2030-01-01");
+  await id("date-2030-01-01").focus();
+  await page.keyboard.press("ArrowLeft");
+  await settled("2030-01-01", "2029-12-31");
+  await expect(id("date-2029-12-31")).toBeFocused();
+  await page.keyboard.press("PageUp");
+  await settled("2030-01-01", "2029-12-24", false);
+  await expect(id("date-2029-12-24")).toBeFocused();
+  await expect(id("calendar-current")).toHaveText("01.01");
+  await id("calendar-current").click();
+  await settled("2030-01-01");
   await id("calendar-today").click();
-  await select(today);
-  await expect(id("daily-composer")).toHaveValue("Купить билеты");
+  await settled(today);
+  await expect(composer).toHaveValue(draft);
   await page.setViewportSize({ width: 320, height: 640 });
   await expect(id("calendar-month")).toBeInViewport();
   await shot(page, info, "calendar-320");
+  await drag(1, { reduce: true });
+  await settled(today, yesterday);
+  await id("send-capture").click();
+  await expect.poll(async () => (await notes(page)).map(n => n.content.attrs?.dailyDate), { timeout: 30000 }).toEqual([today]);
+  await expect(id("daily-day-" + today)).toContainText(draft);
+});
+
+test("A date tap binds the new draft before the first frame, even when reselecting Today or sending", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const id = (value: string) => page.getByTestId(value);
+  const input = id("daily-composer");
+  const yesterday = "2030-05-14";
+  const select = id("date-" + yesterday);
+  const a = "Сегодня дома";
+  const b = "Вчера у моря";
+  await input.fill(a);
+  await select.click();
+  await expect(input).toHaveValue("");
+  await input.fill(b);
+  await id("calendar-today").click();
+  await expect(input).toHaveValue(a);
+  // Click on the next frame, without Playwright auto-waiting for animation
+  // stability. Both subsequent actions must see yesterday's text and day.
+  const nextFrame = async (after: "today" | "type" | "send") => select.evaluate(async (day, action) => {
+    (day as HTMLElement).click();
+    await new Promise(requestAnimationFrame);
+    const get = (test: string) => document.querySelector<HTMLElement>('[data-testid="' + test + '"]')!;
+    const text = get("daily-composer") as HTMLTextAreaElement;
+    const selected = get("calendar-week").querySelector('[aria-pressed="true"]')?.getAttribute("data-testid");
+    const state = [selected, text.value];
+    if (action === "type") {
+      text.focus();
+      text.setSelectionRange(text.value.length, text.value.length);
+    } else get(action === "send" ? "send-capture" : "calendar-today").click();
+    return state;
+  }, after);
+  expect(await nextFrame("today")).toEqual(["date-" + yesterday, b]);
+  await expect(input).toHaveValue(a);
+  expect(await nextFrame("type")).toEqual(["date-" + yesterday, b]);
+  if (info.project.name === "iphone" && !await input.evaluate(el => el === document.activeElement)) await input.tap();
+  await input.press("End");
+  await page.keyboard.insertText("!");
+  await expect(input).toHaveValue(b + "!");
+  await page.setViewportSize({ width: 768, height: 900 });
+  await expect(id("daily-open-note-" + yesterday)).toBeVisible();
+  await id("calendar-today").click();
+  await expect(input).toHaveValue(a);
+  expect(await nextFrame("send")).toEqual(["date-" + yesterday, b + "!"]);
+  await expect(input).toHaveValue("");
+  await expect(id("daily-day-" + yesterday)).toContainText(b + "!");
+  await expect.poll(async () => (await notes(page)).map(n =>
+    [n.id, n.content.attrs?.dailyDate, dailyCaptures(n).map(c => c.text)]), { timeout: 30000 })
+    .toEqual([[dailyNoteId(yesterday), yesterday, [b + "!"]]]);
+  await id("calendar-today").click();
+  await expect(input).toHaveValue(a);
+  await expect(id("date-" + today)).toHaveAttribute("aria-pressed", "true");
 });
 
 test("Earlier days keep their position and draft date after expansion and scrolling back", async ({ page }, info) => {
@@ -462,12 +579,22 @@ test("A horizontal row drag keeps its axis through drift and cancellation across
   await expect(button).toHaveAccessibleName("В избранное");
   await button.click();
   await drag(link, [[-28, 1], [-55, -60]]);
-  await expect(button).toHaveAccessibleName("В корзину");
+  await expect(button).toHaveAccessibleName("Удалить");
   await shot(page, info, "note-delete-button");
+  await expect(id("confirm-delete-note")).toHaveCount(0);
   await button.click();
+  await expect(id("confirm-delete-note")).toHaveAccessibleName("В корзину");
+  await expect(page.getByRole("dialog")).toContainText(note);
+  await id("cancel-delete-note").click();
+  await expect(link).toBeVisible();
+  await drag(link, [[-132, -3]]);
+  await expect(button).toHaveAccessibleName("Удалить");
+  await expect(id("confirm-delete-note")).toHaveCount(0);
+  await button.click();
+  await id("confirm-delete-note").click();
   await expect(link).toHaveCount(0);
-  await expect(id("undo-delete")).toBeInViewport();
-  await id("undo-delete").click();
+  await restoreFromTrash(page, note);
+  await id("nav-notes").click();
   await expect(link).toBeVisible();
   await id("nav-daily").click();
   await expect(message(note)).toHaveCount(1);
@@ -651,7 +778,8 @@ test("Removing a row from thirty visible messages animates its own slot and pres
   };
   await fixture(day, "", { type: "doc", attrs: { editorVersion: 2, dailyDate: today }, content });
   const targets = Array.from({ length: 16 }, (_, index) => "Отпуск " + (index + 1));
-  for (const text of targets) await fixture(randomUUID(), text, {
+  const documents = new Map(targets.map(text => [text, randomUUID()] as const));
+  for (const [text, uid] of documents) await fixture(uid, text, {
     type: "doc", attrs: { editorVersion: 2 }, content: [{ type: "heading", attrs: { level: 1 }, content: [{ type: "text", text }] }],
   });
   await page.reload();
@@ -681,12 +809,19 @@ test("Removing a row from thirty visible messages animates its own slot and pres
     requestAnimationFrame(observe);
   });
   await swipe(target);
-  await expect(id("undo-delete")).toBeInViewport();
+  await expect(id("swipe-left")).toHaveAccessibleName("Удалить");
+  await expect(id("confirm-remove-capture")).toHaveCount(0);
+  await expect(target).toHaveCount(1);
+  await id("swipe-left").click();
+  await expect(id("confirm-remove-capture")).toBeInViewport({ ratio: .999 });
+  await id("confirm-remove-capture").click();
+  await expect(id("undo-delete")).toHaveCount(0);
   await expect(target).toHaveCount(0);
   await expect(page.locator("body")).toHaveAttribute("data-collapsing", "yes");
   await expect(rows).toHaveCount(30);
   await expect(id("daily-capture-" + content[1].attrs!.captureId)).toHaveCount(1);
-  await id("undo-delete").click();
+  await restoreFromTrash(page);
+  await id("nav-daily").click();
   await expect(target).toBeVisible();
   await expect(rows).toHaveCount(30);
 
@@ -694,23 +829,65 @@ test("Removing a row from thirty visible messages animates its own slot and pres
   await id("nav-notes").click();
   if (mobile) await expectSettledMobilePage(page, "notes");
   const list = id(mobile ? "note-list" : "notes-overview");
-  const bottom = list.getByRole("button", { name: /^Отпуск / }).last();
+  // A note may appear in both Recents and the folder tree. Check each group
+  // separately and verify that restoration preserves the original identifiers.
+  const section = (name: string) => list.getByRole("button", { name, exact: true }).locator("..");
+  const names = /^Отпуск /;
+  const listed = (mobile ? section("Мои заметки") : list).getByRole("button", { name: names });
+  const recent = section("Недавние").getByRole("button", { name: names });
+  const expected = (omitted?: string) => [...documents].filter(([name]) => name !== omitted)
+    .map(([name, uid]) => name + "/" + uid).sort();
+  const actual = (rows: typeof listed) => rows.evaluateAll(items => items.map(item =>
+    item.getAttribute("aria-label") + "/" + item.getAttribute("data-testid")?.replace(/^(note|result)-/, "")).sort());
+  await expect.poll(() => actual(listed)).toEqual(expected());
+  if (mobile) await expect(recent).toHaveCount(5);
+  const bottom = listed.last();
+  const removed = await bottom.getAttribute("aria-label");
+  expect(targets).toContain(removed);
   await bottom.scrollIntoViewIfNeeded();
   await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(30);
-  await swipe(bottom);
-  await expect(id("undo-delete")).toBeInViewport({ ratio: .999 });
+  const remove = async (target: ReturnType<typeof id>, sample: string) => {
+    await swipe(target);
+    await expect(id("swipe-left")).toHaveAccessibleName("Удалить");
+    await expect(id("confirm-delete-note")).toHaveCount(0);
+    await id("swipe-left").click();
+    await expect(id("confirm-delete-note")).toBeInViewport({ ratio: .999 });
+    await expect(id("cancel-delete-note")).toBeInViewport({ ratio: .999 });
+    await shot(page, info, sample);
+    await id("confirm-delete-note").click();
+    await expect(id("confirm-delete-note")).toHaveCount(0);
+    await expect(id("undo-delete")).toHaveCount(0);
+  };
+  await remove(bottom, "notes-long-list-confirm");
+  await expect(listed).toHaveCount(15);
+  await expect.poll(() => actual(listed)).toEqual(expected(removed!));
+  if (mobile) await expect(recent).toHaveCount(5);
+  await expect(list.getByRole("button", { name: removed!, exact: true })).toHaveCount(0);
   if (mobile) await expect(id("create-note")).toBeInViewport({ ratio: 1 });
-  await shot(page, info, "notes-long-list-undo");
-  await id("undo-delete").click();
-  if (mobile) await id("nav-search").click();
-  await id(mobile ? "search-input" : "desktop-search-input").fill("Отпуск");
+  await restoreFromTrash(page);
+  await id("nav-notes").click();
+  const matches = id("search-results").getByRole("button", { name: names });
+  const search = async () => {
+    if (mobile) await expectSettledMobilePage(page, "notes");
+    await expect.poll(() => actual(listed)).toEqual(expected());
+    if (mobile) await id("nav-search").click();
+    await id(mobile ? "search-input" : "desktop-search-input").fill("Отпуск");
+    await expect(matches).toHaveCount(16);
+    await expect.poll(() => actual(matches)).toEqual(expected());
+  };
+  await search();
   const results = id("search-results");
-  await swipe(results.getByRole("button", { name: /^Отпуск / }).last());
+  const last = matches.last();
+  const removedResult = await last.getAttribute("aria-label");
+  expect(targets).toContain(removedResult);
+  await last.scrollIntoViewIfNeeded();
   await expect.poll(() => results.evaluate(el => el.scrollTop)).toBeGreaterThan(30);
-  await expect(id("undo-delete")).toBeInViewport({ ratio: .999 });
-  await shot(page, info, "search-long-list-undo");
-  await id("undo-delete").click();
-  await expect(results.getByRole("button", { name: /^Отпуск / })).toHaveCount(16);
+  await remove(last, "search-long-list-confirm");
+  await expect(matches).toHaveCount(15);
+  await expect.poll(() => actual(matches)).toEqual(expected(removedResult!));
+  await restoreFromTrash(page);
+  await id("nav-notes").click();
+  await search();
 });
 
 test("An independent client waits for the file while neighbouring text stays confirmed through a retry", async ({ page, browser }, info) => {
@@ -845,7 +1022,12 @@ test("An unsent original stays queued and recoverable from the profile while its
   await page.mouse.down();
   await page.mouse.move(start - 154, y + 3, { steps: 7 });
   await page.mouse.up();
+  await expect(row).toHaveCount(1);
+  await expect(id("confirm-remove-capture")).toHaveCount(0);
+  await id("swipe-left").click();
+  await id("confirm-remove-capture").click();
   await expect(row).toHaveCount(0);
+  await expect(id("undo-delete")).toHaveCount(0);
   if (info.project.name === "iphone") {
     await id("nav-search").click({ delay: 620 });
     await expectSettledMobilePage(page, "profile");

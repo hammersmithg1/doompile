@@ -18,6 +18,7 @@ type Transition = {
 
 export interface MobilePageTransitionProps {
   page: AppPage;
+  desktop?: boolean;
   renderPage: (page: AppPage, active: boolean) => ReactNode;
   /** Search keeps the current scene alive while taking keyboard and touch focus. */
   interactive?: boolean;
@@ -27,6 +28,7 @@ export function MobilePageTransition({
   page,
   renderPage,
   interactive = true,
+  desktop = false,
 }: MobilePageTransitionProps) {
   const reduced = useReducedMotion();
   const [width, setWidth] = useState(0);
@@ -55,13 +57,13 @@ export function MobilePageTransition({
     const outgoing = scenesRef.current.find(
       (scene) => scene.page === oldPage && scene.page !== page,
     );
-    const animate = !interrupted && !reduced && width > 0 && Boolean(outgoing);
+    const animate = !desktop && !interrupted && !reduced && width > 0 && Boolean(outgoing);
     // Retargeting a partly visible incoming page can leave both retained
     // pages offscreen. A rapid sequence settles directly on its last choice.
     incoming.position.setValue(animate ? direction * width : 0);
     // Daily owns a bundled editor. Keep visited pages mounted so returning
     // does not parse its iframe again while the slide is playing.
-    const next = retained.map((scene) => ({
+    const next = (desktop ? [incoming] : retained).map((scene) => ({
       ...scene,
       visible: scene.page === page || (animate && scene.page === oldPage),
     }));
@@ -80,7 +82,7 @@ export function MobilePageTransition({
     return () => {
       ++generation.current;
     };
-  }, [page, reduced, width]);
+  }, [page, reduced, width, desktop]);
 
   useEffect(() => {
     const transition = pending.current;
@@ -144,7 +146,7 @@ export function MobilePageTransition({
         return (
           <Animated.View
             key={scene.page}
-            testID={`mobile-page-${scene.page}`}
+            testID={desktop ? undefined : `mobile-page-${scene.page}`}
             pointerEvents={active ? "auto" : "none"}
             accessibilityElementsHidden={!active}
             importantForAccessibility={active ? "auto" : "no-hide-descendants"}

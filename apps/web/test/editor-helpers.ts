@@ -80,10 +80,48 @@ export async function enterParagraph(page: Page) {
 }
 
 /** Open a note action through the shared overflow menu on every surface. */
-export async function noteAction(page: Page, action: 'note-history' | 'delete-note') {
+async function requestNoteAction(page: Page, action: 'note-history' | 'delete-note') {
   const target = page.getByTestId(action);
   if (!(await target.isVisible())) await page.getByTestId('note-more').click();
   await target.click();
+}
+
+export async function requestNoteDeletion(page: Page) {
+  await requestNoteAction(page, 'delete-note');
+  await expect(page.getByTestId('confirm-delete-note')).toHaveAccessibleName('В корзину');
+  await expect(page.getByTestId('cancel-delete-note')).toBeVisible();
+  await expect(page.getByTestId('undo-delete')).toHaveCount(0);
+}
+
+export async function noteAction(page: Page, action: 'note-history' | 'delete-note') {
+  if (action === 'note-history') return requestNoteAction(page, action);
+  await requestNoteDeletion(page);
+  await page.getByTestId('confirm-delete-note').click();
+  await expect(page.getByTestId('confirm-delete-note')).toHaveCount(0);
+  await expect(page.getByTestId('undo-delete')).toHaveCount(0);
+}
+
+/** Restore through the real profile. Return with the profile still open. */
+export async function restoreFromTrash(page: Page, title?: string) {
+  const id = (value: string) => page.getByTestId(value);
+  await expect(id('undo-delete')).toHaveCount(0);
+  if (await id('search-close').isVisible()) await id('search-close').click();
+  if (await id('nav-search').isVisible()) {
+    await id('nav-search').click({ delay: 620 });
+    await expectSettledMobilePage(page, 'profile');
+  } else {
+    if (!await id('nav-profile').isVisible() && await id('desktop-toggle-sidebar').isVisible())
+      await id('desktop-toggle-sidebar').click();
+    await id('nav-profile').click();
+  }
+  await id('trash').click();
+  const restore = title
+    ? page.getByRole('button', { name: 'Восстановить ' + title, exact: true })
+    : page.getByTestId(/^restore-trash-/);
+  await expect(restore).toHaveCount(1);
+  await restore.click();
+  await expect(restore).toHaveCount(0);
+  await expect(id('trash')).toBeVisible();
 }
 export async function openNotes(page: Page) {
   await page.getByTestId('nav-notes').click();

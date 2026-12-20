@@ -1,6 +1,6 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { editorFrame, noteAction, noteEditor } from './editor-helpers';
+import { editorFrame, noteAction, noteEditor, restoreFromTrash } from './editor-helpers';
 
 type DocumentFixture = { id: string; title: string; body: string };
 const test = base.extend<{ documents: DocumentFixture[] }>({
@@ -171,6 +171,11 @@ test('desktop sidebar, search and settings preserve the document; history and de
   await page.getByTestId('desktop-close-search').click();
   await expect(page.getByTestId('desktop-search-panel')).toHaveCount(0);
   await expect(noteEditor(page).locator('p').first()).toHaveText('Сохранённый текст для истории');
+  await expect(resizer).toHaveCount(0);
+  await expect(page.getByTestId('nav-profile')).toHaveCount(0);
+  await expect(page.getByTestId('desktop-open-search')).toBeVisible();
+  await page.getByTestId('desktop-toggle-sidebar').click();
+  await expect(resizer).toHaveAttribute('aria-valuenow', '360');
   await page.getByTestId('nav-profile').click();
   await expect(page.getByText('Профиль', { exact: true })).toBeVisible();
   await expect(page.getByTestId(`desktop-tab-${documents[0].id}`)).toBeVisible();
@@ -182,12 +187,27 @@ test('desktop sidebar, search and settings preserve the document; history and de
   await expect(page.getByTestId('note-history-panel')).toBeVisible();
   await expect(page.getByTestId('history-current')).toBeVisible();
   await page.screenshot({ path: info.outputPath('desktop-history.png') });
+  // Cancelling search keeps the current view. An explicit hit on the
+  // very same document must return to the editable version, even though
+  // the selected document ID does not change.
+  await search.fill(documents[0].title);
+  const result = page.getByTestId('result-' + documents[0].id);
+  await expect(result).toBeVisible();
+  await search.press('Escape');
+  await expect(page.getByTestId('note-history-panel')).toBeVisible();
+  await search.fill(documents[0].title);
+  await result.click();
+  await expect(page.getByTestId('note-history-panel')).toHaveCount(0);
+  await expect(noteEditor(page)).toBeEditable();
+  await expect(noteEditor(page).locator('p').first()).toHaveText('Сохранённый текст для истории');
+  await noteAction(page, 'note-history');
   await page.getByTestId('history-close').click();
   await expect(editorFrame(page).getByRole('textbox', { name: 'Текст заметки' }).locator('p').first()).toHaveText('Сохранённый текст для истории');
   await noteAction(page, 'delete-note');
   await expect(page.getByTestId(`desktop-tab-${documents[0].id}`)).toHaveCount(0);
   await expect(page.getByTestId(`note-${documents[0].id}`)).toHaveCount(0);
-  await page.getByTestId('undo-delete').click();
+  await restoreFromTrash(page, documents[0].title);
+  await openDocument(page, documents[0]);
   await expect(noteEditor(page).locator('p').first()).toHaveText('Сохранённый текст для истории');
   await savedBody(page, documents[0], 'Сохранённый текст для истории');
 });

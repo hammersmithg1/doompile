@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import designTokens from '../../../packages/design/tokens.json';
-import { noteAction, openNotes, editFirstLine, editorFrame, noteEditor, selectText } from './editor-helpers';
+import { noteAction, openNotes, editFirstLine, editorFrame, noteEditor, selectText, requestNoteDeletion, restoreFromTrash } from './editor-helpers';
+import { isolated } from './isolated';
 
 async function setTheme(page: Page, theme: 'light' | 'dark', selectedEditor = false) {
   await page.emulateMedia({ colorScheme: theme });
@@ -10,10 +11,9 @@ async function setTheme(page: Page, theme: 'light' | 'dark', selectedEditor = fa
   if (selectedEditor) await expect(editorFrame(page).locator('html')).toHaveAttribute('data-theme', theme);
 }
 
-test('one document: selection formatting, persistence, long first line, deletion and undo', async ({ page }, info) => {
+isolated('one document: selection formatting, persistence, long first line, confirmed deletion and recovery from Trash', async ({ page }, info) => {
   const title = `Мысли ${info.project.name}`;
   const originalViewport = page.viewportSize()!;
-  await page.request.post('/api/auth/development');
   await page.goto('/doompile'); await openNotes(page);
   await expect(page.getByTestId('doompile-app')).toBeVisible();
   const capture = async (name: string) => { const path = info.outputPath(`${name}.png`); await page.screenshot({ path, fullPage: true }); await info.attach(name, { path, contentType: 'image/png' }); };
@@ -109,10 +109,16 @@ test('one document: selection formatting, persistence, long first line, deletion
     await page.setViewportSize(originalViewport);
     await editFirstLine(page, title);
     await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Синхронизировано');
+    await requestNoteDeletion(page);
+    await expect(page.getByRole('dialog', { name: 'Удалить заметку?' })).toContainText(title);
+    for (const theme of ['light', 'dark'] as const) { await setTheme(page, theme); await capture(`delete-confirm-${theme}`); }
+    await page.getByTestId('cancel-delete-note').click();
+    await expect(editor.locator('h1').first()).toHaveText(title);
     await noteAction(page, 'delete-note');
-    await expect(page.getByTestId('undo-delete')).toBeVisible();
-    for (const theme of ['light', 'dark'] as const) { await setTheme(page, theme); await capture(`delete-undo-${theme}`); }
-    await page.getByTestId('undo-delete').click();
+    await expect(page.getByTestId(`note-${createdNoteId}`)).toHaveCount(0);
+    await restoreFromTrash(page, title);
+    await openNotes(page);
+    await page.getByTestId('note-list').getByTestId(`note-${createdNoteId}`).click();
     await expect(editor.locator('h1').first()).toHaveText(title);
     await expect(editor.locator('strong')).toHaveText('Важная мысль.');
     await noteAction(page, 'delete-note');
@@ -141,8 +147,7 @@ test('sign-in uses the same brand and no previous product UI', async ({ page }, 
   const path = info.outputPath('sign-in.png'); await page.screenshot({ path }); await info.attach('sign-in', { path, contentType: 'image/png' });
 });
 
-test('an authenticated tab reloads and edits its document offline', async ({ page, context }, info) => {
-  await page.request.post('/api/auth/development');
+isolated('an authenticated tab reloads and edits its document offline', async ({ page, context }, info) => {
   await page.goto('/doompile'); await openNotes(page);
   await expect(page.getByTestId('doompile-app')).toBeVisible();
   await page.getByTestId('create-note').click();
