@@ -213,23 +213,38 @@ test("The date strip snaps across a year and does not navigate on a short pull o
   test.skip(info.project.name !== "iphone", "The desktop has calendar arrows");
   const id = (value: string) => page.getByTestId(value);
   const strip = id("calendar-week");
+  const position = () => strip.evaluate(element => {
+    const day = element.querySelector<HTMLElement>('[aria-pressed="true"]')!;
+    const cell = day.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    const transform = getComputedStyle(day.parentElement!).transform;
+    return {
+      selected: day.dataset.testid,
+      delta: cell.x + cell.width / 2 - box.x - box.width / 2,
+      translateX: transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m41,
+    };
+  });
   const select = async (date: string) => {
     await expect(id("date-" + date)).toHaveAttribute("aria-pressed", "true");
     await expect(id("daily-open-note-" + date)).toBeVisible();
+    // The last 2 px of a snap-back look centered, but the strip still rejects
+    // a new gesture until its moving row has returned to zero.
     await expect.poll(async () => {
-      const cell = (await id("date-" + date).boundingBox())!;
-      const box = (await strip.boundingBox())!;
-      return Math.abs(cell.x + cell.width / 2 - box.x - box.width / 2);
-    }).toBeLessThan(2);
+      const { selected, delta, translateX } = await position();
+      return { selected, centered: Math.abs(delta) < 2, translateX };
+    }).toEqual({ selected: "date-" + date, centered: true, translateX: 0 });
   };
-  const drag = async (steps: number, reverse = false, file?: string) => {
+  const drag = async (steps: number, options: { reverse?: boolean; file?: string; reduce?: boolean } = {}) => {
     const rect = (await strip.boundingBox())!;
     const x = rect.x + rect.width * .5, y = rect.y + rect.height * .5;
+    const dx = rect.width / 7 * steps;
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(x + rect.width / 7 * steps, y, { steps: 10 });
-    if (file) await shot(page, info, file);
-    if (reverse) await page.mouse.move(x + 2, y, { steps: 8 });
+    await page.mouse.move(x + dx, y, { steps: 10 });
+    expect(Math.abs((await position()).delta - (options.reduce ? 0 : dx))).toBeLessThan(2);
+    if (options.file) await shot(page, info, options.file);
+    if (options.reverse) await page.mouse.move(x + 2, y, { steps: 8 });
+    // Hold still before release so momentum has decayed for this slow drag.
     await page.waitForTimeout(110);
     await page.mouse.up();
   };
@@ -251,9 +266,9 @@ test("The date strip snaps across a year and does not navigate on a short pull o
   await expect(id("daily-composer")).toHaveValue("Купить билеты");
   await drag(.25);
   await select(today);
-  await drag(1.7, true, "date-reverse");
+  await drag(1.7, { reverse: true, file: "date-reverse" });
   await select(today);
-  await drag(1, false, "date-midpoint");
+  await drag(1, { file: "date-midpoint" });
   await select("2030-05-14");
   await expect(id("daily-composer")).toHaveValue("");
   await drag(-1);
@@ -269,10 +284,11 @@ test("The date strip snaps across a year and does not navigate on a short pull o
   await select("2029-12-31");
   await shot(page, info, "year-end");
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await drag(-1);
+  await drag(-1, { reduce: true });
   await select("2030-01-01");
   await id("calendar-today").click();
   await select(today);
+  await expect(id("daily-composer")).toHaveValue("Купить билеты");
   await page.setViewportSize({ width: 320, height: 640 });
   await expect(id("calendar-month")).toBeInViewport();
   await shot(page, info, "calendar-320");
