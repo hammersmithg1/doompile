@@ -111,7 +111,7 @@ jobs:
       DOOMPILE_TS_AUDIENCE: ${{ secrets.DOOMPILE_TS_AUDIENCE }}
   release-macos:
     needs: [check, ui, ios, macos, watch]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DOOMPILE_MACOS_RELEASE_ENABLED == 'true' && !startsWith(github.event.head_commit.message, '[testflight-only] ')
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DOOMPILE_MACOS_RELEASE_ENABLED == 'true'
     permissions:
       contents: read
       id-token: write
@@ -126,7 +126,7 @@ jobs:
       DOOMPILE_TS_AUDIENCE: ${{ secrets.DOOMPILE_TS_AUDIENCE }}
   delivery-web:
     needs: [check, ui, ios, macos, watch]
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, '[testflight-only] '))) && vars.DOOMPILE_DEPLOY_ENABLED == 'true'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.DOOMPILE_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -1769,12 +1769,19 @@ final class PreviewTests: XCTestCase {
         let savedTask = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", taskText)).firstMatch
         require(savedTask, "the saved task with its exact text")
+        XCTAssertEqual(savedTask.value as? String, "checkbox, unchecked")
         capture("preview-daily-task-saved-light")
+        savedTask.tap()
+        let checked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "checkbox, checked"), object: savedTask)
+        XCTAssertEqual(XCTWaiter.wait(for: [checked], timeout: 10), .completed,
+                       "Tapping the checkbox must complete this task")
+        capture("preview-daily-task-checked-light")
 
         app.terminate()
         launch(dark: true, awaitDailyEditor: false)
         require(savedTask, "the saved task after restarting")
         XCTAssertEqual(savedTask.label, taskText, "The exact native task must survive app restart")
+        XCTAssertEqual(savedTask.value as? String, "checkbox, checked")
         capture("preview-daily-task-persisted-dark")
     }
 #endif
@@ -2632,6 +2639,23 @@ final class PreviewTests: XCTestCase {
 #endif
         app.buttons["save-daily-task"].tap()
 
+#if os(macOS)
+        // Match the edited Daily state that precedes multiline entry in NotesTests.
+        let checkbox = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", task)).firstMatch
+        require(checkbox, "the saved task")
+        checkbox.tap()
+        let checked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "checked"), object: checkbox)
+        XCTAssertEqual(XCTWaiter.wait(for: [checked], timeout: 10), .completed)
+        let body = requireDocument("the inline Daily editor")
+        body.tap()
+        enter("/", in: body)
+        let paragraph = command("Текст")
+        require(paragraph, "the paragraph command in Daily")
+        paragraph.tap()
+        let bodyText = "Сегодня довести одну хорошую идею до конца."
+        enter(bodyText, in: body)
+        assertDocumentValue(bodyText, in: body)
+#endif
         let composer = control("daily-composer")
         require(composer, "the quick capture input")
         composer.tap()
@@ -2652,6 +2676,28 @@ final class PreviewTests: XCTestCase {
         app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: wrapped.count + 1))
         assertNativeDraftValue("daily-composer", equals: "", "Manual deletion must clear the field")
         XCTAssertEqual(composer.frame.height, single, accuracy: 1)
+        XCTAssertFalse(control("expand-draft").exists)
+        capture("preview-daily-cleared-light")
+#else
+        let viewport = app.scrollViews.containing(.textView, identifier: "daily-composer").firstMatch
+        XCTAssertTrue(viewport.waitForExistence(timeout: 10))
+        let single = viewport.frame.height
+        XCTAssertLessThanOrEqual(single, 46)
+        let multiline = (1...8).map { "Строка \($0) длинной быстрой заметки" }.joined(separator: "\n")
+        enter(multiline, in: composer)
+        let grown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (composer.value as? String) == multiline && abs(viewport.frame.height - 180) <= 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [grown], timeout: 10), .completed,
+                       "Expected all eight lines and a 180 pt viewport, got \(viewport.frame.height) pt")
+        require(control("expand-draft"), "the expansion action on a multiline draft")
+        capture("preview-daily-wrapped-light")
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
+        let shrunk = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (composer.value as? String) == "" && abs(viewport.frame.height - single) <= 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [shrunk], timeout: 10), .completed)
         XCTAssertFalse(control("expand-draft").exists)
         capture("preview-daily-cleared-light")
 #endif
@@ -2689,7 +2735,11 @@ final class PreviewTests: XCTestCase {
         reveal(dailyHeader, in: feed)
         dailyHeader.tap()
         let document = requireDocument("the complete Daily note")
+#if os(macOS)
+        assertDocumentValue([task, bodyText, thought].joined(separator: "\n"), in: document, taskLabel: task)
+#else
         assertDocumentValue(task + "\n" + thought, in: document, taskLabel: task)
+#endif
         require(command("Добавить блок"), "the full note toolbar")
         waitForSaved()
         capture("preview-daily-document-light")

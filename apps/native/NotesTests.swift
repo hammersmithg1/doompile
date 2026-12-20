@@ -623,22 +623,19 @@ final class NotesTests: XCTestCase {
         app.buttons["save-daily-task"].tap()
         let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", taskText)).firstMatch
         XCTAssertTrue(task.waitForExistence(timeout: 15))
-#if os(macOS)
-        // RN macOS omits the adjacent plain-text count from AX, but exposes
-        // the task button's checked state through its actual AX value.
-        XCTAssertEqual(task.value as? String, "unchecked")
+        // The compact Daily header shows quick actions in place of a count.
+        // RN exposes the checkbox role in the iOS value, and a button on Mac.
+#if os(iOS)
+        let taskValuePrefix = "checkbox, "
 #else
-        XCTAssertTrue(app.staticTexts["0 из 1"].waitForExistence(timeout: 10))
+        let taskValuePrefix = ""
 #endif
+        XCTAssertEqual(task.value as? String, taskValuePrefix + "unchecked")
         waitForInteraction(task)
         task.tap()
-#if os(macOS)
-        let checked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "checked"), object: task)
+        let checked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", taskValuePrefix + "checked"), object: task)
         XCTAssertEqual(XCTWaiter.wait(for: [checked], timeout: 10), .completed,
                        "Tapping the task must mark the actual daily task complete")
-#else
-        XCTAssertTrue(app.staticTexts["1 из 1"].waitForExistence(timeout: 10), "Tapping the task must mark the actual daily task complete")
-#endif
         capture("daily-task-checked-light")
         let body = documentField()
         waitForInteraction(body)
@@ -706,11 +703,14 @@ final class NotesTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [exactText], timeout: 10), .completed,
                        "The native composer must preserve all eight lines exactly")
+        // Eight 22 pt lines and the text insets exceed the desktop cap.
+        // Check the final viewport, including the lower bound, after layout.
         let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            composerViewport.frame.height > initialHeight + 20 && composerViewport.frame.height <= 142
+            let height = composerViewport.frame.height
+            return height > initialHeight + 20 && abs(height - 180) <= 2
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 10), .completed,
-                       "The native composer viewport must grow and cap its visible height")
+                       "Expected a 180 pt desktop draft viewport, got \(composerViewport.frame.height) pt")
         capture("daily-composer-multiline-light")
         app.typeKey("a", modifierFlags: .command)
         app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
@@ -772,6 +772,8 @@ final class NotesTests: XCTestCase {
         revealDaily(app.buttons["daily-open-note-\(day)"], in: dailyFeed)
 #endif
         XCTAssertTrue(task.waitForExistence(timeout: 15))
+        XCTAssertEqual(task.value as? String, taskValuePrefix + "checked",
+                       "The completion state must survive the dark relaunch")
         assertBodyEquals(bodyText)
         capture("daily-populated-dark")
         return [taskText, bodyText, thought]

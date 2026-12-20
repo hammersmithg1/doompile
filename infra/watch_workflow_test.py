@@ -22,16 +22,12 @@ class WatchWorkflowTests(unittest.TestCase):
         self.source = (ROOT / '.github/workflows/web.yml').read_text()
         self.jobs = dict(re.findall(r'^  ([a-z-]+):\n(.*?)(?=^  [a-z-]+:|\Z)', self.source.split('jobs:\n', 1)[1], re.S | re.M))
 
-    def condition(self, job, *, watch_only=False, event='workflow_dispatch', draft=False, message='', ref='refs/heads/main'):
+    def condition(self, job, *, watch_only=False, event='workflow_dispatch', draft=False):
         expression = re.search(r'^    if: (.+)$', self.jobs[job], re.M)[1]
         expression = expression.removeprefix('${{ ').removesuffix(' }}').replace('&&', ' and ').replace('||', ' or ')
         expression = re.sub(r'!(?!=)', 'not ', expression)
-        payload = SimpleNamespace(pull_request=SimpleNamespace(draft=draft))
-        if event == 'push':
-            payload.head_commit = SimpleNamespace(message=message)
         context = {'inputs': SimpleNamespace(watch_only=watch_only),
-                   'startsWith': lambda value, prefix: value.lower().startswith(prefix.lower()),
-                   'github': SimpleNamespace(event_name=event, ref=ref, event=payload),
+                   'github': SimpleNamespace(event_name=event, ref='refs/heads/main', event=SimpleNamespace(pull_request=SimpleNamespace(draft=draft))),
                    'vars': SimpleNamespace(DOOMPILE_TESTFLIGHT_AUTO_UPLOAD='true', DOOMPILE_MACOS_RELEASE_ENABLED='true', DOOMPILE_DEPLOY_ENABLED='true')}
         return bool(eval(expression, {'__builtins__': {}}, context))
 
@@ -59,19 +55,6 @@ class WatchWorkflowTests(unittest.TestCase):
         self.assertFalse(self.condition('release-macos', watch_only=True))
         # Delivery also requires successful non-Watch needs, all skipped above.
         self.assertTrue(all(not self.condition(name, watch_only=True) for name in ('check', 'ui', 'ios', 'macos')))
-
-    def test_testflight_only_push_keeps_all_checks_and_scopes_delivery(self):
-        limited = dict(event='push', message='[testflight-only] Review Daily\n\nDetails')
-        for job in ('check', 'ui', 'ios', 'macos', 'watch', 'release-ios'):
-            self.assertTrue(self.condition(job, **limited), job)
-        for job in ('release-macos', 'delivery-web'):
-            self.assertFalse(self.condition(job, **limited), job)
-        for job in ('release-ios', 'release-macos', 'delivery-web'):
-            self.assertFalse(self.condition(job, ref='refs/heads/feature', **limited), job)
-            self.assertFalse(self.condition(job, event='pull_request'), job)
-            self.assertTrue(self.condition(job, event='push', message='Release Daily'), job)
-            self.assertTrue(self.condition(job, event='push', message='Explain [testflight-only] in docs'), job)
-        self.assertTrue(self.condition('delivery-web', event='workflow_dispatch'))
 
     def test_watch_validation_compiles_device_only_transport_without_signing(self):
         source = (ROOT / '.github/workflows/watch.yml').read_text()
