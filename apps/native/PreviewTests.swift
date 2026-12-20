@@ -2162,6 +2162,21 @@ final class PreviewTests: XCTestCase {
         // 108 s on a cold Simulator with one task, now with another input.
         executionTimeAllowance = 165
 #endif
+        func saveTask() {
+            // After typing, three separate AX lookups consumed the entire
+            // 15 s wait before the first tap (50575875890, 50579138706).
+            // Resolve an enabled button and its hit point in one query.
+            let save = app.buttons.matching(NSPredicate(
+                format: "identifier == %@ AND enabled == true", "save-task")).firstMatch
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                save.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed,
+                           "Preview did not expose the enabled task save button")
+            XCTAssertFalse(control("redbox-error").exists, "React Native reported an error")
+            save.tap()
+        }
+
         launch(dark: false, reset: true, awaitDailyEditor: false)
         tapControl("nav-tasks")
         tapControl("new-task")
@@ -2172,7 +2187,7 @@ final class PreviewTests: XCTestCase {
         enter(phrase, in: field)
         assertInput("task-title", equals: phrase)
         capture("preview-task-sheet-light")
-        tapControl("save-task")
+        saveTask()
         let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", phrase)).firstMatch
         require(task, "the standalone task in the unfiltered list")
         capture("preview-tasks-light")
@@ -2180,7 +2195,7 @@ final class PreviewTests: XCTestCase {
         tapControl("task-title")
         enter("Купить билеты", in: field)
         assertInput("task-title", equals: "Купить билеты")
-        tapControl("save-task")
+        saveTask()
         tapControl("tasks-by-note")
         require(task, "the first task grouped without a source note")
         require(control("task-group-standalone"), "standalone tasks must not be filed into today")

@@ -1,4 +1,4 @@
-import { Node, Extension, mergeAttributes, type JSONContent, type NodeViewRenderer } from '@tiptap/core';
+import { Node, Extension, mergeAttributes, type Editor, type JSONContent, type NodeViewRenderer } from '@tiptap/core';
 import { Fragment, Slice, type Node as DocumentNode } from '@tiptap/pm/model';
 import { Plugin } from '@tiptap/pm/state';
 import { editorIcon } from './icons';
@@ -102,6 +102,31 @@ const dateLabel = (value: unknown) => {
   const valid = date(value);
   return valid ? new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(valid)) : '';
 };
+
+// A keyboard or rotation can shrink the editor before the next keystroke.
+// Reveal only a caret covered by the new bottom edge. Leave an offscreen
+// caret alone when the user has scrolled away to read the meeting.
+function watchMeetingCaret(editor: Editor, notes: HTMLElement) {
+  const scroller = document.querySelector<HTMLElement>('.editor-scroll')!;
+  let height = 0;
+  const observer = new ResizeObserver(([entry]) => {
+    const previous = height;
+    height = entry.contentRect.height;
+    if (!height || height >= previous || !editor.view.hasFocus()) return;
+    const selection = document.getSelection();
+    if (!selection?.isCollapsed || !notes.contains(selection.focusNode)) return;
+    const caret = editor.view.coordsAtPos(editor.state.selection.head);
+    const bounds = scroller.getBoundingClientRect();
+    if (caret.bottom <= bounds.bottom || caret.top >= bounds.top + previous) return;
+    // Allow the same room as typing would, so the first character after a
+    // rotation doesn't scroll again. Keep context above a short viewport.
+    const padding = parseFloat(getComputedStyle(scroller).scrollPaddingBottom) || 0;
+    const margin = Math.min(padding, height / 3, Math.max(0, height - (caret.bottom - caret.top)));
+    scroller.scrollTop += Math.ceil(caret.bottom - bounds.bottom + margin);
+  });
+  observer.observe(scroller);
+  return observer;
+}
 
 const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, editor }) => {
   let current = node;
@@ -210,6 +235,7 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
   if (meeting) header.append(controls);
   dom.append(interruption, player, error);
   let contentDOM: HTMLElement | undefined;
+  let caretObserver: ResizeObserver | undefined;
   if (meeting) {
     contentDOM = document.createElement('div'); contentDOM.className = 'meeting-notes';
     contentDOM.setAttribute('role', 'textbox'); contentDOM.setAttribute('aria-label', 'Заметки встречи');
@@ -227,6 +253,12 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     const currentDuration = recording?.durationMs ?? current.attrs.durationMs;
     dom.dataset.id = meetingId ?? '';
     const external = recording?.externalControls && recording.status === 'recording';
+    if (external && contentDOM && !readOnly && !window.__DOOMPILE_OPTIONS__?.embedded) {
+      caretObserver ??= watchMeetingCaret(editor, contentDOM);
+    } else if (caretObserver) {
+      caretObserver.disconnect();
+      caretObserver = undefined;
+    }
     dom.dataset.recording = String(recording?.status === 'recording' && !external);
     dom.dataset.paused = String(!!recording?.paused);
     dom.dataset.audio = String(!!audioId);
@@ -303,7 +335,10 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     update(next) { if (next.type !== current.type) return false; current = next; render(); return true; },
     stopEvent(event) { return event.target instanceof globalThis.Node && !contentDOM?.contains(event.target); },
     ignoreMutation(mutation) { return !contentDOM?.contains(mutation.target); },
-    destroy() { window.removeEventListener('doompile-media-state', render); },
+    destroy() {
+      caretObserver?.disconnect();
+      window.removeEventListener('doompile-media-state', render);
+    },
   };
 };
 
