@@ -3,10 +3,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
 import {
   Animated,
+  Dimensions,
   Easing,
   Keyboard,
   PanResponder,
@@ -16,7 +18,6 @@ import {
   Text,
   TextInput,
   View,
-  useWindowDimensions,
   type TextStyle,
 } from "react-native";
 import type { AppPage } from "./navigation";
@@ -42,6 +43,13 @@ const items = [
 ] as const;
 const duration = 240;
 const easing = Easing.out(Easing.cubic);
+// The bar has to change to its text-only layout in the same frame as the
+// viewport. A deferred dimensions update can leave the old icon over the title.
+const windowSize = () => Dimensions.get("window");
+const subscribeSize = (update: () => void) => {
+  const subscription = Dimensions.addEventListener("change", update);
+  return () => subscription.remove();
+};
 const hidden = (value: boolean) => ({
   accessibilityElementsHidden: value,
   importantForAccessibility: value
@@ -62,8 +70,11 @@ export function MobileNavigation({
   onSearchChange,
 }: MobileNavigationProps) {
   const reduced = useReducedMotion();
-  const { width, fontScale } = useWindowDimensions();
-  const [barWidth, setBarWidth] = useState(Math.max(0, width - 32));
+  const { width, fontScale } = useSyncExternalStore(subscribeSize, windowSize, windowSize);
+  const [measuredWidth, setBarWidth] = useState(Math.max(0, width - 32));
+  // During rotation the last measured safe area can still be landscape-wide.
+  // Allow the selected pill to shrink before onLayout reports the new width.
+  const barWidth = Math.min(measuredWidth, Math.max(0, width - 32));
   const [revealed, setRevealed] = useState(page === "profile");
   // Mount the input in the opening commit. A busy WebKit can finish the
   // entire animation before a second render has attached its focus target.
@@ -238,9 +249,10 @@ export function MobileNavigation({
   // its pill shrinks. Keep 48-point targets even on the narrowest phones.
   const available = Animated.subtract(Math.max(48, barWidth - 174), pull);
   const extra = Animated.subtract(available, 48);
-  const compact = barWidth < 330;
+  const titleWidth = Math.ceil(94 * fontScale);
+  // Keep the entire Daily Inbox label between the icon and the right inset.
+  const compact = barWidth < 174 + 41 + titleWidth + 34;
   const profileProgress = Animated.subtract(1, Animated.add(selection[0], Animated.add(selection[1], selection[2])));
-  const profileLabelWidth = Math.ceil(94 * fontScale);
   const profileWidth = Animated.add(pull, Animated.multiply(Animated.multiply(extra, profileProgress), Animated.divide(pull, 56)));
   const titleInset = pull.interpolate({ inputRange: [0, 40], outputRange: [41, 9], extrapolate: "clamp" });
   const titleRight = pull.interpolate({ inputRange: [0, 40], outputRange: [34, 9], extrapolate: "clamp" });
@@ -277,6 +289,7 @@ export function MobileNavigation({
             pointerEvents={revealed && !searchOpen ? "auto" : "none"}
             style={{
               width: profileWidth,
+              flexShrink: 1,
               paddingRight: Animated.divide(pull, 7),
               overflow: "hidden",
               opacity: pull.interpolate({
@@ -314,11 +327,11 @@ export function MobileNavigation({
               ]}
             >
               <Icon name="user" color={colors.text} />
-              {barWidth >= 260 + profileLabelWidth && page === "profile" &&
+              {barWidth >= 260 + titleWidth && page === "profile" &&
                 <Animated.View style={{ opacity: Animated.multiply(profileProgress, labelOpacity), overflow: "hidden",
-                  width: Animated.multiply(profileProgress, profileLabelWidth) }}>
+                  width: Animated.multiply(profileProgress, titleWidth) }}>
                   <Text accessible={false} numberOfLines={1} style={[styles.labelText, {
-                    color: colors.text, width: profileLabelWidth, paddingLeft: 8,
+                    color: colors.text, width: titleWidth, paddingLeft: 8,
                   }]}>Профиль</Text>
                 </Animated.View>}
             </Pressable>
@@ -387,6 +400,8 @@ export function MobileNavigation({
                 key={item.id}
                 style={{
                   width: pillWidth,
+                  minWidth: 48,
+                  flexShrink: 1,
                   marginRight: index < items.length - 1 ? 10 : 0,
                 }}
               >
@@ -543,6 +558,7 @@ const styles = StyleSheet.create({
   },
   search: {
     position: "absolute",
+    maxWidth: "100%",
     top: 0,
     height: 48,
     borderRadius: 26,

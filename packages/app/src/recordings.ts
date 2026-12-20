@@ -23,6 +23,7 @@ export type RecordingSnapshot = {
   held?: boolean;
   changing?: boolean;
   error: string | null;
+  startError?: string | null;
   uploads: Uploads;
   unassigned: AudioRecording[];
   playback?: EditorMediaState["playback"];
@@ -194,6 +195,7 @@ export class RecordingController {
       held,
       phase: "starting",
       startingKind: target.kind,
+      startError: null,
       error: null,
       recentNoteId: undefined,
     });
@@ -225,7 +227,8 @@ export class RecordingController {
         if (!currentLifecycle()) return;
         this.set({
           phase: "idle",
-          error: message(
+          held: false,
+          startError: message(
             error,
             "Не удалось начать запись. Проверь доступ к микрофону.",
           ),
@@ -626,6 +629,12 @@ export class RecordingController {
     }
   }
   dismissError() {
+    // A failed start has no recording to recover. Closing that message must
+    // leave the original, its export and any import error available.
+    if (this.snapshot.startError) {
+      this.set({ startError: null });
+      return;
+    }
     for (const [id, error] of this.recoveryMessages)
       this.mutedRecoveryErrors.set(id, error);
     this.set({
@@ -758,6 +767,7 @@ export class RecordingController {
         : {}),
       playback: this.snapshot.playback,
       noteLinks,
+      ...(this.snapshot.startError ? { recordingStartFailed: true } : {}),
       ...(this.snapshot.error ? { error: this.snapshot.error } : {}),
     };
   }

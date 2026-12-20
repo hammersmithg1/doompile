@@ -133,6 +133,24 @@ test('interrupted meeting explains what was kept without crowding the title', as
   await page.screenshot({path: info.outputPath('meeting-interrupted-dark.png')});
 });
 
+test('a denied meeting start does not claim the next voice playback error', async ({ page }, info) => {
+  const frame = await open(page);
+  await frame.getByRole('button', { name: 'Записать встречу', exact: true }).click();
+  await expect.poll(() => actions(page)).toEqual([{ type: 'meeting-record', meetingId, action: 'start' }]);
+  await page.evaluate(() => (window as unknown as {meetingHarness: MediaHarness}).meetingHarness.state({recordingStartFailed:true}));
+  // Wait for the iframe to receive the state before triggering the next action.
+  await expect.poll(() => frame.locator('.meeting-card').evaluate(() =>
+    (window as unknown as {__DOOMPILE_MEDIA_STATE__?: {recordingStartFailed?: boolean}}).__DOOMPILE_MEDIA_STATE__?.recordingStartFailed,
+  )).toBe(true);
+  await frame.getByRole('button', { name: 'Воспроизвести голосовое сообщение', exact: true }).click();
+  await expect.poll(async () => (await actions(page)).at(-1)).toEqual({ type: 'audio-playback', audioId: voiceAudioId, action: 'play' });
+  const message = 'Не удалось воспроизвести аудио.';
+  await page.evaluate(error => (window as unknown as {meetingHarness: MediaHarness}).meetingHarness.state({error}), message);
+  await expect(frame.locator('.audio-card .media-error:visible')).toHaveText(message);
+  await expect(frame.locator('.meeting-card .media-error:visible')).toHaveCount(0);
+  await page.screenshot({path: info.outputPath('voice-only-playback-error.png')});
+});
+
 test('recording and playback state preserves notes and never writes transient status', async ({ page }, info) => {
   const frame = await open(page, '?dark');
   await frame.getByRole('button', { name: 'Записать встречу', exact: true }).click();

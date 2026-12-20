@@ -1,6 +1,6 @@
 import type { JSONContent } from "@tiptap/core";
 import { isCaptureNode, uuidPattern } from "./daily";
-import { equal } from "./merge";
+import { documentKey } from "../../editor/src/document-key";
 import type { Note, SaveStatus } from "./model";
 import type { NotesRepository } from "./repository";
 import { inTrash } from "./trash";
@@ -41,13 +41,17 @@ function block(note: Note, id: string) {
 
 // Compare just what this row depends on. A newly filed fragment in an
 // existing note doesn't invalidate other inbox links to that same document.
+// The first editor write may spell out schema defaults on every sibling.
+// Compare the same content the editor displays, without rewriting the notes.
 export function samePart(note: Note, other: Note | undefined, part?: RowPart) {
   if (!other || note.id !== other.id || note.deletedAt !== other.deletedAt || inTrash(note) !== inTrash(other))
     return false;
   if (note === other) return true;
-  if (!part) return note.title === other.title && equal(note.content, other.content);
+  if (!part) return note.title === other.title && documentKey(note.content) === documentKey(other.content);
   const node = block(note, part.id);
-  return !!node && (!part.fragment || note.title === other.title) && equal(node, block(other, part.id));
+  const previous = block(other, part.id);
+  return !!node && !!previous && (!part.fragment || note.title === other.title) &&
+    (node === previous || documentKey(node) === documentKey(previous));
 }
 
 const references = new WeakMap<JSONContent, Asset[]>();

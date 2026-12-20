@@ -490,8 +490,8 @@ export function RecordingStatus({
         }
       />
     );
-  const unassigned = state.unassigned[0];
-  const error = state.error || state.recoveryError;
+  const error = state.startError || state.error || state.recoveryError;
+  const unassigned = !error && state.unassigned[0];
   if (!error && !unassigned && !state.recentNoteId) return null;
   return (
     <View
@@ -510,44 +510,49 @@ export function RecordingStatus({
         size={20}
       />
       <Text
+        testID={state.startError ? "recording-start-error" : undefined}
         accessibilityRole={error ? "alert" : undefined}
-        style={{ flex: 1, minWidth: 0, color: colors.text, fontSize: 13 }}
+        style={{ flex: 1, minWidth: error ? "55%" : 0, color: colors.text, fontSize: 13 }}
       >
         {error || (unassigned ? "Запись с часов готова. Добавить в этот аккаунт?" : "Встреча сохранена")}
       </Text>
-      {error && state.retained?.[0] && (
-        <IconButton
-          name="arrow-down-to-line"
-          label="Сохранить исходный аудиофайл"
-          testID="export-recording"
-          colors={colors}
-          onPress={() => {
-            void controller.exportRecording(state.retained![0].id);
-          }}
-        />
-      )}
-      <Pressable
-        testID={error ? "retry-recording" : unassigned ? "claim-watch-recording" : "open-recorded-meeting"}
-        accessibilityRole="button"
-        style={styles.action}
-        onPress={() => {
-          if (error) void controller.retry();
-          else if (unassigned) void controller.claim(unassigned.id);
-          else controller.openRecent();
-        }}
-      >
-        <Text style={{ color: colors.text, fontSize: 13, fontWeight: "600" }}>
-          {error ? "Повторить" : unassigned ? "Добавить" : "Открыть"}
-        </Text>
-      </Pressable>
-      {!unassigned && (
-        <IconButton
-          colors={colors}
-          name="x"
-          label="Закрыть уведомление о записи"
-          onPress={() => controller.dismissError()}
-        />
-      )}
+      <View style={styles.resultActions}>
+        {!state.startError && error && state.retained?.[0] && (
+          <IconButton
+            name="arrow-down-to-line"
+            label="Сохранить исходный аудиофайл"
+            testID="export-recording"
+            colors={colors}
+            onPress={() => {
+              void controller.exportRecording(state.retained![0].id);
+            }}
+          />
+        )}
+        {!state.startError && (
+          <Pressable
+            testID={error ? "retry-recording" : unassigned ? "claim-watch-recording" : "open-recorded-meeting"}
+            accessibilityRole="button"
+            style={styles.action}
+            onPress={() => {
+              if (error) void controller.retry();
+              else if (unassigned) void controller.claim(unassigned.id);
+              else controller.openRecent();
+            }}
+          >
+            <Text style={{ color: colors.text, fontSize: 13, fontWeight: "600" }}>
+              {error ? "Повторить" : unassigned ? "Добавить" : "Открыть"}
+            </Text>
+          </Pressable>
+        )}
+        {!unassigned && (
+          <IconButton
+            colors={colors}
+            name="x"
+            label="Закрыть уведомление о записи"
+            onPress={() => controller.dismissError()}
+          />
+        )}
+      </View>
     </View>
   );
 }
@@ -631,10 +636,13 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
+    flexWrap: "wrap",
+    columnGap: 12,
+    rowGap: 2,
     paddingHorizontal: 16,
     paddingVertical: 6,
     minHeight: 56,
   },
+  resultActions: { flexDirection: "row", alignItems: "center", gap: 12, marginLeft: "auto", maxWidth: "100%" },
   action: { minHeight: 44, flexShrink: 1, paddingHorizontal: 5, justifyContent: "center" },
 });

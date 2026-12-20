@@ -1166,7 +1166,7 @@ final class PreviewTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 15), .completed,
                        "The real audio session must settle before the next gesture", file: file, line: line)
-        XCTAssertFalse(control("retry-recording").exists,
+        XCTAssertFalse(control("retry-recording").exists || control("recording-start-error").exists,
                        "Native microphone/recording failed; inspect the failure screenshot and accessibility tree", file: file, line: line)
         return approved != nil
     }
@@ -3074,6 +3074,38 @@ final class PreviewTests: XCTestCase {
                 }, object: nil)
                 XCTAssertEqual(XCTWaiter.wait(for: [entered], timeout: 8), .completed)
                 capture("preview-command-body-light")
+                // This clean Simulator has no pre-grant in the keyboard case.
+                // Deny only the Doompile microphone prompt, after an explicit tap.
+                let record = command("Записать встречу")
+                require(record, "the microphone in the meeting card")
+                record.tap()
+                let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                let prompt = springboard.alerts.firstMatch
+                let microphone = NSPredicate(format: "label CONTAINS[c] 'microphone' OR label CONTAINS[c] 'микрофон'")
+                guard prompt.waitForExistence(timeout: 10),
+                      prompt.label.localizedCaseInsensitiveContains("microphone") ||
+                      prompt.label.localizedCaseInsensitiveContains("микрофон") || prompt.staticTexts.matching(microphone).firstMatch.exists,
+                      prompt.debugDescription.localizedCaseInsensitiveContains("doompile") else {
+                    XCTFail("Expected the system microphone prompt for Doompile")
+                    return
+                }
+                let deny = prompt.buttons.matching(NSPredicate(format:
+                    "label IN %@", ["Don’t Allow", "Don't Allow", "Не разрешать"])).firstMatch
+                XCTAssertTrue(deny.isHittable)
+                deny.tap()
+                let notice = control("recording-start-error")
+                XCTAssertTrue(notice.waitForExistence(timeout: 10))
+                XCTAssertTrue(notice.label.localizedCaseInsensitiveContains("микрофон"))
+                XCTAssertFalse(control("retry-recording").exists)
+                XCTAssertFalse(control("meeting-recording-bar").exists)
+                XCTAssertTrue((notes.value as? String)?.contains("Вопросы") == true ||
+                              (field.value as? String)?.contains("Вопросы") == true)
+                capture("preview-meeting-start-denied-light")
+                app.buttons["Закрыть уведомление о записи"].tap()
+                let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !notice.exists }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
+                XCTAssertTrue(record.isEnabled)
+                capture("preview-meeting-denied-dismissed-light")
             }
         }
     }

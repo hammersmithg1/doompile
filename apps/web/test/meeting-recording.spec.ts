@@ -1,8 +1,10 @@
 import { test, expect, type Page, type TestInfo } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { addDays, dailyNoteDate, dateFromKey } from "../../../packages/app/src/daily";
 import { setBrowserDate } from "./browser-date";
-import { observeOpening } from "./editor-helpers";
+import { editFirstLine, editorFrame, enterParagraph, noteEditor, observeOpening, openNotes } from "./editor-helpers";
+import { isolated } from "./isolated";
 import type { Note } from "../../../packages/app/src/model";
 
 // A deterministic microphone input exercises the real browser encoder, local
@@ -344,14 +346,180 @@ test("a browser without an encoder reports the limitation and leaves its note in
     (note) => !note.deletedAt,
   ).length;
   await page.getByTestId("record-microphone").click();
-  await expect(page.getByTestId("recording-result")).toContainText(
+  await expect(page.getByTestId("recording-start-error")).toContainText(
     "Запись микрофона недоступна",
   );
+  await expect(page.getByTestId("retry-recording")).toHaveCount(0);
   await expect(page.getByTestId("daily-composer")).toBeEditable();
   expect(
     (await currentNotes(page)).filter((note) => !note.deletedAt).length,
   ).toBe(before);
   await capture(page, info, "unsupported-recorder");
+  await page.getByRole("button", { name: "Закрыть уведомление о записи" }).click();
+  await expect(page.getByTestId("recording-result")).toHaveCount(0);
+  await expect(page.getByTestId("hands-free")).toHaveCount(0);
+});
+
+async function denyFirstStart(page: Page) {
+  await page.evaluate(() => {
+    let requests = 0;
+    const devices = navigator.mediaDevices;
+    const get = devices.getUserMedia.bind(devices);
+    Object.defineProperty(devices, "getUserMedia", {
+      configurable: true,
+      value: async (constraints?: MediaStreamConstraints) => {
+        document.body.dataset.microphoneRequests = String(++requests);
+        if (requests === 1) throw new DOMException("Permission denied", "NotAllowedError");
+        return get(constraints);
+      },
+    });
+  });
+  return () => page.evaluate(() => Number(document.body.dataset.microphoneRequests || 0));
+}
+
+isolated("Voice alias keeps the meeting after a microphone denial and records only on explicit retry", async ({
+  page, browserName,
+}, info) => {
+  test.skip(browserName !== "chromium", "Requires MediaRecorder and WebM playback");
+  await setBrowserDate(page, dateFromKey("2030-05-15"));
+  await microphone(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/doompile");
+  const id = (name: string) => page.getByTestId(name);
+  await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
+  const calls = await denyFirstStart(page);
+  const title = "Встреча в пятницу", sentence = "Обсудить договор";
+  await openNotes(page);
+  await id("create-note").click();
+  await editFirstLine(page, title);
+  const doc = noteEditor(page), frame = editorFrame(page);
+  await doc.press("End");
+  await enterParagraph(page);
+  await page.keyboard.insertText("/голос");
+  await frame.getByRole("menuitem", { name: "Встреча", exact: true }).click();
+  const card = doc.locator(".meeting-card");
+  await expect(card).toHaveCount(1);
+  await page.keyboard.insertText(sentence);
+  await expect(card).toContainText(sentence);
+  const meetings = async () => (await currentNotes(page))
+    .find(note => note.title === title)?.content.content?.filter(node => node.type === "meeting") ?? [];
+  await expect.poll(async () => JSON.stringify(await meetings())).toContain(sentence);
+  const record = frame.getByRole("button", { name: "Записать встречу" });
+  await expect(record).toBeEnabled();
+  expect(await calls()).toBe(0);
+  await capture(page, info, "voice-alias-card");
+  await record.click();
+  await expect(id("recording-start-error")).toContainText("доступ к микрофону");
+  await expect(doc.locator(".media-error:visible")).toHaveCount(0);
+  await expect(id("retry-recording")).toHaveCount(0);
+  await expect(id("meeting-duration")).toHaveCount(0);
+  await expect(record).toBeEnabled();
+  await expect(card).toContainText(sentence);
+  await expect(doc).toContainText(title);
+  await capture(page, info, "meeting-denied");
+  await page.getByRole("button", { name: "Закрыть уведомление о записи" }).click();
+  await expect(id("recording-start-error")).toHaveCount(0);
+  expect(await calls()).toBe(1);
+  await record.click();
+  await expect(id("meeting-duration")).toHaveCount(1);
+  await expect(id("stop-meeting")).toHaveCount(1);
+  expect(await calls()).toBe(2);
+  // Give the real encoder enough audio to verify progress after reopening.
+  await page.waitForTimeout(4300);
+  await capture(page, info, "meeting-retried");
+  await id("stop-meeting").click();
+  const play = frame.getByRole("button", { name: "Воспроизвести запись встречи" });
+  await expect(play).toBeVisible({ timeout: 10000 });
+  await expect.poll(async () => (await meetings())[0]?.attrs?.audioId).toBeTruthy();
+  const saved = await meetings();
+  expect(saved).toHaveLength(1);
+  expect(saved[0].attrs?.durationMs).toBeGreaterThan(1000);
+  await page.reload();
+  await expect(id("daily-composer")).toBeEditable({ timeout: 30000 });
+  await openNotes(page);
+  await page.getByRole("button", { name: new RegExp("^" + title) }).first().click();
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText(sentence);
+  expect((await meetings())[0].attrs?.id).toBe(saved[0].attrs?.id);
+  await play.click();
+  await expect.poll(async () => Number(await card.locator(".audio-progress")
+    .getAttribute("aria-valuenow"))).toBeGreaterThan(1000);
+  await capture(page, info, "meeting-playing-after-retry");
+});
+
+isolated("Daily microphone denial preserves the import error, retry and original file of an interrupted recording", async ({
+  page, browserName,
+}, info) => {
+  test.skip(browserName !== "chromium", "Requires a supported recorder");
+  await setBrowserDate(page, dateFromKey("2030-05-15"));
+  await microphone(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/doompile");
+  const id = (name: string) => page.getByTestId(name);
+  await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
+  // Leave an undecodable fragment in this isolated browser's local journal.
+  // The actual recovery code must retain and export its exact original bytes.
+  const fragment = "unfinished recording";
+  await page.evaluate(async (data) => {
+    const { user } = await (await fetch("/api/session")).json();
+    const id = crypto.randomUUID(), owner = "|" + user.id;
+    const blob = new Blob([data], { type: "audio/wav" });
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open("doompile-audio-v1", 1);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction("recordings", "readwrite");
+        tx.objectStore("recordings").add({
+          key: owner + "|" + id, owner, blob, chunks: 1,
+          recording: {
+            id, userId: user.id, apiOrigin: "", kind: "voice", source: "browser", status: "recording",
+            dailyDate: "2030-05-15", mimeType: blob.type, startedAt: new Date().toISOString(), durationMs: 1400,
+          },
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = tx.onabort = () => reject(tx.error);
+        db.close();
+      };
+    });
+  }, fragment);
+  await page.reload();
+  const reason = "Не удалось восстановить аудио после закрытия вкладки";
+  const result = id("recording-result");
+  await expect(result).toContainText(reason, { timeout: 30000 });
+  await expect(id("export-recording")).toBeVisible();
+  await expect(id("retry-recording")).toBeVisible();
+  const calls = await denyFirstStart(page);
+  const mic = await position(page);
+  await page.mouse.move(mic.x, mic.y);
+  await page.mouse.down();
+  try {
+    await expect(id("recording-start-error")).toContainText("доступ к микрофону");
+  } finally {
+    await page.mouse.up();
+  }
+  await expect(id("export-recording")).toHaveCount(0);
+  await expect(id("retry-recording")).toHaveCount(0);
+  await expect(id("hands-free")).toHaveCount(0);
+  await capture(page, info, "daily-microphone-denied");
+  await page.getByRole("button", { name: "Закрыть уведомление о записи" }).click();
+  await expect(result).toContainText(reason);
+  await page.setViewportSize({ width: 320, height: 568 });
+  const reasonText = result.getByText(reason);
+  await expect.poll(async () => (await reasonText.boundingBox())?.width ?? 0).toBeGreaterThan(200);
+  for (const action of [id("export-recording"), id("retry-recording")])
+    await expect(action).toBeInViewport({ ratio: 1 });
+  await capture(page, info, "daily-import-after-denial");
+  const download = page.waitForEvent("download");
+  await id("export-recording").click();
+  expect(await readFile(await (await download).path(), "utf8")).toBe(fragment);
+  await id("retry-recording").click();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(result).toContainText(reason);
+  await expect(id("export-recording")).toBeVisible();
+  await expect(id("daily-composer")).toBeEditable();
+  expect(await calls()).toBe(1);
+  expect(await currentNotes(page)).toEqual([]);
 });
 
 test("Uploaded audio needs two receipts, remains playable across retries, Trash, restart and a second client", async ({

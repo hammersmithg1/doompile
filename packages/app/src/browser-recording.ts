@@ -350,6 +350,10 @@ export class BrowserRecordingDriver implements RecordingDriver {
           echoCancellation: false,
           noiseSuppression: true,
         },
+      }).catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === "NotAllowedError")
+          throw new Error("Разреши доступ к микрофону в настройках сайта и начни запись снова.");
+        throw error;
       });
       if (this.cancelStart) throw new Error("Начало записи отменено.");
       const mimeType = [

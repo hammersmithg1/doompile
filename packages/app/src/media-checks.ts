@@ -76,7 +76,10 @@ export class MediaChecks {
   private drain() {
     if (this.work) return this.work;
     if (!this.waiting.length) return Promise.resolve();
-    return this.work = (async () => {
+    return this.work = this.runChecks();
+  }
+  private async runChecks() {
+    try {
       while (this.waiting.length) {
         const batch = this.waiting.splice(0, 3);
         await Promise.all(batch.map(async entry => {
@@ -87,7 +90,11 @@ export class MediaChecks {
         }));
         this.emit();
       }
-    })().finally(() => { this.work = undefined; });
+    } finally {
+      // Release the worker in the same turn as the empty-queue check. A
+      // restore scheduled by the last notification must start its own HEAD.
+      this.work = undefined;
+    }
   }
   private async head(asset: Asset): Promise<Check> {
     if (deviceOffline()) return "connection";

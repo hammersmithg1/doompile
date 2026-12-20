@@ -54,6 +54,56 @@ test("a local write must finish before the new row is local, even on a previousl
   assert.equal(status(next), "failed");
 });
 
+test("editor defaults keep adjacent receipts but delayed replies cannot confirm new indentation or a new href", async () => {
+  const { repo, remote, note, status } = await fixture();
+  const first = repo.appendDailyCapture(date, "Оставить");
+  const next = repo.appendDailyCapture(date, "Макет");
+  const photo = uuid();
+  const item = { type: "photo", attrs: { photoId: uuid(), caption: "", captureId: photo, capturedAt: new Date().toISOString() } };
+  const content = structuredClone(note().content);
+  content.content!.push(item);
+  repo.update(note().id, { content });
+  await repo.flush();
+  await repo.sync();
+  const started = gate(), release = gate(), later = gate(), finish = gate();
+  const put = remote.put;
+  let count = 0;
+  remote.put = async (value, base) => {
+    if (++count === 1) { started.open(); await release.wait; }
+    else { later.open(); await finish.wait; }
+    return put(value, base);
+  };
+  const edit = (indent: number, href: string) => {
+    const updated = structuredClone(note().content);
+    for (const row of updated.content!) {
+      if (!row.attrs?.captureId) continue;
+      row.attrs.indent = row.attrs.captureId === first ? indent : 0;
+      if (row.attrs.captureId === next) row.content![0].marks = [{ type: "link", attrs: { href } }];
+    }
+    repo.update(note().id, { content: updated });
+  };
+  edit(0, "https://example.com/a");
+  await started.wait;
+  assert.equal(status(first), "confirmed");
+  assert.equal(status(photo), "confirmed");
+  assert.equal(status(next), "sending");
+  edit(1, "https://example.com/b");
+  await repo.flush();
+  assert.equal(status(first), "local");
+  assert.equal(status(next), "local");
+  assert.equal(status(photo), "confirmed");
+  release.open();
+  await later.wait;
+  assert.equal(status(first), "sending");
+  assert.equal(status(next), "sending");
+  assert.equal(status(photo), "confirmed");
+  finish.open();
+  await repo.sync();
+  assert.equal(status(first), "confirmed");
+  assert.equal(status(next), "confirmed");
+  assert.equal(count, 2);
+});
+
 test("an older daily ACK confirms only unchanged rows and never a later edit", async () => {
   const { storage, remote, repo, status } = await fixture();
   const sending = gate(), firstReply = gate(), latest = gate(), lastReply = gate();
@@ -373,6 +423,32 @@ test("HEAD respects remaining links, Trash, restore and delayed replies without 
   assert.equal(transferState(asset, context), "local");
   assert.equal(context.photo.items.size, 1);
   assert.equal(requests, 4);
+});
+
+test("restoring a file as the last HEAD resolves waits for its own receipt", async t => {
+  const checks = new MediaChecks({ userId: uuid(), apiOrigin: "https://example.test" });
+  const asset = { id: uuid(), kind: "audio" as const };
+  const queues = { audio: uploadList(emptyUploads, []), photo: uploadList(emptyUploads, []) };
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () =>
+    ++requests === 1 ? new Response(null, { status: 404 }) : new Response(null, {
+      headers: { "Content-Type": "audio/mp4", "Content-Length": "256" },
+    }));
+  let restored: Promise<void> | undefined;
+  const unsubscribe = checks.subscribe(() => {
+    if (checks.get(asset) !== "absent") return;
+    unsubscribe();
+    // A view change can schedule work before the previous drain's promise settles.
+    queueMicrotask(() => {
+      checks.retain([], queues);
+      restored = checks.check([asset], queues);
+    });
+  });
+  await checks.check([asset], queues);
+  assert.ok(restored);
+  await restored;
+  assert.equal(requests, 2);
+  assert.equal(checks.get(asset), "confirmed");
 });
 
 test("receipts use the server MIME aliases and require the exact byte count", () => {

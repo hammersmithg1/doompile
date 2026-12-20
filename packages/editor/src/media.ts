@@ -12,6 +12,7 @@ export type EditorMediaAction =
 
 export type EditorMediaState = {
   dark?: boolean;
+  recordingStartFailed?: boolean;
   reveal?: { key: string; path: number[] };
   photos?: Record<string, string | null>;
   recording?: { meetingId?: string; id: string; status: 'recording' | 'interrupted'; paused?: boolean; externalControls?: boolean; durationMs: number } | null;
@@ -104,7 +105,7 @@ const dateLabel = (value: unknown) => {
 
 const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, editor }) => {
   let current = node;
-  let requested = false;
+  let requested: 'recording' | 'playback' | null = null;
   const readOnly = Boolean(window.__DOOMPILE_READONLY__);
   const enabled = Boolean(window.__DOOMPILE_OPTIONS__?.mediaEnabled);
   const dom = document.createElement('section');
@@ -164,7 +165,7 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
   const seek = (ms: number) => {
     const audioId = identifier(current.attrs.audioId);
     if (!audioId || !seekDuration || !Number.isFinite(ms)) return;
-    requested = true;
+    requested = 'playback';
     send({ type: 'audio-playback', action: 'seek', audioId, positionMs: Math.max(0, Math.min(seekDuration, Math.round(ms))) });
   };
   const drag = (event: PointerEvent) => {
@@ -276,20 +277,23 @@ const mediaView = (meeting: boolean): NodeViewRenderer => ({ node, getPos, edito
     progress.setAttribute('aria-valuemax', String(total)); progress.setAttribute('aria-valuenow', String(elapsed));
     progress.setAttribute('aria-valuetext', `${recordingTime(elapsed)} из ${recordingTime(total)}`);
     if (dragId === null) position.textContent = playing ? `${recordingTime(elapsed)} / ${recordingTime(total)}` : recordingTime(total);
-    if (requested && state.error) { error.textContent = state.error; error.hidden = false; requested = false; }
+    // The host showed the start failure. A later playback failure belongs
+    // to the player that requested it, even if both cards are in this note.
+    if (state.recordingStartFailed && requested === 'recording') requested = null;
+    if (requested && state.error) { error.textContent = state.error; error.hidden = false; requested = null; }
     else if (!state.error) error.hidden = true;
-    if (recording || playing) requested = false;
+    if (recording || playing) requested = null;
   };
   record.addEventListener('click', () => {
     const meetingId = identifier(current.attrs.id);
     if (!meetingId || record.disabled || readOnly || !editor.isEditable) return;
-    requested = true; error.hidden = true;
+    requested = 'recording'; error.hidden = true;
     send({ type: 'meeting-record', meetingId, action: window.__DOOMPILE_MEDIA_STATE__?.recording?.meetingId === meetingId ? 'stop' : 'start' });
   });
   play.addEventListener('click', () => {
     const audioId = identifier(current.attrs.audioId);
     if (!audioId || play.disabled) return;
-    requested = true; error.hidden = true;
+    requested = 'playback'; error.hidden = true;
     send({ type: 'audio-playback', audioId, action: window.__DOOMPILE_MEDIA_STATE__?.playback?.id === audioId && window.__DOOMPILE_MEDIA_STATE__.playback.status === 'playing' ? 'pause' : 'play' });
   });
   window.addEventListener('doompile-media-state', render);

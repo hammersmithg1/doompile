@@ -363,6 +363,14 @@ test("Filing two messages in the same note retains distinct, actionable rows", a
 
 test("Task pages show all statuses, deadline and a persistent body without creating a day", async ({ workspace: page }, info) => {
   const id = (value: string) => page.getByTestId(value);
+  if (info.project.name === "iphone") {
+    const viewport = page.viewportSize()!;
+    // At this intermediate width the selected tab used to truncate Daily Inbox.
+    await page.setViewportSize({ width: 362, height: 640 });
+    const title = id("nav-daily").getByText("Daily Inbox");
+    await expect.poll(() => title.evaluate(el => el.clientWidth >= el.scrollWidth)).toBe(true);
+    await page.setViewportSize(viewport);
+  }
   await id("nav-tasks").click();
   await expect(id("tasks-all")).toHaveAttribute("aria-pressed", "true");
   await id("new-task").click();
@@ -386,6 +394,12 @@ test("Task pages show all statuses, deadline and a persistent body without creat
     await page.setViewportSize({ width: 320, height: 568 });
     const status = id("tasks-open").getByText("Открытые");
     await expect.poll(() => status.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect.poll(() => id("nav-tasks").evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const label = el.lastElementChild!.firstElementChild!;
+      return Math.abs(box.right - innerWidth + 16) < 1 && label.clientWidth >= label.scrollWidth &&
+        Number(getComputedStyle(el.firstElementChild!).opacity) === 0;
+    })).toBe(true);
     await capture(page, info, "tasks-narrow");
     await page.setViewportSize(viewport);
   }

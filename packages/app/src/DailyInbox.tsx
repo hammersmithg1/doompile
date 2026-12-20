@@ -1157,11 +1157,16 @@ export function DailyInbox(props: DailyInboxProps) {
     }
   }, [active]);
   const [tip, setTip] = useState(false);
+  const recordingError = recordingState.startError || recordingState.error || recordingState.recoveryError;
   useEffect(() => {
     if (!tip) return;
+    if (recordingError) {
+      setTip(false);
+      return;
+    }
     const timeout = setTimeout(() => setTip(false), 4500);
     return () => clearTimeout(timeout);
-  }, [tip]);
+  }, [tip, recordingError]);
   const transport = hasTransport(recordingState);
   const holding = !!recordingState.held && recordingState.phase !== "idle";
   const [composerFocused, setComposerFocused] = useState(false);
@@ -2144,7 +2149,7 @@ export function DailyInbox(props: DailyInboxProps) {
           <Text accessibilityLiveRegion="polite" style={{ color: colors.accent }}>Вернуть черновик</Text>
         </Pressable>
       )}
-      {tip && !transport && !holding && !draft && !photo && !recordingState.error && (
+      {tip && !transport && !holding && !draft && !photo && !recordingError && (
         <Pressable
           testID="hands-free"
           accessibilityRole="button"

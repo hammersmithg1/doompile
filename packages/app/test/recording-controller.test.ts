@@ -246,7 +246,8 @@ test("pending short-tap cancellation preserves a denied microphone start without
   permission.resolve();
   await starting;
   await cancelling;
-  assert.match(controller.getSnapshot().error!, /Microphone permission denied/);
+  assert.match(controller.getSnapshot().startError!, /Microphone permission denied/);
+  assert.equal(controller.editorState("unrelated").error, undefined);
   assert.equal(controller.getSnapshot().phase, "idle");
   assert.equal(controller.getSnapshot().active, null);
   assert.equal(driver.active, null);
@@ -569,6 +570,39 @@ test("playback is refused before the driver can change an active audio session",
   assert.deepEqual(driver.playCalls, []);
   assert.match(controller.getSnapshot().error!, /Сначала заверши/);
   assert.ok(controller.editorState("another-note").recording);
+  await controller.cancel();
+});
+
+test("microphone denial and import recovery stay independent until an explicit new start", async () => {
+  const { controller, driver } = await setup();
+  const failed = recording(first, { playable: false, error: "Не удалось восстановить аудио" });
+  driver.pending.set(first, failed);
+  await controller.recover();
+  driver.startFailure = new Error("Проверь доступ к микрофону");
+  await controller.start({ kind: "voice", dailyDate: failed.dailyDate });
+  assert.equal(controller.getSnapshot().startError, driver.startFailure.message);
+  assert.equal(controller.editorState("unrelated").error, undefined);
+  assert.equal(controller.editorState("unrelated").recordingStartFailed, true);
+  assert.equal(controller.getSnapshot().recoveryError, failed.error);
+  await controller.recover();
+  await controller.retry();
+  assert.equal(controller.getSnapshot().startError, driver.startFailure.message);
+  controller.dismissError();
+  assert.equal(controller.getSnapshot().startError, null);
+  assert.equal(controller.editorState("unrelated").recordingStartFailed, undefined);
+  assert.equal(controller.getSnapshot().recoveryError, failed.error);
+  assert.equal(controller.getSnapshot().retained?.[0].id, first);
+  await controller.exportRecording(first);
+  assert.deepEqual(driver.exported, [first]);
+  await controller.retry();
+  assert.equal(controller.getSnapshot().recoveryError, failed.error);
+  assert.equal(driver.startCalls, 1);
+  assert.equal(driver.pending.get(first), failed);
+  assert.deepEqual(driver.discarded, []);
+  driver.startFailure = undefined;
+  await controller.start({ kind: "voice", dailyDate: failed.dailyDate });
+  assert.equal(controller.getSnapshot().phase, "recording");
+  assert.equal(driver.startCalls, 2);
   await controller.cancel();
 });
 
