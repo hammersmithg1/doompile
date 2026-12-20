@@ -11,8 +11,10 @@
 
   const marker = '#doompile-search=';
   const storageKey = 'doompile.gigaSearch.pending.v1';
+  const holdKey = 'doompile.gigaSearch.hold.v1';
   const lifetime = 15 * 60 * 1000;
   const waitLimit = 20000;
+  const retryMessage = 'Не удалось подтвердить передачу запроса. Нажмите «Повторить».';
   let pending = null;
   let observer = null;
   let poll = null;
@@ -28,8 +30,10 @@
   let transferId = null;
   let recovering = 0;
   let recoveryFailures = 0;
-  let claiming = false;
-  let retrying = false;
+  let claiming = null;
+  let retrying = null;
+  let hold = null;
+  let expireHold;
 
   const resetAttempt = () => { clickedHere = false; queuedHere = false; };
 
@@ -41,13 +45,57 @@
     return style.visibility === 'visible' && style.opacity !== '0';
   };
 
+  // A lost IPC reply can leave the background token ready to send. Remember
+  // only its opaque ID, decision and original expiry in this tab, never text.
+  function setHold(value) {
+    hold = value;
+    clearTimeout(expireHold);
+    try {
+      if (value) sessionStorage.setItem(holdKey, JSON.stringify(value));
+      else sessionStorage.removeItem(holdKey);
+    } catch { /* Still guard reinjection in this document. */ }
+    if (value) currentHold();
+  }
+  function currentHold() {
+    try { hold = JSON.parse(sessionStorage.getItem(holdKey) || 'null') || hold; } catch {}
+    if (hold) {
+      const remaining = hold.until - Date.now();
+      clearTimeout(expireHold);
+      const beforeRead = hold.id === null && hold.cancelled && Number.isFinite(hold.cancelledAt)
+        && hold.cancelledAt <= Date.now() && hold.cancelledAt < hold.until;
+      if ((!beforeRead && typeof hold.id !== 'string') || typeof hold.cancelled !== 'boolean'
+        || !Number.isFinite(hold.until) || !(remaining > 0 && remaining <= lifetime)) setHold(null);
+      else expireHold = setTimeout(() => {
+        if (!currentHold() && pending && Date.now() - pending.createdAt >= lifetime) {
+          transferId = null;
+          forget(); finish();
+        }
+      }, remaining + 1);
+    }
+    return hold;
+  }
+  async function message(action, values) {
+    try { return await api.runtime.sendMessage({ type: 'gigaHandoff', action, ...values }); }
+    catch { return null; }
+  }
+  async function clearTransfer(id, retries = 3) {
+    // The ID comes only from the extension, never from site storage. A late
+    // reply for the previous token must not remove a newer hold.
+    const result = await message('clear', { id });
+    if (currentHold()?.id !== id) return;
+    if (result?.cleared) setHold(null);
+    else if (retries) setTimeout(() => {
+      if (currentHold()?.id === id) void clearTransfer(id, retries - 1);
+    }, 500);
+  }
   const forget = () => {
     recovering++;
-    try { sessionStorage.removeItem(storageKey); } catch { /* Storage may be disabled. */ }
     if (transferId) {
-      void api.runtime.sendMessage({ type: 'gigaHandoff', action: 'clear', id: transferId }).catch(() => {});
+      setHold({ id: transferId, until: pending.createdAt + lifetime, cancelled: true });
+      void clearTransfer(transferId);
       transferId = null;
     }
+    try { sessionStorage.removeItem(storageKey); } catch { /* Storage may be disabled. */ }
   };
   const store = () => {
     try { sessionStorage.setItem(storageKey, JSON.stringify(pending)); } catch { /* The current navigation still works. */ }
@@ -63,6 +111,7 @@
   };
   const finish = () => {
     stopped = true;
+    pending = null;
     resetAttempt();
     detach();
     banner?.remove();
@@ -108,6 +157,21 @@
     if (!accepted()) resetAttempt();
     detach();
   }
+  async function retry(id) {
+    const createdAt = pending.createdAt;
+    const currentBanner = banner;
+    setHold({ id, until: createdAt + lifetime, cancelled: false });
+    const result = await message('retry', { id });
+    if (stopped || id !== transferId || pending?.createdAt !== createdAt || banner !== currentBanner || accepted()) return false;
+    if (Date.now() - createdAt >= lifetime || (!result?.error && result?.pending === null)) {
+      if (currentHold()?.id === id) setHold(null);
+      transferId = null;
+      forget(); finish(); return false;
+    }
+    if (result?.error || result?.pending?.id !== id || result.pending.phase !== 'ready') return false;
+    if (currentHold()?.id === id) setHold(null);
+    return true;
+  }
   function pause(message) {
     const watchAck = pending?.phase === 'attempted' && clickedHere && queuedHere;
     detach();
@@ -138,7 +202,8 @@
     banner.append(text);
     for (const [label, action] of [
       ['Повторить', async () => {
-        if (retrying) return;
+        if ((retrying && retrying === transferId) || stopped || !pending) return;
+        if (Date.now() - pending.createdAt >= lifetime) { forget(); finish(); return; }
         // A slow server acknowledgement may have arrived after observation
         // paused. Consume that confirmed turn instead of sending it again.
         if (accepted()) return;
@@ -149,13 +214,11 @@
           return;
         }
         if (transferId) {
-          const current = pending;
-          const currentBanner = banner;
-          retrying = true;
-          const result = await api.runtime.sendMessage({ type: 'gigaHandoff', action: 'retry', id: transferId }).catch(() => null);
-          retrying = false;
-          if (stopped || pending !== current || banner !== currentBanner) return;
-          if (!result?.pending) { forget(); finish(); return; }
+          const id = transferId;
+          retrying = id;
+          const ready = await retry(id);
+          if (retrying === id) retrying = null;
+          if (!ready) { text.textContent = retryMessage; return; }
         }
         banner.remove(); banner = null;
         resetAttempt();
@@ -166,7 +229,13 @@
         if (location.pathname !== '/') { location.assign('https://giga.chat/'); return; }
         start();
       }],
-      ['Отменить', () => { forget(); finish(); }],
+      ['Отменить', () => {
+        // All reads may have failed before we received a token. In that case
+        // we can suppress old transfers in this tab, but cannot clear any ID.
+        if (hasBridge && !transferId && pending)
+          setHold({ id: null, cancelled: true, cancelledAt: Date.now(), until: pending.createdAt + lifetime });
+        forget(); finish();
+      }],
     ]) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -201,7 +270,7 @@
       : 'Не удалось передать запрос. Войдите в ГигаЧат и нажмите «Повторить».'), waitLimit);
   }
   function attempt() {
-    if (stopped || banner || claiming || accepted() || pending.phase === 'attempted' || location.pathname !== '/') return;
+    if (stopped || banner || (claiming && claiming === transferId) || accepted() || pending.phase === 'attempted' || location.pathname !== '/') return;
     const field = [...document.querySelectorAll('textarea#chat-input-textarea')].find(visible);
     if (!field || field.disabled || field.readOnly || !field.isConnected) return;
     const form = field.form;
@@ -245,25 +314,29 @@
       return true;
     };
     if (!transferId) { send(); return; }
-    claiming = true;
     const id = transferId;
-    void api.runtime.sendMessage({ type: 'gigaHandoff', action: 'attempt', id }).then(async result => {
+    claiming = id;
+    void message('attempt', { id }).then(async result => {
       if (stopped || id !== transferId) return;
-      if (result?.pending?.id !== id) { pause('Не удалось подтвердить передачу запроса. Нажмите «Повторить».'); return; }
+      if (result?.error || result?.pending?.id !== id || result.pending.phase !== 'attempted') {
+        setHold({ id, until: pending.createdAt + lifetime, cancelled: false });
+        pause(retryMessage); return;
+      }
       if (!send()) {
         // The claim was persisted before touching the page. A React rerender
         // can replace the controls during that IPC, but we know no click ran.
         // Release only this token, then rediscover the current controls.
-        const released = await api.runtime.sendMessage({ type: 'gigaHandoff', action: 'retry', id });
-        if (stopped || id !== transferId) return;
-        if (released?.pending?.id !== id) { forget(); finish(); return; }
+        if (!await retry(id)) {
+          if (!stopped && id === transferId && !banner) pause(retryMessage);
+          return;
+        }
         pending.phase = 'ready';
         filled = false;
         store();
         schedule();
       }
-    }).catch(() => pause('Не удалось подтвердить передачу запроса. Нажмите «Повторить».'))
-      .finally(() => { claiming = false; });
+    }).catch(() => { if (!stopped && id === transferId && !banner) pause(retryMessage); })
+      .finally(() => { if (claiming === id) claiming = null; });
   }
   function start() {
     detach();
@@ -288,7 +361,6 @@
   function receiveMarker() {
     if (!location.hash.startsWith(marker)) return false;
     finish();
-    pending = null;
     // DNR retains the provider's form encoding. Decode exactly once, including
     // "+" spaces and escaped ampersands; preserve all query whitespace.
     const encoded = location.hash.slice(marker.length);
@@ -301,7 +373,16 @@
     transferId = null;
     forget();
     history.replaceState(history.state, '', `${location.pathname}${location.search}`);
-    if (pending) {
+    const blocked = hasBridge ? currentHold() : null;
+    // An empty marker erases the tab's handoff. After cancellation before
+    // the first read we cannot identify its owner, so leave it untouched.
+    if (!pending && blocked?.id === null) return true;
+    if (pending && blocked?.cancelled) {
+      // Reloading a marked URL must not seed a new token from the old URL.
+      // A genuine new search already has a fresh handoff from the router.
+      pending = null;
+      void recoverFromBackground();
+    } else if (pending) {
       store();
       stopped = false;
       if (hasBridge) void recoverFromBackground(pending.query);
@@ -323,10 +404,9 @@
     if (!hasBridge) return;
     if (markerQuery === undefined && location.pathname !== '/' && !/^\/sessions\/[^/]+\/?$/.test(location.pathname)) return;
     const version = ++recovering;
-    const result = await api.runtime.sendMessage({ type: 'gigaHandoff', action: 'read',
-      ...(markerQuery !== undefined ? { marker: markerQuery } : {}) }).catch(() => ({ error: 'unavailable' }));
+    const result = await message('read', markerQuery !== undefined ? { marker: markerQuery } : {});
     if (version !== recovering) return;
-    if (result?.error) {
+    if (result?.error || result?.pending === undefined) {
       // A transient extension lookup must not consume the saved transfer.
       if (++recoveryFailures <= 3) setTimeout(() => {
         if (version === recovering) void recoverFromBackground(markerQuery);
@@ -341,18 +421,33 @@
       || saved.query.length > 100000 || !Number.isFinite(saved.createdAt)
       || saved.createdAt > Date.now() || Date.now() - saved.createdAt >= lifetime
       || !['ready', 'attempted'].includes(saved.phase)) return;
-    if (transferId === saved.id && !stopped && !banner) return;
+    const blocked = currentHold();
+    if (blocked?.id === null) {
+      if (saved.createdAt <= blocked.cancelledAt) { transferId = null; forget(); finish(); return; }
+      setHold(null);
+    }
+    const held = blocked?.id === saved.id && blocked.until === saved.createdAt + lifetime;
+    if (held && blocked.cancelled) {
+      transferId = null;
+      forget();
+      finish();
+      void clearTransfer(saved.id);
+      return;
+    }
+    if (transferId === saved.id && !stopped && (!banner || held)) return;
     finish();
     pending = { query: saved.query, createdAt: saved.createdAt, phase: saved.phase };
     transferId = saved.id;
     store();
     stopped = false;
+    if (held) { pause(retryMessage); return; }
     start();
   }
   globalThis[singleton] = { resume: () => {
     recoveryFailures = 0;
     if (hasBridge) void recoverFromBackground();
   } };
+  if (hasBridge) currentHold();
   if (!receiveMarker()) {
     if (hasBridge) { void recoverFromBackground(); return; }
     try {

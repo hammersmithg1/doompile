@@ -5,6 +5,8 @@ import { test, expect } from '@playwright/test';
 
 const handoff = await readFile(new URL('../Resources/handoff.js', import.meta.url), 'utf8');
 const storageKey = 'doompile.gigaSearch.pending.v1';
+const holdKey = 'doompile.gigaSearch.hold.v1';
+const heldTransfer = page => page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), holdKey);
 const reactBundle = (await build({
   stdin: { contents: `
     import React, { useState } from 'react';
@@ -567,7 +569,12 @@ async function backgroundTransfer(page, { phase = 'ready', provider = 'giga', er
   await page.route('https://giga.chat/**', route => route.fulfill({ contentType: 'text/html', body: html }));
   await page.exposeFunction('__gigaBackground', async message => {
     state.calls.push(message.action);
-    if (message.action === 'clear') { state.pending = null; return { cleared: true }; }
+    const reply = await state.intercept?.(message);
+    if (reply !== undefined) return reply;
+    if (message.action === 'clear') {
+      if (message.id === state.pending?.id) state.pending = null;
+      return { cleared: true };
+    }
     if (message.action === 'read' && Object.hasOwn(message, 'marker') && !message.marker.trim()) { state.pending = null; return { pending: null }; }
     if (state.errors-- > 0) return { error: 'temporarily-unavailable' };
     if (state.provider !== 'giga') { state.pending = null; return { pending: null }; }
@@ -575,7 +582,10 @@ async function backgroundTransfer(page, { phase = 'ready', provider = 'giga', er
       if (state.pending?.id !== message.id || state.pending?.phase !== 'ready') return { pending: null };
       state.pending.phase = 'attempted';
     }
-    if (message.action === 'retry') state.pending.phase = 'ready';
+    if (message.action === 'retry') {
+      if (state.pending?.id !== message.id) return { pending: null };
+      state.pending.phase = 'ready';
+    }
     const response = { pending: state.pending ? { ...state.pending } : null };
     const delay = message.action === 'attempt' ? attemptDelay : message.action === 'retry' ? retryDelay : 0;
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
@@ -704,6 +714,200 @@ test('background cancellation wins over an in-flight manual retry', async ({ pag
   await page.waitForTimeout(400);
   expect(state.pending).toBeNull();
   expect(await sent(page)).toEqual([]);
+  await expect.poll(() => heldTransfer(page)).toBeNull();
+});
+
+for (const failure of ['worker error', 'lost reply']) {
+  test(`background retry after ${failure} requires a new tap even on reload`, async ({ page }) => {
+    const state = await backgroundTransfer(page, { phase: 'attempted' });
+    state.intercept = ({ action }) => {
+      if (action !== 'retry') return;
+      if (failure === 'worker error') return { error: 'handoff-unavailable' };
+      state.pending.phase = 'ready';
+      throw new Error('channel closed after save');
+    };
+    await page.goto('https://giga.chat/');
+    const retry = page.getByRole('button', { name: 'Повторить', exact: true });
+    await retry.click();
+    await expect(page.getByRole('status')).toContainText('Не удалось подтвердить');
+    expect(state.calls).toEqual(['read', 'retry']);
+    expect((await pendingTransfer(page)).phase).toBe('attempted');
+    state.intercept = null;
+    await page.reload();
+    await mount(page);
+    await expect(retry).toBeVisible();
+    await expect(page.locator('textarea')).toHaveValue('');
+    expect(state.calls).toEqual(['read', 'retry', 'read']);
+    await retry.click();
+    await expect.poll(() => sent(page)).toHaveLength(1);
+    await expect.poll(() => state.pending).toBeNull();
+    await expect.poll(() => heldTransfer(page)).toBeNull();
+    expect(state.calls).toEqual(['read', 'retry', 'read', 'retry', 'attempt', 'clear']);
+  });
+}
+
+test('background failed release after a form replacement preserves the unclicked request', async ({ page }) => {
+  const state = await backgroundTransfer(page);
+  state.intercept = async ({ action }) => {
+    if (action === 'attempt') await page.evaluate(() => { document.querySelector('form').remove(); window.mount(); });
+    if (action === 'retry') return { error: 'handoff-unavailable' };
+  };
+  await page.goto('https://giga.chat/');
+  await mount(page);
+  await expect(page.getByRole('status')).toContainText('Не удалось подтвердить');
+  expect(state.calls).toEqual(['read', 'attempt', 'retry']);
+  expect(await page.evaluate(() => window.clicks)).toBe(0);
+  state.intercept = null;
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click();
+  await expect.poll(() => sent(page)).toHaveLength(1);
+  await expect.poll(() => state.pending).toBeNull();
+});
+
+test('background cancellation survives a failed clear, reload and reinjection without retaining the query', async ({ page }) => {
+  const state = await backgroundTransfer(page, { inject: false });
+  state.intercept = ({ action }) => action === 'clear' ? { error: 'handoff-unavailable' } : undefined;
+  await page.goto('https://giga.chat/');
+  await mount(page, { initial: 'черновик' });
+  await expect(page.locator('textarea')).toHaveValue('черновик');
+  await page.addScriptTag({ content: handoff });
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click();
+  expect(await pendingTransfer(page)).toBeNull();
+  expect(await heldTransfer(page)).toEqual({
+    id: state.pending.id, cancelled: true, until: state.pending.createdAt + 900000,
+  });
+  await page.reload();
+  await mount(page);
+  await page.addScriptTag({ content: handoff });
+  await expect.poll(() => state.calls.filter(action => action === 'read').length).toBe(2);
+  state.intercept = null;
+  await page.addScriptTag({ content: handoff });
+  await expect.poll(() => state.pending).toBeNull();
+  await expect.poll(() => heldTransfer(page)).toBeNull();
+  await expect(page.locator('textarea')).toHaveValue('');
+  expect(state.calls).not.toContain('attempt');
+});
+
+test('background cancellation before the first ID survives reload and a repeated marker', async ({ page }) => {
+  const state = await backgroundTransfer(page, { errors: 4 });
+  const url = 'https://giga.chat/#doompile-search=' + encodeURIComponent(state.pending.query);
+  const cleared = [];
+  let seeds = 0;
+  state.intercept = message => {
+    if (message.action === 'clear') cleared.push(message.id);
+    if (Object.hasOwn(message, 'marker')) seeds++;
+  };
+  await page.goto(url);
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click();
+  const blocked = await heldTransfer(page);
+  expect(blocked).toEqual({ id: null, cancelled: true, cancelledAt: expect.any(Number), until: expect.any(Number) });
+  expect(blocked.until - blocked.cancelledAt).toBeLessThanOrEqual(900000);
+  expect(await pendingTransfer(page)).toBeNull();
+  expect(state.calls).toEqual(['read', 'read', 'read', 'read']);
+  await page.reload();
+  await mount(page);
+  await page.addScriptTag({ content: handoff });
+  await page.goto(url);
+  await expect.poll(() => state.calls.filter(action => action === 'read').length).toBeGreaterThanOrEqual(7);
+  expect(seeds).toBe(4);
+  expect(cleared).toEqual([]);
+  expect(state.calls).not.toContain('attempt');
+  await expect(page.locator('textarea')).toHaveValue('');
+  // The router creates a fresh token even for an identical new search.
+  state.pending = { ...state.pending, id: 'tab-transfer-2', createdAt: await page.evaluate(() => Date.now()) };
+  await page.goto('https://giga.chat/#doompile-search=%E0%A4%A');
+  await page.waitForFunction(() => location.hash === '');
+  expect(state.pending?.id).toBe('tab-transfer-2');
+  await page.goto(url);
+  await expect.poll(() => sent(page)).toHaveLength(1);
+  await expect.poll(() => state.pending).toBeNull();
+  expect(seeds).toBe(4);
+  expect(cleared).toEqual(['tab-transfer-2']);
+  await expect.poll(() => heldTransfer(page)).toBeNull();
+});
+
+test('background hung retry expires and a late reply cannot touch the next transfer', async ({ page }) => {
+  await page.clock.install({ time: new Date(Date.now() + 5000) });
+  const state = await backgroundTransfer(page, { phase: 'attempted' });
+  state.pending.createdAt -= 880000;
+  let release;
+  state.intercept = ({ action }) => {
+    if (action !== 'retry') return;
+    const reply = { pending: { ...state.pending, phase: 'ready' } };
+    return new Promise(resolve => { release = () => resolve(reply); });
+  };
+  await page.goto('https://giga.chat/');
+  await mount(page);
+  const retry = page.getByRole('button', { name: 'Повторить', exact: true });
+  await retry.click();
+  await expect.poll(() => !!release).toBe(true);
+  await page.clock.fastForward(20000);
+  await expect(retry).toHaveCount(0);
+  expect(await heldTransfer(page)).toBeNull();
+  expect(await pendingTransfer(page)).toBeNull();
+  state.pending = { ...state.pending, id: 'tab-transfer-2', query: 'новый', createdAt: await page.evaluate(() => Date.now()) };
+  await page.addScriptTag({ content: handoff });
+  await expect(retry).toBeVisible();
+  state.intercept = null;
+  release();
+  await page.clock.fastForward(1000);
+  expect(state.calls).toEqual(['read', 'retry', 'read']);
+  await retry.click();
+  await expect.poll(() => sent(page)).toEqual([{ query: 'новый', value: 'новый' }]);
+  await expect.poll(() => state.pending).toBeNull();
+});
+
+test('background failed retry expires with the original request', async ({ page }) => {
+  await page.clock.install({ time: new Date(Date.now() + 5000) });
+  const state = await backgroundTransfer(page, { phase: 'attempted' });
+  state.pending.createdAt -= 880000;
+  state.intercept = ({ action }) => action === 'retry' ? { error: 'handoff-unavailable' } : undefined;
+  await page.goto('https://giga.chat/');
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Не удалось подтвердить');
+  await page.clock.fastForward(20000);
+  expect(await heldTransfer(page)).toBeNull();
+  expect(await pendingTransfer(page)).toBeNull();
+  await expect(page.getByRole('status')).toHaveCount(0);
+  expect(state.calls).toEqual(['read', 'retry']);
+});
+
+test('background clear uses the extension ID only', async ({ page }) => {
+  const state = await backgroundTransfer(page, { inject: false });
+  const cleared = [];
+  state.intercept = ({ action, id }) => { if (action === 'clear') cleared.push(id); };
+  await page.goto('https://giga.chat/');
+  await page.evaluate(([key, until]) => sessionStorage.setItem(key,
+    JSON.stringify({ id: 'website-id', cancelled: true, until })), [holdKey, state.pending.createdAt + 900000]);
+  await mount(page);
+  await page.addScriptTag({ content: handoff });
+  await expect.poll(() => state.pending).toBeNull();
+  expect(cleared).toEqual(['tab-transfer-1']);
+  await expect.poll(() => heldTransfer(page)).toBeNull();
+});
+
+test('background late clear cannot drop a fresh ID or its own expiry', async ({ page }) => {
+  await page.clock.install({ time: new Date(Date.now() + 5000) });
+  const state = await backgroundTransfer(page, { phase: 'attempted' });
+  const first = state.pending.id;
+  let release;
+  state.intercept = ({ action, id }) => {
+    if (action !== 'clear') return;
+    if (id !== first) return { error: 'handoff-unavailable' };
+    return new Promise(resolve => { release = () => resolve({ cleared: true }); });
+  };
+  await page.goto('https://giga.chat/');
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click();
+  await expect.poll(() => !!release).toBe(true);
+  state.pending = { ...state.pending, id: 'tab-transfer-2', query: 'новый', phase: 'ready' };
+  await mount(page);
+  await page.addScriptTag({ content: handoff });
+  await expect.poll(() => sent(page)).toEqual([{ query: 'новый', value: 'новый' }]);
+  await expect.poll(async () => (await heldTransfer(page))?.id).toBe('tab-transfer-2');
+  release();
+  await page.clock.fastForward(1000);
+  expect((await heldTransfer(page)).id).toBe('tab-transfer-2');
+  await page.clock.fastForward(900000);
+  expect(await heldTransfer(page)).toBeNull();
 });
 
 test('background invalid marker discards old pending instead of reviving it', async ({ page }) => {
