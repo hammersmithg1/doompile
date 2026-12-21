@@ -71,6 +71,8 @@ import { fragmentText, resolveCapture } from "./trash";
 import { assets, messageDelivery, type DeliveryContext } from "./delivery";
 
 const composerMinHeight = 44;
+const composerPadding = 1;
+const composerSide = composerPadding + 44;
 const composerLineHeight = 22;
 const composerTop = 11;
 const composerBottom = 10;
@@ -2316,6 +2318,25 @@ export function DailyInbox(props: DailyInboxProps) {
               },
             ]}
           >
+            {/* Two side buttons can be taller than a short draft. Let a
+                press above its first line focus the same field, keeping
+                selection, scrolling and both button columns in front. */}
+            {stacked && !holding && (
+              <Pressable
+                accessible={false}
+                tabIndex={-1}
+                disabled={loading || !active || sending}
+                {...(Platform.OS === "web" && composerFocused
+                  ? {
+                      onMouseDown: (event: { button: number; preventDefault(): void }) => {
+                        if (event.button === 0) event.preventDefault();
+                      },
+                    }
+                  : {})}
+                onPress={() => composerRef.current?.focus()}
+                style={{ position: "absolute", left: composerSide, right: composerSide, top: 0, bottom: 0 }}
+              />
+            )}
             {!holding && attachmentButton}
             {!holding && !!photo && (
               <Pressable
@@ -2324,7 +2345,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 disabled={sending || picking}
                 accessibilityLabel="Убрать фото"
                 accessibilityRole="button"
-                style={[s.thumb, stacked && { position: "absolute", left: 5, top: 5, width: 44 }]}
+                style={[s.thumb, stacked && { position: "absolute", left: composerPadding, top: 5, width: 44 }]}
               >
                 <Image
                   source={{ uri: photo }}
@@ -2470,7 +2491,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 style={{
                   width: desktop ? 36 : 44,
                   height: 44,
-                  ...(stacked ? { position: "absolute", right: 5, top: 5 } : {}),
+                  ...(stacked ? { position: "absolute", right: composerPadding, top: 5 } : {}),
                 }}
               />
             )}
@@ -2828,7 +2849,9 @@ const s = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     minHeight: 48,
-    padding: 1,
+    // Keep absolute photo/expand targets in the same 44 pt columns as
+    // the in-flow attachment and send controls, outside the text field.
+    padding: composerPadding,
     borderWidth: 1,
     borderRadius: 24,
     shadowColor: "#151820",

@@ -1,5 +1,6 @@
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import { meetingDocument, slotId } from "../../../packages/app/src/agenda";
 import type { Note } from "../../../packages/app/src/model";
 import { isolated as test } from "./isolated";
@@ -60,6 +61,77 @@ test("A focused Inbox keeps its last line, selection and clear height across pan
   await expect(shell).toHaveCSS("height", "48px");
   await expect(input).toHaveCSS("height", "44px");
   await shot(page, info, "cleared");
+  expect(await notes(page)).toEqual([]);
+});
+
+test("A two-line Inbox keeps every photo and expand target outside the text column", async ({ page }, info) => {
+  await open(page, 390, 610);
+  const id = (value: string) => page.getByTestId(value);
+  const field = id("daily-composer");
+  const caption = "Список\nБилеты";
+  await field.fill(caption);
+  for (const withPhoto of [false, true]) {
+    if (withPhoto) {
+      await id("capture-options").click();
+      const chooser = page.waitForEvent("filechooser");
+      await id("pick-photo").click();
+      await (await chooser).setFiles(resolve("apps/web/public/brand/app-192.png"));
+      await expect(id("draft-photo")).toBeVisible();
+    }
+    await field.focus();
+    for (const width of [320, 390, 429, 430, 768]) {
+      await page.setViewportSize({ width, height: 610 });
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue(caption);
+      await expect.poll(() => field.evaluate((input, photo) => {
+        const field = input.getBoundingClientRect();
+        const box = (id: string) => document.querySelector('[data-testid="' + id + '"]')!.getBoundingClientRect();
+        const left = box("capture-options"), right = box("send-capture");
+        const expand = box("expand-draft"), thumb = photo ? box("discard-photo") : null;
+        const targets = [left, right, expand, ...(thumb ? [thumb] : [])];
+        const stacked = window.innerWidth < 430;
+        return {
+          left: Math.max(left.right, thumb?.right ?? 0) <= field.left,
+          right: Math.min(right.left, expand.left) >= field.right,
+          above: !stacked || (expand.x === right.x && expand.bottom <= right.y &&
+            (!thumb || (thumb.x === left.x && thumb.bottom <= left.y))),
+          full: targets.every(rect => rect.width >= 44 && rect.height >= 44 &&
+            rect.left >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight),
+        };
+      }, withPhoto)).toEqual({ left: true, right: true, above: true, full: true });
+      if (width === 320) {
+        await field.blur();
+        await expect(field).not.toBeFocused();
+        const shell = (await id("composer-shell").boundingBox())!;
+        const text = (await field.boundingBox())!;
+        const x = text.x + text.width / 2, y = shell.y + 16;
+        // The tall side columns leave space above a two-line field.
+        // Tap that space without touching the actual text area.
+        expect(y).toBeLessThan(text.y);
+        const press = () => info.project.name === "iphone" ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+        await press();
+        await expect(field).toBeFocused();
+        await field.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(3, 5));
+        await press();
+        await expect(field).toBeFocused();
+        expect(await field.evaluate((input: HTMLTextAreaElement) =>
+          [input.selectionStart, input.selectionEnd])).toEqual([3, 5]);
+        await field.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(input.value.length, input.value.length));
+        await expect(field).toHaveValue(caption);
+        expect((await field.boundingBox())!.y).toBe(text.y);
+        await expect(id("draft-photo")).toHaveCount(withPhoto ? 1 : 0);
+      }
+      if (width === 320 || width === 430) await shot(page, info, "columns-" + width + (withPhoto ? "-photo" : ""));
+    }
+  }
+  await page.setViewportSize({ width: 320, height: 610 });
+  await id("discard-photo").click();
+  await expect(id("draft-photo")).toBeHidden();
+  await expect(field).toHaveValue(caption);
+  await id("expand-draft").click();
+  await expect(noteEditor(page)).toContainText("Билеты");
+  await id("collapse-draft").click();
+  await expect(field).toHaveValue(caption);
   expect(await notes(page)).toEqual([]);
 });
 
