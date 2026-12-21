@@ -97,10 +97,12 @@ ChatGPT, Claude, Perplexity, Google и Яндекс открываются с UR
 
 ## Проверки и источники
 
-Короткая проверка маршрутизации: `node --test apps/ios/GigaSearch/test/*.test.mjs`.
-Проверки меню и handoff входят в отдельный набор Chromium/WebKit. Нативные
-снимки Agentic Search снимаются в существующем iOS-сценарии профиля; полный
-кандидат проходит штатный pipeline один раз.
+Маршрутизацию проверяет `node --test apps/ios/GigaSearch/test/*.test.mjs`.
+Для меню и передачи запроса есть отдельный набор Chromium и WebKit.
+В нативном тесте профиля проверяется выбор сервиса. В [iOS preview](native-preview.md)
+сценарий `safari` проверяет переход в GigaChat и меню расширения, а
+`safari-recovery` проверяет предупреждение и отмену на странице без формы.
+Оба используют синтетические данные и возвращают поиск «Как в Safari».
 
 - [Настройки расширения на iOS 26.2](https://developer.apple.com/documentation/safariservices/sfsafarisettings/openextensionssettings(foridentifiers:completionhandler:)).
 - [Разрешения Safari Web Extensions](https://developer.apple.com/documentation/safariservices/managing-safari-web-extension-permissions).

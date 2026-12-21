@@ -99,14 +99,16 @@ final class PreviewTests: XCTestCase {
     }
 
     private func runSafariSearchPreview(recovery: Bool) {
-        // OS installation registers the extension. These cases own only their
-        // Safari tab and grants; the native suite separately covers the host.
-        // Keep Settings and both reviewed themes inside the existing case cap.
+        // The probe owns only its disposable Simulator's provider and new tabs.
+        // Restore the provider explicitly, including on an early failure.
         skipsContainingAppLifecycle = true
         executionTimeAllowance = 180
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         let articleHeading = "GigaChat 3.5 Reasoning: Russia’s first open-weights reasoning model"
+        let extensionName = "Agentic Search"
+        var hostLaunched = false
+        var restoreProvider = false
         var appearanceSession: [String: Any]?
         var verifiedAppearance = "unverified"
         var ownsTab = false
@@ -220,6 +222,9 @@ final class PreviewTests: XCTestCase {
             }
             return true
         }
+        func popupView() -> XCUIElement {
+            safari.webViews.matching(NSPredicate(format: "label == %@", extensionName)).firstMatch
+        }
         func openSearchPopup() -> XCUIElement? {
             for attempt in 0...1 {
                 guard dismissSafariIntroduction() else { return nil }
@@ -257,7 +262,7 @@ final class PreviewTests: XCTestCase {
                 // Safari uses manifest.short_name and a Cell in this menu.
                 let menu = safari.otherElements["PageFormatMenu"]
                 let action = menu.cells.matching(NSPredicate(format:
-                    "label == %@", "GigaChat · тест")).firstMatch
+                    "label == %@", extensionName)).firstMatch
                 guard (action.exists || action.waitForExistence(timeout: 5)) && action.isHittable else {
                     let menuAbsent = !menu.exists && safari.webViews.staticTexts[articleHeading].exists
                     if attempt == 0 && (safariIntroductionVisible() || menuAbsent) { continue }
@@ -266,19 +271,22 @@ final class PreviewTests: XCTestCase {
                     return nil
                 }
                 action.tap()
-                let searchSwitch = safari.switches["Перенаправлять поиск"].firstMatch
+                let popup = popupView()
+                let link = popup.links["Настроить в Doompile"].firstMatch
+                let provider = popup.staticTexts["ГигаЧат"].firstMatch
+                let selected = popup.staticTexts["Выбрано в Doompile. Для работы нужен доступ ко всем сайтам."].firstMatch
                 let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    (searchSwitch.exists && searchSwitch.isEnabled && searchSwitch.isHittable)
+                    (provider.exists && selected.exists && link.exists && link.isEnabled && link.isHittable)
                         || safariIntroductionVisible()
                 }, object: nil)
                 let settled = XCTWaiter.wait(for: [ready], timeout: 10) == .completed
-                if settled && searchSwitch.exists && searchSwitch.isEnabled && searchSwitch.isHittable {
-                    return searchSwitch
+                if settled && provider.exists && selected.exists && link.exists && link.isEnabled && link.isHittable {
+                    return link
                 }
                 // The first-use tip can arrive after the initial menu tap.
                 // Retry once on that exact tip or an actually cancelled sheet
                 // over the stable, genuine article; never synthesize its UI.
-                let cancelled = !safari.navigationBars["Поиск в GigaChat · тест"].exists
+                let cancelled = !safari.navigationBars[extensionName].exists
                     && safari.webViews.staticTexts[articleHeading].exists && pageMenu.exists && pageMenu.isHittable
                 if attempt == 0 && (safariIntroductionVisible() || cancelled) { continue }
                 break
@@ -348,23 +356,21 @@ final class PreviewTests: XCTestCase {
         }
         func requestSafariDarkAppearance(dismissPopup: Bool) -> Bool {
             if dismissPopup {
-                let done = safari.navigationBars["Поиск в GigaChat · тест"].buttons["Done"].firstMatch
+                let done = safari.navigationBars[extensionName].buttons["Done"].firstMatch
                 guard done.exists && done.isHittable else {
                     fail("The extension's native sheet must expose its own Done button",
                          "safari-popup-refresh-dismiss-missing", safari)
                     return false
                 }
                 done.tap()
-                let searchSwitch = safari.switches["Перенаправлять поиск"].firstMatch
-                if searchSwitch.exists {
-                    let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                        !searchSwitch.exists
-                    }, object: nil)
-                    guard XCTWaiter.wait(for: [dismissed], timeout: 3) == .completed else {
-                        fail("The actual popup must dismiss before refreshing Safari's appearance",
-                             "safari-popup-refresh-still-visible", safari)
-                        return false
-                    }
+                let popup = popupView()
+                let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    !popup.exists && !safari.navigationBars[extensionName].exists
+                }, object: nil)
+                guard XCTWaiter.wait(for: [dismissed], timeout: 3) == .completed else {
+                    fail("The actual popup must dismiss before refreshing Safari's appearance",
+                         "safari-popup-refresh-still-visible", safari)
+                    return false
                 }
             }
             guard requestSafariAction("dark") else { return false }
@@ -486,9 +492,8 @@ final class PreviewTests: XCTestCase {
             }
             scale = CGSize(width: lastSize.width / windowFrame.width,
                            height: lastSize.height / windowFrame.height)
-            // Safari exposes the whole setting row as the popup Switch. Its
-            // left gap is popup page background; Retry's left gap is inside
-            // the timeout aside's explicitly defined 14px padding.
+            // The profile link has 20px of popup page padding on its left.
+            // Retry's left gap is inside the recovery aside's 14px padding.
             crop = CGRect(x: (bounds.minX - 8) * scale.width,
                           y: (bounds.midY - 2) * scale.height,
                           width: 4 * scale.width, height: 4 * scale.height).integral
@@ -550,11 +555,13 @@ final class PreviewTests: XCTestCase {
             return true
         }
         func capturePopupFooter(theme: String) -> Bool {
-            let popup = safari.webViews.matching(NSPredicate(format:
-                "label == %@", "Поиск в GigaChat · тест")).firstMatch
-            let navigation = safari.navigationBars["Поиск в GigaChat · тест"].firstMatch
-            let instruction = popup.staticTexts["Войдите на giga.chat, затем ищите из строки Safari."].firstMatch
-            let link = popup.links["Открыть giga.chat"].firstMatch
+            let popup = popupView()
+            let navigation = safari.navigationBars[extensionName].firstMatch
+            let instruction = popup.staticTexts[
+                "Одно разрешение для поиска и передачи запроса. Выбор сервиса находится в Doompile."].firstMatch
+            let link = popup.links["Настроить в Doompile"].firstMatch
+            let granted = popup.buttons["Общий доступ разрешён"].firstMatch
+            let status = popup.staticTexts["Общее разрешение выдано."].firstMatch
             let window = safari.windows.firstMatch
             guard window.exists else {
                 fail("The actual popup must expose its native window",
@@ -579,14 +586,16 @@ final class PreviewTests: XCTestCase {
                 guard finitePositive(intersection), top < intersection.maxY else { break }
                 let viewport = CGRect(x: intersection.minX, y: top,
                                       width: intersection.width, height: intersection.maxY - top)
-                if instruction.exists && link.exists {
+                if instruction.exists && link.exists && granted.exists && !granted.isEnabled && status.exists {
                     let instructionFrame = instruction.frame
                     let linkFrame = link.frame
-                    if finitePositive(instructionFrame) && finitePositive(linkFrame)
-                        && viewport.contains(instructionFrame) && viewport.contains(linkFrame)
-                        && instruction.isHittable && link.isHittable {
+                    let grantFrame = granted.frame
+                    let statusFrame = status.frame
+                    if [instructionFrame, linkFrame, grantFrame, statusFrame].allSatisfy({
+                        finitePositive($0) && viewport.contains($0)
+                    }) && instruction.isHittable && link.isEnabled && link.isHittable {
                         let bounds = XCTAttachment(string:
-                            "Popup=\(popupFrame); nativeWindow=\(windowFrame); nativeNavigation=\(navigationFrame); visibleViewport=\(viewport); instruction=\(instructionFrame); link=\(linkFrame); swipes=\(attempt)")
+                            "Popup=\(popupFrame); nativeWindow=\(windowFrame); nativeNavigation=\(navigationFrame); visibleViewport=\(viewport); instruction=\(instructionFrame); link=\(linkFrame); grant=\(grantFrame); status=\(statusFrame); swipes=\(attempt)")
                         bounds.name = "safari-popup-\(theme)-footer-bounds"
                         bounds.lifetime = .keepAlways
                         add(bounds)
@@ -600,7 +609,7 @@ final class PreviewTests: XCTestCase {
                 // than the native sheet's available viewport.
                 popup.swipeUp()
             }
-            fail("The actual popup must reveal its final instruction and link",
+            fail("The popup must show the granted permission, final instruction and app link",
                  "safari-popup-\(theme)-instructions-unavailable", safari)
             return false
         }
@@ -613,7 +622,7 @@ final class PreviewTests: XCTestCase {
             }
             if safari.state != .runningForeground { safari.activate() }
             guard dismissSafariIntroduction() else { return false }
-            let done = safari.navigationBars["Поиск в GigaChat · тест"].buttons["Done"].firstMatch
+            let done = safari.navigationBars[extensionName].buttons["Done"].firstMatch
             if done.exists && done.isHittable { done.tap() }
             let dismiss = safari.otherElements["PopoverDismissRegion"].firstMatch
             if dismiss.exists && dismiss.isHittable { dismiss.tap() }
@@ -680,15 +689,74 @@ final class PreviewTests: XCTestCase {
                  "safari-tab-cleanup-unconfirmed", safari)
             return false
         }
+        // The extension only accepts transfers for the provider actually selected
+        // in Doompile. Use the same profile controls as the normal native suite.
+        func chooseProvider(restoring: Bool) -> Bool {
+            let profileEntry = control("agentic-search-open")
+            let back = control("agentic-search-back")
+            if !back.exists {
+                if !profileEntry.exists {
+                    let search = control("nav-search")
+                    guard search.waitForExistence(timeout: 40) && search.isHittable else { return false }
+                    search.press(forDuration: 0.9)
+                }
+                guard profileEntry.waitForExistence(timeout: 8) && profileEntry.isHittable else { return false }
+                profileEntry.tap()
+            }
+            func checked(_ option: XCUIElement) -> Bool {
+                guard option.exists && option.isEnabled, let value = option.value as? String else { return false }
+                return value == "checked" || value.hasSuffix(", checked")
+            }
+            let system = control("agentic-search-provider-system")
+            let option = restoring ? system : control("agentic-search-provider-giga")
+            if !restoring {
+                // Refuse to overwrite any existing, non-default provider.
+                let pristine = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in checked(system) }, object: nil)
+                guard XCTWaiter.wait(for: [pristine], timeout: 5) == .completed else { return false }
+            }
+            let list = control("agentic-search-settings")
+            guard list.waitForExistence(timeout: 5) else { return false }
+            for _ in 0..<2 {
+                if option.exists && option.isHittable { break }
+                if restoring { list.swipeDown() } else { list.swipeUp() }
+            }
+            let actionable = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                option.exists && option.isHittable && option.isEnabled
+            }, object: nil)
+            guard XCTWaiter.wait(for: [actionable], timeout: 5) == .completed else { return false }
+            if !restoring { restoreProvider = true }
+            option.tap()
+            let chosen = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in checked(option) }, object: nil)
+            guard XCTWaiter.wait(for: [chosen], timeout: 5) == .completed else { return false }
+            if !back.exists || !back.isHittable { list.swipeDown() }
+            guard back.exists && back.isHittable else { return false }
+            back.tap()
+            let title = restoring ? "Как в Safari" : "GigaChat"
+            let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                profileEntry.exists && profileEntry.label.contains(title)
+            }, object: nil)
+            guard XCTWaiter.wait(for: [saved], timeout: 5) == .completed else { return false }
+            evidence(restoring ? "safari-provider-restored" : "safari-provider-giga", app)
+            return true
+        }
         defer {
             // Both the real search and stable article own separate disposable
             // tabs. Closing each removes that tab's pending sessionStorage.
             _ = closeOwnedTab()
+            if restoreProvider {
+                app.activate()
+                if !chooseProvider(restoring: true) {
+                    fail("The isolated profile must return to the original Safari provider",
+                         "safari-provider-restore-failed", app)
+                }
+            }
+            if hostLaunched { app.terminate() }
             // The host restores global appearance outside the XCTest budget.
             if let message = failure { XCTFail(message) }
         }
-        // Both cases use the installed extension and their own Safari tab.
-        // Installation registration and Settings assertions cover this fixture.
+        // Bind to the prewarmed disposable Simulator before changing permissions
+        // or the provider. A device without that runner configuration must stop.
+        guard loadAppearanceSession() else { return }
         func allow(_ permission: XCUIElement) -> Bool {
             permission.tap()
             let allow = row("Allow")
@@ -802,7 +870,7 @@ final class PreviewTests: XCTestCase {
         guard reveal(row("Extensions"), "Extensions", swipes: 5, budget: 15) else { return }
         row("Extensions").tap()
         let extensionRow = settings.staticTexts.matching(NSPredicate(format:
-            "label BEGINSWITH %@", "Поиск в GigaChat")).firstMatch
+            "label == %@", extensionName)).firstMatch
         guard extensionRow.exists || extensionRow.waitForExistence(timeout: 15) else {
             fail("The embedded extension must appear in Safari Settings", "safari-extension-missing", settings)
             return
@@ -832,25 +900,20 @@ final class PreviewTests: XCTestCase {
                  "safari-extension-not-enabled", settings)
             return
         }
-        // All Websites grants only this manifest's enumerated search origins.
-        // It does not expand the manifest to arbitrary browsing history.
-        if !recovery && row("All Websites").exists {
-            guard allow(row("All Websites")) else { return }
-        } else {
-            let domains = recovery ? ["giga.chat"] : ["google.com", "giga.chat"]
-            for domain in domains {
-                let exact = row(domain == "google.com" ? "www.google.com" : domain)
-                let permission = exact.exists ? exact : row(domain)
-                if recovery && !reveal(permission, "giga.chat-permission", swipes: 3, budget: 10) { return }
-                guard permission.exists || permission.waitForExistence(timeout: 5) else {
-                    fail("Safari must expose the required site grant: \(domain)",
-                         "safari-permission-missing", settings)
-                    return
-                }
-                guard allow(permission) else { return }
-            }
-        }
+        // Current Agentic Search requests one <all_urls> grant. Fresh Settings
+        // has no per-domain entry until the user separately changes a site.
+        let websites = settings.staticTexts.matching(NSPredicate(format:
+            "label IN %@", ["Other Websites", "All Websites"])).firstMatch
+        guard reveal(websites, "website-permission", swipes: 3, budget: 10), allow(websites) else { return }
         evidence("safari-extension-enabled", settings)
+        hostLaunched = true
+        app.launchArguments = ["--doompile-review", "--doompile-light", "--doompile-reset"]
+        app.launch()
+        guard chooseProvider(restoring: false) else {
+            fail("A fresh review profile must select GigaChat before either Safari probe",
+                 "safari-provider-selection-failed", app)
+            return
+        }
         let token = "doompile-safari-probe-" + UUID().uuidString.lowercased()
         guard prepareSafariNavigation() else { return }
         let started = Date()
@@ -945,12 +1008,12 @@ final class PreviewTests: XCTestCase {
         }
         guard dismissSafariIntroduction() else { return }
         evidence("safari-popup-article-fixture", safari)
-        guard let searchSwitch = openSearchPopup() else { return }
-        guard captureSafariTheme(dark: false, anchor: searchSwitch, surface: "popup") else { return }
+        guard let settingsLink = openSearchPopup() else { return }
+        guard captureSafariTheme(dark: false, anchor: settingsLink, surface: "popup") else { return }
         guard capturePopupFooter(theme: "light") else { return }
         guard requestSafariDarkAppearance(dismissPopup: true) else { return }
-        guard let darkSwitch = openSearchPopup() else { return }
-        guard captureSafariTheme(dark: true, anchor: darkSwitch, surface: "popup") else { return }
+        guard let darkLink = openSearchPopup() else { return }
+        guard captureSafariTheme(dark: true, anchor: darkLink, surface: "popup") else { return }
         guard capturePopupFooter(theme: "dark") else { return }
     }
 #endif
@@ -2637,8 +2700,15 @@ final class PreviewTests: XCTestCase {
         let center = today.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         center.press(forDuration: 0.06, thenDragTo: center.withOffset(CGVector(dx: today.frame.width, dy: 3)),
                      withVelocity: .slow, thenHoldForDuration: 0.2)
-        require(control("daily-open-note-" + yesterday), "yesterday before choosing a photo")
         let selected = control("date-" + yesterday)
+        let browsed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            selected.exists && abs(selected.frame.midX - self.app.frame.midX) <= 3 &&
+                today.isSelected && !selected.isSelected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [browsed], timeout: 8), .completed, "Browsing keeps today selected")
+        XCTAssertTrue(control("daily-open-note-" + dayKey()).exists)
+        selected.tap()
+        require(control("daily-open-note-" + yesterday), "yesterday after an explicit choice")
         XCTAssertTrue(selected.isSelected)
         XCTAssertEqual(selected.frame.midX, app.frame.midX, accuracy: 3)
         capture("preview-picker-previous-date-light")
@@ -2768,8 +2838,14 @@ final class PreviewTests: XCTestCase {
         let shell = control("composer-shell")
         XCTAssertTrue(shell.waitForExistence(timeout: 8))
         XCTAssertEqual(shell.frame.height, 48, accuracy: 1)
-        XCTAssertLessThanOrEqual(field.frame.maxY, keyboard.frame.minY)
-        XCTAssertLessThanOrEqual(keyboard.frame.minY - shell.frame.maxY, 9)
+        // Keyboard starts at the key rows. The system inputView also owns
+        // the suggestion bar above them, even when its suggestions are blank.
+        let inputView = app.otherElements.matching(identifier: "inputView").firstMatch
+        XCTAssertTrue(inputView.waitForExistence(timeout: 8))
+        let surface = inputView.frame
+        XCTAssertTrue(surface.insetBy(dx: -1, dy: -1).contains(keyboard.frame))
+        XCTAssertLessThanOrEqual(field.frame.maxY, surface.minY)
+        XCTAssertEqual(surface.minY - shell.frame.maxY, 8, accuracy: 1)
 #endif
         capture("preview-daily-composer-single-light")
         let body = requireDocument("the empty inline note")
@@ -2784,7 +2860,9 @@ final class PreviewTests: XCTestCase {
         require(fourth, "four whole commands next to the insertion point")
 #if os(iOS)
         XCTAssertTrue(keyboard.exists)
-        XCTAssertLessThanOrEqual(fourth.frame.maxY, keyboard.frame.minY)
+        XCTAssertTrue(inputView.exists)
+        XCTAssertTrue(inputView.frame.insetBy(dx: -1, dy: -1).contains(keyboard.frame))
+        XCTAssertLessThanOrEqual(fourth.frame.maxY, inputView.frame.minY)
 #endif
         capture("preview-daily-command-rows-light")
         first.tap()
@@ -2799,6 +2877,14 @@ final class PreviewTests: XCTestCase {
         XCTAssertTrue(keyboard.exists)
 #endif
         capture("preview-daily-composer-return-light")
+#if os(macOS)
+        // Type into the first responder without re-clicking the field. A
+        // nonempty session can otherwise mask an empty recycled NSTextView.
+        enter("!", in: field)
+        assertInput("daily-composer", equals: draft + "!")
+        app.typeKey(.delete, modifierFlags: [])
+        assertInput("daily-composer", equals: draft)
+#endif
         tapControl("nav-notes")
         require(control("create-note"), "leave the current day without sending")
         tapControl("nav-daily")
@@ -2857,6 +2943,27 @@ final class PreviewTests: XCTestCase {
             XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'")).count, 0)
         }
         capture("preview-daily-draft-menu-return-light")
+        tapControl("nav-profile")
+        switchToDarkAppearance()
+        tapControl("nav-daily")
+        assertInput("daily-composer", equals: expanded)
+        let darkBody = requireDocument("the inline editor after switching themes")
+        darkBody.tap()
+        require(control("focus-composer"), "return to the hidden dark draft")
+        assertHidden("daily-composer")
+        capture("preview-daily-inline-focused-dark")
+        tapControl("focus-composer")
+        assertInput("daily-composer", equals: expanded)
+        enter("!", in: field)
+        let completeText = expanded + "!"
+        assertInput("daily-composer", equals: completeText)
+        capture("preview-daily-composer-continued-dark")
+        tapControl("send-capture")
+        let sent = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-' AND label == %@", completeText)).firstMatch
+        require(sent, "the exact multiline draft and new character as one message")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'")).count, 1)
+        waitForSaved()
+        capture("preview-daily-composer-sent-dark")
 #endif
     }
 
