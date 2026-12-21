@@ -15,7 +15,7 @@ const background = (await build({
 const origin = 'safari-web-extension://background-recovery/';
 const stateKey = 'agenticSearch.navigation.v1';
 
-function worker(t, { fail = {}, failAt = {}, storage = {} } = {}) {
+function worker(t, { fail = {}, failAt = {}, storage = {}, contains = async () => true } = {}) {
   const calls = {};
   const timers = new Set();
   let listener;
@@ -54,7 +54,7 @@ function worker(t, { fail = {}, failAt = {}, storage = {} } = {}) {
     },
     webNavigation: { onBeforeNavigate: event, onCommitted: event },
     tabs: { onRemoved: event },
-    permissions: { onAdded: event, contains: async () => true },
+    permissions: { onAdded: event, contains },
   };
   runInNewContext(background, {
     browser, URL, URLSearchParams, crypto: webcrypto,
@@ -77,8 +77,33 @@ function worker(t, { fail = {}, failAt = {}, storage = {} } = {}) {
   const intent = (query, tabId) => listener({ type: 'navigationIntent', kind: 'link',
     url: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
   }, { url: 'https://www.google.com/', tab: { id: tabId } });
-  return { route, pending, intent, calls, fail, failAt, storage };
+  return { route, pending, intent, calls, fail, failAt, storage, listener };
 }
+
+test('a direct article marker still needs access to GigaChat and a top-level sender', async t => {
+  const checks = [];
+  let allowed = false;
+  const background = worker(t, { contains: async ({ origins }) => {
+    checks.push(...origins);
+    return origins[0] === '<all_urls>' || allowed;
+  } });
+  const sender = { url: 'https://giga.chat/blog/en/posts/example', tab: { id: 8 }, frameId: 0 };
+  const request = { type: 'gigaHandoff', action: 'read', marker: 'probe' };
+  for (const other of [{ ...sender, frameId: 1 }, { ...sender, url: 'https://giga.chat.example/' }]) {
+    assert.equal(await background.listener(request, other), undefined);
+  }
+  for (let attempt = 0; attempt < 4; attempt++) {
+    assert.equal((await background.listener(request, sender)).error, 'permission-unavailable');
+  }
+  assert.equal(background.storage[stateKey].handoffs.length, 0);
+  allowed = true;
+  const { pending } = await background.listener(request, sender);
+  assert.equal(pending.phase, 'ready');
+  assert.equal(pending.query, request.marker);
+  assert.equal((await background.pending(8)).pending.id, pending.id);
+  assert.equal((await background.pending(9)).pending, null);
+  assert.deepEqual(checks, Array(7).fill('https://giga.chat/*'));
+});
 
 for (const stage of ['storageGet', 'storageSet', 'fetchMatchers', 'getDynamicRules',
   'updateDynamicRules', 'getSessionRules']) {
