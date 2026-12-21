@@ -4,9 +4,9 @@ import { test, expect } from '@playwright/test';
 const resources = new URL('../Resources/', import.meta.url);
 const popupURL = 'https://giga-search-popup.test/popup.html';
 
-async function prepare(page, { selection, permission } = {}) {
+async function prepare(page, { selection, permission, list } = {}) {
   const state = { provider: 'giga', unavailable: false, granted: false, grantResult: true,
-    requests: 0, selectionReads: 0, permissionReads: 0 };
+    requests: 0, selectionReads: 0, permissionReads: 0, listReads: 0 };
   await page.route('https://giga-search-popup.test/**', async route => {
     const path = new URL(route.request().url()).pathname.slice(1);
     const contentType = path.endsWith('.html') ? 'text/html' : path.endsWith('.css') ? 'text/css'
@@ -21,6 +21,10 @@ async function prepare(page, { selection, permission } = {}) {
     state.permissionReads++;
     return permission ? permission(state.permissionReads) : state.granted;
   });
+  await page.exposeFunction('__agenticPermissions', () => {
+    state.listReads++;
+    return list ? list(state.listReads) : { origins: [] };
+  });
   await page.exposeFunction('__agenticGrant', () => {
     state.requests++;
     state.granted = state.grantResult;
@@ -30,6 +34,7 @@ async function prepare(page, { selection, permission } = {}) {
     globalThis.__agenticMessages = [];
     globalThis.__settingsReplies = 0;
     globalThis.__accessReplies = 0;
+    globalThis.__listReplies = 0;
     globalThis.browser = {
       runtime: { sendMessage: message => {
         globalThis.__agenticMessages.push(message);
@@ -38,6 +43,7 @@ async function prepare(page, { selection, permission } = {}) {
       } },
       permissions: {
         contains: () => globalThis.__agenticPermission().finally(() => { globalThis.__accessReplies++; }),
+        getAll: () => globalThis.__agenticPermissions().finally(() => { globalThis.__listReplies++; }),
         request: options => {
           globalThis.__permissionRequestArgs = options;
           globalThis.__requestHadActivation = navigator.userActivation.isActive;
@@ -53,7 +59,7 @@ test('popup reads the app selection and links to the one source of settings', as
   const state = await prepare(page);
   await page.goto(popupURL);
   await expect(page.locator('#provider')).toHaveText('ГигаЧат');
-  await expect(page.locator('#status')).toContainText('Выбрано в Doompile');
+  await expect(page.locator('#status')).toHaveText('Выбрано в Doompile.');
   await expect(page.getByRole('link', { name: 'Настроить в Doompile' })).toHaveAttribute('href', 'doompile://settings/agentic-search');
   await expect(page.getByRole('heading', { name: 'Разрешение Safari' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Разрешить для всех сайтов', exact: true })).toBeVisible();
@@ -63,6 +69,61 @@ test('popup reads the app selection and links to the one source of settings', as
   await expect(page.locator('#provider')).toHaveText('Поиск Safari');
   await expect(page.locator('#status')).toContainText('обычный поиск');
 });
+
+test('popup recognizes only explicit all-site grants listed by Safari', async ({ page }, testInfo) => {
+  let origins = ['*://*/*'];
+  const state = await prepare(page, { permission: () => false, list: () => ({ origins }) });
+  for (const pattern of ['*://*/*', '<all_urls>']) {
+    origins = [pattern];
+    await page.goto(popupURL);
+    await expect(page.getByRole('button', { name: 'Общий доступ разрешён' })).toBeDisabled();
+    await expect(page.locator('#permission-status')).toHaveText('Общее разрешение выдано.');
+    await expect(page.locator('#status')).toHaveText('Выбрано в Doompile.');
+    expect(await page.evaluate(() => globalThis.__agenticMessages)).toEqual([{ type: 'getSettings' }]);
+  }
+  expect([state.listReads, state.requests]).toEqual([2, 0]);
+  await page.locator('main').screenshot({ path: testInfo.outputPath('popup-all-sites.png') });
+  origins = ['https://giga.chat/*', 'https://www.google.com/*', '*://*.example.org/*', 'https://*/*', '*://*/path/*'];
+  await page.goto(popupURL);
+  await expect(page.getByRole('button', { name: 'Разрешить для всех сайтов' })).toBeEnabled();
+  await page.waitForFunction(() => globalThis.__listReplies === 2);
+  await expect(page.locator('#permission-status')).not.toHaveText('Общее разрешение выдано.');
+  expect([state.listReads, state.requests]).toEqual([4, 0]);
+});
+
+test('popup checks an unavailable list again without requesting any grant', async ({ page }) => {
+  const state = await prepare(page, { permission: () => false, list: call => {
+    if (call === 1) throw new Error('not available');
+    return call === 2 ? {} : { origins: ['*://*/*'] };
+  } });
+  await page.goto(popupURL);
+  await expect(page.getByRole('button', { name: 'Проверить доступ' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Проверить доступ' }).click();
+  await expect(page.getByRole('button', { name: 'Общий доступ разрешён' })).toBeDisabled();
+  expect([state.listReads, state.requests]).toEqual([3, 0]);
+});
+
+for (const grant of [false, true]) {
+  test(`popup ignores a late all-site list after a manual choice (${grant})`, async ({ page }) => {
+    const pending = Promise.withResolvers();
+    const state = await prepare(page, { permission: () => false, list: call => call === 1 ? { origins: [] } : pending.promise });
+    state.grantResult = grant;
+    try {
+      await page.goto(popupURL);
+      await expect.poll(() => state.listReads).toBe(2);
+      await page.getByRole('button', { name: 'Разрешить для всех сайтов' }).click();
+      const status = page.locator('#permission-status');
+      const expected = grant ? 'Общее разрешение выдано.' : 'Разрешение не выдано';
+      await expect(status).toContainText(expected);
+      pending.resolve({ origins: grant ? [] : ['*://*/*'] });
+      await page.waitForFunction(() => globalThis.__listReplies === 2);
+      await expect(status).toContainText(expected);
+      expect([state.listReads, state.requests]).toEqual([2, 1]);
+      expect(await page.evaluate(() => globalThis.__agenticMessages.filter(m => m.type === 'permissionsGranted').length))
+        .toBe(grant ? 1 : 0);
+    } finally { pending.resolve({ origins: [] }); }
+  });
+}
 
 test('one click requests global access with the live user gesture', async ({ page }, testInfo) => {
   await prepare(page);
@@ -186,7 +247,16 @@ test('popup fits narrow iPhone widths in both system themes', async ({ page }, t
     await page.emulateMedia({ colorScheme: theme });
     await page.goto(popupURL);
     await expect(page.locator('#provider')).toHaveText('ГигаЧат');
+    await expect(page.locator('#status')).toHaveText('Выбрано в Doompile.');
+    await expect(page.getByRole('button', { name: 'Разрешить для всех сайтов' })).toBeEnabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    const sizes = await page.locator('main').evaluate(el => {
+      const area = selector => el.querySelector(selector).getBoundingClientRect();
+      return { gap: area('a').top - area('#status').bottom, link: area('a').height, grant: area('#all-sites').height };
+    });
+    expect(sizes.gap).toBeGreaterThanOrEqual(0);
+    expect(sizes.gap).toBeLessThanOrEqual(2);
+    expect(Math.min(sizes.link, sizes.grant)).toBeGreaterThanOrEqual(44);
     await page.locator('main').screenshot({ path: testInfo.outputPath(`popup-${theme}-320.png`) });
   }
 });

@@ -50,7 +50,17 @@ async function checkPermission() {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt) await retryDelay();
     if (permissionRevision !== revision) return;
-    const granted = await readOnce(() => api.permissions.contains(allSites));
+    const granted = await readOnce(async () => {
+      const match = await api.permissions.contains(allSites);
+      if (permissionRevision !== revision || match !== false || !api.permissions.getAll) return match;
+      // WebKit can grant all web hosts without matching the literal
+      // <all_urls> pattern. Consult only explicit broad grants for this
+      // label, never a site or an API permission. Execution checks stay
+      // in the background and still require the appropriate origin.
+      const { origins } = await api.permissions.getAll();
+      if (!Array.isArray(origins)) return undefined;
+      return origins.includes('<all_urls>') || origins.includes('*://*/*');
+    });
     if (permissionRevision !== revision) return;
     if (typeof granted !== 'boolean') continue;
     known = true;
@@ -100,7 +110,7 @@ async function readSelection() {
     document.getElementById('provider').textContent = providers[settings.provider];
     status.textContent = settings.provider === 'system'
       ? 'Safari использует свой обычный поиск.'
-      : 'Выбрано в Doompile. Для работы нужен доступ ко всем сайтам.';
+      : 'Выбрано в Doompile.';
     return;
   }
   document.getElementById('provider').textContent = '—';

@@ -335,7 +335,7 @@ final class PreviewTests: XCTestCase {
                 action.tap()
                 let popup = popupView()
                 let link = popup.links["Настроить в Doompile"].firstMatch
-                let selected = "Выбрано в Doompile. Для работы нужен доступ ко всем сайтам."
+                let selected = "Выбрано в Doompile."
                 var loaded = false
                 let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                     if let state = pageControls(popup, text: ["ГигаЧат", selected], links: ["Настроить в Doompile"]),
@@ -879,11 +879,12 @@ final class PreviewTests: XCTestCase {
             }
             back.tap()
             let title = restoring ? "Как в Safari" : "GigaChat"
-            let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                guard let entry = try? profileEntry.snapshot() else { return false }
-                return entry.identifier == "agentic-search-open" && entry.label.contains(title)
-            }, object: nil)
-            guard XCTWaiter.wait(for: [saved], timeout: 5) == .completed else { return false }
+            // A full remote snapshot after Back could time out even when the
+            // profile already showed the new selection. Check both on-device.
+            let saved = app.buttons.matching(NSPredicate(format:
+                "identifier == %@ AND label == %@ AND enabled == true",
+                "agentic-search-open", extensionName + ", " + title)).firstMatch
+            guard saved.waitForExistence(timeout: 5) else { return false }
             evidence(restoring ? "safari-provider-restored" : "safari-provider-giga", app)
             return true
         }
