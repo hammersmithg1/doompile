@@ -12,6 +12,9 @@ metadata to the real text responder, retaining its native role, value and caret.
 Synchronize editability and AX state after backing-view changes. A recycled
 multiline input can inherit an ignored responder even when both React inputs
 are accessible, so the usual prop comparison skips the needed update.
+Snapshot AppKit's mutable text storage when publishing multiline edits. Fabric
+compares the last published value with the live text to coalesce selection and
+edit events. Aliasing those values can swallow the first edit after Select All.
 Report measured glyph bounds when text changes, including padding and the final
 empty line, so a height-controlled composer can grow and shrink. Refresh native
 image tint layers when tintColor changes without replacing the source image.
@@ -68,6 +71,33 @@ RESPONDER_ACCESSIBILITY = b"""  NSView *textResponder = (NSView *)_backedTextInp
     textResponder.accessibilityElement = newTextInputProps.accessible;
   }
   textResponder.accessibilityEnabled ="""
+INPUT_STATE_TEXT = b"  NSAttributedString *attributedString = _backedTextInputView.attributedText;"
+SNAPSHOT_STATE_TEXT = INPUT_STATE_TEXT + b"""
+#if TARGET_OS_OSX
+  // NSTextView mutates the same NSTextStorage on every edit. Share one
+  // immutable snapshot between change detection and the Fabric state.
+  if (static_cast<const TextInputProps &>(*_props).multiline) {
+    attributedString = [attributedString copy];
+  }
+#endif"""
+RESTORE_SELECTION = b"""#else // [macOS
+  if (selectedRange.length == 0) {"""
+RESTORE_TEXT_AND_SELECTION = b"""#else // [macOS
+  // A selection in a restored draft can precede its first actual edit.
+  if (static_cast<const TextInputProps &>(*_props).multiline) {
+    _lastStringStateWasUpdatedWith = [attributedString copy];
+    _ignoreNextTextInputCall = NO;
+  }
+  if (selectedRange.length == 0) {"""
+APPEARANCE_TEXT = b"    _backedTextInputView.attributedText = updated;"
+APPEARANCE_SNAPSHOT = APPEARANCE_TEXT + b"""
+#if TARGET_OS_OSX
+    // Appearance changes already supply an immutable attributed string.
+    if (props.multiline) {
+      _lastStringStateWasUpdatedWith = updated;
+      _ignoreNextTextInputCall = NO;
+    }
+#endif"""
 ACCESSIBILITY_COPY = b"""  toTextInput.accessibilityElement = fromTextInput.accessibilityElement;
   toTextInput.accessibilityHelp = fromTextInput.accessibilityHelp;
   toTextInput.accessibilityIdentifier = fromTextInput.accessibilityIdentifier;
@@ -303,6 +333,10 @@ MEASURED_INPUT_REPLACEMENTS = (
     (PROGRAMMATIC_CHANGE_END, MEASURED_PROGRAMMATIC_CHANGE_END),
     (DEFAULT_ATTRIBUTES_END, MEASURED_DEFAULT_ATTRIBUTES_END),
 )
+ACCESSIBLE_INPUT_REPLACEMENTS = (
+    *MEASURED_INPUT_REPLACEMENTS,
+    (RESPONDER_ENABLED, RESPONDER_ACCESSIBILITY),
+)
 
 PATCHES = (
     {
@@ -317,7 +351,7 @@ PATCHES = (
     {
         "path": Path("React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputComponentView.mm"),
         "upstream": "527967ac0c3b2ef44e493b859db83595208a8171eed696db46d2f4de21711506",
-        "patched": "542199287e0055c8ea5f43d46b4cd30fcffe6ece9041580279974844aa027da3",
+        "patched": "6202d3b3591a31250eb51c879466427cf483842d020ee25d5e43efcbcad5aebd",
         "previous": {
             "c5a5c183e9b913838a2c7a642d8d6f010a40e285fff4856b9421e066a0376a77":
                 ((RESPONDER_GETTER, ACCESSIBILITY_GETTER),),
@@ -327,10 +361,14 @@ PATCHES = (
             ),
             "e7913e64113008a0c595a3852606eafdaf8567907673637a31b62dcc82a4ae11":
                 tuple((after, before) for before, after in reversed(MEASURED_INPUT_REPLACEMENTS)),
+            "542199287e0055c8ea5f43d46b4cd30fcffe6ece9041580279974844aa027da3":
+                tuple((after, before) for before, after in reversed(ACCESSIBLE_INPUT_REPLACEMENTS)),
         },
         "replacements": (
-            *MEASURED_INPUT_REPLACEMENTS,
-            (RESPONDER_ENABLED, RESPONDER_ACCESSIBILITY),
+            *ACCESSIBLE_INPUT_REPLACEMENTS,
+            (INPUT_STATE_TEXT, SNAPSHOT_STATE_TEXT),
+            (RESTORE_SELECTION, RESTORE_TEXT_AND_SELECTION),
+            (APPEARANCE_TEXT, APPEARANCE_SNAPSHOT),
         ),
     },
     {

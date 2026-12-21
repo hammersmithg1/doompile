@@ -130,6 +130,57 @@ class MacOSRuntimePatchTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), patch["patched"])
         self.assertFalse(patcher.patch_macos_runtime(self.root))
 
+    def test_previous_multiline_responder_patch_is_upgraded_once(self):
+        patch = patcher.PATCHES[1]
+        source = self.root / "node_modules/react-native-macos" / patch["path"]
+        previous = self.originals[source]
+        for before, after in patcher.MEASURED_INPUT_REPLACEMENTS:
+            previous = previous.replace(before, after, 1)
+        previous = previous.replace(patcher.RESPONDER_ENABLED, patcher.RESPONDER_ACCESSIBILITY, 1)
+        previous_hash = hashlib.sha256(previous).hexdigest()
+        self.assertEqual(previous_hash, "542199287e0055c8ea5f43d46b4cd30fcffe6ece9041580279974844aa027da3")
+        self.assertIn(previous_hash, patch["previous"])
+        self.assertNotEqual(previous_hash, patch["patched"])
+        source.write_bytes(previous)
+        self.assertTrue(patcher.patch_macos_runtime(self.root))
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), patch["patched"])
+        self.assertFalse(patcher.patch_macos_runtime(self.root))
+
+    def test_multiline_state_and_change_detection_share_one_immutable_snapshot(self):
+        source = self.root / "node_modules/react-native-macos" / patcher.PATCHES[1]["path"]
+        self.assertTrue(patcher.patch_macos_runtime(self.root))
+        patched = source.read_bytes()
+        state = patched.split(b"- (void)_updateState\n", 1)[1].split(b"\n}", 1)[0]
+        calls = [
+            b"NSAttributedString *attributedString = _backedTextInputView.attributedText;",
+            b"#if TARGET_OS_OSX",
+            b"if (static_cast<const TextInputProps &>(*_props).multiline)",
+            b"attributedString = [attributedString copy];",
+            b"#endif",
+            b"_lastStringStateWasUpdatedWith = attributedString;",
+            b"data.attributedStringBox = RCTAttributedStringBoxFromNSAttributedString(attributedString);",
+        ]
+        for call in calls:
+            self.assertIn(call, state)
+        positions = [state.index(call) for call in calls]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(state.count(b" copy]"), 1)
+
+        # A selection-only event (e.g. Cmd+A) after JS restores a draft must
+        # not suppress the next real edit or its content size notification.
+        restore = patched.split(b"- (void)_setAttributedString:", 1)[1].split(b"\n}", 1)[0]
+        mac = restore.split(b"_backedTextInputView.attributedText = attributedString;", 1)[1].split(
+            b"#else // [macOS", 1)[1].split(b"#endif", 1)[0]
+        self.assertIn(b"if (static_cast<const TextInputProps &>(*_props).multiline)", mac)
+        self.assertLess(mac.index(b"_lastStringStateWasUpdatedWith = [attributedString copy];"),
+                        mac.index(b"setSelectedTextRange:"))
+        self.assertIn(b"_ignoreNextTextInputCall = NO;", mac)
+        appearance = patched.split(b"- (void)_updateDefaultTextAttributes", 1)[1].split(b"\n}", 1)[0]
+        self.assertIn(b"if (props.multiline)", appearance)
+        self.assertIn(b"_lastStringStateWasUpdatedWith = updated;", appearance)
+        self.assertIn(b"_ignoreNextTextInputCall = NO;", appearance)
+        self.assertNotIn(b" copy]", appearance)
+
     def test_recycled_controls_get_a_fresh_image_view_with_the_same_style(self):
         view = self.root / "node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/Image/RCTImageComponentView.mm"
         self.assertTrue(patcher.patch_macos_runtime(self.root))
