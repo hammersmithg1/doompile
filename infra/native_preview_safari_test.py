@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -256,7 +257,8 @@ class PreviewSafariTests(unittest.TestCase):
     def run_protocol(self, output, *, first_mutation=None, launch_exit=0, launch_stdout=b'com.apple.mobilesafari: 321',
                      launch_timeout=False, dark_mode='dark', dark_exit=0, setter_timeout=False, replace=False,
                      wait_after_launch=False, stopped=False, clocked=False, delayed_container=False,
-                     binding_nonce=None, set_seconds=8, read_seconds=None, grant_receipt=None):
+                     binding_nonce=None, set_seconds=8, read_seconds=None, grant_receipt=None,
+                     initial_timeouts=0, on_sleep=None):
         if grant_receipt is not None:
             self.deferred_session(output, 3005)
         else:
@@ -297,6 +299,8 @@ class PreviewSafariTests(unittest.TestCase):
                                        {**fresh, 'action': 'dark', 'requestID': dark_id})
         def sleep(duration):
             clock[0] += 50 if awaiting_dark[0] else duration
+            if on_sleep:
+                on_sleep(clock[0])
             if awaiting_dark[0]:
                 # The launch request remains in place for one poll. It must not
                 # execute twice, and this long delay must not restart IPC polls.
@@ -321,7 +325,7 @@ class PreviewSafariTests(unittest.TestCase):
                 if duration > timeout:
                     raise subprocess.TimeoutExpired(args, timeout)
             if args[2] == 'get_app_container':
-                if delayed_container and len(calls) <= 2:
+                if len(calls) <= initial_timeouts or (delayed_container and len(calls) <= 2):
                     raise subprocess.TimeoutExpired(args, timeout)
                 if delayed_container and len(calls) == 3:
                     return subprocess.CompletedProcess(args, 149, b'', b'sentinel-private')
@@ -453,6 +457,51 @@ class PreviewSafariTests(unittest.TestCase):
             self.assertEqual(discovery['firstPublishedAtMs'], 115000)
             self.assertEqual(discovery['lastPublishedAtMs'], 115000)
             self.assertNotIn('sentinel-private', json.dumps(receipt))
+
+    def test_cold_lookup_backoff_is_bounded_without_xctest_output_and_skips_legacy_sessions(self):
+        for grant, expected in (({}, 132000), (None, 123000)):
+            with self.subTest(grant=grant), tempfile.TemporaryDirectory() as directory:
+                result, calls, acks, receipt = self.run_protocol(
+                    Path(directory), clocked=True, initial_timeouts=5, grant_receipt=grant)
+                self.assertEqual(result, 0)
+                # Six 3s lookups. The first two pauses last 1s, then 4s
+                # during cold UI setup. Legacy sessions retain all 1s pauses.
+                self.assertEqual(receipt['discovery']['firstPublishedAtMs'], expected)
+                self.assertEqual([call[2] for call in calls], ['get_app_container'] * 6 + ['launch', 'ui', 'ui'])
+                self.assertEqual([ack['status'] for ack, _ in acks], ['applied', 'applied'])
+
+    def test_only_a_fresh_complete_permissions_start_shortens_backoff_and_never_grants_access(self):
+        start = b"Test Case '-[DoompileUITests.PreviewTests testSafariPermissionsPreview]' started."
+        for grant, oversized in (({}, False), ('absent', False), ({}, True)):
+            with self.subTest(grant=grant, oversized=oversized), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                log = output / 'test.log'
+                log.write_bytes(start + b'\n')
+                os.utime(log, (1, 1))
+                def advance(now):
+                    if now == 111.5:
+                        log.write_bytes(b'')  # xcodebuild truncates the previous output.
+                    elif now == 112:
+                        padding = b'x' * (16 * 1024 if oversized else 0)
+                        log.write_bytes(padding + b'sentinel-private ' + start + b'\n' + start)
+                    elif now == 113:
+                        with log.open('ab') as stream:
+                            stream.write(b'\r\n')
+                    else:
+                        return
+                    stamp = (output / 'safari-prewarm.json').stat().st_mtime + now
+                    os.utime(log, (stamp, stamp))
+                result, calls, acks, receipt = self.run_protocol(
+                    output, clocked=True, initial_timeouts=5, grant_receipt=grant, on_sleep=advance)
+                # The exact line arrives at t=113 in a pause scheduled until
+                # t=115. Look up immediately and keep the original 1s cadence.
+                self.assertEqual(receipt['discovery']['firstPublishedAtMs'], 132000 if oversized else 124000)
+                self.assertNotIn('sentinel-private', json.dumps(receipt))
+                self.assertEqual(result, int(grant == 'absent'))
+                self.assertEqual(acks[0][0]['status'], 'rejected' if grant == 'absent' else 'applied')
+                self.assertEqual([call[2] for call in calls[:6]], ['get_app_container'] * 6)
+                if grant == 'absent':
+                    self.assertEqual(len(calls), 6)
 
     def test_matching_early_binding_stops_lookups_but_cannot_launch_or_switch_appearance(self):
         for nonce in (NONCE, 'stale'):

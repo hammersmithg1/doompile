@@ -8,6 +8,7 @@ from pathlib import Path
 import plistlib
 import re
 import signal
+import stat
 import subprocess
 import time
 import uuid
@@ -212,6 +213,28 @@ def coordinate(simulator, output):
     actions = {}
     processed = set()
     next_lookup = 0
+    cold = 'prewarmElapsedMs' in config
+    consecutive_timeouts = 0
+    last_log = None
+    def permissions_started():
+        # A fresh XCTest line can shorten the next wait. It cannot bind the
+        # runner or grant access. A missing or buffered log is fine.
+        nonlocal last_log
+        log = output / 'test.log'
+        try:
+            info = log.lstat()
+            revision = (info.st_ino, info.st_size, info.st_mtime_ns)
+            if not stat.S_ISREG(info.st_mode) or revision == last_log:
+                return False
+            last_log = revision
+            if info.st_mtime_ns <= (output / 'safari-prewarm.json').stat().st_mtime_ns:
+                return False
+            # Recheck the bounded prefix on changes, including truncation.
+            with log.open('rb') as stream:
+                return re.search(rb"^Test Case '-\[DoompileUITests\.PreviewTests testSafariPermissionsPreview\]' started\.\r?\n",
+                                 stream.read(16 * 1024), re.M) is not None
+        except OSError:
+            return False
     def receipt(status_value, **fields):
         write_json(output, 'safari-appearance-coordinator.json',
                    {**base, 'status': status_value, 'discovery': discovery, 'actions': actions, **fields})
@@ -230,7 +253,7 @@ def coordinate(simulator, output):
             discovery['configPublications'] += 1
         discovery['configPresent'] = True
     def resolve():
-        nonlocal documents, next_lookup
+        nonlocal documents, next_lookup, cold, consecutive_timeouts
         result = command(['xcrun', 'simctl', 'get_app_container', simulator, RUNNER, 'data'], deadline, maximum=3)
         discovery['lookups'] += 1
         discovery['lastCLIStatus'] = status(result)
@@ -238,7 +261,10 @@ def coordinate(simulator, output):
             discovery['lookupTimeouts'] += 1
         elif not successful(result):
             discovery['lookupFailures'] += 1
-        next_lookup = time.monotonic() + 1
+        consecutive_timeouts = consecutive_timeouts + 1 if result['timedOut'] else 0
+        # Before the first container only, 4s idle + 3s CLI still fits the
+        # runner's 8s config wait. Keep ordinary polling after discovery.
+        next_lookup = time.monotonic() + (4 if cold and consecutive_timeouts >= 3 else 1)
         try:
             container = Path(result['stdout'].strip())
             if not successful(result) or not container.is_absolute() or not container.is_dir():
@@ -249,6 +275,7 @@ def coordinate(simulator, output):
             if discovery.get('documentsPathSHA256') != path_hash:
                 discovery['generations'] += 1
             documents = candidate
+            cold = False
             discovery['containerFound'] = True
             try:
                 discovery['containerUUID'] = str(uuid.UUID(container.name))
@@ -262,6 +289,9 @@ def coordinate(simulator, output):
         receipt('waiting')
     while not stopped[0] and time.monotonic() < deadline:
         poll_started = time.monotonic()
+        if cold and consecutive_timeouts >= 3 and permissions_started():
+            cold = False
+            next_lookup = 0
         if documents is not None and not discovery['activeBinding']:
             # The isolated runner can bind the verified prewarm session while
             # Settings is in use, without issuing any command. Stop repeated
