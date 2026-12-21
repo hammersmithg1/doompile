@@ -370,6 +370,9 @@ jobs:
             filters+=("-only-testing:DoompileUITests/PreviewTests/testLibraryPreview")
             filters+=("-only-testing:DoompileUITests/PreviewTests/testOutlinePreview")
           fi
+          if [ "$PREVIEW_PLATFORM" = macos ] && [ "$PREVIEW_SCENARIO" = library ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testWindowResizePreview")
+          fi
           if [ "$PREVIEW_SCENARIO" = links ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testLinksPreview")
           fi
@@ -435,11 +438,13 @@ jobs:
           trap cleanup_preview EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
+          run_file='${{ steps.hydrate.outputs.xctestrun }}'
           if [ "$PREVIEW_PLATFORM" = ios ] && { [ "$PREVIEW_SCENARIO" = safari ] || [ "$PREVIEW_SCENARIO" = safari-recovery ]; }; then
+            python3 .agents/ci/preview_safari.py driver --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" --source "$run_file"
+            run_file="$PREVIEW_PRODUCTS/SafariTest.xctestrun"
             python3 .agents/ci/preview_safari.py coordinate --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" &
             coordinator=$!
           fi
-          run_file='${{ steps.hydrate.outputs.xctestrun }}'
           if [ "$PREVIEW_PLATFORM/$PREVIEW_SCENARIO" = ios/meeting ]; then
             node --import tsx scripts/preview-audio.ts "$run_file" > "$RUNNER_TEMP/preview-audio.log" &
             coordinator=$!

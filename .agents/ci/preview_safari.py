@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 import re
 import signal
 import subprocess
@@ -128,6 +129,48 @@ def prewarm(simulator, output):
     return 0 if ready else 1
 
 
+def verified_config(simulator, output):
+    session = read_session(simulator, output)
+    light = session.get('lightReadback', {})
+    if (session.get('schema') != 1 or session.get('ready') is not True
+            or light.get('exitCode') != 0 or light.get('timedOut') is not False
+            or light.get('appearance') != 'light'):
+        raise ValueError('Safari prewarm did not verify Light mode')
+    return {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator, 'appearance': 'light'}
+
+
+def prepare_driver(simulator, output, source):
+    """Pass only this verified Simulator session to a one-use XCTest configuration."""
+    if source is None or source.name != 'DoompilePreview-ios.xctestrun' or source.is_symlink():
+        raise ValueError('Expected the hydrated iOS preview driver')
+    config = verified_config(simulator, output)
+    data = plistlib.loads(source.read_bytes())
+    targets = []
+
+    def visit(value):
+        if isinstance(value, dict):
+            if 'TestBundlePath' in value:
+                targets.append(value)
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(data)
+    if len(targets) != 1 or not targets[0]['TestBundlePath'].endswith('/PlugIns/DoompileUITests.xctest'):
+        raise ValueError('Expected one Doompile UI test target')
+    environment = targets[0].setdefault('TestingEnvironmentVariables', {})
+    key = 'DOOMPILE_PREVIEW_SAFARI_SESSION'
+    if key in environment:
+        raise ValueError('The source driver must not contain a previous Safari session')
+    environment[key] = json.dumps(config, separators=(',', ':'))
+    # Preserve __TESTROOT__ relative paths and never change cached products.
+    with source.with_name('SafariTest.xctestrun').open('xb') as driver:
+        plistlib.dump(data, driver)
+    return 0
+
+
 def coordinate(simulator, output):
     """Launch Safari, then apply Dark through fixed actions in the live runner."""
     deadline = time.monotonic() + 710
@@ -136,16 +179,13 @@ def coordinate(simulator, output):
         stopped[0] = True
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    session = read_session(simulator, output)
-    if session.get('ready') is not True or session.get('lightReadback', {}).get('appearance') != 'light':
-        return 1
-    base = {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator}
+    config = verified_config(simulator, output)
+    base = {key: config[key] for key in ('schema', 'nonce', 'simulatorUDID')}
     documents = None
     discovery = {'lookups': 0, 'lookupTimeouts': 0, 'lookupFailures': 0,
                  'generations': 0, 'configPublications': 0,
                  'containerFound': False, 'configPresent': False, 'ignoredStaleRequests': 0,
                  'activeBinding': False}
-    config = {**base, 'appearance': 'light'}
     actions = {}
     processed = set()
     next_lookup = 0
@@ -199,8 +239,8 @@ def coordinate(simulator, output):
         receipt('waiting')
     while not stopped[0] and time.monotonic() < deadline:
         if discovery['activeBinding']:
-            # A fresh nonce/UDID request proves this live runner can read the
-            # published config. Observe its files without continuous simctl IPC.
+            # The verified request binds this runner to prewarm. Observe its
+            # files without continuous simctl IPC.
             if documents is None or not documents.is_dir():
                 discovery['activeBinding'] = False
                 documents = None
@@ -336,11 +376,14 @@ def failure_evidence(simulator, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('prewarm', 'coordinate', 'restore', 'failure'))
+    parser.add_argument('mode', choices=('prewarm', 'driver', 'coordinate', 'restore', 'failure'))
     parser.add_argument('--simulator', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--source', type=Path)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.mode == 'driver':
+        return prepare_driver(args.simulator, args.output, args.source)
     return {'prewarm': prewarm, 'coordinate': coordinate, 'restore': restore, 'failure': failure_evidence}[args.mode](args.simulator, args.output)
 
 

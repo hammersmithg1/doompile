@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 import unittest
@@ -106,8 +107,54 @@ class PreviewSafariTests(unittest.TestCase):
             'schema': 1, 'simulatorUDID': SIMULATOR, 'nonce': NONCE,
             'originalAppearance': 'dark', 'ready': True,
             'originalReadback': {'exitCode': 0, 'timedOut': False, 'appearance': 'dark'},
-            'lightReadback': {'appearance': 'light'},
+            'lightReadback': {'exitCode': 0, 'timedOut': False, 'appearance': 'light'},
         })
+
+    def test_one_use_session_reaches_only_the_verified_driver_before_any_container_lookup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            self.appearance_session(output)
+            source = output / 'DoompilePreview-ios.xctestrun'
+            target = {'TestBundlePath': '__TESTHOST__/PlugIns/DoompileUITests.xctest',
+                      'TestingEnvironmentVariables': {'KEEP': 'yes'}}
+            original = plistlib.dumps({'TestConfigurations': [{'TestTargets': [target]}]})
+            source.write_bytes(original)
+            with patch.object(safari.subprocess, 'run') as command:
+                self.assertEqual(safari.prepare_driver(SIMULATOR, output, source), 0)
+                command.assert_not_called()
+            self.assertEqual(source.read_bytes(), original)
+            driver = output / 'SafariTest.xctestrun'
+            copy = plistlib.loads(driver.read_bytes())
+            variables = copy['TestConfigurations'][0]['TestTargets'][0]['TestingEnvironmentVariables']
+            session = json.loads(variables.pop('DOOMPILE_PREVIEW_SAFARI_SESSION'))
+            self.assertEqual(session, {'nonce': NONCE, 'schema': 1, 'simulatorUDID': SIMULATOR, 'appearance': 'light'})
+            self.assertEqual(copy, plistlib.loads(original))
+            with self.assertRaises(FileExistsError):
+                safari.prepare_driver(SIMULATOR, output, source)
+
+    def test_no_driver_on_mismatched_host_invalid_readback_or_ambiguous_xctest_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            self.appearance_session(output)
+            prewarm = json.loads((output / 'safari-prewarm.json').read_text())
+            source = output / 'DoompilePreview-ios.xctestrun'
+            target = {'TestBundlePath': '__TESTHOST__/PlugIns/DoompileUITests.xctest'}
+            driver = output / 'SafariTest.xctestrun'
+            for change in ({'ready': False}, {'simulatorUDID': REQUEST}, {'nonce': 'wrong'}, {'schema': 2},
+                           {'originalReadback': {}}) + tuple({'lightReadback': {**prewarm['lightReadback'], **field}}
+                                                            for field in ({'timedOut': True}, {'exitCode': 1}, {'appearance': 'dark'})):
+                source.write_bytes(plistlib.dumps({'runner': target}))
+                safari.write_json(output, 'safari-prewarm.json', {**prewarm, **change})
+                with self.assertRaises(ValueError):
+                    safari.prepare_driver(SIMULATOR, output, source)
+                self.assertFalse(driver.exists())
+            self.appearance_session(output)
+            for targets in ([], [target, target], [{'TestBundlePath': '__TESTHOST__/Other.xctest'}],
+                            [{**target, 'TestingEnvironmentVariables': {'DOOMPILE_PREVIEW_SAFARI_SESSION': 'old'}}]):
+                source.write_bytes(plistlib.dumps({'TestTargets': targets}))
+                with self.assertRaises(ValueError):
+                    safari.prepare_driver(SIMULATOR, output, source)
+                self.assertFalse(driver.exists())
 
     def run_protocol(self, output, *, first_mutation=None, launch_exit=0, launch_stdout=b'com.apple.mobilesafari: 321',
                      launch_timeout=False, dark_mode='dark', dark_exit=0, setter_timeout=False, replace=False,
@@ -181,11 +228,19 @@ class PreviewSafariTests(unittest.TestCase):
             result = safari.coordinate(SIMULATOR, output)
         return result, calls, acknowledgements, json.loads((output / 'safari-appearance-coordinator.json').read_text())
 
-    def test_safari_runner_waits_during_read_only_setup_and_validates_before_writes(self):
+    def test_safari_runner_validates_before_writes_and_binds_the_live_bridge_before_commands(self):
         source = (ROOT / 'apps/native/PreviewTests.swift').read_text()
         probe = source.split('private func runSafariSearchPreview(', 1)[1].split('private func document()', 1)[0]
         self.assertIn('executionTimeAllowance = 180', probe)
         self.assertIn('XCTWaiter.wait(for: [configured], timeout: 8)', probe)
+        load = probe.split('func loadAppearanceSession()', 1)[1].split('func requestSafariDarkAppearance', 1)[0]
+        self.assertIn('environment["DOOMPILE_PREVIEW_SAFARI_SESSION"]', load)
+        self.assertIn('selected != actual', load)
+        self.assertIn('!nonceValid', load)
+        self.assertIn('config["appearance"] as? String != "light"', load)
+        action = probe.split('func requestSafariAction(', 1)[1]
+        self.assertLess(action.index('appearanceJSON("config")'), action.index('NSDictionary(dictionary: config).isEqual(to: published)'))
+        self.assertLess(action.index('XCTWaiter.wait(for: [configured]'), action.index('data.write(to: appearanceFile("request")'))
         setup = probe.split('func reveal(_ element:', 1)[1]
         self.assertLess(setup.index('environment["SIMULATOR_UDID"]'), setup.index('settings.activate()'))
         gate = setup.index('guard loadAppearanceSession() else { return }')

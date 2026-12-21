@@ -36,7 +36,7 @@ CASES = {
     ('macos', 'meeting'): ['testMeetingRecordingPreview'],
     ('macos', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
     ('macos', 'agenda'): ['testAgendaPreview', 'testPlanActionsPreview'],
-    ('macos', 'library'): ['testLibraryPreview', 'testOutlinePreview'],
+    ('macos', 'library'): ['testLibraryPreview', 'testOutlinePreview', 'testWindowResizePreview'],
     ('macos', 'links'): ['testLinksPreview'],
     ('macos', 'photo'): ['testPhotoPreview', 'testClipboardPreview', 'testPhotoCancellationPreview'],
 }
@@ -294,6 +294,9 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         self.assertIn('stop_preview_child "$coordinator" TERM', setup)
         self.assertLess(setup.index('stop_preview_child "$coordinator"'), setup.index('preview_safari.py restore'))
         self.assertIn('preview_safari.py coordinate', script)
+        configure = script.index('preview_safari.py driver --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" --source "$run_file"')
+        self.assertIn("run_file='${{ steps.hydrate.outputs.xctestrun }}'", script[:configure])
+        self.assertIn('run_file="$PREVIEW_PRODUCTS/SafariTest.xctestrun"', script[configure:script.index('preview_safari.py coordinate')])
         self.assertLess(script.index('preview_safari.py coordinate'), script.index('xcodebuild test-without-building'))
         fallback = re.search(r'- name: Restore global Safari preview appearance\n(.*?)(?=\n      - )', self.source, re.S)
         self.assertIsNotNone(fallback)

@@ -127,10 +127,12 @@ final class PreviewTests: XCTestCase {
             var recordedForeground = false
             func diagnostics(_ label: String, _ candidate: XCUIApplication) {
                 let state = candidate.state
-                // Background Settings AX snapshots took 23s in the measured
-                // failure. Capture only the active app's full failure hierarchy.
+                // Only collect a foreground native hierarchy. Safari may
+                // contain page text or an address marked with the query.
                 let detail: String
-                if state == .runningForeground && !recordedForeground {
+                if candidate === safari {
+                    detail = "Safari state=\(state.rawValue); \(name)"
+                } else if state == .runningForeground && !recordedForeground {
                     recordedForeground = true
                     detail = candidate.debugDescription
                 } else {
@@ -306,22 +308,18 @@ final class PreviewTests: XCTestCase {
         func loadAppearanceSession() -> Bool {
             if appearanceSession != nil { return true }
             let startedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
-            let configured = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                appearanceJSON("config") != nil
-            }, object: nil)
-            let delivered = XCTWaiter.wait(for: [configured], timeout: 8) == .completed
-            let file = appearanceFile("config")
-            let data = try? Data(contentsOf: file)
-            let config = appearanceJSON("config") ?? [:]
+            // The one-use .xctestrun is prepared after the host verifies
+            // Light mode. A cold simctl lookup can finish after this check.
+            let raw = ProcessInfo.processInfo.environment["DOOMPILE_PREVIEW_SAFARI_SESSION"]
+            let parsed = raw.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } as? [String: Any]
+            let config = parsed ?? [:]
             let selected = (config["simulatorUDID"] as? String).flatMap { UUID(uuidString: $0) }
             let actual = ProcessInfo.processInfo.environment["SIMULATOR_UDID"].flatMap { UUID(uuidString: $0) }
             let nonce = config["nonce"] as? String ?? ""
             let nonceValid = nonce.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil
             let branch: String
-            if !FileManager.default.fileExists(atPath: file.path) { branch = "config_missing" }
-            else if data == nil { branch = "config_unreadable" }
-            else if appearanceJSON("config") == nil { branch = "config_json_invalid" }
-            else if !delivered { branch = "delivery_timeout" }
+            if raw == nil { branch = "config_missing" }
+            else if parsed == nil { branch = "config_json_invalid" }
             else if config["schema"] as? Int != 1 { branch = "schema_invalid" }
             else if actual == nil { branch = "actual_simulator_missing_or_invalid" }
             else if selected == nil { branch = "selected_simulator_invalid" }
@@ -336,11 +334,10 @@ final class PreviewTests: XCTestCase {
             timing.lifetime = .keepAlways
             add(timing)
             guard branch == "ready" else {
-                let documents = file.deletingLastPathComponent()
+                let documents = appearanceFile("config").deletingLastPathComponent()
                 let pathHash = SHA256.hash(data: Data(documents.path.utf8)).map { String(format: "%02x", $0) }.joined()
-                let diagnostic: [String: Any] = ["branch": branch, "delivered": delivered,
-                    "configExists": FileManager.default.fileExists(atPath: file.path), "readable": data != nil,
-                    "jsonObject": appearanceJSON("config") != nil, "schemaMatches": config["schema"] as? Int == 1,
+                let diagnostic: [String: Any] = ["branch": branch, "configExists": raw != nil,
+                    "jsonObject": parsed != nil, "schemaMatches": config["schema"] as? Int == 1,
                     "actualSimulatorUDID": actual?.uuidString ?? "unavailable",
                     "selectedSimulatorUDID": selected?.uuidString ?? "unavailable",
                     "nonceFormatValid": nonceValid, "appearanceMatches": config["appearance"] as? String == "light",
@@ -387,6 +384,17 @@ final class PreviewTests: XCTestCase {
         func requestSafariAction(_ action: String) -> Bool {
             guard action == "launch_safari" || action == "dark",
                   loadAppearanceSession(), let config = appearanceSession else { return false }
+            // Bind the live Documents channel to the same nonce, simulator,
+            // schema and readback before requesting any host action.
+            let configured = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let published = appearanceJSON("config") else { return false }
+                return NSDictionary(dictionary: config).isEqual(to: published)
+            }, object: nil)
+            guard XCTWaiter.wait(for: [configured], timeout: 8) == .completed else {
+                fail("The live Safari bridge must match the verified prewarm session",
+                     "safari-bridge-session-mismatch", safari)
+                return false
+            }
             let requestID = UUID().uuidString
             let request: [String: Any] = ["schema": 1, "nonce": config["nonce"]!,
                 "simulatorUDID": config["simulatorUDID"]!, "requestID": requestID, "action": action]
@@ -680,11 +688,14 @@ final class PreviewTests: XCTestCase {
             }, object: nil)
             if XCTWaiter.wait(for: [ready], timeout: 3) == .completed, let ownedCard, let close {
                 let previousCount = allCards.count
+                let gigaAddress = NSPredicate(format:
+                    "(identifier == %@ OR label CONTAINS[c] %@ OR label CONTAINS[c] %@) AND value CONTAINS[c] %@",
+                    "URL", "Address", "Search", "giga.chat")
                 close.tap()
                 let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    let address = addressField()
-                    return !ownedCard.exists && allCards.count == previousCount - 1
-                        && (!address.exists || !(address.value as? String ?? "").contains("giga.chat"))
+                    !ownedCard.exists && allCards.count == previousCount - 1
+                        && !safari.textFields.matching(gigaAddress).firstMatch.exists
+                        && !safari.searchFields.matching(gigaAddress).firstMatch.exists
                 }, object: nil)
                 if XCTWaiter.wait(for: [closed], timeout: 3) == .completed {
                     ownsTab = false
@@ -723,14 +734,16 @@ final class PreviewTests: XCTestCase {
             }
             let list = control("agentic-search-settings")
             guard list.waitForExistence(timeout: 5) else { return false }
-            for _ in 0..<2 {
-                if option.exists && option.isHittable { break }
+            func actionable() -> Bool { option.exists && option.isEnabled && option.isHittable }
+            var ready = actionable()
+            for _ in 0..<2 where !ready {
                 if restoring { list.swipeDown() } else { list.swipeUp() }
+                ready = actionable()
             }
-            let actionable = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                option.exists && option.isHittable && option.isEnabled
-            }, object: nil)
-            guard XCTWaiter.wait(for: [actionable], timeout: 5) == .completed else { return false }
+            if !ready {
+                let available = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in actionable() }, object: nil)
+                guard XCTWaiter.wait(for: [available], timeout: 5) == .completed else { return false }
+            }
             if !restoring { restoreProvider = true }
             option.tap()
             let chosen = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in checked(option) }, object: nil)
@@ -894,7 +907,6 @@ final class PreviewTests: XCTestCase {
             return
         }
         // Require the verified prewarm session before the first settings write.
-        // Keep the entire lookup inside the original eight-second timeout.
         guard loadAppearanceSession() else { return }
         let alreadyEnabled = enabled.value as? String == "1"
             || (enabled.value as? NSNumber)?.boolValue == true
@@ -944,21 +956,42 @@ final class PreviewTests: XCTestCase {
             let cancels = safari.webViews.buttons.matching(NSPredicate(format: "label == %@", "Отменить"))
             let retry = retries.firstMatch
             let cancel = cancels.firstMatch
-            let status = safari.webViews.staticTexts[
-                "Не удалось передать запрос. Войдите в ГигаЧат и нажмите «Повторить»."].firstMatch
+            let timeoutText = "Не удалось передать запрос. Войдите в ГигаЧат и нажмите «Повторить»."
+            let readText = "Не удалось получить запрос из расширения. Нажмите «Повторить»."
+            let status = safari.webViews.staticTexts[timeoutText].firstMatch
+            let readFailure = safari.webViews.staticTexts[readText].firstMatch
+            let warning = safari.webViews.staticTexts.matching(NSPredicate(
+                format: "label IN %@", [timeoutText, readText])).firstMatch
+            let until = Date().addingTimeInterval(40)
+            // Only a failed read (before a transfer ID) can be retried on
+            // this article. Retrying a real form timeout opens the chat.
+            guard warning.waitForExistence(timeout: 40), dismissSafariIntroduction() else {
+                fail("The isolated article must report a recovery state", "safari-recovery-missing", safari)
+                return
+            }
+            let retried = readFailure.exists
+            if retried {
+                guard heading.exists && retries.count == 1 && cancels.count == 1 &&
+                        retry.isHittable && cancel.isHittable && readFailure.exists && !status.exists else {
+                    fail("The failed read must belong to this article", "safari-read-retry-unavailable", safari)
+                    return
+                }
+                evidence("safari-read-before-id", safari)
+                retry.tap()
+            }
             let recoveryReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                heading.exists && status.exists && retry.exists && retry.isHittable
+                status.exists && heading.exists && retry.exists && retry.isHittable
                     && cancel.exists && cancel.isHittable && retries.count == 1 && cancels.count == 1
             }, object: nil)
-            guard XCTWaiter.wait(for: [recoveryReady], timeout: 40) == .completed else {
+            guard XCTWaiter.wait(for: [recoveryReady], timeout: max(0, until.timeIntervalSinceNow)) == .completed else {
                 fail("The genuine article must expose the extension's actual timeout recovery",
-                     "safari-recovery-timeout-missing", safari)
+                     readFailure.exists ? "safari-read-unavailable" : "safari-recovery-timeout-missing", safari)
                 return
             }
             guard dismissSafariIntroduction() else { return }
             let observed = XCTAttachment(string: String(format:
-                "Real article timeout observed after %.2fs; pretty address=%@; exact article heading and timeout controls required. No form submission requested.",
-                Date().timeIntervalSince(started), addressField().value as? String ?? "<unavailable>"))
+                "Article timeout observed after %.2fs, retried pre-ID read=%d. No form submission requested.",
+                Date().timeIntervalSince(started), retried ? 1 : 0))
             observed.name = "safari-recovery-observation"
             observed.lifetime = .keepAlways
             add(observed)
@@ -977,7 +1010,7 @@ final class PreviewTests: XCTestCase {
             }
             cancel.tap()
             let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                !retry.exists && !cancel.exists && !status.exists
+                !retry.exists && !cancel.exists && !status.exists && !readFailure.exists
             }, object: nil)
             guard XCTWaiter.wait(for: [dismissed], timeout: 5) == .completed else {
                 fail("Cancel must remove the actual timeout recovery controls",
@@ -2236,19 +2269,26 @@ final class PreviewTests: XCTestCase {
 #endif
     }
 
-#if os(iOS)
     private func restoreFromTrash(_ title: String, sample: String) {
         XCTAssertFalse(control("undo-delete").exists)
+#if os(macOS)
+        tapControl("nav-profile")
+#else
         let search = control("nav-search")
         require(search, "return to profile from navigation")
         search.press(forDuration: 0.9)
+#endif
         require(control("theme-toggle"), "profile")
         let trash = control("trash")
         XCTAssertTrue(trash.waitForExistence(timeout: 10))
         let profile = app.scrollViews.containing(.button, identifier: "trash").firstMatch
         for _ in 0..<4 {
             if trash.isHittable { break }
+#if os(macOS)
+            profile.scroll(byDeltaX: 0, deltaY: -180)
+#else
             profile.swipeUp(velocity: .slow)
+#endif
         }
         tapControl("trash")
         let restore = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@",
@@ -2260,7 +2300,6 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 8), .completed)
         require(trash, "profile after restoring the archived item")
     }
-#endif
 
     /// Exercise both paths into the same ordinary note, starting with no data.
     func testLibraryPreview() {
@@ -2322,6 +2361,8 @@ final class PreviewTests: XCTestCase {
         tapControl("send-capture")
         let row = app.buttons.matching(NSPredicate(format: "label == %@", message)).firstMatch
         reveal(row, in: feed)
+        let original = row.identifier
+        XCTAssertTrue(original.hasPrefix("daily-capture-"))
 #if os(iOS)
         // Drive a horizontal gesture inside the real scroll view, including
         // restoring the same block before filing it into the long note.
@@ -2341,6 +2382,20 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(keyboard.frame.minY, keyboardTop, accuracy: 1)
         capture("preview-inbox-swiped-light")
         remove.tap()
+#else
+        let actions = "capture-actions-" + String(original.dropFirst("daily-capture-".count))
+        row.hover()
+        tapControl(actions)
+        tapControl("remove-capture")
+        require(control("cancel-remove-capture"), "cancel before changing the Inbox")
+        capture("preview-inbox-cancel-light")
+        tapControl("cancel-remove-capture")
+        require(row, "the same message after cancelling")
+        XCTAssertEqual(row.identifier, original)
+        XCTAssertFalse(control("undo-delete").exists)
+        tapControl(actions)
+        tapControl("remove-capture")
+#endif
         require(control("confirm-remove-capture"), "separate message confirmation")
         capture("preview-inbox-confirm-light")
         tapControl("confirm-remove-capture")
@@ -2349,6 +2404,8 @@ final class PreviewTests: XCTestCase {
         restoreFromTrash(message, sample: "preview-inbox-trash-light")
         tapControl("nav-daily")
         reveal(row, in: feed)
+        XCTAssertEqual(row.identifier, original)
+#if os(iOS)
         row.press(forDuration: 0.72)
 #else
         row.tap()
@@ -2379,6 +2436,74 @@ final class PreviewTests: XCTestCase {
         launch(dark: true, reset: true, awaitDailyEditor: false)
         XCTAssertFalse(row.exists)
     }
+
+#if os(macOS)
+    func testWindowResizePreview() {
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        let window = app.windows["Doompile"]
+        XCTAssertTrue(window.waitForExistence(timeout: 8))
+        let wide = window.frame.width
+        XCTAssertGreaterThanOrEqual(wide, 900)
+        let compact: CGFloat = 600
+        func resize(to width: CGFloat) {
+            let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: -1, dy: 0))
+            let end = edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0))
+            edge.click(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+            XCTAssertEqual(window.frame.width, width, accuracy: 3)
+        }
+        // The app saves the frame across launches. Never leave a compact
+        // sidebar in front of the next case's empty-state checks.
+        addTeardownBlock {
+            if window.exists && window.frame.width < 900 { resize(to: wide) }
+        }
+        let draft = "Список\nБилеты"
+        let field = control("daily-composer")
+        tapControl("daily-composer")
+        enter(draft, in: field)
+        assertInput("daily-composer", equals: draft)
+        tapControl("expand-draft")
+        assertDocument(draft)
+        resize(to: compact)
+        require(control("create-draft-note"), "local draft in a narrow window")
+        assertHidden("desktop-toggle-sidebar")
+        assertDocument(draft)
+        enter("!", in: document())
+        assertDocument(draft + "!")
+        capture("preview-window-draft-narrow-light")
+        resize(to: wide)
+        assertHidden("desktop-toggle-sidebar")
+        assertDocument(draft + "!")
+        capture("preview-window-draft-wide-light")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        assertInput("daily-composer", equals: draft + "!")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'")).count, 0)
+        tapControl("expand-draft")
+        assertDocument(draft + "!")
+        tapControl("create-draft-note")
+        assertDocument(draft + "!")
+        waitForSaved()
+
+        let query = "Билеты"
+        tapControl("desktop-search-input")
+        enter(query, in: control("desktop-search-input"))
+        assertInput("desktop-search-input", equals: query)
+        require(control("desktop-close-search"), "wide search")
+        resize(to: compact)
+        assertInput("desktop-search-input", equals: query)
+        require(control("desktop-close-search"), "narrow search")
+        capture("preview-window-search-narrow-light")
+        resize(to: wide)
+        assertInput("desktop-search-input", equals: query)
+        require(control("desktop-close-search"), "search returned to the sidebar")
+        capture("preview-window-search-wide-light")
+        tapControl("desktop-close-search")
+        assertHidden("desktop-close-search")
+        assertDocument(draft + "!")
+        capture("preview-window-document-return-light")
+    }
+#endif
 
     func testTaskSearchPreview() {
 #if os(iOS)
