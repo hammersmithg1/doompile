@@ -139,6 +139,63 @@ class PreviewSafariTests(unittest.TestCase):
             'lightReadback': {'exitCode': 0, 'timedOut': False, 'appearance': 'light'},
         })
 
+    def deferred_session(self, output, elapsed):
+        self.appearance_session(output)
+        session = json.loads((output / 'safari-prewarm.json').read_text())
+        safari.write_json(output, 'safari-installation.json', {'verified': True})
+        safari.write_json(output, 'safari-prewarm.json', {
+            **session, 'prewarmElapsedMs': elapsed, 'readiness': 'verified_appearance_before_settings_ui'})
+
+    def test_preparation_charges_both_the_original_readback_and_the_host_screenshot(self):
+        for elapsed in (4.1321, 60):
+            with self.subTest(elapsed=elapsed), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                safari.write_json(output, 'safari-installation.json', {'verified': True})
+                clock = [0]
+                def run(args, *, capture_output, timeout):
+                    if args[2] == 'ui':
+                        clock[0] += 3
+                        return subprocess.CompletedProcess(args, 0, b'light', b'')
+                    self.assertEqual(args[2], 'io')
+                    clock[0] = elapsed
+                    return subprocess.CompletedProcess(args, 0, b'', b'')
+                with patch.object(safari.subprocess, 'run', side_effect=run), \
+                        patch.object(safari.time, 'monotonic', side_effect=lambda: clock[0]):
+                    self.assertEqual(safari.prewarm(SIMULATOR, output, defer_settings=True), int(elapsed == 60))
+                if elapsed == 60:
+                    with self.assertRaises(ValueError):
+                        safari.verified_config(SIMULATOR, output)
+                else:
+                    self.assertEqual(safari.verified_config(SIMULATOR, output)['prewarmElapsedMs'], 4133)
+        for missing in (None, True, 1.5, -1, 60_000):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
+                self.deferred_session(Path(directory), missing)
+                with self.assertRaises(ValueError):
+                    safari.verified_config(SIMULATOR, Path(directory))
+
+    def test_safari_requires_both_tests_same_session_and_combined_setup_within_one_minute(self):
+        def passed(case, seconds):
+            return f"Test Case '-[DoompileUITests.PreviewTests testSafari{case}Preview]' passed ({seconds} seconds)."
+        settings, search, recovery = passed("Permissions", "57.997"), passed("Search", 180), passed("SearchRecovery", "168.7")
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            self.deferred_session(output, 2003)
+            def run(lines, scenario="safari", **changes):
+                safari.write_json(output, 'safari-appearance-coordinator.json', {
+                    'schema': 1, 'nonce': NONCE, 'simulatorUDID': SIMULATOR, 'status': 'applied',
+                    'actions': {name: {'status': 'applied'} for name in ('launch_safari', 'dark')}, **changes})
+                (output / 'test.log').write_text('\n'.join(lines))
+                return safari.check_cases(SIMULATOR, output, scenario)
+            self.assertEqual(run([settings, search]), 0)
+            self.assertEqual(run([settings, recovery], 'safari-recovery'), 0)
+            for lines in ([settings], [search], [search, settings], [settings, recovery], [settings, search, search],
+                          [passed("Permissions", "57.998"), search], [settings, passed("Search", "180.001")]):
+                with self.subTest(lines=lines), self.assertRaises(ValueError):
+                    run(lines)
+            for rejected in ({'nonce': 'stale'}, {'simulatorUDID': REQUEST}, {'actions': {}}, {'status': 'failed'}):
+                with self.subTest(rejected=rejected), self.assertRaises(ValueError):
+                    run([settings, search], **rejected)
+
     def test_one_use_session_reaches_only_the_verified_driver_before_any_container_lookup(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
@@ -188,8 +245,11 @@ class PreviewSafariTests(unittest.TestCase):
     def run_protocol(self, output, *, first_mutation=None, launch_exit=0, launch_stdout=b'com.apple.mobilesafari: 321',
                      launch_timeout=False, dark_mode='dark', dark_exit=0, setter_timeout=False, replace=False,
                      wait_after_launch=False, stopped=False, clocked=False, delayed_container=False,
-                     binding_nonce=None, set_seconds=8, read_seconds=None):
-        self.appearance_session(output)
+                     binding_nonce=None, set_seconds=8, read_seconds=None, grant_receipt=None):
+        if grant_receipt is not None:
+            self.deferred_session(output, 3005)
+        else:
+            self.appearance_session(output)
         first, second = output / REQUEST, output / SIMULATOR
         first.mkdir(); second.mkdir()
         current, clock, calls, handlers = [first], [100.0], [], {}
@@ -201,6 +261,8 @@ class PreviewSafariTests(unittest.TestCase):
         def write_json(path, name, value):
             original_write(path, name, value)
             if name.endswith('config.json') and path == first / 'Documents':
+                if grant_receipt is not None and grant_receipt != 'absent':
+                    original_write(path, safari.APPEARANCE_PREFIX + 'permissions.json', {**value, **grant_receipt})
                 if binding_nonce is not None:
                     original_write(path, safari.APPEARANCE_PREFIX + 'binding.json', {**value, 'nonce': binding_nonce})
                 else:
@@ -270,6 +332,19 @@ class PreviewSafariTests(unittest.TestCase):
             result = safari.coordinate(SIMULATOR, output)
         return result, calls, acknowledgements, json.loads((output / 'safari-appearance-coordinator.json').read_text())
 
+    def test_live_launch_and_dark_require_the_settings_receipt_for_the_exact_deferred_session(self):
+        for receipt in ({}, 'absent', {'nonce': 'old'}, {'simulatorUDID': REQUEST}, {'prewarmElapsedMs': 0}):
+            with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as directory:
+                result, calls, acks, _ = self.run_protocol(Path(directory), grant_receipt=receipt)
+                self.assertEqual(result, int(bool(receipt)))
+                self.assertEqual(acks[0][0]['status'], 'rejected' if receipt else 'applied')
+                self.assertEqual(sum(call[2] == 'launch' for call in calls), int(not receipt))
+        with tempfile.TemporaryDirectory() as directory:
+            result, calls, acks, _ = self.run_protocol(Path(directory), grant_receipt={}, replace=True)
+            self.assertEqual(result, 1)
+            self.assertEqual([ack['status'] for ack, _ in acks], ['applied', 'rejected'])
+            self.assertFalse(any(call[2] == 'ui' for call in calls))
+
     def test_safari_runner_validates_before_writes_and_binds_the_live_bridge_before_commands(self):
         source = (ROOT / 'apps/native/PreviewTests.swift').read_text()
         probe = source.split('private func runSafariSearchPreview(', 1)[1].split('private func document()', 1)[0]
@@ -297,7 +372,14 @@ class PreviewSafariTests(unittest.TestCase):
         self.assertLess(setup.index('allow(websites)'), setup.index('guard prepareSafariNavigation()'))
         self.assertIn('appearanceFile("binding")', load)
         self.assertIn('guard chooseProvider(restoring: false)', setup)
-        self.assertIn('if !openedByApp { settings.activate() }', setup)
+        self.assertIn('executionTimeAllowance = 60', probe)
+        self.assertIn('Double(60_000 - prewarmMs)', setup)
+        self.assertLess(setup.index('allow(websites)'), setup.index('proof.write(to: receipt'))
+        self.assertLess(setup.index('granted.exists'), setup.index('proof.write(to: receipt'))
+        self.assertLess(setup.index('isEqual(to: granted)'), setup.index('app.launch()'))
+        self.assertIn('address.host?.lowercased() == "giga.chat"', probe)
+        self.assertIn(r'display.hasPrefix("\u{200E}")', probe)
+        self.assertIn('!isGigaAddress("giga.chat.invalid")', probe)
 
     def test_safari_retries_only_a_failed_read_and_isolates_the_article_from_the_redirect(self):
         source = (ROOT / 'apps/native/PreviewTests.swift').read_text()

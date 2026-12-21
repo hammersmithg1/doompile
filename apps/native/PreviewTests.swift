@@ -90,19 +90,28 @@ final class PreviewTests: XCTestCase {
 #if os(iOS)
     /// Exercise the installed extension in Safari itself, including user grants.
     /// The synthetic query and its tab belong to this isolated Simulator only.
+    func testSafariPermissionsPreview() {
+        runSafariSearchPreview(.permissions)
+    }
+
     func testSafariSearchPreview() {
-        runSafariSearchPreview(recovery: false)
+        runSafariSearchPreview(.search)
     }
 
     func testSafariSearchRecoveryPreview() {
-        runSafariSearchPreview(recovery: true)
+        runSafariSearchPreview(.recovery)
     }
 
-    private func runSafariSearchPreview(recovery: Bool) {
-        // The probe owns only its disposable Simulator's provider and new tabs.
-        // Restore the provider explicitly, including on an early failure.
+    private enum SafariStage { case permissions, search, recovery }
+
+    private func runSafariSearchPreview(_ stage: SafariStage) {
+        // Both cases run serially against one disposable Simulator. XCTest
+        // rounds timeout allowances to minutes. Charge the real prewarm and
+        // Settings durations together here and again against the host log.
         skipsContainingAppLifecycle = true
-        executionTimeAllowance = 180
+        if stage == .permissions { executionTimeAllowance = 60 }
+        else { executionTimeAllowance = 180 }
+        let recovery = stage == .recovery
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         let articleHeading = "GigaChat 3.5 Reasoning: Russia’s first open-weights reasoning model"
@@ -979,12 +988,125 @@ final class PreviewTests: XCTestCase {
             return
         }
         guard loadAppearanceSession() else { return }
+        guard let session = appearanceSession,
+              let prewarmMs = session["prewarmElapsedMs"] as? Int, (0..<60_000).contains(prewarmMs) else {
+            XCTFail("Safari requires the time charged to this Simulator's verified prewarm")
+            return
+        }
+        let receipt = appearanceFile("permissions")
+        if stage == .permissions {
+            func withinSetupBudget() -> Bool {
+                guard Date().timeIntervalSince(startedAt) * 1000 <= Double(60_000 - prewarmMs) else {
+                    fail("Settings exceeded the shared prewarm budget", "safari-setup-timeout", settings)
+                    return false
+                }
+                return true
+            }
+            // Only the Settings UI can issue the grant. Visit its real list
+            // once, before the interactions in Doompile and Safari.
+            guard withinSetupBudget() else { return }
+            guard !FileManager.default.fileExists(atPath: receipt.path) else {
+                XCTFail("The disposable Simulator must start without a previous grant receipt")
+                return
+            }
+            settings.activate()
+            guard settings.wait(for: .runningForeground, timeout: 10) else {
+                fail("System Settings must reach the foreground",
+                     "safari-settings-foreground-missing", settings)
+                return
+            }
+            let extensionRow = settings.staticTexts.matching(NSPredicate(format:
+                "label == %@", extensionName)).firstMatch
+            let enabled = settings.switches["Allow Extension"].firstMatch
+            func correctDetail() -> Bool {
+                settings.navigationBars[extensionName].exists && row("Doompile").exists && enabled.exists
+            }
+            if !extensionRow.exists {
+                let settingsList = settings.collectionViews.firstMatch
+                guard settingsList.exists || settingsList.waitForExistence(timeout: 10) else {
+                    fail("Settings must expose its list", "safari-settings-unavailable", settings)
+                    return
+                }
+                let appsButton = settings.buttons.matching(NSPredicate(format:
+                    "identifier == %@ OR label == %@", "com.apple.settings.apps", "Apps")).firstMatch
+                let apps = appsButton.exists ? appsButton : settings.cells.staticTexts["Apps"].firstMatch
+                guard reveal(apps, "Apps", swipes: 5, budget: 18) else { return }
+                apps.tap()
+                let safariButton = settings.buttons.matching(NSPredicate(format:
+                    "identifier == %@ OR label == %@", "com.apple.mobilesafari", "Safari")).firstMatch
+                let safariSettings = safariButton.exists ? safariButton : settings.cells.staticTexts["Safari"].firstMatch
+                guard reveal(safariSettings, "Safari", swipes: 8, budget: 25) else { return }
+                safariSettings.tap()
+                guard reveal(row("Extensions"), "Extensions", swipes: 5, budget: 15) else { return }
+                row("Extensions").tap()
+            }
+            guard extensionRow.exists || extensionRow.waitForExistence(timeout: 15) else {
+                fail("The embedded extension must appear in Safari Settings", "safari-extension-missing", settings)
+                return
+            }
+            evidence("safari-extension-listed", settings)
+            let direct = settings.navigationBars[extensionName].exists
+            if !direct { extensionRow.tap() }
+            let detail = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in correctDetail() }, object: nil)
+            guard XCTWaiter.wait(for: [detail], timeout: 10) == .completed else {
+                fail("Verify the host and extension before enabling its switch", "safari-extension-detail", settings)
+                return
+            }
+            let alreadyEnabled = enabled.value as? String == "1"
+                || (enabled.value as? NSNumber)?.boolValue == true
+            guard withinSetupBudget() else { return }
+            if !alreadyEnabled {
+                // Settings exposes the full row and its nested UISwitch as two
+                // switches. The row's center missed the actual control at x305–368
+                // in the captured hierarchy; tap the nested control itself.
+                let actualSwitch = enabled.switches.firstMatch
+                (actualSwitch.exists ? actualSwitch : enabled).tap()
+            }
+            let extensionEnabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                enabled.exists && (enabled.value as? String == "1"
+                    || (enabled.value as? NSNumber)?.boolValue == true)
+            }, object: nil)
+            guard XCTWaiter.wait(for: [extensionEnabled], timeout: 5) == .completed else {
+                fail("Safari's actual extension switch must become enabled before granting websites",
+                     "safari-extension-not-enabled", settings)
+                return
+            }
+            // Current Agentic Search requests one <all_urls> grant. Fresh Settings
+            // has no per-domain entry until the user separately changes a site.
+            let websites = settings.staticTexts.matching(NSPredicate(format:
+                "label IN %@", ["Other Websites", "All Websites"])).firstMatch
+            guard reveal(websites, "website-permission", swipes: 3, budget: 10), withinSetupBudget(), allow(websites) else { return }
+            // The granted value must be back on the extension detail,
+            // not merely the Allow choice on the preceding page.
+            let granted = settings.descendants(matching: .any).matching(NSPredicate(
+                format: "label == %@ OR value == %@ OR label IN %@",
+                "Allow", "Allow", ["All Websites, Allow", "Other Websites, Allow"])).firstMatch
+            guard correctDetail(), websites.exists, granted.exists || granted.waitForExistence(timeout: 3) else {
+                fail("Settings must display Allow on the website permission row",
+                     "safari-website-grant-unconfirmed", settings)
+                return
+            }
+            evidence("safari-extension-enabled", settings)
+            guard withinSetupBudget() else { return }
+            do {
+                let proof = try JSONSerialization.data(withJSONObject: session)
+                try proof.write(to: receipt, options: .atomic)
+            } catch {
+                fail("The verified permission setup must reach the same Safari probe",
+                     "safari-permission-receipt-failed", settings)
+            }
+            return
+        }
+        // Never start from a skipped Settings case or another installation.
+        // The host checks this same receipt on both live requests.
+        guard let granted = appearanceJSON("permissions"),
+              NSDictionary(dictionary: session).isEqual(to: granted) else {
+            XCTFail("Safari needs this session's completed Settings preview")
+            return
+        }
         hostLaunched = true
         app.launchArguments = ["--doompile-review", "--doompile-light", "--doompile-reset"]
         app.launch()
-        // Follow the same path as the user. Commit the explicit selection
-        // while Doompile is in front, then visit Settings only once. The
-        // defer above owns restoration from the moment we tap the provider.
         guard chooseProvider(restoring: false) else {
             fail("A fresh review profile must select GigaChat before either Safari probe",
                  "safari-provider-selection-failed", app)
@@ -994,83 +1116,24 @@ final class PreviewTests: XCTestCase {
             fail("The review profile must provide its Safari settings", "safari-profile-missing", app)
             return
         }
-        // iOS 26.2 can open this extension's own detail directly from
-        // Doompile. Older systems expose only the manual Settings route.
+        // Record the system route separately. The verified manual Settings
+        // flow above is required even if this OS cannot open a direct link.
         let permissions = app.buttons["agentic-search-permissions"].firstMatch
-        if permissions.exists && permissions.isHittable { permissions.tap() }
-        let openedByApp = settings.wait(for: .runningForeground, timeout: 5)
-        if !openedByApp { settings.activate() }
-        guard settings.wait(for: .runningForeground, timeout: 10) else {
-            fail("System Settings must reach the foreground",
-                 "safari-settings-foreground-missing", settings)
+        let attempted = permissions.exists && permissions.isHittable
+        if #available(iOS 26.2, *), !attempted {
+            fail("The profile must expose its supported Safari settings command",
+                 "safari-settings-command-unavailable", app)
             return
         }
-        let extensionRow = settings.staticTexts.matching(NSPredicate(format:
-            "label == %@", extensionName)).firstMatch
-        let enabled = settings.switches["Allow Extension"].firstMatch
-        func correctDetail() -> Bool {
-            settings.navigationBars[extensionName].exists && row("Doompile").exists && enabled.exists
-        }
-        if !extensionRow.exists && !extensionRow.waitForExistence(timeout: 3) {
-            let settingsList = settings.collectionViews.firstMatch
-            guard settingsList.exists || settingsList.waitForExistence(timeout: 10) else {
-                fail("Settings must expose its list", "safari-settings-unavailable", settings)
-                return
-            }
-            let appsButton = settings.buttons.matching(NSPredicate(format:
-                "identifier == %@ OR label == %@", "com.apple.settings.apps", "Apps")).firstMatch
-            let apps = appsButton.exists ? appsButton : settings.cells.staticTexts["Apps"].firstMatch
-            guard reveal(apps, "Apps", swipes: 5, budget: 18) else { return }
-            apps.tap()
-            let safariButton = settings.buttons.matching(NSPredicate(format:
-                "identifier == %@ OR label == %@", "com.apple.mobilesafari", "Safari")).firstMatch
-            let safariSettings = safariButton.exists ? safariButton : settings.cells.staticTexts["Safari"].firstMatch
-            guard reveal(safariSettings, "Safari", swipes: 8, budget: 25) else { return }
-            safariSettings.tap()
-            guard reveal(row("Extensions"), "Extensions", swipes: 5, budget: 15) else { return }
-            row("Extensions").tap()
-        }
-        guard extensionRow.exists || extensionRow.waitForExistence(timeout: 15) else {
-            fail("The embedded extension must appear in Safari Settings", "safari-extension-missing", settings)
-            return
-        }
-        evidence("safari-extension-listed", settings)
-        let direct = settings.navigationBars[extensionName].exists
-        if !direct { extensionRow.tap() }
-        let detail = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in correctDetail() }, object: nil)
-        guard XCTWaiter.wait(for: [detail], timeout: 10) == .completed else {
-            fail("Verify the host and extension before enabling its switch", "safari-extension-detail", settings)
-            return
-        }
+        if attempted { permissions.tap() }
+        let openedByApp = attempted && settings.wait(for: .runningForeground, timeout: 5)
+        let direct = openedByApp && settings.navigationBars[extensionName].exists
+            && row("Doompile").exists && settings.switches["Allow Extension"].exists
         let route = XCTAttachment(string:
-            "System Settings foreground verified. Opened by app: \(openedByApp). Extension detail direct: \(direct).")
+            "System Settings foreground verified. Profile command: \(attempted). Opened by app: \(openedByApp). Extension detail direct: \(direct).")
         route.name = "safari-settings-navigation"
         route.lifetime = .keepAlways
         add(route)
-        let alreadyEnabled = enabled.value as? String == "1"
-            || (enabled.value as? NSNumber)?.boolValue == true
-        if !alreadyEnabled {
-            // Settings exposes the full row and its nested UISwitch as two
-            // switches. The row's center missed the actual control at x305–368
-            // in the captured hierarchy; tap the nested control itself.
-            let actualSwitch = enabled.switches.firstMatch
-            (actualSwitch.exists ? actualSwitch : enabled).tap()
-        }
-        let extensionEnabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            enabled.exists && (enabled.value as? String == "1"
-                || (enabled.value as? NSNumber)?.boolValue == true)
-        }, object: nil)
-        guard XCTWaiter.wait(for: [extensionEnabled], timeout: 5) == .completed else {
-            fail("Safari's actual extension switch must become enabled before granting websites",
-                 "safari-extension-not-enabled", settings)
-            return
-        }
-        // Current Agentic Search requests one <all_urls> grant. Fresh Settings
-        // has no per-domain entry until the user separately changes a site.
-        let websites = settings.staticTexts.matching(NSPredicate(format:
-            "label IN %@", ["Other Websites", "All Websites"])).firstMatch
-        guard reveal(websites, "website-permission", swipes: 3, budget: 10), allow(websites) else { return }
-        evidence("safari-extension-enabled", settings)
         let token = "doompile-safari-probe-" + UUID().uuidString.lowercased()
         guard prepareSafariNavigation() else { return }
         ownsTab = true
@@ -1171,11 +1234,27 @@ final class PreviewTests: XCTestCase {
         }
         // Review the stable public article before any authentication
         // redirects. It must load fully enough to expose its own heading.
+        // Safari's compact address accessibility value prefixes a host
+        // with U+200E. Strip only that formatting mark. Do not accept
+        // a matching substring in an unrelated hostname or query.
+        func isGigaAddress(_ display: String) -> Bool {
+            let value = display.hasPrefix("\u{200E}") ? String(display.dropFirst()) : display
+            let url = value.contains("://") ? value : "https://" + value
+            guard let address = URLComponents(string: url),
+                  address.scheme?.lowercased() == "https",
+                  address.user == nil, address.password == nil, address.port == nil
+            else { return false }
+            return address.host?.lowercased() == "giga.chat"
+        }
         func onGigaChat() -> Bool {
             guard let field = try? addressField().snapshot(),
                   let value = field.value as? String else { return false }
-            let url = value.contains("://") ? value : "https://" + value
-            return URL(string: url)?.host?.lowercased() == "giga.chat"
+            return isGigaAddress(value)
+        }
+        guard isGigaAddress("\u{200E}giga.chat"), isGigaAddress("https://giga.chat/blog"),
+              !isGigaAddress("giga.chat.invalid"), !isGigaAddress("example.invalid/?q=giga.chat") else {
+            fail("Safari's displayed hostname must match the exact destination", "safari-url-check-failed", safari)
+            return
         }
         safari.open(URL(string: "https://giga.chat/blog/en/posts/gigachat-3-5-reasoning")!)
         let article = safari.webViews.firstMatch

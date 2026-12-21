@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import plistlib
 import re
@@ -82,8 +83,9 @@ def read_session(simulator, output):
 
 def prewarm(simulator, output, *, defer_settings=False):
     # The standalone Settings launch + native screen capture share 60 s.
-    # A UI-driven preview can instead open Settings from the review profile.
-    deadline = time.monotonic() + 60
+    # The UI-driven preview spends only the rest of that minute in Settings.
+    started = time.monotonic()
+    deadline = started + 60
     evidence = {'schema': 1, 'bundleIdentifier': SETTINGS, 'budgetSeconds': 60,
                 'simulatorUDID': simulator, 'nonce': uuid.uuid4().hex}
     try:
@@ -121,8 +123,11 @@ def prewarm(simulator, output, *, defer_settings=False):
                         reason='settings_deferred_to_ui', safariLaunchDeferred=True,
                         settingsLaunch={'bundleIdentifier': SETTINGS, 'deferred': True, 'ready': False})
         evidence['screenshot'] = screenshot(simulator, output, 'safari-prewarm.png', deadline)
+        evidence['prewarmElapsedMs'] = math.ceil((time.monotonic() - started) * 1000)
+        if evidence['prewarmElapsedMs'] >= 60_000:
+            evidence.update(ready=False, reason='settings_budget_exhausted')
         write_json(output, 'safari-prewarm.json', evidence)
-        return 0
+        return 0 if evidence['ready'] else 1
     # Keep Safari out of the background while Settings grants take >30s.
     # The active runner requests Safari's public CLI launch just in time.
     result = command(['xcrun', 'simctl', 'launch', simulator, SETTINGS], deadline, reserve=10)
@@ -145,11 +150,16 @@ def verified_config(simulator, output):
             or light.get('exitCode') != 0 or light.get('timedOut') is not False
             or light.get('appearance') != 'light'):
         raise ValueError('Safari prewarm did not verify Light mode')
+    config = {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator, 'appearance': 'light'}
     if session.get('readiness') == 'verified_appearance_before_settings_ui':
         installed = json.loads((output / 'safari-installation.json').read_text())
         if installed.get('verified') is not True:
             raise ValueError('The UI-driven Safari preview requires a verified installation')
-    return {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator, 'appearance': 'light'}
+        elapsed = session.get('prewarmElapsedMs')
+        if type(elapsed) is not int or not 0 <= elapsed < 60_000:
+            raise ValueError('Missing or exhausted Settings setup budget')
+        config['prewarmElapsedMs'] = elapsed
+    return config
 
 
 def prepare_driver(simulator, output, source):
@@ -303,6 +313,12 @@ def coordinate(simulator, output):
         ack = {**base, 'action': action if action in ('launch_safari', 'dark') else 'unsupported',
                'requestID': request_id if valid_id else None, 'status': 'rejected'}
         request_documents = documents
+        if 'prewarmElapsedMs' in config:
+            try:
+                granted = json.loads((request_documents / (APPEARANCE_PREFIX + 'permissions.json')).read_text())
+                valid = valid and granted == config
+            except (OSError, ValueError):
+                valid = False
         if valid and ordered and not stopped[0]:
             discovery['activeBinding'] = True
             if action == 'launch_safari':
@@ -344,6 +360,29 @@ def coordinate(simulator, output):
         processed.add(request_id)
     receipt('stopped' if stopped[0] else 'timeout')
     return 0 if stopped[0] else 1
+
+
+def check_cases(simulator, output, scenario):
+    """Count both named tests and charge complete Settings time, including teardown."""
+    config = verified_config(simulator, output)
+    warm = config['prewarmElapsedMs']
+    check = {'safari': 'testSafariSearchPreview', 'safari-recovery': 'testSafariSearchRecoveryPreview'}[scenario]
+    coordinator = json.loads((output / 'safari-appearance-coordinator.json').read_text())
+    if (any(coordinator.get(k) != config[k] for k in ('nonce', 'simulatorUDID', 'schema'))
+            or coordinator.get('status') != 'applied'
+            or any(coordinator.get('actions', {}).get(k, {}).get('status') != 'applied'
+                   for k in ('launch_safari', 'dark'))):
+        raise ValueError('Expected launch and Dark in the same Safari session')
+    log = (output / 'test.log').read_text(errors='replace')
+    cases = re.findall(r"^Test Case '-\[DoompileUITests\.PreviewTests (testSafari\w+)\]' passed "
+                       r"\((\d+)(?:\.(\d{1,3}))? seconds\)\.$", log, re.M)
+    if [name for name, _, _ in cases] != ['testSafariPermissionsPreview', check]:
+        raise ValueError('Expected both Safari stages once in the same invocation')
+    settings, probe = [int(s) * 1000 + int(ms.ljust(3, '0')) for _, s, ms in cases]
+    if not 0 < settings <= 60_000 - warm or not 0 < probe <= 180_000:
+        raise ValueError('Safari setup or interaction exceeded its budget')
+    print(f'Verified Safari setup {warm} + {settings} ms, interaction {probe} ms')
+    return 0
 
 
 def restore(simulator, output):
@@ -405,16 +444,21 @@ def failure_evidence(simulator, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('prewarm', 'driver', 'coordinate', 'restore', 'failure'))
+    parser.add_argument('mode', choices=('prewarm', 'driver', 'coordinate', 'check', 'restore', 'failure'))
     parser.add_argument('--simulator', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--source', type=Path)
+    parser.add_argument('--scenario', choices=('safari', 'safari-recovery'))
     parser.add_argument('--defer-settings', action='store_true',
                         help='Verify the session now and open system Settings once through the UI test')
     args = parser.parse_args()
     if args.defer_settings and args.mode != 'prewarm':
         parser.error('--defer-settings applies only to prewarm')
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.mode == 'check':
+        if not args.scenario:
+            parser.error('check requires --scenario')
+        return check_cases(args.simulator, args.output, args.scenario)
     if args.mode == 'driver':
         return prepare_driver(args.simulator, args.output, args.source)
     if args.mode == 'prewarm':

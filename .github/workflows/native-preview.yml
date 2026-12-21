@@ -397,6 +397,9 @@ jobs:
           if [ "$PREVIEW_SCENARIO" = meeting ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testMeetingRecordingPreview")
           fi
+          if [ "$PREVIEW_SCENARIO" = safari ] || [ "$PREVIEW_SCENARIO" = safari-recovery ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testSafariPermissionsPreview")
+          fi
           if [ "$PREVIEW_SCENARIO" = safari ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testSafariSearchPreview")
           fi
@@ -473,6 +476,9 @@ jobs:
           xcrun xcresulttool get test-results summary --path "$PREVIEW_OUTPUT/Preview.xcresult" \
             > "$PREVIEW_OUTPUT/tests.json"
           test "${probe_status:-0}" -eq 0
+          if [ "$PREVIEW_SCENARIO" = safari ] || [ "$PREVIEW_SCENARIO" = safari-recovery ]; then
+            python3 .agents/ci/preview_safari.py check --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" --scenario "$PREVIEW_SCENARIO"
+          fi
           python3 - "$PREVIEW_OUTPUT/tests.json" "${#filters[@]}" <<'PY'
           import json, sys
           summary = json.load(open(sys.argv[1]))

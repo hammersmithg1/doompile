@@ -27,8 +27,8 @@ CASES = {
     ('ios', 'links'): ['testLinksPreview'],
     ('ios', 'photo'): ['testPhotoPreview', 'testPhotoRecoveryPreview'],
     ('ios', 'share'): ['testSharePreview'],
-    ('ios', 'safari'): ['testSafariSearchPreview'],
-    ('ios', 'safari-recovery'): ['testSafariSearchRecoveryPreview'],
+    ('ios', 'safari'): ['testSafariPermissionsPreview', 'testSafariSearchPreview'],
+    ('ios', 'safari-recovery'): ['testSafariPermissionsPreview', 'testSafariSearchRecoveryPreview'],
     ('macos', 'daily'): ['testDailyPreview', 'testDailyComposerPreview'],
     ('macos', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('macos', 'editor'): ['testEditorPreview', 'testMessageBoundaryPreview'],
@@ -294,6 +294,9 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         self.assertIn('stop_preview_child "$coordinator" TERM', setup)
         self.assertLess(setup.index('stop_preview_child "$coordinator"'), setup.index('preview_safari.py restore'))
         self.assertIn('preview_safari.py coordinate', script)
+        verify = script.index('preview_safari.py check --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" --scenario "$PREVIEW_SCENARIO"')
+        self.assertLess(script.index('xcodebuild test-without-building'), verify)
+        self.assertLess(verify, script.index('python3 - "$PREVIEW_OUTPUT/tests.json"'))
         configure = script.index('preview_safari.py driver --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" --source "$run_file"')
         self.assertIn("run_file='${{ steps.hydrate.outputs.xctestrun }}'", script[:configure])
         self.assertIn('run_file="$PREVIEW_PRODUCTS/SafariTest.xctestrun"', script[configure:script.index('preview_safari.py coordinate')])
