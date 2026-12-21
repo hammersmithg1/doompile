@@ -1233,6 +1233,8 @@ export function DailyInbox(props: DailyInboxProps) {
   const holding = !!recordingState.held && recordingState.phase !== "idle";
   const [composerFocused, setComposerFocused] = useState(false);
   const [bodyFocused, setBodyFocused] = useState(false);
+  const [returningToInbox, setReturningToInbox] = useState<string | null>(null);
+  const transferringFocus = returningToInbox === date && active && !composerFocused && !bodyFocused && !transport && !structured;
   const holdKeyboardDuringSwipe = Platform.OS === "ios" && composerFocused;
   const [availableHeight, setAvailableHeight] = useState(0);
   const shortViewport = availableHeight > 0 && availableHeight < 490;
@@ -1249,7 +1251,8 @@ export function DailyInbox(props: DailyInboxProps) {
   const stacked = !structured && !desktop && viewportWidth < 430 && longDraft;
   // In a browser, pressing a feed action blurs the field before the click.
   // Expanding the week on blur would move that action out from under the pointer.
-  const compactCalendar = !desktop && shortViewport && (Platform.OS === "web" || composerFocused || bodyFocused);
+  const compactCalendar = !desktop && shortViewport &&
+    (Platform.OS === "web" || composerFocused || bodyFocused || transferringFocus);
   // Keep the first inbox row in reach above the keyboard. Grow further when
   // we have the space, including on a phone with an external keyboard.
   const fiveLines = 5 * composerLineHeight + composerInsets;
@@ -1789,6 +1792,27 @@ export function DailyInbox(props: DailyInboxProps) {
       focusComposer();
     }
   }, [active, date, transport, command, week, meetingDay, editingEvent, options, capture, bodyFocused, session.taskInputs]);
+  // During an explicit transfer, mount the iOS input without first showing it
+  // above the outgoing WKWebView accessory. Its native focus event reveals it.
+  useLayoutEffect(() => {
+    if (!returningToInbox) return;
+    const reveal = () => setReturningToInbox(null);
+    if (!transferringFocus) return reveal();
+    const hidden = Keyboard.addListener("keyboardDidHide", reveal);
+    // A refused UIKit focus request need not produce either focus or blur.
+    // Only that failure path relies on the fallback.
+    const fallback = setTimeout(reveal, 750);
+    const frame = requestAnimationFrame(() => {
+      if (isActive.current && latest.current.date === returningToInbox && composerRef.current)
+        composerRef.current.focus();
+      else reveal();
+    });
+    return () => {
+      hidden.remove();
+      clearTimeout(fallback);
+      cancelAnimationFrame(frame);
+    };
+  }, [returningToInbox, transferringFocus]);
   function leaveBody() {
     activeCaret.current = null;
     pendingCaretReveal.current = false;
@@ -1799,6 +1823,10 @@ export function DailyInbox(props: DailyInboxProps) {
     if (!isActive.current || transport) return;
     leaveBody();
     if (structured) return expand();
+    if (Platform.OS === "ios" && bodyFocused && Keyboard.isVisible()) {
+      setReturningToInbox(date);
+      return;
+    }
     requestAnimationFrame(() => {
       if (!isActive.current || (Platform.OS === "macos" && latest.current.date !== date)) return;
       const input = composerRef.current;
@@ -2303,8 +2331,13 @@ export function DailyInbox(props: DailyInboxProps) {
           text storage. Remount DraftInput with this day's latest draft on
           return from WKWebView. */}
       {!transport && (Platform.OS !== "macos" || !bodyFocused) && (
-        <View style={[s.composer, desktop && s.desktopComposer, { backgroundColor: colors.background },
-          bodyFocused && { display: "none" }]}>
+        <View
+          pointerEvents={transferringFocus ? "none" : "auto"}
+          accessibilityElementsHidden={transferringFocus}
+          style={[s.composer, desktop && s.desktopComposer, { backgroundColor: colors.background },
+            bodyFocused && { display: "none" },
+            transferringFocus && { position: "absolute", bottom: 0, left: 0, right: 0, opacity: 0 }]}
+        >
           <View
             onLayout={desktop ? (event) => setComposerWidth(event.nativeEvent.layout.width) : undefined}
             testID="composer-shell"
