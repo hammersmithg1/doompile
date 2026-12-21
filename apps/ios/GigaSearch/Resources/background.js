@@ -83,14 +83,20 @@ async function initialize() {
   if (orphaned.length) await api.declarativeNetRequest.updateSessionRules({ removeRuleIds: orphaned.map(rule => rule.id) });
 }
 
-async function getSettings() {
+async function getSettings(requireSelection = false) {
   let timeout;
   try {
     const settings = await Promise.race([
       api.runtime.sendNativeMessage('app.doompile', { action: 'getSettings' }),
       new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('settings unavailable')), 1500); }),
     ]);
-    return { provider: normalizeProvider(settings?.provider), updatedAt: settings?.updatedAt ?? 0 };
+    const provider = normalizeProvider(settings?.provider);
+    // The popup displays the user's selection. An absent native reply is
+    // different from a deliberate choice of the normal Safari search.
+    if (requireSelection && (settings?.unavailable || provider !== settings?.provider)) {
+      throw new Error('settings unavailable');
+    }
+    return { provider, updatedAt: settings?.updatedAt ?? 0 };
   } finally { clearTimeout(timeout); }
 }
 
@@ -190,7 +196,7 @@ async function resumePermittedGiga() {
 api.runtime.onMessage.addListener((message, sender) => {
   const extensionPage = sender.url?.split(/[?#]/)[0];
   if (message?.type === 'getSettings' && (extensionPage === popupURL || extensionPage === routeURL)) {
-    return getSettings().catch(() => ({ provider: 'system', unavailable: true }));
+    return getSettings(extensionPage === popupURL).catch(() => ({ provider: 'system', unavailable: true }));
   }
   if (message?.type === 'gigaHandoff' && isGigaPage(sender)) {
     return serial(() => gigaHandoff(message, sender)).catch(() => ({ error: 'handoff-unavailable' }));

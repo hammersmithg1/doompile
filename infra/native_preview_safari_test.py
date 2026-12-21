@@ -361,9 +361,9 @@ class PreviewSafariTests(unittest.TestCase):
         setup = probe.split('func reveal(_ element:', 1)[1]
         self.assertLess(setup.index('environment["SIMULATOR_UDID"]'), setup.index('settings.activate()'))
         gate = setup.index('guard loadAppearanceSession() else { return }')
-        for action in ('app.launch()', 'permissions.tap()', 'settings.activate()', 'extensionRow.tap()',
+        for change in ('app.launch()', 'permissions.tap()', 'settings.activate()', 'extensionRow.tap()',
                        'actualSwitch : enabled).tap()', 'allow(websites)', 'chooseProvider(restoring: false)'):
-            self.assertLess(gate, setup.index(action))
+            self.assertLess(gate, setup.index(change))
         detail = setup.index('XCTWaiter.wait(for: [detail]')
         for control in ('settings.navigationBars[extensionName]', 'row("Doompile")', 'settings.switches["Allow Extension"]'):
             self.assertIn(control, setup[:detail])
@@ -371,6 +371,12 @@ class PreviewSafariTests(unittest.TestCase):
         self.assertLess(setup.index('chooseProvider(restoring: false)'), setup.index('permissions.tap()'))
         self.assertLess(setup.index('allow(websites)'), setup.index('guard prepareSafariNavigation()'))
         self.assertIn('appearanceFile("binding")', load)
+        self.assertLess(action.index('updates.activate()'), action.index('data.write(to: appearanceFile("request")'))
+        self.assertIn('started + .seconds(action == "launch_safari" ? 30 : 15)', action)
+        self.assertIn('changed.wait(timeout: deadline)', action)
+        self.assertIn('reply["requestID"] as? String == requestID', action)
+        self.assertIn('guard observed <= deadline', action)
+        self.assertIn('defer { updates.cancel() }', action)
         self.assertIn('guard chooseProvider(restoring: false)', setup)
         self.assertIn('executionTimeAllowance = 60', probe)
         self.assertIn('Double(60_000 - prewarmMs)', setup)

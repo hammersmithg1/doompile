@@ -15,7 +15,8 @@ const background = (await build({
 const origin = 'safari-web-extension://background-recovery/';
 const stateKey = 'agenticSearch.navigation.v1';
 
-function worker(t, { fail = {}, failAt = {}, storage = {}, contains = async () => true } = {}) {
+function worker(t, { fail = {}, failAt = {}, storage = {}, contains = async () => true,
+  native = async () => ({ provider: 'giga' }) } = {}) {
   const calls = {};
   const timers = new Set();
   let listener;
@@ -34,7 +35,7 @@ function worker(t, { fail = {}, failAt = {}, storage = {}, contains = async () =
     runtime: {
       getURL: path => `${origin}${path}`,
       onMessage: { addListener: callback => { listener = callback; } },
-      sendNativeMessage: async () => ({ provider: 'giga' }),
+      sendNativeMessage: native,
     },
     storage: { session: {
       get: async key => { operation('storageGet'); return structuredClone({ [key]: storage[key] }); },
@@ -79,6 +80,29 @@ function worker(t, { fail = {}, failAt = {}, storage = {}, contains = async () =
   }, { url: 'https://www.google.com/', tab: { id: tabId } });
   return { route, pending, intent, calls, fail, failAt, storage, listener };
 }
+
+test('popup distinguishes an empty or late native reply from the system setting', async t => {
+  const never = new Promise(() => {});
+  const replies = [never, undefined, {}, { provider: 'unrecognised' },
+    { provider: 'system', unavailable: true }, { provider: 'system' }, { provider: 'giga' }];
+  const background = worker(t, { native: async () => replies.shift() });
+  const read = url => background.listener({ type: 'getSettings' }, { url });
+  assert.equal(read('https://example.invalid/popup.html'), undefined);
+  assert.equal(read(origin + 'popup.html.invalid'), undefined);
+  for (let i = 0; i < 5; i++) {
+    const response = await read(origin + 'popup.html');
+    assert.equal(response.unavailable, true, 'popup must not invent a selection');
+  }
+  for (const provider of ['system', 'giga']) {
+    const reply = await read(origin + 'popup.html');
+    assert.equal(reply.provider, provider);
+    assert.equal(reply.unavailable, undefined);
+  }
+  const route = await read(origin + 'route.html');
+  assert.equal(route.provider, 'system');
+  assert.equal(route.unavailable, undefined);
+  assert.equal(replies.length, 0);
+});
 
 test('a direct article marker still needs access to GigaChat and a top-level sender', async t => {
   const checks = [];

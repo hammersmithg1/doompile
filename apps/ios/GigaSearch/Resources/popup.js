@@ -1,4 +1,4 @@
-import { providers, normalizeProvider } from './routing.mjs';
+import { providers } from './routing.mjs';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const status = document.getElementById('status');
@@ -15,7 +15,59 @@ function showPermission(granted) {
     : 'Safari попросит подтвердить единый доступ ко всем сайтам.';
 }
 
+// A cold extension may answer late or fail to wake on the first read.
+// Bound the popup's own IPC as well as the background's native lookup.
+async function readOnce(read) {
+  let timer;
+  try {
+    return await Promise.race([
+      read(),
+      new Promise(resolve => { timer = setTimeout(resolve, 2000); }),
+    ]);
+  } catch { return undefined; }
+  finally { clearTimeout(timer); }
+}
+
+const retryDelay = () => new Promise(resolve => setTimeout(resolve, 200));
+let permissionRevision = 0;
+let checkOnly = false;
+
+function unknownPermission() {
+  checkOnly = true;
+  permissionButton.disabled = false;
+  permissionButton.textContent = 'Проверить доступ';
+  permissionStatus.dataset.error = 'true';
+  permissionStatus.textContent = 'Не удалось проверить доступ. Попробуйте ещё раз.';
+}
+
+async function checkPermission() {
+  const revision = ++permissionRevision;
+  checkOnly = false;
+  permissionButton.disabled = true;
+  permissionStatus.dataset.error = 'false';
+  permissionStatus.textContent = 'Проверяем доступ…';
+  let known = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await retryDelay();
+    if (permissionRevision !== revision) return;
+    const granted = await readOnce(() => api.permissions.contains(allSites));
+    if (permissionRevision !== revision) return;
+    if (typeof granted !== 'boolean') continue;
+    known = true;
+    showPermission(granted);
+    // A grant made just before the popup opened may still be propagating.
+    // A real click invalidates this second read even if it is in flight.
+    if (granted) return;
+  }
+  if (!known) unknownPermission();
+}
+
 permissionButton.addEventListener('click', () => {
+  if (checkOnly) {
+    void checkPermission();
+    return;
+  }
+  permissionRevision++;
   // Safari requires request() in the original click gesture, before any await
   // or native message. This requests one global grant, not individual hosts.
   let request;
@@ -25,6 +77,7 @@ permissionButton.addEventListener('click', () => {
   permissionStatus.dataset.error = 'false';
   permissionStatus.textContent = 'Подтвердите доступ ко всем сайтам в Safari.';
   Promise.resolve(request).then(granted => {
+    if (typeof granted !== 'boolean') { unknownPermission(); return; }
     showPermission(granted);
     if (granted) {
       // Granting access need not reload an already-open GigaChat page. Let the
@@ -38,19 +91,22 @@ permissionButton.addEventListener('click', () => {
   });
 });
 
-try { showPermission(await api.permissions.contains(allSites)); }
-catch { showPermission(false); }
-
-try {
-  const settings = await api.runtime.sendMessage({ type: 'getSettings' });
-  if (settings?.unavailable) throw new Error('settings unavailable');
-  const provider = normalizeProvider(settings?.provider);
-  document.getElementById('provider').textContent = providers[provider];
-  status.textContent = provider === 'system'
-    ? 'Safari использует свой обычный поиск.'
-    : 'Выбрано в Doompile. Для работы нужен доступ ко всем сайтам.';
-} catch {
+async function readSelection() {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await retryDelay();
+    const settings = await readOnce(() => api.runtime.sendMessage({ type: 'getSettings' }));
+    if (settings?.unavailable || typeof settings?.provider !== 'string'
+      || !Object.hasOwn(providers, settings.provider)) continue;
+    document.getElementById('provider').textContent = providers[settings.provider];
+    status.textContent = settings.provider === 'system'
+      ? 'Safari использует свой обычный поиск.'
+      : 'Выбрано в Doompile. Для работы нужен доступ ко всем сайтам.';
+    return;
+  }
   document.getElementById('provider').textContent = '—';
   status.dataset.error = 'true';
   status.textContent = 'Не удалось прочитать настройку. Откройте Doompile.';
 }
+
+void checkPermission();
+void readSelection();

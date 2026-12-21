@@ -5,6 +5,7 @@ import AVFoundation
 import ImageIO
 #if os(iOS)
 import CryptoKit
+import Darwin
 #endif
 #if os(macOS)
 import AppKit
@@ -473,6 +474,28 @@ final class PreviewTests: XCTestCase {
             let requestID = UUID().uuidString
             let request: [String: Any] = ["schema": 1, "nonce": config["nonce"]!,
                 "simulatorUDID": config["simulatorUDID"]!, "requestID": requestID, "action": action]
+            // The simulator can change appearance while XCTest waits for UI
+            // quiescence. Observe the atomic file replacement independently.
+            let folder = appearanceFile("ack").deletingLastPathComponent()
+            let fd = Darwin.open(folder.path, O_EVTONLY)
+            guard fd >= 0 else {
+                fail("The runner must observe its own Documents directory",
+                     "safari-bridge-watch-unavailable", safari)
+                return false
+            }
+            let changed = DispatchSemaphore(value: 0)
+            let updates = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd, eventMask: [.write, .rename, .delete],
+                queue: DispatchQueue.global(qos: .userInitiated))
+            // A reply before the watch has been installed is covered by
+            // the registration notification and the first read.
+            updates.setRegistrationHandler { _ = changed.signal() }
+            updates.setEventHandler { _ = changed.signal() }
+            updates.setCancelHandler { _ = Darwin.close(fd) }
+            updates.activate()
+            defer { updates.cancel() }
+            let started = DispatchTime.now()
+            let deadline = started + .seconds(action == "launch_safari" ? 30 : 15)
             do {
                 let data = try JSONSerialization.data(withJSONObject: request)
                 try data.write(to: appearanceFile("request"), options: .atomic)
@@ -481,18 +504,21 @@ final class PreviewTests: XCTestCase {
                      "safari-bridge-request-failed", safari)
                 return false
             }
-            var acknowledgement: [String: Any]?
-            let applied = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                guard let ack = appearanceJSON("ack"), ack["requestID"] as? String == requestID else { return false }
-                acknowledgement = ack
-                return true
-            }, object: nil)
-            // Launch has at most one in-flight 3s container lookup plus a
-            // bounded 25s public launch. Dark shares 11 s between a bounded
-            // SET and a fresh readback, with the same 15 s ACK deadline.
-            let completed = XCTWaiter.wait(for: [applied], timeout: action == "launch_safari" ? 30 : 15) == .completed
-            let ack = acknowledgement ?? [:]
-            guard completed, ack["schema"] as? Int == 1,
+            var ack: [String: Any] = [:]
+            repeat {
+                if let reply = appearanceJSON("ack"), reply["requestID"] as? String == requestID {
+                    ack = reply
+                    break
+                }
+            } while changed.wait(timeout: deadline) == .success && DispatchTime.now() < deadline
+            let observed = DispatchTime.now()
+            let elapsedMs = (observed.uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+            let timing = XCTAttachment(string:
+                "Action=\(action) elapsedMs=\(elapsedMs) matched=\(!ack.isEmpty) withinBudget=\(observed <= deadline)")
+            timing.name = "safari-bridge-\(action)-timing"
+            timing.lifetime = .keepAlways
+            add(timing)
+            guard observed <= deadline, ack["schema"] as? Int == 1,
                   ack["nonce"] as? String == config["nonce"] as? String,
                   ack["simulatorUDID"] as? String == config["simulatorUDID"] as? String,
                   ack["action"] as? String == action, ack["status"] as? String == "applied" else {
@@ -815,23 +841,19 @@ final class PreviewTests: XCTestCase {
         }
         func chooseProvider(restoring: Bool) -> Bool {
             guard openProviderSettings() else { return false }
-            func checked(_ option: XCUIElement, _ identifier: String) -> Bool {
-                // Read the radio's identity, enabled state and value together.
-                // Separate cold AX resolutions exceeded the 5 s window.
-                guard let current = try? option.snapshot(), current.identifier == identifier,
-                      current.isEnabled, let value = current.value as? String else { return false }
-                return value == "checked" || value.hasSuffix(", checked")
+            func checked(_ identifier: String) -> XCUIElement {
+                // Resolve the complete radio state on the device. Fetching
+                // the entire snapshot on foregrounding can take > 5 s.
+                app.otherElements.matching(NSPredicate(format:
+                    "identifier == %@ AND enabled == true AND (value == %@ OR value ENDSWITH %@)",
+                    identifier, "checked", ", checked")).firstMatch
             }
             let systemID = "agentic-search-provider-system"
             let optionID = restoring ? systemID : "agentic-search-provider-giga"
             let option = app.otherElements[optionID].firstMatch
             if !restoring {
                 // Refuse to overwrite any existing, non-default provider.
-                let system = app.otherElements[systemID].firstMatch
-                let pristine = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    checked(system, systemID)
-                }, object: nil)
-                guard XCTWaiter.wait(for: [pristine], timeout: 5) == .completed else { return false }
+                guard checked(systemID).waitForExistence(timeout: 5) else { return false }
             }
             let list = control("agentic-search-settings")
             guard list.exists || list.waitForExistence(timeout: 5) else { return false }
@@ -851,8 +873,7 @@ final class PreviewTests: XCTestCase {
             }
             if !restoring { restoreProvider = true }
             option.tap()
-            let chosen = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in checked(option, optionID) }, object: nil)
-            guard XCTWaiter.wait(for: [chosen], timeout: 5) == .completed else { return false }
+            guard checked(optionID).waitForExistence(timeout: 5) else { return false }
             if !back.exists || !back.isHittable {
                 list.swipeDown()
                 guard back.exists && back.isHittable else { return false }
@@ -930,29 +951,45 @@ final class PreviewTests: XCTestCase {
                 // Settings virtualizes rows; Apps was absent from the initial
                 // captured AX viewport. Its visible CollectionView reports
                 // isHittable=false, so derive the gesture from actual bounds.
-                let application = settings.frame
-                let lists = [settings.collectionViews.firstMatch, settings.tables.firstMatch]
-                guard let list = lists.first(where: { candidate in
-                    guard candidate.exists else { return false }
-                    let visible = candidate.frame.intersection(application)
-                    return !visible.isNull && !visible.isEmpty
-                }) else {
+                // Use a single native hierarchy for the list and both bars.
+                // Repeated remote frame reads consumed time and mixed
+                // positions from successive Settings transitions.
+                guard let screen = try? settings.snapshot(), finitePositive(screen.frame) else {
+                    fail("Settings must expose its actual screen bounds", "safari-settings-screen-missing", settings)
+                    return false
+                }
+                let application = screen.frame
+                var stack = screen.children
+                var listFrame = CGRect.null
+                var area: CGFloat = 0
+                var navigation: [CGRect] = []
+                var toolbars: [CGRect] = []
+                while let item = stack.popLast() {
+                    stack.append(contentsOf: item.children)
+                    let frame = item.frame
+                    guard finitePositive(frame), frame.intersects(application) else { continue }
+                    switch item.elementType {
+                    case .collectionView, .table:
+                        let visible = frame.intersection(application)
+                        if visible.width * visible.height > area {
+                            listFrame = frame
+                            area = visible.width * visible.height
+                        }
+                    case .navigationBar: navigation.append(frame)
+                    case .toolbar: toolbars.append(frame)
+                    default: break
+                    }
+                }
+                guard finitePositive(listFrame) else {
                     fail("Settings must expose a scrollable list for \(name)",
                          "safari-settings-list-missing", settings)
                     return false
                 }
-                let listFrame = list.frame
                 let clipped = listFrame.intersection(application)
                 var top = clipped.minY
                 var bottom = clipped.maxY
-                for bar in settings.navigationBars.allElementsBoundByIndex where bar.exists {
-                    let frame = bar.frame
-                    if frame.intersects(clipped) { top = max(top, frame.maxY) }
-                }
-                for bar in settings.toolbars.allElementsBoundByIndex where bar.exists {
-                    let frame = bar.frame
-                    if frame.intersects(clipped) { bottom = min(bottom, frame.minY) }
-                }
+                for bar in navigation where bar.intersects(clipped) { top = max(top, bar.maxY) }
+                for bar in toolbars where bar.intersects(clipped) { bottom = min(bottom, bar.minY) }
                 let visible = CGRect(x: clipped.minX, y: top, width: clipped.width, height: bottom - top)
                 // The initial toolbar may appear one snapshot late. Stay in
                 // the list's interior even before it exposes its native frame.
