@@ -277,7 +277,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         bootstrap = step('Prepare Safari before focused preview')
         failure = step('Collect independent Safari failure evidence')
         self.assertIn("matrix.platform == 'ios' && (inputs.scenario == 'safari' || inputs.scenario == 'safari-recovery')", bootstrap[1])
-        self.assertIn('preview_safari.py prewarm --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT"', bootstrap[1])
+        self.assertIn('preview_safari.py prewarm --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" --defer-settings', bootstrap[1])
         self.assertGreater(bootstrap.start(), self.source.index('- name: Install current app for Safari preview'))
         self.assertLess(bootstrap.start(), self.source.index('- name: Exercise selected native UI without compiling'))
         self.assertGreater(failure.start(), self.source.index('- name: Exercise selected native UI without compiling'))

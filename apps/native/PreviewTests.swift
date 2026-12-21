@@ -409,6 +409,17 @@ final class PreviewTests: XCTestCase {
                      "safari-appearance-session-invalid", safari)
                 return false
             }
+            // Bind this runner to the host before the Settings flow. Do not
+            // ask it to launch anything. Commands still require the matching
+            // configuration in Documents and a fresh acknowledgement.
+            do {
+                let binding = try JSONSerialization.data(withJSONObject: config)
+                try binding.write(to: appearanceFile("binding"), options: .atomic)
+            } catch {
+                fail("The runner must bind the verified appearance session",
+                     "safari-session-binding-failed", safari)
+                return false
+            }
             appearanceSession = config
             verifiedAppearance = "light"
             return true
@@ -468,7 +479,8 @@ final class PreviewTests: XCTestCase {
                 return true
             }, object: nil)
             // Launch has at most one in-flight 3s container lookup plus a
-            // bounded 25s public launch; Dark uses an 8s SET and 3s readback.
+            // bounded 25s public launch. Dark shares 11 s between a bounded
+            // SET and a fresh readback, with the same 15 s ACK deadline.
             let completed = XCTWaiter.wait(for: [applied], timeout: action == "launch_safari" ? 30 : 15) == .completed
             let ack = acknowledgement ?? [:]
             guard completed, ack["schema"] as? Int == 1,
@@ -970,6 +982,14 @@ final class PreviewTests: XCTestCase {
         hostLaunched = true
         app.launchArguments = ["--doompile-review", "--doompile-light", "--doompile-reset"]
         app.launch()
+        // Follow the same path as the user. Commit the explicit selection
+        // while Doompile is in front, then visit Settings only once. The
+        // defer above owns restoration from the moment we tap the provider.
+        guard chooseProvider(restoring: false) else {
+            fail("A fresh review profile must select GigaChat before either Safari probe",
+                 "safari-provider-selection-failed", app)
+            return
+        }
         guard openProviderSettings() else {
             fail("The review profile must provide its Safari settings", "safari-profile-missing", app)
             return
@@ -978,9 +998,10 @@ final class PreviewTests: XCTestCase {
         // Doompile. Older systems expose only the manual Settings route.
         let permissions = app.buttons["agentic-search-permissions"].firstMatch
         if permissions.exists && permissions.isHittable { permissions.tap() }
-        if !settings.wait(for: .runningForeground, timeout: 5) { settings.activate() }
+        let openedByApp = settings.wait(for: .runningForeground, timeout: 5)
+        if !openedByApp { settings.activate() }
         guard settings.wait(for: .runningForeground, timeout: 10) else {
-            fail("The prewarmed Settings app must reach the foreground",
+            fail("System Settings must reach the foreground",
                  "safari-settings-foreground-missing", settings)
             return
         }
@@ -1014,12 +1035,18 @@ final class PreviewTests: XCTestCase {
             return
         }
         evidence("safari-extension-listed", settings)
-        if !settings.navigationBars[extensionName].exists { extensionRow.tap() }
+        let direct = settings.navigationBars[extensionName].exists
+        if !direct { extensionRow.tap() }
         let detail = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in correctDetail() }, object: nil)
         guard XCTWaiter.wait(for: [detail], timeout: 10) == .completed else {
             fail("Verify the host and extension before enabling its switch", "safari-extension-detail", settings)
             return
         }
+        let route = XCTAttachment(string:
+            "System Settings foreground verified. Opened by app: \(openedByApp). Extension detail direct: \(direct).")
+        route.name = "safari-settings-navigation"
+        route.lifetime = .keepAlways
+        add(route)
         let alreadyEnabled = enabled.value as? String == "1"
             || (enabled.value as? NSNumber)?.boolValue == true
         if !alreadyEnabled {
@@ -1044,16 +1071,6 @@ final class PreviewTests: XCTestCase {
             "label IN %@", ["Other Websites", "All Websites"])).firstMatch
         guard reveal(websites, "website-permission", swipes: 3, budget: 10), allow(websites) else { return }
         evidence("safari-extension-enabled", settings)
-        guard app.state != .notRunning else {
-            fail("The isolated profile must remain available", "safari-profile-closed", settings)
-            return
-        }
-        app.activate()
-        guard chooseProvider(restoring: false) else {
-            fail("A fresh review profile must select GigaChat before either Safari probe",
-                 "safari-provider-selection-failed", app)
-            return
-        }
         let token = "doompile-safari-probe-" + UUID().uuidString.lowercased()
         guard prepareSafariNavigation() else { return }
         ownsTab = true

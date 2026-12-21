@@ -71,6 +71,35 @@ class PreviewSafariTests(unittest.TestCase):
             self.assertEqual(metadata['screenshot']['sha256'], hashlib.sha256(PNG).hexdigest())
             self.assertFalse((output / 'captures').exists())
 
+    def test_deferred_settings_verifies_only_the_session_and_never_issues_a_launch(self):
+        for installed, mode, succeeds in ((True, 'light', True), (False, 'light', False), (True, 'unknown', False)):
+            with self.subTest(installed=installed, mode=mode), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                safari.write_json(output, 'safari-installation.json', {'verified': installed})
+                calls = []
+                def run(args, *, capture_output, timeout):
+                    calls.append(args[2])
+                    self.assertTrue(capture_output)
+                    if args[2] == 'io':
+                        Path(args[-1]).write_bytes(PNG)
+                    else:
+                        self.assertEqual(args, ['xcrun', 'simctl', 'ui', SIMULATOR, 'appearance'])
+                    return subprocess.CompletedProcess(args, 0, mode.encode(), b'sentinel-private')
+                with patch.object(safari.subprocess, 'run', side_effect=run):
+                    self.assertEqual(safari.prewarm(SIMULATOR, output, defer_settings=True), 0 if succeeds else 1)
+                raw = (output / 'safari-prewarm.json').read_text()
+                self.assertNotIn('sentinel-private', raw)
+                session = json.loads(raw)
+                self.assertNotIn('launch', calls)
+                if succeeds:
+                    self.assertEqual(calls, ['ui', 'io'])
+                    self.assertTrue(session['settingsLaunch']['deferred'])
+                    self.assertFalse(session['settingsLaunch']['ready'])
+                    self.assertEqual(safari.verified_config(SIMULATOR, output)['appearance'], 'light')
+                    safari.write_json(output, 'safari-installation.json', {'verified': False})
+                with self.assertRaises((ValueError, KeyError)):
+                    safari.verified_config(SIMULATOR, output)
+
     def test_original_dark_requires_actual_light_readback_and_preserves_setter_status(self):
         cases = [(False, 'light', 0, 0), (True, 'light', 0, 0),
                  (False, 'dark', 0, 1), (False, 'unknown', 0, 1), (False, 'light', 7, 1)]
@@ -158,7 +187,8 @@ class PreviewSafariTests(unittest.TestCase):
 
     def run_protocol(self, output, *, first_mutation=None, launch_exit=0, launch_stdout=b'com.apple.mobilesafari: 321',
                      launch_timeout=False, dark_mode='dark', dark_exit=0, setter_timeout=False, replace=False,
-                     wait_after_launch=False, stopped=False, clocked=False, delayed_container=False):
+                     wait_after_launch=False, stopped=False, clocked=False, delayed_container=False,
+                     binding_nonce=None, set_seconds=8, read_seconds=None):
         self.appearance_session(output)
         first, second = output / REQUEST, output / SIMULATOR
         first.mkdir(); second.mkdir()
@@ -171,7 +201,10 @@ class PreviewSafariTests(unittest.TestCase):
         def write_json(path, name, value):
             original_write(path, name, value)
             if name.endswith('config.json') and path == first / 'Documents':
-                original_write(path, safari.APPEARANCE_PREFIX + 'request.json', {**fresh, **(first_mutation or {})})
+                if binding_nonce is not None:
+                    original_write(path, safari.APPEARANCE_PREFIX + 'binding.json', {**value, 'nonce': binding_nonce})
+                else:
+                    original_write(path, safari.APPEARANCE_PREFIX + 'request.json', {**fresh, **(first_mutation or {})})
             if name.endswith('ack.json'):
                 acknowledgements.append((dict(value), clock[0]))
                 if value['action'] == 'launch_safari' and value['status'] == 'applied':
@@ -197,14 +230,23 @@ class PreviewSafariTests(unittest.TestCase):
                 awaiting_dark[0] = False
                 original_write(current[0] / 'Documents', safari.APPEARANCE_PREFIX + 'request.json',
                                {**fresh, 'action': 'dark', 'requestID': dark_id})
+            elif binding_nonce is not None and clock[0] >= 104 and not acknowledgements:
+                original_write(current[0] / 'Documents', safari.APPEARANCE_PREFIX + 'request.json', fresh)
             elif first_mutation and first_mutation.get('nonce') == 'stale':
                 original_write(current[0] / 'Documents', safari.APPEARANCE_PREFIX + 'request.json', fresh)
         def run(args, *, capture_output, timeout):
             calls.append(args)
-            maximum = 25 if args[2] == 'launch' else 8 if args[2] == 'ui' and len(args) == 6 else 3
+            setter = args[2] == 'ui' and len(args) == 6
+            readback = args[2] == 'ui' and len(args) == 5
+            maximum = 25 if args[2] == 'launch' else 8 if setter else 3
+            if readback:
+                maximum = 11 - (set_seconds if clocked else 0)
             self.assertEqual(timeout, maximum)
             if clocked:
-                clock[0] += maximum
+                duration = set_seconds if setter else read_seconds if readback and read_seconds is not None else maximum
+                clock[0] += min(timeout, duration)
+                if duration > timeout:
+                    raise subprocess.TimeoutExpired(args, timeout)
             if args[2] == 'get_app_container':
                 if delayed_container and len(calls) <= 2:
                     raise subprocess.TimeoutExpired(args, timeout)
@@ -251,7 +293,11 @@ class PreviewSafariTests(unittest.TestCase):
         for control in ('settings.navigationBars[extensionName]', 'row("Doompile")', 'settings.switches["Allow Extension"]'):
             self.assertIn(control, setup[:detail])
         self.assertLess(detail, setup.index('actualSwitch : enabled).tap()'))
-        self.assertLess(setup.index('allow(websites)'), setup.index('chooseProvider(restoring: false)'))
+        self.assertLess(setup.index('chooseProvider(restoring: false)'), setup.index('permissions.tap()'))
+        self.assertLess(setup.index('allow(websites)'), setup.index('guard prepareSafariNavigation()'))
+        self.assertIn('appearanceFile("binding")', load)
+        self.assertIn('guard chooseProvider(restoring: false)', setup)
+        self.assertIn('if !openedByApp { settings.activate() }', setup)
 
     def test_safari_retries_only_a_failed_read_and_isolates_the_article_from_the_redirect(self):
         source = (ROOT / 'apps/native/PreviewTests.swift').read_text()
@@ -288,6 +334,18 @@ class PreviewSafariTests(unittest.TestCase):
             self.assertEqual(discovery['firstPublishedAtMs'], 115000)
             self.assertEqual(discovery['lastPublishedAtMs'], 115000)
             self.assertNotIn('sentinel-private', json.dumps(receipt))
+
+    def test_matching_early_binding_stops_lookups_but_cannot_launch_or_switch_appearance(self):
+        for nonce in (NONCE, 'stale'):
+            with self.subTest(nonce=nonce), tempfile.TemporaryDirectory() as directory:
+                result, calls, acks, receipt = self.run_protocol(Path(directory), binding_nonce=nonce)
+                self.assertEqual(result, 0)
+                self.assertEqual(bool(receipt['discovery'].get('boundBeforeLaunch')), nonce == NONCE)
+                self.assertEqual(sum(call[2] == 'get_app_container' for call in calls) == 1, nonce == NONCE)
+                self.assertEqual([ack['action'] for ack, _ in acks], ['launch_safari', 'dark'])
+                self.assertGreaterEqual(acks[0][1], 104)
+                self.assertEqual(sum(call[2] == 'launch' for call in calls), 1)
+                self.assertEqual(sum(call[2] == 'ui' for call in calls), 2)
 
     def test_launch_then_dark_preserve_guards_and_stop_continuous_ipc_after_binding(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -357,6 +415,19 @@ class PreviewSafariTests(unittest.TestCase):
                 self.assertEqual(acknowledgements[1][1] - acknowledgements[0][1], seconds)
                 self.assertLess(seconds, 15)
                 self.assertEqual(sum(call[2] == 'launch' for call in calls), 1)
+
+    def test_dark_readback_can_use_only_the_time_saved_by_the_setter(self):
+        for setter, reader, outcome in ((2, 8, 0), (6, 5, 0), (6, 6, 1), (8, 4, 1)):
+            with self.subTest(setter=setter, reader=reader), tempfile.TemporaryDirectory() as directory:
+                result, _, acks, _ = self.run_protocol(
+                    Path(directory), replace=True, clocked=True, set_seconds=setter, read_seconds=reader)
+                self.assertEqual(result, outcome)
+                ack = acks[-1][0]
+                self.assertEqual(ack['setElapsedMs'], setter * 1000)
+                self.assertEqual(ack['elapsedMs'], min(11, setter + reader) * 1000)
+                self.assertEqual(ack['readback']['timedOut'], bool(outcome))
+                self.assertEqual(ack['status'], 'failed' if outcome else 'applied')
+                self.assertLess(acks[-1][1] - acks[0][1], 15)
 
     def test_restore_skips_setter_when_already_original_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:

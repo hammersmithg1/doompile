@@ -295,7 +295,9 @@ jobs:
           PY
       - name: Prepare Safari before focused preview
         if: matrix.platform == 'ios' && (inputs.scenario == 'safari' || inputs.scenario == 'safari-recovery')
-        run: python3 .agents/ci/preview_safari.py prewarm --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT"
+        # Settings opens from the isolated profile. Do not cold-launch it
+        # through simctl as well as asking the app to open its extension.
+        run: python3 .agents/ci/preview_safari.py prewarm --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" --defer-settings
       - name: Prepare microphone for meeting preview
         if: matrix.platform == 'ios' && inputs.scenario == 'meeting'
         env:

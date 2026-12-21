@@ -80,9 +80,9 @@ def read_session(simulator, output):
     return session
 
 
-def prewarm(simulator, output):
-    # The entire public launch + native screen capture fits the existing 60s
-    # setup budget. Leave the final ten seconds for independent screen evidence.
+def prewarm(simulator, output, *, defer_settings=False):
+    # The standalone Settings launch + native screen capture share 60 s.
+    # A UI-driven preview can instead open Settings from the review profile.
     deadline = time.monotonic() + 60
     evidence = {'schema': 1, 'bundleIdentifier': SETTINGS, 'budgetSeconds': 60,
                 'simulatorUDID': simulator, 'nonce': uuid.uuid4().hex}
@@ -114,6 +114,15 @@ def prewarm(simulator, output):
         evidence.update(ready=False, reason='light_appearance_not_verified')
         write_json(output, 'safari-prewarm.json', evidence)
         return 1
+    if defer_settings:
+        # Only the session is ready. XCTest must still enter the system
+        # Settings UI, identify the installed extension and grant access.
+        evidence.update(ready=True, readiness='verified_appearance_before_settings_ui',
+                        reason='settings_deferred_to_ui', safariLaunchDeferred=True,
+                        settingsLaunch={'bundleIdentifier': SETTINGS, 'deferred': True, 'ready': False})
+        evidence['screenshot'] = screenshot(simulator, output, 'safari-prewarm.png', deadline)
+        write_json(output, 'safari-prewarm.json', evidence)
+        return 0
     # Keep Safari out of the background while Settings grants take >30s.
     # The active runner requests Safari's public CLI launch just in time.
     result = command(['xcrun', 'simctl', 'launch', simulator, SETTINGS], deadline, reserve=10)
@@ -136,6 +145,10 @@ def verified_config(simulator, output):
             or light.get('exitCode') != 0 or light.get('timedOut') is not False
             or light.get('appearance') != 'light'):
         raise ValueError('Safari prewarm did not verify Light mode')
+    if session.get('readiness') == 'verified_appearance_before_settings_ui':
+        installed = json.loads((output / 'safari-installation.json').read_text())
+        if installed.get('verified') is not True:
+            raise ValueError('The UI-driven Safari preview requires a verified installation')
     return {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator, 'appearance': 'light'}
 
 
@@ -238,9 +251,20 @@ def coordinate(simulator, output):
             discovery.update(containerFound=False, configPresent=False)
         receipt('waiting')
     while not stopped[0] and time.monotonic() < deadline:
+        if documents is not None and not discovery['activeBinding']:
+            # The isolated runner can bind the verified prewarm session while
+            # Settings is in use, without issuing any command. Stop repeated
+            # simctl lookups only when this one-use session identifies itself.
+            try:
+                binding = json.loads((documents / (APPEARANCE_PREFIX + 'binding.json')).read_text())
+                if binding == config:
+                    discovery.update(activeBinding=True, boundBeforeLaunch=True)
+                    receipt('waiting')
+            except (OSError, ValueError):
+                pass
         if discovery['activeBinding']:
-            # The verified request binds this runner to prewarm. Observe its
-            # files without continuous simctl IPC.
+            # A matching binding or verified request identifies the live
+            # runner. Watch the files and rediscover a replaced container.
             if documents is None or not documents.is_dir():
                 discovery['activeBinding'] = False
                 documents = None
@@ -288,10 +312,15 @@ def coordinate(simulator, output):
                 ack['launch'] = {**status(result), 'bundleIdentifier': SAFARI, 'processID': pid}
                 ack['status'] = 'applied' if successful(result) and pid is not None else 'failed'
             else:
-                # The actual setter exceeded 3s while readback stayed Light.
-                # SET 8s + readback 3s leaves room inside the fixed 15s ACK.
-                ack['set'] = appearance(simulator, deadline, 'dark', maximum=8)
-                ack['readback'] = appearance(simulator, deadline)
+                # Reserve 3 s for a possible container lookup and 1 s for
+                # polling within the same 15 s ACK. Give any time saved on
+                # the bounded SET to the independent CLI readback.
+                started = time.monotonic()
+                dark_deadline = min(deadline, started + 11)
+                ack['set'] = appearance(simulator, dark_deadline, 'dark', maximum=8)
+                ack['setElapsedMs'] = round((time.monotonic() - started) * 1000)
+                ack['readback'] = appearance(simulator, dark_deadline, maximum=11)
+                ack['elapsedMs'] = round((time.monotonic() - started) * 1000)
                 ack['status'] = 'applied' if successful(ack['readback']) and ack['readback']['appearance'] == 'dark' else 'failed'
         # A disappearing bound directory needs a new public lookup/config. Do
         # not put an ACK into a detached, replaced runner container.
@@ -380,11 +409,17 @@ def main():
     parser.add_argument('--simulator', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--source', type=Path)
+    parser.add_argument('--defer-settings', action='store_true',
+                        help='Verify the session now and open system Settings once through the UI test')
     args = parser.parse_args()
+    if args.defer_settings and args.mode != 'prewarm':
+        parser.error('--defer-settings applies only to prewarm')
     args.output.mkdir(parents=True, exist_ok=True)
     if args.mode == 'driver':
         return prepare_driver(args.simulator, args.output, args.source)
-    return {'prewarm': prewarm, 'coordinate': coordinate, 'restore': restore, 'failure': failure_evidence}[args.mode](args.simulator, args.output)
+    if args.mode == 'prewarm':
+        return prewarm(args.simulator, args.output, defer_settings=args.defer_settings)
+    return {'coordinate': coordinate, 'restore': restore, 'failure': failure_evidence}[args.mode](args.simulator, args.output)
 
 
 if __name__ == '__main__':
