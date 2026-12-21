@@ -66,9 +66,16 @@ async function capture(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path, fullPage: true });
   await info.attach(name, { path, contentType: "image/png" });
 }
-async function position(page: Page) {
-  const box = await page.getByTestId("record-microphone").boundingBox();
+async function holdMicrophone(page: Page) {
+  const mic = page.getByTestId("record-microphone");
+  await expect(mic).toBeEnabled();
+  // Daily is mounted while sliding back from Trash. Hover moves the pointer
+  // to the center only once the visible button is stable and receives events.
+  await expect(mic).toBeInViewport({ ratio: 1 });
+  await mic.hover({ timeout: 5000 });
+  const box = await mic.boundingBox();
   expect(box).not.toBeNull();
+  await page.mouse.down();
   return { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
 }
 
@@ -118,9 +125,7 @@ for (const width of [390, 1440])
         0,
       );
       await expect(page.getByTestId("recording-result")).toHaveCount(0);
-      const voice = await position(page);
-      await page.mouse.move(voice.x, voice.y);
-      await page.mouse.down();
+      await holdMicrophone(page);
       await expect(page.getByTestId("voice-recording-state")).toBeVisible();
       await expect(mic).toHaveAccessibleDescription("Идёт запись");
       // Keep playback alive across measured CDP/actionability latency on the devbox.
@@ -199,9 +204,7 @@ for (const width of [390, 1440])
       expect(range.status()).toBe(206);
       expect((await range.body()).length).toBe(16);
 
-      const meeting = await position(page);
-      await page.mouse.move(meeting.x, meeting.y);
-      await page.mouse.down();
+      const meeting = await holdMicrophone(page);
       await expect(mic).toHaveAccessibleDescription("Идёт запись");
       await page.mouse.move(meeting.x, meeting.y - 40, { steps: 4 });
       await expect
@@ -571,9 +574,7 @@ isolated("Daily microphone denial preserves the import error, retry and original
   await expect(id("export-recording")).toBeVisible();
   await expect(id("retry-recording")).toBeVisible();
   const calls = await denyFirstStart(page);
-  const mic = await position(page);
-  await page.mouse.move(mic.x, mic.y);
-  await page.mouse.down();
+  await holdMicrophone(page);
   try {
     await expect(id("recording-start-error")).toContainText("доступ к микрофону");
   } finally {
@@ -640,10 +641,7 @@ test("Uploaded audio needs two receipts, remains playable across retries, Trash,
     return route.continue();
   });
   const start = async () => {
-    await expect(control("record-microphone")).toBeEnabled();
-    const point = await position(page);
-    await page.mouse.move(point.x, point.y);
-    await page.mouse.down();
+    const point = await holdMicrophone(page);
     await expect(control("voice-recording-state")).toBeVisible();
     return point;
   };
