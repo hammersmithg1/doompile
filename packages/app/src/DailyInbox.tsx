@@ -1798,18 +1798,25 @@ export function DailyInbox(props: DailyInboxProps) {
     if (!returningToInbox) return;
     const reveal = () => setReturningToInbox(null);
     if (!transferringFocus) return reveal();
-    const hidden = Keyboard.addListener("keyboardDidHide", reveal);
-    // A refused UIKit focus request need not produce either focus or blur.
-    // Only that failure path relies on the fallback.
-    const fallback = setTimeout(reveal, 750);
+    let hidden: ReturnType<typeof Keyboard.addListener> | undefined;
+    let fallback: ReturnType<typeof setTimeout> | undefined;
     const frame = requestAnimationFrame(() => {
-      if (isActive.current && latest.current.date === returningToInbox && composerRef.current)
-        composerRef.current.focus();
-      else reveal();
+      const input = composerRef.current;
+      if (!input || !isActive.current || latest.current.date !== returningToInbox) return reveal();
+      // The outgoing editor can dismiss its keyboard before this frame.
+      // Only a dismissal after our own request should end the handoff.
+      hidden = Keyboard.addListener("keyboardDidHide", reveal);
+      input.focus();
+      // RN records focus optimistically. Release it if UIKit never confirms
+      // the request, so a later tap can try again on the same field.
+      fallback = setTimeout(() => {
+        if (input === composerRef.current) input.blur();
+        reveal();
+      }, 750);
     });
     return () => {
-      hidden.remove();
-      clearTimeout(fallback);
+      hidden?.remove();
+      if (fallback !== undefined) clearTimeout(fallback);
       cancelAnimationFrame(frame);
     };
   }, [returningToInbox, transferringFocus]);
@@ -2332,6 +2339,9 @@ export function DailyInbox(props: DailyInboxProps) {
           return from WKWebView. */}
       {!transport && (Platform.OS !== "macos" || !bodyFocused) && (
         <View
+          // Keep the focused UITextView attached to the same parent when
+          // opacity and pointer events change. Fabric can otherwise flatten it.
+          collapsable={Platform.OS !== "ios"}
           pointerEvents={transferringFocus ? "none" : "auto"}
           accessibilityElementsHidden={transferringFocus}
           style={[s.composer, desktop && s.desktopComposer, { backgroundColor: colors.background },
