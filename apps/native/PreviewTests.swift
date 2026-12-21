@@ -1292,8 +1292,12 @@ final class PreviewTests: XCTestCase {
             return address.host?.lowercased() == "giga.chat"
         }
         func onGigaChat() -> Bool {
-            guard let field = try? addressField().snapshot(),
-                  let value = field.value as? String else { return false }
+            // While Reader Available replaces the URL, both types of
+            // address field can be absent. Yield to the same deadline
+            // instead of letting snapshot retry through the first-use tip.
+            let field = addressField()
+            guard field.exists, let current = try? field.snapshot(),
+                  let value = current.value as? String else { return false }
             return isGigaAddress(value)
         }
         guard isGigaAddress("\u{200E}giga.chat"), isGigaAddress("https://giga.chat/blog"),
@@ -1303,10 +1307,12 @@ final class PreviewTests: XCTestCase {
         }
         safari.open(URL(string: "https://giga.chat/blog/en/posts/gigachat-3-5-reasoning")!)
         let article = safari.webViews.firstMatch
+        // The only article control needed here is its exact heading.
+        // Exporting an entire page snapshot can cover the interval for
+        // which the address is visible before Safari's reader hint.
+        let heading = article.staticTexts.matching(NSPredicate(format: "label == %@", articleHeading)).firstMatch
         guard awaitSafariPage(until: Date().addingTimeInterval(20), ready: {
-            guard let page = pageControls(article, text: [articleHeading]),
-                  page.matches[articleHeading] != nil else { return false }
-            return onGigaChat()
+            heading.exists && finitePositive(article.frame) && onGigaChat()
         }) else {
             if failure == nil {
                 fail("The genuine stable article must load before reviewing Safari's popup",

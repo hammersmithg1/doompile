@@ -423,6 +423,16 @@ class PreviewSafariTests(unittest.TestCase):
         self.assertNotIn('retry.tap()', recovery)
         for probe, surface in ((recovery, 'recovery'), (popup, 'popup')):
             self.assertEqual(probe.count('surface: "' + surface + '"'), 2)
+        # Safari's Reader Available banner can hide the address just
+        # before the first-use tip appears. Looking up an absent field
+        # with snapshot() retries across both transitions.
+        self.assertLess(popup.index('field.exists'), popup.index('field.snapshot()'))
+        self.assertIn('awaitSafariPage(until: Date().addingTimeInterval(20)', popup)
+        article = popup.split('let article = safari.webViews.firstMatch', 1)[1].split(
+            'evidence("safari-popup-article-fixture"', 1)[0]
+        self.assertIn('NSPredicate(format: "label == %@", articleHeading)', article)
+        self.assertIn('heading.exists && finitePositive(article.frame) && onGigaChat()', article)
+        self.assertNotIn('pageControls(article,', article)
         close = popup.index('closeOwnedTab(beforeSearch: true)')
         self.assertLess(popup.index('capturePopupFooter(theme: "dark")'), close)
         self.assertLess(close, popup.index('safari.open(URL(string: "https://www.google.com'))
