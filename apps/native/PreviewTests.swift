@@ -107,11 +107,10 @@ final class PreviewTests: XCTestCase {
 
     private func runSafariSearchPreview(_ stage: SafariStage) {
         // Both cases run serially against one disposable Simulator. XCTest
-        // rounds timeout allowances to minutes. Charge the real prewarm and
-        // Settings durations together here and again against the host log.
+        // rounds timeouts up to minutes. The host checks both exact durations
+        // with teardown and prewarm against the shared four minutes.
         skipsContainingAppLifecycle = true
-        if stage == .permissions { executionTimeAllowance = 60 }
-        else { executionTimeAllowance = 180 }
+        executionTimeAllowance = 180
         let recovery = stage == .recovery
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
@@ -903,22 +902,25 @@ final class PreviewTests: XCTestCase {
             // The host restores global appearance outside the XCTest budget.
             if let message = failure { XCTFail(message) }
         }
-        func allow(_ permission: XCUIElement) -> Bool {
-            permission.tap()
-            let allow = row("Allow")
-            // The Allow row first appears during Settings' transition.
-            // Tapping then could block on a 60 s animation notification.
+        func stableSettingsRow(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+            // Settings replaces rows while loading and transitioning. A label
+            // can still resolve when its activation point has become invalid.
             var previous = CGRect.zero
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                guard let choice = try? allow.snapshot(), choice.label == "Allow",
-                      choice.isEnabled, finitePositive(choice.frame) else {
+                guard element.exists, let current = try? element.snapshot(),
+                      current.isEnabled, finitePositive(current.frame) else {
                     previous = .zero
                     return false
                 }
-                defer { previous = choice.frame }
-                return previous == choice.frame && allow.isHittable
+                defer { previous = current.frame }
+                return previous == current.frame && element.isHittable
             }, object: nil)
-            guard XCTWaiter.wait(for: [ready], timeout: 5) == .completed else {
+            return XCTWaiter.wait(for: [ready], timeout: timeout) == .completed
+        }
+        func allow(_ permission: XCUIElement) -> Bool {
+            permission.tap()
+            let allow = settings.staticTexts.matching(NSPredicate(format: "label == %@", "Allow")).firstMatch
+            guard stableSettingsRow(allow, timeout: 5) else {
                 fail("Safari must expose the requested website's Allow choice",
                      "safari-permission-allow-missing", settings)
                 return false
@@ -1033,8 +1035,8 @@ final class PreviewTests: XCTestCase {
         let receipt = appearanceFile("permissions")
         if stage == .permissions {
             func withinSetupBudget() -> Bool {
-                guard Date().timeIntervalSince(startedAt) * 1000 <= Double(60_000 - prewarmMs) else {
-                    fail("Settings exceeded the shared prewarm budget", "safari-setup-timeout", settings)
+                guard Date().timeIntervalSince(startedAt) <= executionTimeAllowance else {
+                    fail("Settings exceeded the XCTest time allowance", "safari-setup-timeout", settings)
                     return false
                 }
                 return true
@@ -1052,13 +1054,16 @@ final class PreviewTests: XCTestCase {
                      "safari-settings-foreground-missing", settings)
                 return
             }
-            let extensionRow = settings.staticTexts.matching(NSPredicate(format:
-                "label == %@", extensionName)).firstMatch
+            // The status (On/Off) is part of the button's label. Resolve
+            // the installed extension itself, not the replaceable text node.
+            let extensionRow = settings.buttons.matching(NSPredicate(format:
+                "identifier == %@ AND (label == %@ OR label BEGINSWITH %@)",
+                "app.doompile.safari", extensionName, extensionName + ", ")).firstMatch
             let enabled = settings.switches["Allow Extension"].firstMatch
             func correctDetail() -> Bool {
                 settings.navigationBars[extensionName].exists && row("Doompile").exists && enabled.exists
             }
-            if !extensionRow.exists {
+            if !extensionRow.exists && !settings.navigationBars[extensionName].exists {
                 let settingsList = settings.collectionViews.firstMatch
                 guard settingsList.exists || settingsList.waitForExistence(timeout: 10) else {
                     fail("Settings must expose its list", "safari-settings-unavailable", settings)
@@ -1077,12 +1082,14 @@ final class PreviewTests: XCTestCase {
                 guard reveal(row("Extensions"), "Extensions", swipes: 5, budget: 15) else { return }
                 row("Extensions").tap()
             }
-            guard extensionRow.exists || extensionRow.waitForExistence(timeout: 15) else {
-                fail("The embedded extension must appear in Safari Settings", "safari-extension-missing", settings)
-                return
+            let direct = settings.navigationBars[extensionName].exists
+            if !direct {
+                guard stableSettingsRow(extensionRow, timeout: 15) else {
+                    fail("Safari Settings must expose the installed extension button", "safari-extension-missing", settings)
+                    return
+                }
             }
             evidence("safari-extension-listed", settings)
-            let direct = settings.navigationBars[extensionName].exists
             if !direct { extensionRow.tap() }
             let detail = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in correctDetail() }, object: nil)
             guard XCTWaiter.wait(for: [detail], timeout: 10) == .completed else {

@@ -173,7 +173,7 @@ class PreviewSafariTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     safari.verified_config(SIMULATOR, Path(directory))
 
-    def test_safari_requires_both_tests_same_session_and_combined_setup_within_one_minute(self):
+    def test_safari_charges_prewarm_and_both_tests_to_one_budget_in_the_same_session(self):
         def passed(case, seconds):
             return f"Test Case '-[DoompileUITests.PreviewTests testSafari{case}Preview]' passed ({seconds} seconds)."
         settings, search, recovery = passed("Permissions", "57.997"), passed("Search", 180), passed("SearchRecovery", "168.7")
@@ -188,8 +188,19 @@ class PreviewSafariTests(unittest.TestCase):
                 return safari.check_cases(SIMULATOR, output, scenario)
             self.assertEqual(run([settings, search]), 0)
             self.assertEqual(run([settings, recovery], 'safari-recovery'), 0)
+            # Prewarm + Settings used 67 s. The real interaction, including
+            # restoring the provider, now has 173 s available to the millisecond.
+            slower = passed("Permissions", "64.997")
+            self.assertEqual(run([slower, passed("Search", "173")]), 0)
+            self.assertEqual(run([slower, recovery], 'safari-recovery'), 0)
+            self.assertEqual(run([passed("Permissions", "180"), passed("Search", "57.997")]), 0)
             for lines in ([settings], [search], [search, settings], [settings, recovery], [settings, search, search],
-                          [passed("Permissions", "57.998"), search], [settings, passed("Search", "180.001")]):
+                          [settings.replace("passed", "failed"), settings, search],
+                          [settings, search.replace("passed", "skipped"), search],
+                          [passed("Permissions", "57.998"), search], [settings, passed("Search", "180.001")],
+                          [slower, passed("Search", "173.001")], [passed("Permissions", "180.001"), passed("Search", 1)],
+                          [passed("Permissions", 1), passed("Search", "180.001")],
+                          [passed("Permissions", 0), search], [slower, passed("Search", 0)]):
                 with self.subTest(lines=lines), self.assertRaises(ValueError):
                     run(lines)
             for rejected in ({'nonce': 'stale'}, {'simulatorUDID': REQUEST}, {'actions': {}}, {'status': 'failed'}):
@@ -302,7 +313,7 @@ class PreviewSafariTests(unittest.TestCase):
             readback = args[2] == 'ui' and len(args) == 5
             maximum = 25 if args[2] == 'launch' else 8 if setter else 3
             if readback:
-                maximum = 11 - (set_seconds if clocked else 0)
+                maximum = 14 - (3 if replace and clocked else 0) - (set_seconds if clocked else 0)
             self.assertEqual(timeout, maximum)
             if clocked:
                 duration = set_seconds if setter else read_seconds if readback and read_seconds is not None else maximum
@@ -378,8 +389,12 @@ class PreviewSafariTests(unittest.TestCase):
         self.assertIn('guard observed <= deadline', action)
         self.assertIn('defer { updates.cancel() }', action)
         self.assertIn('guard chooseProvider(restoring: false)', setup)
-        self.assertIn('executionTimeAllowance = 60', probe)
-        self.assertIn('Double(60_000 - prewarmMs)', setup)
+        self.assertIn('executionTimeAllowance = 180', probe)
+        self.assertIn('(0..<60_000).contains(prewarmMs)', setup)
+        self.assertIn('let extensionRow = settings.buttons.matching(', setup)
+        self.assertIn('"app.doompile.safari", extensionName', setup)
+        self.assertLess(setup.index('guard stableSettingsRow(extensionRow'), setup.index('extensionRow.tap()'))
+        self.assertIn('previous == current.frame && element.isHittable', probe)
         self.assertLess(setup.index('allow(websites)'), setup.index('proof.write(to: receipt'))
         self.assertLess(setup.index('granted.exists'), setup.index('proof.write(to: receipt'))
         self.assertLess(setup.index('isEqual(to: granted)'), setup.index('app.launch()'))
@@ -495,14 +510,29 @@ class PreviewSafariTests(unittest.TestCase):
                 self.assertEqual(result, expected)
                 self.assertEqual(acknowledgements[-1][0]['action'], 'dark')
                 self.assertEqual(acknowledgements[-1][0]['status'], 'applied' if expected == 0 else 'failed')
-        for replaced, seconds in ((False, 11), (True, 14)):
+        for replaced in (False, True):
             with self.subTest(replaced=replaced), tempfile.TemporaryDirectory() as directory:
                 result, calls, acknowledgements, _ = self.run_protocol(
                     Path(directory), replace=replaced, clocked=True)
                 self.assertEqual(result, 0)
-                self.assertEqual(acknowledgements[1][1] - acknowledgements[0][1], seconds)
-                self.assertLess(seconds, 15)
+                elapsed = acknowledgements[1][1] - acknowledgements[0][1]
+                self.assertEqual(elapsed, 14)
+                self.assertLess(elapsed, 15)
+                self.assertEqual(acknowledgements[1][0]['lookupElapsedMs'], 3000 if replaced else 0)
                 self.assertEqual(sum(call[2] == 'launch' for call in calls), 1)
+
+    def test_dark_readback_uses_unused_lookup_time_in_an_already_bound_container(self):
+        for setter, reader, outcome in ((7, 5, 0), (8, 6, 0), (8, 7, 1)):
+            with self.subTest(setter=setter, reader=reader), tempfile.TemporaryDirectory() as directory:
+                result, calls, acks, _ = self.run_protocol(
+                    Path(directory), clocked=True, set_seconds=setter, read_seconds=reader)
+                self.assertEqual(result, outcome)
+                self.assertEqual(sum(call[2] == 'get_app_container' for call in calls), 1)
+                self.assertEqual(acks[-1][0]['lookupElapsedMs'], 0)
+                self.assertEqual(acks[-1][0]['elapsedMs'], min(14, setter + reader) * 1000)
+                self.assertEqual(acks[-1][0]['readback']['timedOut'], bool(outcome))
+                self.assertEqual(acks[-1][0]['status'], 'failed' if outcome else 'applied')
+                self.assertLess(acks[-1][1] - acks[0][1], 15)
 
     def test_dark_readback_can_use_only_the_time_saved_by_the_setter(self):
         for setter, reader, outcome in ((2, 8, 0), (6, 5, 0), (6, 6, 1), (8, 4, 1)):

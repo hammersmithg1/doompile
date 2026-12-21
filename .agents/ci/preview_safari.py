@@ -82,8 +82,8 @@ def read_session(simulator, output):
 
 
 def prewarm(simulator, output, *, defer_settings=False):
-    # The standalone Settings launch + native screen capture share 60 s.
-    # The UI-driven preview spends only the rest of that minute in Settings.
+    # The host has at most one minute, including the native screen capture.
+    # For UI-driven Settings, deduct the time used here from the full run.
     started = time.monotonic()
     deadline = started + 60
     evidence = {'schema': 1, 'bundleIdentifier': SETTINGS, 'budgetSeconds': 60,
@@ -157,7 +157,7 @@ def verified_config(simulator, output):
             raise ValueError('The UI-driven Safari preview requires a verified installation')
         elapsed = session.get('prewarmElapsedMs')
         if type(elapsed) is not int or not 0 <= elapsed < 60_000:
-            raise ValueError('Missing or exhausted Settings setup budget')
+            raise ValueError('Missing or exhausted Safari prewarm budget')
         config['prewarmElapsedMs'] = elapsed
     return config
 
@@ -261,6 +261,7 @@ def coordinate(simulator, output):
             discovery.update(containerFound=False, configPresent=False)
         receipt('waiting')
     while not stopped[0] and time.monotonic() < deadline:
+        poll_started = time.monotonic()
         if documents is not None and not discovery['activeBinding']:
             # The isolated runner can bind the verified prewarm session while
             # Settings is in use, without issuing any command. Stop repeated
@@ -328,14 +329,15 @@ def coordinate(simulator, output):
                 ack['launch'] = {**status(result), 'bundleIdentifier': SAFARI, 'processID': pid}
                 ack['status'] = 'applied' if successful(result) and pid is not None else 'failed'
             else:
-                # Reserve 3 s for a possible container lookup and 1 s for
-                # polling within the same 15 s ACK. Give any time saved on
-                # the bounded SET to the independent CLI readback.
+                # The runner's 15 s ACK includes one poll, any required
+                # container lookup, SET and a fresh CLI read. Charge actual
+                # lookup and SET times, leaving a second for file exchange.
                 started = time.monotonic()
-                dark_deadline = min(deadline, started + 11)
+                dark_deadline = min(deadline, poll_started + 14)
+                ack['lookupElapsedMs'] = round((started - poll_started) * 1000)
                 ack['set'] = appearance(simulator, dark_deadline, 'dark', maximum=8)
                 ack['setElapsedMs'] = round((time.monotonic() - started) * 1000)
-                ack['readback'] = appearance(simulator, dark_deadline, maximum=11)
+                ack['readback'] = appearance(simulator, dark_deadline, maximum=14)
                 ack['elapsedMs'] = round((time.monotonic() - started) * 1000)
                 ack['status'] = 'applied' if successful(ack['readback']) and ack['readback']['appearance'] == 'dark' else 'failed'
         # A disappearing bound directory needs a new public lookup/config. Do
@@ -363,7 +365,7 @@ def coordinate(simulator, output):
 
 
 def check_cases(simulator, output, scenario):
-    """Count both named tests and charge complete Settings time, including teardown."""
+    """Charge prewarm and both ordered tests, including their teardown, once."""
     config = verified_config(simulator, output)
     warm = config['prewarmElapsedMs']
     check = {'safari': 'testSafariSearchPreview', 'safari-recovery': 'testSafariSearchRecoveryPreview'}[scenario]
@@ -374,14 +376,18 @@ def check_cases(simulator, output, scenario):
                    for k in ('launch_safari', 'dark'))):
         raise ValueError('Expected launch and Dark in the same Safari session')
     log = (output / 'test.log').read_text(errors='replace')
-    cases = re.findall(r"^Test Case '-\[DoompileUITests\.PreviewTests (testSafari\w+)\]' passed "
+    cases = re.findall(r"^Test Case '-\[DoompileUITests\.PreviewTests (testSafari\w+)\]' (passed|failed|skipped) "
                        r"\((\d+)(?:\.(\d{1,3}))? seconds\)\.$", log, re.M)
-    if [name for name, _, _ in cases] != ['testSafariPermissionsPreview', check]:
+    if [(name, status) for name, status, _, _ in cases] != [
+            ('testSafariPermissionsPreview', 'passed'), (check, 'passed')]:
         raise ValueError('Expected both Safari stages once in the same invocation')
-    settings, probe = [int(s) * 1000 + int(ms.ljust(3, '0')) for _, s, ms in cases]
-    if not 0 < settings <= 60_000 - warm or not 0 < probe <= 180_000:
-        raise ValueError('Safari setup or interaction exceeded its budget')
-    print(f'Verified Safari setup {warm} + {settings} ms, interaction {probe} ms')
+    settings, probe = [int(s) * 1000 + int(ms.ljust(3, '0')) for _, _, s, ms in cases]
+    # verified_config caps prewarm at one minute. Settings may need some
+    # of the interaction time, but the original four minutes never grow.
+    total = warm + settings + probe
+    if not 0 < settings <= 180_000 or not 0 < probe <= 180_000 or total > 240_000:
+        raise ValueError(f'Safari exceeded its budget: {warm} + {settings} + {probe} = {total} ms')
+    print(f'Verified Safari prewarm {warm} ms, Settings {settings} ms, interaction {probe} ms, total {total} ms')
     return 0
 
 
