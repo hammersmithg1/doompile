@@ -1448,9 +1448,10 @@ final class PreviewTests: XCTestCase {
 
 #if os(iOS)
     private func assertNativeDraftValue(_ identifier: String, equals expected: String, _ description: String,
+                                        in input: XCUIElement? = nil,
                                         file: StaticString = #filePath, line: UInt = #line) {
         // Use the same typed field and atomic AX read as the bundled tests.
-        let field = identifier == "daily-task-input" ? app.textFields[identifier] : control(identifier)
+        let field = input ?? (identifier == "daily-task-input" ? app.textFields[identifier] : control(identifier))
         var lastValue = "<not sampled>"
         var lastPlaceholder = "<not sampled>"
         let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -2489,12 +2490,29 @@ final class PreviewTests: XCTestCase {
         XCTAssertFalse(control(all).exists)
     }
 
-    /// The two-page library deliberately has no duplicate Recent section.
+    /// A parent, a task and a linked person, before and after a dark relaunch.
     func testOutlinePreview() {
 #if os(iOS)
-        // Two text entries and a relaunch follow the task/search round trip.
+        // The cold launch alone took 47s in 50825525052. Reuse the resolved
+        // editors and exercise both real focus transitions without retapping.
         executionTimeAllowance = 165
 #endif
+        func fillProperty(_ identifier: String, _ text: String) {
+#if os(iOS)
+            // Both titles have already exercised the system keyboard. A tap
+            // here would mask a missing caret when the input changes.
+            let field = app.textFields[identifier]
+            XCTAssertTrue(field.waitForExistence(timeout: 12))
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+            XCTAssertTrue(field.isHittable)
+            field.typeText(text)
+            assertNativeDraftValue(identifier, equals: text, "The focused field must receive the whole value", in: field)
+#else
+            tapControl(identifier)
+            enter(text, in: control(identifier))
+            assertInput(identifier, equals: text)
+#endif
+        }
         let parent = "Мастерская"
         let child = "Эскизы"
         let person = "Анна"
@@ -2504,27 +2522,23 @@ final class PreviewTests: XCTestCase {
         let first = requireDocument("the new parent")
         first.tap()
         enter(parent, in: first)
-        assertDocument(parent)
+        assertDocumentValue(parent, in: first)
         tapControl("pin-document")
         tapControl("note-more")
         tapControl("add-child")
         let second = requireDocument("the child")
         second.tap()
         enter(child, in: second)
-        assertDocument(child)
+        assertDocumentValue(child, in: second)
         tapControl("note-more")
         tapControl("note-to-task")
         require(control("task-properties-edit"), "the same child with a task status")
         tapControl("note-add")
         capture("preview-note-add-light")
         tapControl("note-add-property")
-        tapControl("property-name")
-        enter("Ведёт", in: control("property-name"))
-        assertInput("property-name", equals: "Ведёт")
+        fillProperty("property-name", "Ведёт")
         tapControl("property-kind-note")
-        tapControl("property-search")
-        enter(person, in: control("property-search"))
-        assertInput("property-search", equals: person)
+        fillProperty("property-search", person)
         tapControl("property-create-reference")
         capture("preview-property-sheet-light")
         tapControl("property-save")
@@ -2640,10 +2654,18 @@ final class PreviewTests: XCTestCase {
 #else
         let composer = control("daily-composer")
 #endif
+        func checkComposer(_ value: String) {
+#if os(iOS)
+            // Re-querying all descendants after typing cost 6.8s in 50821207454.
+            assertNativeDraftValue("daily-composer", equals: value, "The complete draft must survive", in: composer)
+#else
+            assertInput("daily-composer", equals: value)
+#endif
+        }
         require(composer, "daily-composer")
         composer.tap()
         enter(text, in: composer)
-        assertInput("daily-composer", equals: text)
+        checkComposer(text)
 #if os(iOS)
         // Check the native text field itself. The composer container also
         // includes two rows of controls that do not hold any draft text.
@@ -2667,7 +2689,7 @@ final class PreviewTests: XCTestCase {
 #else
         tapControl("collapse-draft")
 #endif
-        assertInput("daily-composer", equals: text)
+        checkComposer(text)
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'"))
         XCTAssertEqual(rows.count, 0, "Expansion alone cannot create a note or link")
         tapControl("expand-draft")
@@ -2686,7 +2708,7 @@ final class PreviewTests: XCTestCase {
         require(composer, "daily-composer")
         composer.tap()
         enter(message, in: composer)
-        assertInput("daily-composer", equals: message)
+        checkComposer(message)
 #if os(iOS)
         XCTAssertLessThanOrEqual(composer.frame.height, 46, "The next draft starts at one line")
 #endif
