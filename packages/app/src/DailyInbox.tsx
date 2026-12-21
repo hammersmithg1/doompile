@@ -1029,6 +1029,9 @@ function Day({
           style={
             wide && {
               flex: 1,
+              // Yoga must also shrink the document pane when the stacked
+              // editor returns to the remaining space beside the plan.
+              flexShrink: 1,
               minWidth: 0,
               paddingLeft: 28,
               borderLeftColor: colors.line,

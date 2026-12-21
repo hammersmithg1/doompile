@@ -434,6 +434,15 @@ test("The inline day note stays centred and keeps its caret when the feed gains 
       await expect.poll(async () => (await first.boundingBox())!.y > (await check.boundingBox())!.y).toBe(true);
     } else {
       await expect.poll(async () => (await first.boundingBox())!.x > (await check.boundingBox())!.x).toBe(true);
+      const openNote = id("daily-open-note-" + day);
+      await expect(openNote).toBeInViewport({ ratio: 1 });
+      await expect.poll(async () => {
+        const area = (await id("daily-day-" + day).boundingBox())!;
+        const pane = (await frame.boundingBox())!;
+        const button = (await openNote.boundingBox())!;
+        const right = area.x + area.width;
+        return Math.max(Math.abs(pane.x + pane.width - right), Math.abs(button.x + button.width - right));
+      }).toBeLessThanOrEqual(1);
     }
     await shot(page, info, "inline-" + width);
   }
