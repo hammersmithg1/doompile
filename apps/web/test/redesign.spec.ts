@@ -79,19 +79,23 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   if (mobile) {
     const lastVisible = addDays(day, 3);
     await page.getByTestId(`date-${lastVisible}`).focus();
-    let reachedDocument = false;
-    // The day's agenda and task controls come before the document link.
-    for (let index = 0; index < 8; index++) {
+    // Both rows now expose their own keyboard-accessible action buttons.
+    // Check every stop from the last visible date to the document link.
+    for (const target of [
+      page.getByTestId(`add-task-${day}`),
+      page.getByTestId(`add-meeting-${day}`),
+      page.getByRole('checkbox', { name: 'Собрать идеи для главного экрана', exact: true }),
+      page.getByTestId(`daily-task-${id}/0.0`),
+      page.getByTestId(`actions-task-${id}/0.0`),
+      page.getByRole('checkbox', { name: 'Разобрать входящие', exact: true }),
+      page.getByTestId(`daily-task-${id}/0.1`),
+      page.getByTestId(`actions-task-${id}/0.1`),
+      page.getByTestId(`daily-open-note-${day}`),
+    ]) {
       await page.keyboard.press('Tab');
-      const focus = await page.evaluate(() => ({
-        id: document.activeElement?.getAttribute('data-testid'),
-        hidden: Boolean(document.activeElement?.closest('[aria-hidden="true"]')),
-      }));
-      expect(focus.hidden).toBe(false);
-      expect(['previous-month', 'next-month']).not.toContain(focus.id);
-      if (focus.id === `daily-open-note-${day}`) { reachedDocument = true; break; }
+      await expect(target).toBeFocused();
+      expect(await target.evaluate(el => !!el.closest('[aria-hidden="true"]'))).toBe(false);
     }
-    expect(reachedDocument).toBe(true);
   } else {
     await page.getByTestId('calendar-toggle').focus();
     await page.keyboard.press('Tab');

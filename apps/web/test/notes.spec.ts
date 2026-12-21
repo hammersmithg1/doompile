@@ -118,7 +118,14 @@ isolated('one document: selection formatting, persistence, long first line, conf
     await expect(page.getByTestId(`note-${createdNoteId}`)).toHaveCount(0);
     await restoreFromTrash(page, title);
     await openNotes(page);
-    await page.getByTestId('note-list').getByTestId(`note-${createdNoteId}`).click();
+    const desktop = info.project.name === 'desktop';
+    const restored = page.getByTestId(desktop ? 'notes-overview' : 'note-list')
+      .getByTestId(`${desktop ? 'result' : 'note'}-${createdNoteId}`);
+    await expect(restored).toHaveAccessibleName(title);
+    if (desktop) await expect(page.getByTestId('desktop-note-tree')
+      .getByTestId(`note-${createdNoteId}`)).toHaveAccessibleName(title);
+    await restored.click();
+    await expect(page.locator('iframe[title="Редактор заметки"]:visible')).toHaveAttribute('data-note-id', createdNoteId!);
     await expect(editor.locator('h1').first()).toHaveText(title);
     await expect(editor.locator('strong')).toHaveText('Важная мысль.');
     await noteAction(page, 'delete-note');
@@ -175,7 +182,7 @@ isolated('an authenticated tab reloads and edits its document offline', async ({
     await page.reload(); await openNotes(page);
     await expect(page.getByTestId('doompile-app')).toBeVisible();
     if (await page.getByTestId('nav-bar').count()) {
-      await expect(page.getByText('Ожидает синхронизации', { exact: true })).toBeVisible();
+      await expect(page.getByText('Сохранено на устройстве · ожидает отправки', { exact: true })).toBeVisible();
     } else {
       await expect(page.getByTestId('save-status').first()).toHaveAttribute('aria-label', 'Сохранено на устройстве · ожидает отправки');
     }

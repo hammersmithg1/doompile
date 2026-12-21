@@ -630,7 +630,7 @@ test("The active profile retains its icon on rapid search close, rotation and re
   const draft = "Спросить у Макса";
   await id("daily-composer").fill(draft);
   await id("send-capture").click();
-  await expect(page.getByRole("button", { name: draft })).toBeVisible();
+  await expect(page.getByRole("button", { name: draft, exact: true })).toBeVisible();
   await id("nav-search").click({ delay: 620 });
   await expectSettledMobilePage(page, "profile");
   await assertActive();
