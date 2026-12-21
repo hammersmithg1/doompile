@@ -225,6 +225,51 @@ test("An expanded local draft and search on the active document survive both lay
 });
 
 
+test("The desktop date follows the calendar column and keeps its complete accessible name", async ({ page }, info) => {
+  const id = (value: string) => page.getByTestId(value);
+  const title = id("calendar-toggle");
+  const full = "21 декабря, понедельник";
+  const accessible = full + ". Развернуть календарь";
+  const fits = () => title.evaluate(el => {
+    const text = el.firstElementChild!;
+    return text.scrollWidth <= text.clientWidth + 1 &&
+      el.lastElementChild!.getBoundingClientRect().right <= el.getBoundingClientRect().right + 1;
+  });
+  await setBrowserDate(page, new Date("2026-12-21T11:00:00"));
+  await page.setViewportSize({ width: 900, height: 640 });
+  await page.goto("/doompile");
+  const draft = id("daily-composer");
+  await expect(draft).toBeEditable({ timeout: 45000 });
+  await draft.fill("Планы");
+  const divider = id("desktop-sidebar-resizer");
+  await divider.press("End");
+  await expect(divider).toHaveAttribute("aria-valuenow", "360");
+  await expect(title).toHaveAccessibleName(accessible);
+  await expect(title).toHaveText("21 декабря");
+  await expect.poll(fits).toBe(true);
+  await shot(page, info, "calendar-sidebar");
+  await title.click();
+  await expect(title).toHaveAccessibleName(full + ". Свернуть календарь");
+  await expect(id("date-2026-12-21")).toHaveAttribute("aria-pressed", "true");
+  await title.click();
+  await id("calendar-next-day").click();
+  await expect(title).toHaveAccessibleName("22 декабря, вторник. Развернуть календарь");
+  await id("calendar-previous-day").click();
+  await expect(title).toHaveAccessibleName(accessible);
+  await expect(draft).toHaveValue("Планы");
+  await id("desktop-toggle-sidebar").click();
+  await expect(title).toHaveText(full);
+  await expect.poll(fits).toBe(true);
+  await id("desktop-toggle-sidebar").click();
+  await expect(title).toHaveText("21 декабря");
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await expect(divider).toBeVisible();
+  await expect(title).toHaveText(full);
+  await expect(title).toHaveAccessibleName(accessible);
+  await expect.poll(fits).toBe(true);
+  await shot(page, info, "calendar-sidebar-wide");
+});
+
 test("A compact calendar names the selected month while the Inbox and embedded editor share a short visual viewport", async ({ page }, info) => {
   const selected = "2030-12-31";
   const id = (value: string) => page.getByTestId(value);

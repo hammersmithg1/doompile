@@ -208,6 +208,59 @@ const CalendarDays = memo(function CalendarDays({
   });
 });
 
+// The sidebar and the return-to-Inbox button can change the date's width
+// without changing the window. Measure using the actual title font.
+const titleChevron = 17;
+const titleGap = 10;
+const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
+const weekdayName = new Intl.DateTimeFormat("ru", { weekday: "long" });
+
+function DesktopDateButton({ date, expanded, toggle, colors }: {
+  date: string;
+  expanded: boolean;
+  toggle: () => void;
+  colors: AppColors;
+}) {
+  const selected = dateFromKey(date);
+  const day = compactDate.format(selected);
+  const full = `${day}, ${weekdayName.format(selected)}`;
+  const [available, setAvailable] = useState(Infinity);
+  const [fullWidth, setFullWidth] = useState(0);
+  const [dayWidth, setDayWidth] = useState(0);
+  const caption = fullWidth <= available ? full : dayWidth <= available ? day : shortDate.format(selected);
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${full}. ${expanded ? "Свернуть" : "Развернуть"} календарь`}
+        accessibilityState={{ expanded }}
+        {...webA11y({ expanded })}
+        testID="calendar-toggle"
+        onLayout={({ nativeEvent: { layout } }) => setAvailable(layout.width - titleGap - titleChevron)}
+        onPress={toggle}
+        style={s.desktopDateTitleButton}
+      >
+        <Text numberOfLines={1} style={[s.desktopDateTitle, { color: colors.text }]}>
+          {caption}
+        </Text>
+        <Icon name="chevron-right" size={titleChevron} color={colors.muted} rotate={expanded ? -90 : 90} />
+      </Pressable>
+      <View
+        style={s.desktopDateMeasure}
+        pointerEvents="none"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        {...webA11y({ hidden: true })}
+      >
+        <Text style={s.desktopDateTitle} numberOfLines={1}
+          onLayout={e => setFullWidth(e.nativeEvent.layout.width)}>{full}</Text>
+        <Text style={s.desktopDateTitle} numberOfLines={1}
+          onLayout={e => setDayWidth(e.nativeEvent.layout.width)}>{day}</Text>
+      </View>
+    </>
+  );
+}
+
 function DateHeader({
   date,
   active,
@@ -345,12 +398,6 @@ function DateHeader({
     );
   };
   if (desktop) {
-    const selected = dateFromKey(date);
-    const dateLabel = new Intl.DateTimeFormat("ru", {
-      day: "numeric",
-      month: "long",
-    }).format(selected);
-    const weekday = new Intl.DateTimeFormat("ru", { weekday: "long" }).format(selected);
     return (
       <View
         style={[
@@ -362,20 +409,12 @@ function DateHeader({
         ]}
       >
         <View style={s.desktopDateHeading}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`${dateLabel}, ${weekday}. ${expanded ? "Свернуть" : "Развернуть"} календарь`}
-            accessibilityState={{ expanded }}
-            {...webA11y({ expanded })}
-            testID="calendar-toggle"
-            onPress={() => setExpanded((value) => !value)}
-            style={s.desktopDateTitleButton}
-          >
-            <Text numberOfLines={1} style={[s.desktopDateTitle, { color: colors.text }]}>
-              {dateLabel}, {weekday}
-            </Text>
-            <Icon name="chevron-right" size={17} color={colors.muted} rotate={expanded ? -90 : 90} />
-          </Pressable>
+          <DesktopDateButton
+            date={date}
+            expanded={expanded}
+            toggle={() => setExpanded(value => !value)}
+            colors={colors}
+          />
           <View style={s.desktopDayControls}>
             {composerButton}
             {scheduleButton}
@@ -2749,9 +2788,10 @@ const s = StyleSheet.create({
     minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: titleGap,
     minHeight: 44,
   },
+  desktopDateMeasure: { position: "absolute", left: 0, right: 0, top: 0, alignItems: "flex-start", opacity: 0 },
   desktopDateTitle: {
     flexShrink: 1,
     fontSize: 27,
