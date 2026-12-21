@@ -52,6 +52,7 @@ export function Segment<T extends string>({
             onPress={() => onChange(key)}
             style={({ pressed }) => [
               styles.segment,
+              compact && options.length > 3 && { flex: label.length + 2, paddingHorizontal: 2 },
               compact && count !== undefined && { flex: label.length + 3, gap: 3 },
               stacked && { flexDirection: "column", gap: 0 },
               {
@@ -132,6 +133,7 @@ export function TaskCheck({
 }
 
 export function TaskSheet({
+  parentId,
   task,
   colors,
   repository,
@@ -141,6 +143,7 @@ export function TaskSheet({
   inPage = false,
 }: {
   task?: Task;
+  parentId?: string;
   colors: AppColors;
   repository: NotesRepository;
   onOpen: OpenSource;
@@ -185,7 +188,7 @@ export function TaskSheet({
       close();
       if (openPage && id) onOpen(id);
     } else {
-      if (!repository.createTask(title, patch))
+      if (!repository.createTask(title, patch, parentId))
         return setError("Не удалось создать задачу. Проверь заголовок и свободное место.");
       close();
     }

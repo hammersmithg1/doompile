@@ -1,7 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 
-/** 2.2 round-trips task pages, source links, recording envelopes and Trash. */
-export const noteApiVersion = "2.2";
+/** 2.3 adds typed properties to the root of a note. */
+export const noteApiVersion = "2.3";
 
 export interface Note {
   id: string;

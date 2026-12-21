@@ -20,6 +20,7 @@ import {
   type MeetingDraft,
 } from "./agenda";
 import { library, patchTask, type Task, type TaskPatch } from "./library";
+import { noteProperties, propertyNameKey, sameProperty, type NoteProperty } from "./properties";
 import { currentTask, isTaskNote, legacyItemId, pageChanges, pageDocument, pageTask, taskOriginKey } from "./task-pages";
 import { RemoteError, SyncUnavailable } from "./network";
 import { samePart, type Delivery, type RowPart } from "./delivery";
@@ -796,10 +797,14 @@ export class NotesRepository {
     return this.saveDraftNotes(...restored);
   }
 
-  createTask(text: string, patch: TaskPatch = {}) {
+  createTask(text: string, patch: TaskPatch = {}, parentId?: string) {
     const title = text.trim();
     if (!title || title.length > 500 || /[\r\n]/.test(title)) return "";
-    const page = this.changedDocument(newNote(), pageDocument(title, { taskOnly: true }));
+    if (parentId) {
+      const parent = this.notes.get(parentId);
+      if (!parent || parent.deletedAt || inTrash(parent) || dailyNoteDate(parent)) return "";
+    }
+    const page = this.changedDocument(newNote(), pageDocument(title, parentId ? { parentId } : { taskOnly: true }));
     const doc = pageChanges(page, patch);
     return doc && this.saveDraftNotes(this.changedDocument(page, doc)) ? page.id : "";
   }
@@ -1345,6 +1350,38 @@ export class NotesRepository {
             ),
           };
     this.update(id, { content: change(note.content, 0) });
+  }
+  /** Compare only the edited field so a remote title change or another field
+   * never invalidates the form. A new reference and its target save together. */
+  changeProperty(id: string, before: NoteProperty | null, after: NoteProperty | null, createTitle?: string) {
+    const note = this.notes.get(id);
+    if (!note || note.deletedAt || inTrash(note) || (!before && !after)) return false;
+    const fields = [...noteProperties(note)];
+    const index = fields.findIndex((field) => field.id === (before ?? after)!.id);
+    if (before ? index < 0 || !sameProperty(fields[index], before) : index >= 0) return false;
+    if (after && before && (before.id !== after.id || before.kind !== after.kind)) return false;
+    const nameKey = after && propertyNameKey(after.name);
+    if (nameKey && fields.some((field, i) => i !== index && propertyNameKey(field.name) === nameKey)) return false;
+    let target: Note | undefined;
+    if (createTitle !== undefined) {
+      const title = createTitle.trim();
+      if (!title || title.length > 500 || /[\r\n]/.test(title) || after?.kind !== "note") return false;
+      const draft = newNote();
+      target = this.changedDocument(draft, { ...noteDocument(draft), content: [
+        { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: title }] }, paragraph(),
+      ] });
+      after = { ...after, value: target.id };
+    } else if (after?.kind === "note" && after.value && after.value !== before?.value) {
+      const link = this.notes.get(after.value);
+      if (!link || link.deletedAt || inTrash(link) || dailyNoteDate(link)) return false;
+    }
+    if (after) fields[index < 0 ? fields.length : index] = after;
+    else fields.splice(index, 1);
+    const attrs = { ...note.content.attrs };
+    if (fields.length) attrs.properties = fields;
+    else delete attrs.properties;
+    const next = this.changedDocument(note, { ...note.content, attrs });
+    return this.saveDraftNotes(next, ...(target ? [target] : []));
   }
   updateNoteMetadata(id: string, metadata: NoteMetadata) {
     const note = this.notes.get(id);

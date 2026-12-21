@@ -9,6 +9,9 @@ import { Audio, Meeting, MeetingLink, NoteLink } from "../../editor/src/media";
 import { documentKey } from "../../editor/src/document-key";
 import { deletionFor, fragmentText, resolveCapture } from "../src/trash";
 import { NotesRepository } from "../src/repository";
+import { noteContext, noteRelations } from "../src/note-context";
+import { editorBody, noteProperties, type NoteProperty } from "../src/properties";
+import { noteAction } from "../../editor/src/note-context";
 import { dailyCaptures, dailyNoteDate, dailyTasks, noteParentId } from "../src/daily";
 import { documentText, newNote, uuid, type Storage } from "../src/model";
 import { captureLink, meetingAlerts } from "../src/reminders";
@@ -124,6 +127,95 @@ async function fixture() {
   const find = (id: string) => notes().find((n) => n.id === id)!;
   return { repo, notes, find, load, writes: () => writes };
 }
+
+test("A child task, a person and custom properties remain ordinary, searchable notes after reopening", async () => {
+  const { repo, notes, find, load } = await fixture();
+  const root = repo.createFromDraft(date, "Работа");
+  const task = repo.createTask("Согласовать план", { date }, root);
+  const details = (id: string) => noteContext(find(id), noteRelations(library(notes())), date)!;
+  assert.equal(details(task).parent?.id, root);
+  assert.equal(details(root).children[0].task?.deadline, "Сегодня");
+  const relation: NoteProperty = { id: uuid(), name: "Ведёт", kind: "note", value: null };
+  assert.equal(repo.changeProperty(task, null, relation, "Мария"), true);
+  const person = noteProperties(find(task))[0].value as string;
+  assert.equal(find(person).title, "Мария");
+  assert.equal(details(person).backlinks[0].reason, "Ведёт · Работа");
+  const budget: NoteProperty = { id: uuid(), name: "Смета", kind: "number", value: 0 };
+  assert.ok(repo.changeProperty(task, null, budget));
+  assert.ok(repo.changeProperty(task, null, { id: uuid(), name: "Контроль", kind: "date", value: date }));
+  assert.ok(repo.changeProperty(person, null, { id: uuid(), name: "Роль", kind: "text", value: "Архитектор" }));
+  assert.ok(repo.changeProperty(task, null, { id: uuid(), name: "Проверено", kind: "checkbox", value: false }));
+  const title = "Мария Орлова";
+  repo.update(person, { content: { ...editorBody(find(person).content), content: [
+    { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: title }] },
+  ] } });
+  assert.equal(details(task).fields[0].text, title);
+  assert.equal(details(root).children[0].reason, "Ведёт · " + title);
+  const { rows, tasks } = library(notes());
+  assert.deepEqual(searchNotes(rows, "ведет орлова").map((row) => row.note.id), [task]);
+  assert.deepEqual(searchNotes(rows, "роль архитектор").map((row) => row.note.id), [person]);
+  assert.ok(taskSearchHit(tasks[0], ["орлова", "смета"], "Работа", find(task), new Map(notes().map(n => [n.id, n]))));
+  assert.equal(repo.patchTask(tasks[0], { checked: true }), true);
+  assert.equal(details(person).backlinks[0].task?.status, "done");
+  assert.equal(details(root).children[0].task?.status, "done");
+  assert.ok(repo.removeTaskProperties(task));
+  assert.equal(details(person).backlinks[0].task, undefined);
+  assert.equal(noteProperties(find(task)).length, 4);
+  assert.ok(repo.makeTask(task));
+  const child = repo.create(task);
+  assert.equal(details(task).children[0].id, child);
+  repo.updateNoteMetadata(root, { parentId: child });
+  assert.notEqual(noteParentId(find(root)), child);
+  await repo.flush();
+  const stored = (await load()).getSnapshot().notes;
+  assert.deepEqual(noteProperties(stored.find(n => n.id === task)!), noteProperties(find(task)));
+  assert.equal(library(stored).tasks.length, 1);
+});
+
+test("Stale property forms cannot overwrite edits, create orphan people or restore deleted links", async () => {
+  const { repo, notes, find } = await fixture();
+  const id = repo.create(), target = repo.create(id);
+  const link: NoteProperty = { id: uuid(), name: "Проект", kind: "note", value: id };
+  assert.equal(repo.changeProperty(id, null, link), false);
+  assert.equal(repo.changeProperty(target, null, link), true);
+  const group = noteContext(find(id), noteRelations(library(notes())), date)!;
+  assert.deepEqual([group.children.length, group.backlinks.length, group.children[0].reason], [1, 0, "Проект"]);
+  const renamed = { ...link, name: "Направление" };
+  assert.equal(repo.changeProperty(target, link, renamed), true);
+  assert.equal(repo.changeProperty(target, link, link, "Лишняя страница"), false);
+  assert.equal(repo.changeProperty(target, link, null), false);
+  assert.equal(repo.changeProperty(target, null, { ...renamed, id: uuid(), name: "направление" }), false);
+  assert.equal(notes().length, 2);
+  repo.remove(id);
+  assert.ok(noteContext(find(target), noteRelations(library(notes())), date)!.fields[0].unavailable);
+  assert.equal(repo.createTask("Нельзя потерять родителя", {}, id), "");
+  repo.restore(id);
+  assert.equal(noteContext(find(target), noteRelations(library(notes())), date)!.fields[0].target, id);
+  assert.equal(repo.changeProperty(target, renamed, null), true);
+  assert.equal(find(target).content.attrs?.properties, undefined);
+  await repo.flush();
+});
+
+test("Daily fields are independent of quick captures, task lists and embedded text changes", async () => {
+  const { repo, find, load } = await fixture();
+  const id = repo.ensureDaily(date);
+  const field: NoteProperty = { id: uuid(), name: "Итог дня", kind: "text", value: "План готов" };
+  assert.ok(repo.changeProperty(id, null, field));
+  repo.updateDailyBody(date, { type: "doc", content: [paragraph("Обсуждение")] });
+  const message = repo.createFromDraft(date, "Дополнение");
+  assert.equal(dailyCaptures(find(id))[0].noteId, message);
+  assert.deepEqual(noteProperties(find(id)), [field]);
+  await repo.flush();
+  assert.deepEqual(noteProperties((await load()).getSnapshot().notes.find(n => n.id === id)!), [field]);
+});
+
+test("Editor context commands have a document token and validate the shape before dispatch", () => {
+  const event = { type: "note-action", documentToken: "a", action: "check-task", checked: true, id: uuid() };
+  assert.deepEqual(noteAction(event, "a"), { action: event.action, id: event.id, checked: true });
+  assert.equal(noteAction(event, "b"), undefined);
+  assert.equal(noteAction({ ...event, checked: "true" }, "a"), undefined);
+  assert.equal(noteAction({ ...event, id: "__proto__" }, "a"), undefined);
+});
 
 test("Inbox deletion is durable and restores a note with its original receipt and nearby messages", async () => {
   const { repo, notes, load } = await fixture();

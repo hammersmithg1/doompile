@@ -306,7 +306,7 @@
   NSData *data = [envelope[@"payload"] dataUsingEncoding:NSUTF8StringEncoding];
   NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   if (![payload isKindOfClass:NSDictionary.class]) return;
-  if ([@[@"meeting-record", @"audio-playback", @"note-open"] containsObject:payload[@"type"]]) {
+  if ([@[@"meeting-record", @"audio-playback", @"note-open", @"note-action"] containsObject:payload[@"type"]]) {
     if (_active && self.onMediaAction) self.onMediaAction(@{@"message": envelope[@"payload"]});
     return;
   }

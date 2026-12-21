@@ -24,6 +24,8 @@ export type SaveStatus = "saved" | "saving" | "offline" | "error";
 
 export interface EditorRenderProps {
   noteId: string;
+  onRelated: (id: string) => void;
+  onChild: () => void;
   dark: boolean;
   autoFocus: boolean;
   active?: boolean;
@@ -71,6 +73,7 @@ export interface DoompileAppProps {
   onDay?: (date: string) => void;
   onDelete: (id: string) => void | boolean;
   onMakeTask?: (id: string) => void;
+  onAddToNote?: (id: string, type: "task" | "property") => void;
   renderTrash?: (props: { dark: boolean }) => ReactNode;
   renderSync?: (props: { dark: boolean; onOpen: (id: string) => void }) => ReactNode;
   onHistory?: () => void;

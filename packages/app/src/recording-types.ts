@@ -40,6 +40,7 @@ export type AudioPlayback = {
   positionMs: number;
 };
 export type EditorMediaState = {
+  noteContext?: import("../../editor/src/note-context").NoteContext;
   recordingStartFailed?: boolean;
   reveal?: { key: string; path: number[] };
   photos?: Record<string, string | null>;

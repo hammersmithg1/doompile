@@ -5,6 +5,7 @@ import { documentText, type Note } from "./model";
 import { dailyNoteDate, emptyDailyDocument, isCaptureNode, isDailyTaskList, uuidPattern } from "./daily";
 import { documentTitle, documentPreview, isBlockDocument, noteDocument } from "../../editor/src/content";
 import { isTaskNote, taskOriginKey } from "./task-pages";
+import type { NoteProperty } from "./properties";
 
 export const canonical = (value: unknown): string =>
   JSON.stringify(value, (_key, item) =>
@@ -288,6 +289,27 @@ function mergeDocument(
     ...Object.keys(a.attrs ?? {}),
     ...Object.keys(b.attrs ?? {}),
   ])) {
+    // Field identities survive a rename. Resolve concurrent edits per field,
+    // including deletion, without replacing an entire peer's list.
+    if (key === "properties" && node.type === "doc") {
+      const byId = (doc: JSONContent) => new Map<string, NoteProperty>(
+        (doc.attrs?.properties ?? []).map((field: NoteProperty) => [field.id, field]),
+      );
+      const original = byId(base), left = byId(a), right = byId(b);
+      const order = new Set([...original.keys(), ...(preferA ? left : right).keys(), ...(preferA ? right : left).keys()]);
+      const fields: NoteProperty[] = [];
+      for (const id of order) {
+        const old = original.get(id), l = left.get(id), r = right.get(id);
+        const current = pick(old, l, r);
+        if (!current) continue;
+        if (old && l && r && old.kind === l.kind && l.kind === r.kind) {
+          const value = pick(old.value, l.value, r.value);
+          fields.push({ ...(l.value === value ? l : r), name: pick(old.name, l.name, r.name) });
+        } else fields.push(current);
+      }
+      if (fields.length) attrs.properties = fields;
+      continue;
+    }
     // Independent cancellations on the same series must both survive an offline merge.
     if (key === "exceptDates" && node.type === "doc" && a.attrs?.repeat === b.attrs?.repeat && a.attrs?.repeat) {
       const days = (item:JSONContent) => new Set(String(item.attrs?.exceptDates || "").split(",").filter(Boolean));

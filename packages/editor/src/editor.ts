@@ -9,6 +9,7 @@ import { blocksFromText, createBlockDocument } from './content';
 import { installLinks, PlainLinks } from './link-preview';
 import { installEndTap } from './end-tap';
 import { installSourceNavigation } from './source-navigation';
+import { noteView } from './note-view';
 import { EditorControls } from './controls';
 import { Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard } from './media';
 import './bridge';
@@ -132,6 +133,9 @@ const editor = new Editor({
       onProtect: () => { document.getElementById('indent-feedback')!.textContent = inboxHint; },
     }),
     Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard, PlainLinks,
+    ...(!options.embedded ? [noteView(action => {
+      if (active && !readOnly) send({ type: 'note-action', documentToken, ...action });
+    })] : []),
     Placeholder.configure({
       includeChildren: true,
       // A retained native editor can load while inactive (e.g. a background tab).

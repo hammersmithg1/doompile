@@ -3,9 +3,27 @@ import assert from "node:assert/strict";
 import { newNote, documentText, type Note } from "../src/model";
 import { mergeNotes, noteDiff } from "../src/merge";
 import { pageDocument } from "../src/task-pages";
+import { noteProperties, type NoteProperty } from "../src/properties";
 
 const at = (second: number) =>
   `2026-11-27T12:00:${String(second).padStart(2, "0")}.000Z`;
+
+test("Independent field edits, renames, additions and removals merge by stable ID", () => {
+  const task = newNote();
+  const first: NoteProperty = { id: newNote().id, name: "Стоимость", kind: "number", value: 100 };
+  const second: NoteProperty = { id: newNote().id, name: "Оплачено", kind: "checkbox", value: false };
+  const third: NoteProperty = { id: newNote().id, name: "Отдел", kind: "note", value: newNote().id };
+  const fourth: NoteProperty = { id: newNote().id, name: "Код", kind: "text", value: "АБ" };
+  const page = (second: number, properties: NoteProperty[]) => ({
+    ...task, content: pageDocument("Заказ", { properties }), title: "Заказ", updatedAt: at(second),
+  });
+  const base = page(1, [first, second]);
+  const phone = page(2, [{ ...first, value: 0 }, third]);
+  const mac = page(3, [{ ...first, name: "Цена" }, second, fourth]);
+  const merged = mergeNotes(base, phone, mac);
+  assert.deepEqual(merged, mergeNotes(base, mac, phone));
+  assert.deepEqual(noteProperties(merged), [{ ...first, name: "Цена", value: 0 }, fourth, third]);
+});
 
 test("the first offline open of the same checkbox never replaces details from another device", () => {
   const task = newNote();

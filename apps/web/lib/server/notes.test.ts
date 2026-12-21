@@ -299,6 +299,39 @@ test("changes return the latest revision per modified note, including tombstones
 });
 
 
+test("2.3 fields are bounded, root-only and protected from older editing clients", async () => {
+  const fixture = testEnvironment(), account = fixture.account("fields");
+  try {
+    const device = (message: Request, version: string) => {
+      message.headers.set("X-Doompile-User-ID", account.user.id);
+      message.headers.set("X-Doompile-API-Version", version);
+      return message;
+    };
+    const plain = draft(), field = { id: randomUUID(), kind: "note", name: "Исполнитель", value: randomUUID() };
+    const withFields = (properties: unknown) => ({ ...plain, content: { ...plain.content, attrs: { properties } } });
+    for (const invalid of [field, [field, field], ["x"], [{ ...field, value: plain.id }], [{ ...field, extra: true }],
+      [{ ...field, kind: "date", value: "2026-02-29" }], [{ ...field, kind: "number", value: "3" }],
+      [{ ...field, kind: "checkbox", value: 1 }], [{ ...field, name: " " }], [{ ...field, kind: "unknown" }],
+      [{ ...field, kind: "text", value: "x".repeat(1001) }]])
+      assert.throws(() => parseNote(withFields(invalid), plain.id));
+    assert.throws(() => parseNote({ ...plain, content: { type: "doc", content: [
+      { type: "paragraph", attrs: { properties: [field] } },
+    ] } }, plain.id));
+    const write = (value: ReturnType<typeof draft>, revision: number, version: string) =>
+      put(device(request(account.token, value, revision), version), context(plain.id));
+    const read = (version: string) => list(device(authorized(account.token, "/api/v2/notes"), version));
+    assert.equal((await write(withFields([field]), 0, noteApiVersion)).status, 200);
+    assert.equal((await read(noteApiVersion)).status, 200);
+    for (const client of ["2.1", "2.2"]) {
+      assert.equal((await read(client)).status, 426);
+      assert.equal((await write(plain, 1, client)).status, 426);
+    }
+    assert.deepEqual(notes(account.user.id).get(plain.id)?.content.attrs?.properties, [field]);
+    assert.equal((await write(plain, 1, noteApiVersion)).status, 200);
+    assert.equal((await read("2.2")).status, 200);
+  } finally { fixture.cleanup(); }
+});
+
 test("2.1 clients keep their existing documents but cannot erase task or trash metadata", async () => {
   const fixture = testEnvironment(), account = fixture.account("properties");
   try {

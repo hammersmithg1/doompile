@@ -13,6 +13,7 @@ import { apiRemote } from './src/remote';
 import { AuthScreen } from './src/AuthScreen';
 import { OpeningText } from './src/OpeningText';
 import { useEditorDocument } from './src/useEditorDocument';
+import { noteAction } from '../editor/src/note-context';
 import { appColors } from './src/theme';
 import { fetchWithTimeout } from './src/network';
 import type { EditorMediaAction } from './src/recording-types';
@@ -54,6 +55,7 @@ function RichEditor({
   visibleViewport,
   mediaState,
   onMediaAction,
+  onNoteAction,
   getCurrentDocument,
 }: EditorProps) {
   const [height, setHeight] = useState(44);
@@ -68,6 +70,7 @@ function RichEditor({
       placeholder,
       mediaEnabled: Boolean(onMediaAction),
       initialReveal: active ? mediaState?.reveal : undefined,
+      initialContext: mediaState?.noteContext,
       trackCaret: embedded,
       collapseDraft: !!onCollapseDraft,
     },
@@ -105,7 +108,13 @@ function RichEditor({
         onMediaAction={(event) => {
           if (!active) return;
           try {
-            const action = JSON.parse(event.nativeEvent.message) as EditorMediaAction;
+            const message = JSON.parse(event.nativeEvent.message);
+            if (message.type === 'note-action') {
+              const action = noteAction(message, document.documentToken);
+              if (!readOnly && action) onNoteAction?.(action);
+              return;
+            }
+            const action = message as EditorMediaAction;
             if (readOnly && action.type === 'meeting-record') return;
             if (['meeting-record', 'audio-playback', 'note-open'].includes(action.type))
               onMediaAction?.(action);

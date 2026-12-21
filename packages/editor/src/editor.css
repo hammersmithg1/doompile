@@ -96,3 +96,86 @@
 .photo-block [hidden]{display:none}
 /* A short rail shows five whole actions, then scrolls to the sixth. */
 @media(max-width:354px){#editor-toolbar .toolbar-actions button{min-width:clamp(44px,calc((100vw - 99px)/5),51px)}}
+
+/* User properties and live relationships share the text column and scroll. */
+.editor-stage{--note-left:48px;--note-right:34px;--note-hit:36px}
+.note-properties,.note-parent,.note-related{
+  font-size:15px;line-height:1.45;letter-spacing:normal;white-space:normal;
+  user-select:none;-webkit-user-select:none;overflow-wrap:anywhere;
+}
+.note-properties button,.note-parent,.note-related button{
+  display:flex;align-items:center;min-height:var(--note-hit);min-width:0;gap:8px;
+  padding:4px 7px;border:0;border-radius:8px;background:transparent;text-align:left;
+}
+.detail-icon{display:inline-flex;flex:none;color:var(--muted)}
+.detail-icon svg{width:17px;height:17px}
+@media(hover:hover){
+  .note-properties button:hover,.note-parent:hover,.note-related button:hover{background:var(--tool);color:var(--text)}
+}
+.note-properties button:active,.note-parent:active,.note-related button:active{background:var(--tool)}
+.note-parent{position:absolute;top:8px;left:var(--note-left);margin-left:-7px;max-width:calc(100% - var(--note-left) - var(--note-right));color:var(--muted);font-size:14px;z-index:1}
+.note-parent .property-copy{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.with-parent .tiptap{padding-top:52px}
+.note-properties{display:flex;flex-direction:column;margin:0 -7px 20px;gap:1px}
+.tiptap h1:first-child + .note-properties{margin-top:-14px}
+.property-row{display:flex;align-items:flex-start;gap:6px}
+.property-row .property-name,.property-row .property-value{display:flex;align-items:center;min-height:var(--note-hit);gap:8px;padding:4px 7px}
+.property-name{width:clamp(115px,31%,194px);flex:none;color:var(--muted);font-size:14px}
+.property-copy{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.property-value{flex:1}
+.property-value.reference{flex:0 1 auto}
+.property-copy,.related-reason{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.note-parent .property-copy{display:block}
+.property-value.reference .property-copy{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px;font-weight:500}
+.property-value.unset,.property-add{color:var(--muted)}
+.property-add{font-size:14px;align-self:flex-start}
+.note-properties .detail-action,.note-related .detail-action{flex:none;justify-content:center;min-width:var(--note-hit)}
+.note-properties .detail-check,.note-related .detail-check{flex:none;justify-content:center;min-width:var(--note-hit)}
+.detail-box{display:flex;align-items:center;justify-content:center;width:18px;height:18px;border:1.5px solid var(--muted);border-radius:5px}
+.detail-check[aria-checked=true] .detail-box{background:var(--accent);border-color:var(--accent)}
+.detail-box .detail-icon{color:var(--background)}
+.detail-box svg{width:14px;height:14px;stroke-width:2.5}
+.with-related .tiptap{padding-bottom:18px;min-height:0}
+.note-related{padding:0 var(--note-right) 76px var(--note-left)}
+.related-group,.backlink-title{padding-top:14px;border-top:1px solid var(--line);margin-top:10px}
+.related-group + .related-group{margin-top:26px}
+.related-head,.backlink-title{display:flex;align-items:center;gap:9px;min-height:var(--note-hit)}
+.related-head{margin-bottom:5px}
+.related-heading,.backlink-title{font-size:17px;font-weight:650;letter-spacing:-.25px}
+.related-count,.related-date,.related-reason{font-size:13px;font-variant-numeric:tabular-nums;font-weight:400;letter-spacing:normal;color:var(--muted)}
+.related-head .detail-action{margin-left:auto;margin-right:-7px}
+.related-row{display:flex;align-items:center;margin:0 -7px;min-height:46px}
+.related-row + .related-row{border-top:1px solid var(--line)}
+.related-row .related-link{flex:1;min-height:46px;gap:11px;padding-block:9px}
+.related-copy{display:flex;min-width:0;flex:1;flex-direction:column;gap:2px}
+.related-title{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.related-row .detail-check{margin-left:-2px}
+.related-row .detail-box{border-radius:50%}
+.related-row[data-status=doing] .detail-box{border-color:var(--link);background:linear-gradient(to right,var(--link) 50%,transparent 50%);box-shadow:inset 0 0 0 2px var(--background)}
+.related-row[data-status=done] .related-title{text-decoration:line-through;color:var(--muted)}
+.related-date{flex:none;white-space:nowrap}
+.related-date.overdue{color:var(--danger)}
+.related-more{color:var(--muted);font-size:14px;margin:6px 0 0 -7px}
+.backlink-title{margin:28px 0 4px;padding-top:20px}
+.backlink-title:first-child{margin-top:10px}
+.backlink-title ~ .related-group{border-top:0;margin-top:8px;padding-top:0}
+.backlink-title ~ .related-group .related-heading{color:var(--muted);font-size:14px;font-weight:500;letter-spacing:normal}
+@media(max-width:600px),(pointer:coarse){
+  .editor-stage{--note-left:44px;--note-hit:44px}
+  .with-parent .tiptap{padding-top:56px}
+  .related-row .detail-check{margin-left:-6px}
+}
+@media(max-width:600px){
+  .editor-stage{--note-right:20px}
+  .note-properties{margin-bottom:12px}
+  .note-parent{top:6px}
+  .property-name{font-size:14px;width:36%}
+  .property-row{gap:1px}
+  .property-row .property-name{gap:6px}
+  .related-link{font-size:16px}
+}
+@media(max-width:370px){
+  .property-name .detail-icon{display:none}
+  .property-row .property-value.reference{gap:5px}
+  .property-value.reference .detail-icon{display:none}
+}

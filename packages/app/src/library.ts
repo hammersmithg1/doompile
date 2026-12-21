@@ -13,6 +13,7 @@ import { documentText, type Note } from "./model";
 import type { NoteSummary } from "./types";
 import { eventForNote } from "./agenda";
 import { isBlockDocument, noteDocument } from "../../editor/src/content";
+import { noteProperties, type NoteProperty } from "./properties";
 
 export type Task = {
   key: string;
@@ -20,6 +21,7 @@ export type Task = {
   pageId?: string;
   status: TaskStatus;
   sourceUrl?: string;
+  relation?: string;
   excerpt?: string;
   noteId: string;
   path: string;
@@ -52,6 +54,17 @@ export const sourceLabel = (note: Note) => {
 };
 export const normalize = (text: string) => text.toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim();
 export const termsFor = (text: string) => normalize(text).split(" ").filter(Boolean);
+export function propertyText(field: NoteProperty, notes?: ReadonlyMap<string, Note>) {
+  if (field.value === null) return "";
+  if (field.kind === "note") {
+    const target = notes?.get(field.value);
+    return target && !target.deletedAt && !inTrash(target) ? sourceLabel(target) : "";
+  }
+  if (field.kind === "checkbox") return field.value ? "Да" : "Нет";
+  return String(field.value);
+}
+const propertySearch = (note: Note, notes?: ReadonlyMap<string, Note>) =>
+  noteProperties(note).map((field) => [field.name, propertyText(field, notes)].join(" ")).join(" ");
 const ownText = (node: JSONContent) =>
   documentText({
     ...node,
@@ -211,6 +224,7 @@ export function library(notes: Note[]) {
   const tasks: Task[] = [];
   const pages = new Map<string, Task>();
   const linked = new Set<string>();
+  let byId: Map<string, Note> | undefined;
   for (const note of notes) {
     if (note.deletedAt || inTrash(note)) continue;
     let item = cached.get(note);
@@ -218,7 +232,12 @@ export function library(notes: Note[]) {
       item = indexNote(note);
       cached.set(note, item);
     }
-    rows.push(item);
+    // Keep references out of the WeakMap. A title can change on another
+    // note while the referring document retains its object identity.
+    if (note.content.attrs?.properties?.length) {
+      byId ??= new Map(notes.map((n) => [n.id, n]));
+      rows.push({ ...item, meta: normalize(item.meta + " " + propertySearch(note, byId)) });
+    } else rows.push(item);
     const key = taskOriginKey(note);
     if (key && item.tasks[0]?.pageId) pages.set(key, item.tasks[0]);
   }
@@ -227,10 +246,17 @@ export function library(notes: Note[]) {
   for (const { tasks: entries } of rows) {
     for (const task of entries) {
       const page = pages.get(task.key);
+      const owner = byId?.get(task.pageId ?? page?.noteId ?? "");
+      const links = owner && noteProperties(owner).flatMap((field) => {
+        if (field.kind !== "note" || !field.value || field.value === noteParentId(owner)) return [];
+        const title = propertyText(field, byId);
+        return title ? [field.name + " · " + title] : [];
+      });
+      const row = links?.length ? { ...task, relation: links.join(" · ") } : task;
       if (page && !task.pageId && !linked.has(page.noteId)) {
-        tasks.push({ ...task, pageId: page.noteId, sourceUrl: page.sourceUrl });
+        tasks.push({ ...row, pageId: page.noteId, sourceUrl: page.sourceUrl });
         linked.add(page.noteId);
-      } else tasks.push(task);
+      } else tasks.push(row);
     }
   }
   if (linked.size)
@@ -240,9 +266,10 @@ export function library(notes: Note[]) {
 
 /** Task search uses the same content in the library and on the Tasks tab.
  * A checklist hit points at just that item, not every task in its parent. */
-export function taskSearchHit(task: Task, terms: string[], folder?: string, page?: Note): Task | undefined {
+export function taskSearchHit(task: Task, terms: string[], folder?: string, page?: Note, notes?: ReadonlyMap<string, Note>): Task | undefined {
   if (!terms.length) return task;
-  const fields = normalize([task.text, task.source, folder, task.sourceUrl, task.date, taskStates[task.status]].join(" "));
+  const fields = normalize([task.text, task.source, folder, task.sourceUrl, task.date, taskStates[task.status],
+    page && page.id === task.pageId ? propertySearch(page, notes) : ""].join(" "));
   const missing = terms.filter((term) => !fields.includes(term));
   if (!missing.length) return task;
   if (!page || page.id !== task.pageId) return;

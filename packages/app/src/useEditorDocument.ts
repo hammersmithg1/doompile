@@ -4,6 +4,7 @@ import { editorDocument, type EditorOptions } from '../../editor/src/document';
 import { noteDocument } from '../../editor/src/content';
 import type { Note } from './model';
 import { uuid } from './model';
+import { editorBody } from './properties';
 import { documentKey } from '../../editor/src/document-key';
 import { applyMediaHistory, hasMediaDelta, mediaDelta, type DocumentMediaPatch, type EditorChangeVersion } from '../../editor/src/media-patches';
 
@@ -27,12 +28,12 @@ export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean,
   const currentDocument = useRef(getCurrentDocument);
   currentDocument.current = getCurrentDocument;
   const context = getCurrentDocument?.();
-  const document = context?.content ?? noteDocument(note);
+  const document = editorBody(context?.content ?? noteDocument(note));
   const resetKey = context?.resetKey ?? 0;
   const content = documentKey(document);
   // A new HTML document needs its link target before the first paint.
   // Subsequent links use the live bridge, keeping the caret and undo stack.
-  const optionsKey = JSON.stringify({ ...options, initialReveal: undefined });
+  const optionsKey = JSON.stringify({ ...options, initialReveal: undefined, initialContext: undefined });
   const replace = () => {
     const renderRevision = state.current.renderRevision + 1;
     const documentToken = uuid();
@@ -78,7 +79,8 @@ export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean,
       const live = currentDocument.current ? currentDocument.current() : { content: JSON.parse(current.content) as JSONContent, resetKey: current.resetKey };
       // The synchronous resolver also sees a restore/delete that happened
       // before React delivered its next props. Old queued JSON cannot undo it.
-      if (!live || live.resetKey !== current.resetKey || !addMedia(live.content, version.mediaRevision!)) return;
+      if (!live || live.resetKey !== current.resetKey || !addMedia(editorBody(live.content), version.mediaRevision!)) return;
+      value = editorBody(value);
       const merged = applyMediaHistory(value, current.patches, version.mediaRevision!);
       current.raw = value;
       current.mediaRevision = version.mediaRevision!;

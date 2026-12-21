@@ -78,6 +78,7 @@ export function SearchResults({
             terms,
             folders.get(task.noteId)?.label,
             task.pageId ? pages.get(task.pageId) : undefined,
+            pages,
           ) ?? [],
       )
       .sort(taskOrder);
@@ -337,6 +338,11 @@ function TaskRow({
               >
                 {task.text}
               </Text>
+              {!!task.relation && (
+                <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 13, lineHeight: 19 }}>
+                  {task.relation}
+                </Text>
+              )}
               {!!task.excerpt && (
                 <Text
                   numberOfLines={2}
@@ -442,6 +448,7 @@ export function TaskPanel({
         terms,
         folder?.label,
         task.pageId ? notesById.get(task.pageId) : undefined,
+        notesById,
       );
       if (!hit) continue;
       if (

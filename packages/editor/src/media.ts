@@ -12,6 +12,7 @@ export type EditorMediaAction =
   | { type: 'note-open'; noteId: string };
 
 export type EditorMediaState = {
+  noteContext?: import('./note-context').NoteContext;
   dark?: boolean;
   recordingStartFailed?: boolean;
   reveal?: { key: string; path: number[] };

@@ -237,7 +237,8 @@ export function DoompileApp(props: DoompileAppProps) {
   const desktop = Platform.OS === "macos" || (Platform.OS === "web" && width >= 900);
   const [page, setPage] = useState<AppPage>("daily");
   const [agenticSearchOpen, setAgenticSearchOpen] = useState(false);
-  const [menu, setMenu] = useState<false | { requestDelete: () => void }>(false);
+  const [menu, setMenu] = useState<false | { requestDelete: () => void; add?: boolean }>(false);
+  const noteTrail = useRef<string[]>([]);
   const [deletion, setDeletion] = useState<{ note: NoteSummary; remove: DoompileAppProps["onDelete"] }>();
   const [move, setMove] = useState(false);
   const [fresh, setFresh] = useState(false);
@@ -276,6 +277,7 @@ export function DoompileApp(props: DoompileAppProps) {
     props.onThemeChange?.(value);
   };
   const changePage = (next: AppPage) => {
+    noteTrail.current = [];
     Keyboard.dismiss();
     props.onSelect(null);
     setPage(next);
@@ -304,7 +306,8 @@ export function DoompileApp(props: DoompileAppProps) {
     const subscription = Linking.addEventListener("url", ({ url }) => openAgenticSearch(url));
     return () => subscription.remove();
   }, []);
-  const select = (id: string | null) => {
+  const select = (id: string | null, followLink = false) => {
+    if (!followLink) noteTrail.current = [];
     Keyboard.dismiss();
     setFresh(false);
     setMenu(false);
@@ -316,6 +319,25 @@ export function DoompileApp(props: DoompileAppProps) {
     setSearchOpen(false);
     setMenu(false);
     props.onCreate(parentId);
+  };
+  // Only in-document navigation pushes a mobile back step. Opening a note
+  // from search, the library or Daily still goes straight back to that page.
+  const follow = (id?: string) => {
+    if (!selected) return;
+    if (!desktop) {
+      const trail = noteTrail.current;
+      const previous = id ? trail.indexOf(id) : -1;
+      noteTrail.current = previous >= 0 ? trail.slice(0, previous) : [...trail, selected.id];
+    }
+    if (id) select(id, true);
+    else create(selected.id);
+  };
+  const goBack = () => {
+    while (noteTrail.current.length) {
+      const id = noteTrail.current.pop()!;
+      if (id !== selected?.id && props.notes.some((item) => item.id === id)) return select(id, true);
+    }
+    changePage(page);
   };
   const visibleIds = [...new Set([...openIds, ...(selected ? [selected.id] : [])])];
   const openNotes = visibleIds.flatMap((id) => {
@@ -536,15 +558,23 @@ export function DoompileApp(props: DoompileAppProps) {
           active={selected.favorite} iconColor={selected.favorite ? colors.accent : colors.muted}
           testID="pin-document" onPress={() => pinRow(selected.id, !selected.favorite)} />
       )}
+      {!selected.dailyDate && props.onAddToNote && (
+        <IconButton name="plus" label="Добавить в заметку" colors={colors} testID="note-add"
+          active={!!menu && !!menu.add} onPress={() => {
+            Keyboard.dismiss();
+            setMove(false);
+            setMenu(menu && menu.add ? false : { add: true, requestDelete: prepareDelete(selected.id) });
+          }} />
+      )}
       <IconButton
         colors={colors}
         name="settings2"
         label="Действия с заметкой"
         testID="note-more"
-        active={!!menu}
+        active={!!menu && !menu.add}
         onPress={() => {
           Keyboard.dismiss();
-          setMenu(menu ? false : { requestDelete: prepareDelete(selected.id) });
+          setMenu(menu && !menu.add ? false : { requestDelete: prepareDelete(selected.id) });
         }}
       />
     </>
@@ -559,7 +589,16 @@ export function DoompileApp(props: DoompileAppProps) {
         ]}
       >
         <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 400 }}>
-          {move ? (
+          {menu.add ? (
+            <>
+              <MenuItem colors={colors} icon="tag" label="Свойство" testID="note-add-property"
+                onPress={() => { setMenu(false); props.onAddToNote?.(selected.id, "property"); }} />
+              <MenuItem colors={colors} icon="circle-check" label="Новая задача" testID="note-add-task"
+                onPress={() => { setMenu(false); props.onAddToNote?.(selected.id, "task"); }} />
+              <MenuItem colors={colors} icon="file-text" label="Дочерняя заметка" testID="note-add-child"
+                onPress={() => follow()} />
+            </>
+          ) : move ? (
             <>
               <MenuItem colors={colors} icon="arrow-left" label="Назад" onPress={() => setMove(false)} />
               <MenuItem
@@ -604,6 +643,10 @@ export function DoompileApp(props: DoompileAppProps) {
                 testID="menu-save-status"
               />
               <View style={{ height: 10 }} />
+              {selected.dailyDate && props.onAddToNote && (
+                <MenuItem colors={colors} icon="tag" label="Добавить свойство" testID="note-add-property"
+                  onPress={() => { setMenu(false); props.onAddToNote?.(selected.id, "property"); }} />
+              )}
               {props.onPhoto && (
                 <MenuItem
                   colors={colors}
@@ -697,7 +740,7 @@ export function DoompileApp(props: DoompileAppProps) {
         name="arrow-left"
         label="Назад"
         testID="back-to-notes"
-        onPress={() => changePage(page)}
+        onPress={goBack}
       />
       {selected.dailyDate && (
         <Text testID="document-day" accessibilityRole="header" numberOfLines={1}
@@ -756,6 +799,8 @@ export function DoompileApp(props: DoompileAppProps) {
                   <View style={s.document}>
                     {props.renderEditor({
                       noteId: note.id,
+                      onRelated: follow,
+                      onChild: () => follow(),
                       dark,
                       autoFocus: fresh && active,
                       active: interactive && !history,

@@ -15,7 +15,11 @@ import { DoompileApp } from "./DoompileApp";
 import { NotesRepository } from "./repository";
 import { uuid, type Note } from "./model";
 import { confirmRecoveredDrafts, DailyDrafts, DailySessionStore, draftPrefix, updateDraft } from "./drafts";
-import { TaskContext } from "./TaskProperties";
+import { TaskContext, TaskSheet } from "./TaskProperties";
+import { NotePropertySheet } from "./NotePropertySheet";
+import { fieldRows, noteContext, noteRelations } from "./note-context";
+import { noteProperties, type NoteProperty } from "./properties";
+import { haptic } from "./Ui";
 import { isTaskNote } from "./task-pages";
 import { TrashButton } from "./NoteActions";
 import { DailyInbox } from "./DailyInbox";
@@ -29,6 +33,7 @@ import { RecordingStatus } from "./RecordingControls";
 import { useMeetingAlerts } from "./useDeviceActions";
 import type { InboxCommand } from "./reminders";
 import { useAgenticSearch } from "./useAgenticSearch";
+import type { NoteAction } from "../../editor/src/note-context";
 
 export type EditorCaret = {
   focused: boolean;
@@ -54,6 +59,7 @@ export type EditorProps = {
   visibleViewport?: EditorViewport;
   onChange: (content: JSONContent) => void;
   onMediaAction?: (message: EditorMediaAction) => void;
+  onNoteAction?: (action: NoteAction) => void;
   mediaState?: EditorMediaState;
   getCurrentDocument?: () => { content: JSONContent; resetKey: number } | undefined;
 };
@@ -183,6 +189,8 @@ export function Workspace({
   const [editing, setEditing] = useState<Event | null>(null);
   const [photoError, setPhotoError] = useState("");
   const index = useMemo(() => library(state.notes), [state.notes]);
+  const relations = useMemo(() => noteRelations(index), [index]);
+  const [adding, setAdding] = useState<{ id: string; type: "task" | "property"; field?: NoteProperty }>();
   const agenda = useMemo(() => agendaIndex(state.notes), [state.notes]);
   const reminders = useMeetingAlerts(repository.storage, repository.key, synced, agenda, state.ready);
   const photos = useMemo(
@@ -320,6 +328,9 @@ export function Workspace({
         },
         mediaState: {
           ...recordings?.editorState(props.note),
+          ...(!props.embedded && { noteContext: props.readOnly
+            ? { fields: fieldRows(props.note, relations.notes), children: [], backlinks: [] }
+            : noteContext(props.note, relations, today) }),
           ...(!props.readOnly && !props.embedded && destination?.noteId === props.note.id
             ? { reveal: { key: destination.key, path: destination.path } }
             : {}),
@@ -345,6 +356,7 @@ export function Workspace({
   useEffect(() => {
     setHistoryOpen(false);
     setEditing(null);
+    setAdding(undefined);
     setScheduleSelected(null);
   }, [selectedId]);
   useEffect(() => {
@@ -414,6 +426,7 @@ export function Workspace({
       searchOpen={searchOpen}
       setSearchOpen={setSearchOpen}
       onCreate={(parentId) => setSelectedId(repository.create(parentId))}
+      onAddToNote={(id, type) => setAdding({ id, type })}
       onMetadata={(id, metadata) => repository.updateNoteMetadata(id, metadata)}
       onMakeTask={(id) => {
         if (repository.makeTask(id)) {
@@ -481,6 +494,13 @@ export function Workspace({
               <>
               {selectedTask && <TaskContext key={selectedTask.key} task={selectedTask}
                 repository={repository} colors={appColors(dark)} onOpen={openSource(onOpen)} />}
+              {adding?.id === selected.id && (adding.type === "property" ? (
+                <NotePropertySheet note={selected} notes={relations.notes} field={adding.field}
+                  colors={appColors(dark)} repository={repository} close={() => setAdding(undefined)} />
+              ) : (
+                <TaskSheet parentId={selected.id} repository={repository} colors={appColors(dark)}
+                  close={() => setAdding(undefined)} onOpen={openSource(onOpen)} />
+              ))}
               <MeetingContext
                 key={"meeting-" + selected.id}
                 colors={appColors(dark)}
@@ -618,7 +638,7 @@ export function Workspace({
       recordingNoteId={audio.active?.kind === "meeting" ? audio.active.noteId ?? audio.active.id : undefined}
       removedRows={removedRows}
       brandImageSource={brandImageSource}
-      renderEditor={({ noteId, dark, autoFocus, active, desktop }) => {
+      renderEditor={({ noteId, dark, autoFocus, active, desktop, onRelated, onChild }) => {
         // Retained desktop panes can render a note other than the selected tab.
         // Bind each editor's writes to its requested document for its lifetime.
         const note = state.notes.find((item) => item.id === noteId);
@@ -629,6 +649,35 @@ export function Workspace({
               autoFocus,
               active,
               desktop,
+              onNoteAction: (command) => {
+                if (!active || noteId !== selectedId) return;
+                if (dailyNoteDate(note) && (command.action === "add-child" || command.action === "add-task")) return;
+                switch (command.action) {
+                  case "add-child": return onChild();
+                  case "add-task": return setAdding({ id: noteId, type: "task" });
+                  case "add-property": return setAdding({ id: noteId, type: "property" });
+                  case "edit-property":
+                  case "check-property": {
+                    const field = noteProperties(note).find((f) => f.id === command.id);
+                    if (!field) return;
+                    if (command.action === "edit-property") return setAdding({ id: noteId, type: "property", field });
+                    if (field.kind === "checkbox" && field.value !== command.checked &&
+                        repository.changeProperty(noteId, field, { ...field, value: command.checked })) haptic();
+                    return;
+                  }
+                  case "check-task": {
+                    if (!relations.incoming.get(noteId)?.has(command.id)) return;
+                    const task = relations.pages.get(command.id);
+                    if (task && task.checked !== command.checked && repository.patchTask(task, { checked: command.checked })) haptic();
+                    return;
+                  }
+                  case "open":
+                    if (relations.notes.has(command.id) && (noteParentId(note) === command.id ||
+                        relations.incoming.get(noteId)?.has(command.id) ||
+                        noteProperties(note).some((f) => f.kind === "note" && f.value === command.id)))
+                      onRelated(command.id);
+                }
+              },
               onChange: (content) => repository.update(noteId, { content }),
             })
           : null;

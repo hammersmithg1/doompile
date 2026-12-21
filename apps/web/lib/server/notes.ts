@@ -11,19 +11,22 @@ import { dataDirectory } from "./identity";
 import { RequestError } from "./http";
 import { webLink } from "../../../../packages/editor/src/external-links";
 import { taskStatus } from "../../../../packages/app/src/task-pages";
+import { validProperties, type NoteProperty } from "../../../../packages/app/src/properties";
 import { documentTitle, documentPreview, isBlockDocument, metadataFields, pageFields, maxDocumentDepth, maxDocumentNodes } from "../../../../packages/editor/src/content";
 
 /** Desktop, web and iOS before protocol 2.1 bind their user ID but omit
  * a protocol. Raw JSON tools do not load documents in a Tiptap editor.
  * This is a compatibility check only. Authorisation always happens in api(). */
-type Legacy = boolean | "2.1";
+type Legacy = boolean | "2.1" | "2.2";
 export function legacyEditor(request: Request): Legacy {
   const version = request.headers.get("X-Doompile-API-Version");
   if (!request.headers.has("X-Doompile-User-ID") || version === noteApiVersion) return false;
-  return version === "2.1" ? version : true;
+  return version === "2.1" || version === "2.2" ? version : true;
 }
 
 function requiresUpgrade(node: Note["content"], legacy: Legacy): boolean {
+  if (node.type === "doc" && node.attrs?.properties?.length) return true;
+  if (legacy === "2.2") return false;
   if (node.type === "doc" && (node.attrs?.trashedAt || pageFields.some(field => node.attrs?.[field] != null))) return true;
   if (node.type === "taskItem" && node.attrs?.inProgress) return true;
   if (node.type === "audio" && node.attrs?.waveform) return true;
@@ -44,7 +47,7 @@ export function checkLegacyDocument(note: Note, legacy: Legacy = true) {
 export type DocumentNode = {
   type: string;
   text?: string;
-  attrs?: Record<string, string | number | boolean | null>;
+  attrs?: Record<string, string | number | boolean | null | NoteProperty[]>;
   marks?: { type: string; attrs?: Record<string, string | number | boolean | null> }[];
   content?: DocumentNode[];
 };
@@ -53,9 +56,14 @@ export const noteID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const nodeTypes = new Set(["doc", "paragraph", "text", "heading", "bulletList", "orderedList", "listItem", "blockquote", "codeBlock", "hardBreak", "horizontalRule", "taskList", "taskItem", "meeting", "audio", "meetingLink", "noteLink", "photo"]);
 const markTypes = new Set(["bold", "italic", "underline", "strike", "code", "link"]);
 const timestamp = (value: unknown): value is string => typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value));
-function attributes(value: unknown): value is DocumentNode["attrs"] {
+function attributes(value: unknown, owner?: string): value is DocumentNode["attrs"] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  return Object.entries(value).every(([key, entry]) => key.length < 100 && !["__proto__", "constructor", "prototype"].includes(key) && (entry === null || typeof entry === "boolean" || (typeof entry === "number" && Number.isFinite(entry)) || (typeof entry === "string" && entry.length <= 8192)));
+  return Object.entries(value).every(([key, entry]) => {
+    if (key === "properties") return !!owner && validProperties(entry, owner);
+    return key.length < 100 && !["__proto__", "constructor", "prototype"].includes(key) &&
+      (entry === null || typeof entry === "boolean" || (typeof entry === "number" && Number.isFinite(entry)) ||
+        (typeof entry === "string" && entry.length <= 8192));
+  });
 }
 function recordingAttributes(type: string, attrs: DocumentNode["attrs"], content: unknown) {
   if (!["meeting", "audio", "meetingLink", "noteLink"].includes(type)) return;
@@ -81,7 +89,7 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
   function visit(value: unknown, depth: number): DocumentNode {
     if (++count > maxDocumentNodes || depth > maxDocumentDepth || !value || typeof value !== "object" || Array.isArray(value)) throw new RequestError("Некорректный документ заметки.");
     const node = value as Record<string, unknown>;
-    if (typeof node.type !== "string" || !nodeTypes.has(node.type) || (node.text !== undefined && typeof node.text !== "string") || (node.attrs !== undefined && !attributes(node.attrs)) || (node.content !== undefined && !Array.isArray(node.content)) || (node.marks !== undefined && !Array.isArray(node.marks))) throw new RequestError("Некорректный документ заметки.");
+    if (typeof node.type !== "string" || !nodeTypes.has(node.type) || (node.text !== undefined && typeof node.text !== "string") || (node.attrs !== undefined && !attributes(node.attrs, depth === 0 && node.type === "doc" ? id : undefined)) || (node.content !== undefined && !Array.isArray(node.content)) || (node.marks !== undefined && !Array.isArray(node.marks))) throw new RequestError("Некорректный документ заметки.");
     const metadata = node.attrs as DocumentNode["attrs"];
     if (node.type === "doc" && metadata) {
       if (["inboxOriginId", "taskSourceId", "taskSourceItem", "trashDayId", "trashCaptureId"].some(
@@ -133,7 +141,7 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
     if (node.attrs) result.attrs = node.attrs as DocumentNode["attrs"];
     if (node.marks) result.marks = (node.marks as Record<string, unknown>[]).map(mark => {
       if (!mark || typeof mark !== "object" || typeof mark.type !== "string" || !markTypes.has(mark.type) || (mark.attrs !== undefined && !attributes(mark.attrs))) throw new RequestError("Некорректное форматирование заметки.");
-      const attrs = mark.attrs as DocumentNode["attrs"];
+      const attrs = mark.attrs as NonNullable<DocumentNode["marks"]>[number]["attrs"];
       if (mark.type === "link" && (typeof attrs?.href !== "string" || !/^(https?:|mailto:)/i.test(attrs.href))) throw new RequestError("Недопустимая ссылка.");
       return { type: mark.type, ...(attrs ? { attrs } : {}) };
     });

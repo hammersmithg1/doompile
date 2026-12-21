@@ -1,6 +1,7 @@
 import { maxDocumentDepth, maxDocumentNodes } from "../../editor/src/content";
 import { uuid, type Note } from "./model";
 import { equal, mergeNotes } from "./merge";
+import { validProperties } from "./properties";
 import { checkpoint, mergeHistory, type CachedVersion } from "./history";
 
 export type Pending = {
@@ -63,6 +64,7 @@ export function validNote(value: unknown): value is Note {
     Boolean(
       note.content &&
       note.content.type === "doc" &&
+      (note.content.attrs?.properties === undefined || validProperties(note.content.attrs.properties, note.id)) &&
       validDocument(note.content),
     ) &&
     Number.isSafeInteger(note.revision) &&

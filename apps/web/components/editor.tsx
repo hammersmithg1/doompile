@@ -5,6 +5,7 @@ import { useEditorDocument } from "../../../packages/app/src/useEditorDocument";
 import type { EditorProps } from "../../../packages/app/src/Workspace";
 import { webLink } from "../../../packages/editor/src/external-links";
 import type { EditorMediaAction } from "../../../packages/editor/src/media";
+import { noteAction } from "../../../packages/editor/src/note-context";
 
 function mediaAction(value: unknown): EditorMediaAction | null {
   if (!value || typeof value !== "object") return null;
@@ -34,6 +35,7 @@ export function RichEditor({
   onCollapseDraft,
   mediaState,
   onMediaAction,
+  onNoteAction,
   getCurrentDocument,
 }: EditorProps) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -51,6 +53,7 @@ export function RichEditor({
       placeholder,
       mediaEnabled: Boolean(onMediaAction),
       initialReveal: active ? mediaState?.reveal : undefined,
+      initialContext: mediaState?.noteContext,
     },
     getCurrentDocument,
   );
@@ -78,6 +81,8 @@ export function RichEditor({
   currentReadOnly.current = readOnly;
   const currentMediaAction = useRef(onMediaAction);
   currentMediaAction.current = onMediaAction;
+  const currentNoteAction = useRef(onNoteAction);
+  currentNoteAction.current = onNoteAction;
   const currentMediaState = useRef({ ...mediaState, dark });
   currentMediaState.current = { ...mediaState, dark };
   const updateActivity = () => {
@@ -131,6 +136,10 @@ export function RichEditor({
         const href = event.data.href;
         if (webLink(href) || (typeof href === "string" && /^mailto:[^\s<>\\?@]+@[^\s<>\\?@]+$/i.test(href)))
           window.open(href, "_blank", "noopener,noreferrer");
+      }
+      else if (event.data?.type === "note-action") {
+        const action = noteAction(event.data, liveDocument.current.documentToken);
+        if (action && currentActive.current && !currentReadOnly.current) currentNoteAction.current?.(action);
       }
       else if (mediaAction(event.data)) {
         const action = mediaAction(event.data)!;
