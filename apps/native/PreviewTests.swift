@@ -181,14 +181,33 @@ final class PreviewTests: XCTestCase {
                 return false
             }
             close.tap()
-            if !tip.exists { return true }
-            let gone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !tip.exists }, object: nil)
+            if !safariIntroductionVisible() { return true }
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                !safariIntroductionVisible()
+            }, object: nil)
             guard XCTWaiter.wait(for: [gone], timeout: 3) == .completed else {
                 fail("Safari's first-use tip must dismiss before using toolbar menus",
                      "safari-introduction-still-visible", safari)
                 return false
             }
             return true
+        }
+        func awaitSafariPage(_ element: XCUIElement, until deadline: Date) -> Bool {
+            // The first-use tip can arrive as the article loads. Dismiss it
+            // before waiting for a form timeout or traversing a large WebView.
+            // Both waits share the original deadline.
+            for _ in 0...1 {
+                var tip = false
+                let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    tip = safariIntroductionVisible()
+                    return tip || element.exists
+                }, object: nil)
+                guard XCTWaiter.wait(for: [ready], timeout: max(0, deadline.timeIntervalSinceNow)) == .completed
+                    else { return false }
+                if !tip { return true }
+                guard dismissSafariIntroduction() else { return false }
+            }
+            return element.exists
         }
         func addressField() -> XCUIElement {
             let predicate = NSPredicate(format:
@@ -710,31 +729,43 @@ final class PreviewTests: XCTestCase {
         // The extension only accepts transfers for the provider actually selected
         // in Doompile. Use the same profile controls as the normal native suite.
         func chooseProvider(restoring: Bool) -> Bool {
-            let profileEntry = control("agentic-search-open")
-            let back = control("agentic-search-back")
-            if !back.exists {
-                if !profileEntry.exists {
-                    let search = control("nav-search")
+            let profileEntry = app.buttons["agentic-search-open"].firstMatch
+            let back = app.buttons["agentic-search-back"].firstMatch
+            if !restoring || !back.exists {
+                if !restoring || !profileEntry.exists {
+                    let search = app.buttons["nav-search"].firstMatch
                     guard search.waitForExistence(timeout: 40) && search.isHittable else { return false }
                     search.press(forDuration: 0.9)
                 }
-                guard profileEntry.waitForExistence(timeout: 8) && profileEntry.isHittable else { return false }
+                guard (profileEntry.exists || profileEntry.waitForExistence(timeout: 8)) && profileEntry.isHittable
+                    else { return false }
                 profileEntry.tap()
             }
-            func checked(_ option: XCUIElement) -> Bool {
-                guard option.exists && option.isEnabled, let value = option.value as? String else { return false }
+            func checked(_ option: XCUIElement, _ identifier: String) -> Bool {
+                // Read the radio's identity, enabled state and value together.
+                // Separate cold AX resolutions exceeded the 5 s window.
+                guard let current = try? option.snapshot(), current.identifier == identifier,
+                      current.isEnabled, let value = current.value as? String else { return false }
                 return value == "checked" || value.hasSuffix(", checked")
             }
-            let system = control("agentic-search-provider-system")
-            let option = restoring ? system : control("agentic-search-provider-giga")
+            let systemID = "agentic-search-provider-system"
+            let optionID = restoring ? systemID : "agentic-search-provider-giga"
+            let option = app.otherElements[optionID].firstMatch
             if !restoring {
                 // Refuse to overwrite any existing, non-default provider.
-                let pristine = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in checked(system) }, object: nil)
+                let system = app.otherElements[systemID].firstMatch
+                let pristine = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    checked(system, systemID)
+                }, object: nil)
                 guard XCTWaiter.wait(for: [pristine], timeout: 5) == .completed else { return false }
             }
             let list = control("agentic-search-settings")
-            guard list.waitForExistence(timeout: 5) else { return false }
-            func actionable() -> Bool { option.exists && option.isEnabled && option.isHittable }
+            guard list.exists || list.waitForExistence(timeout: 5) else { return false }
+            func actionable() -> Bool {
+                guard let current = try? option.snapshot(), current.identifier == optionID,
+                      current.isEnabled else { return false }
+                return option.isHittable
+            }
             var ready = actionable()
             for _ in 0..<2 where !ready {
                 if restoring { list.swipeDown() } else { list.swipeUp() }
@@ -746,14 +777,17 @@ final class PreviewTests: XCTestCase {
             }
             if !restoring { restoreProvider = true }
             option.tap()
-            let chosen = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in checked(option) }, object: nil)
+            let chosen = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in checked(option, optionID) }, object: nil)
             guard XCTWaiter.wait(for: [chosen], timeout: 5) == .completed else { return false }
-            if !back.exists || !back.isHittable { list.swipeDown() }
-            guard back.exists && back.isHittable else { return false }
+            if !back.exists || !back.isHittable {
+                list.swipeDown()
+                guard back.exists && back.isHittable else { return false }
+            }
             back.tap()
             let title = restoring ? "Как в Safari" : "GigaChat"
             let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                profileEntry.exists && profileEntry.label.contains(title)
+                guard let entry = try? profileEntry.snapshot() else { return false }
+                return entry.identifier == "agentic-search-open" && entry.label.contains(title)
             }, object: nil)
             guard XCTWaiter.wait(for: [saved], timeout: 5) == .completed else { return false }
             evidence(restoring ? "safari-provider-restored" : "safari-provider-giga", app)
@@ -965,8 +999,10 @@ final class PreviewTests: XCTestCase {
             let until = Date().addingTimeInterval(40)
             // Only a failed read (before a transfer ID) can be retried on
             // this article. Retrying a real form timeout opens the chat.
-            guard warning.waitForExistence(timeout: 40), dismissSafariIntroduction() else {
-                fail("The isolated article must report a recovery state", "safari-recovery-missing", safari)
+            guard awaitSafariPage(warning, until: until), dismissSafariIntroduction() else {
+                if failure == nil {
+                    fail("The isolated article must report a recovery state", "safari-recovery-missing", safari)
+                }
                 return
             }
             let retried = readFailure.exists
@@ -1048,9 +1084,11 @@ final class PreviewTests: XCTestCase {
         ownsTab = true
         safari.open(URL(string: "https://giga.chat/blog/en/posts/gigachat-3-5-reasoning")!)
         let article = safari.webViews.staticTexts[articleHeading].firstMatch
-        guard article.exists || article.waitForExistence(timeout: 20) else {
-            fail("The genuine stable article must load before reviewing Safari's popup",
-                 "safari-popup-article-missing", safari)
+        guard awaitSafariPage(article, until: Date().addingTimeInterval(20)) else {
+            if failure == nil {
+                fail("The genuine stable article must load before reviewing Safari's popup",
+                     "safari-popup-article-missing", safari)
+            }
             return
         }
         guard dismissSafariIntroduction() else { return }
@@ -1804,8 +1842,8 @@ final class PreviewTests: XCTestCase {
     }
 
     private func reveal(_ target: XCUIElement, in feed: XCUIElement) {
-        XCTAssertTrue(target.waitForExistence(timeout: 8), "The expected daily control is missing")
-        XCTAssertTrue(feed.waitForExistence(timeout: 8), "The native daily scroll view is missing")
+        XCTAssertTrue(target.exists || target.waitForExistence(timeout: 8), "The expected daily control is missing")
+        XCTAssertTrue(feed.exists || feed.waitForExistence(timeout: 8), "The native daily scroll view is missing")
 #if os(macOS)
         let maxScrolls = 8
 #else
@@ -1817,18 +1855,19 @@ final class PreviewTests: XCTestCase {
 #else
             let viewport = feed.frame.intersection(app.frame)
 #endif
-            if !target.frame.isEmpty && !viewport.isEmpty && viewport.insetBy(dx: -1, dy: -1).contains(target.frame) {
+            let frame = target.frame
+            if !frame.isEmpty && !viewport.isEmpty && viewport.insetBy(dx: -1, dy: -1).contains(frame) {
                 require(target, "a fully visible daily control", timeout: 5)
                 return
             }
             XCTAssertFalse(viewport.isEmpty, "The daily scroll view must have a visible viewport")
 #if os(macOS)
-            feed.scroll(byDeltaX: 0, deltaY: target.frame.midY > viewport.midY ? -120 : 120)
+            feed.scroll(byDeltaX: 0, deltaY: frame.midY > viewport.midY ? -120 : 120)
 #else
             let start = app.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: viewport.midX - app.frame.minX,
                                      dy: viewport.midY - app.frame.minY))
-            let delta: CGFloat = target.frame.midY > viewport.midY ? -32 : 32
+            let delta: CGFloat = frame.midY > viewport.midY ? -32 : 32
             start.press(forDuration: 0.05,
                         thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)),
                         withVelocity: .slow, thenHoldForDuration: 0.2)
@@ -2304,23 +2343,30 @@ final class PreviewTests: XCTestCase {
     /// Exercise both paths into the same ordinary note, starting with no data.
     func testLibraryPreview() {
 #if os(iOS)
-        // The cold task + search round trip took 108 s before a second input.
+        // The full journey took 162.5s in 50694491572. Resolve the specific
+        // text view and reuse the controls already required before captures.
         executionTimeAllowance = 180
 #endif
         let text = "План поездки\n" + (1...24).map { "День \($0)" }.joined(separator: "\n") + "\nСмета"
         let message = "Взять билеты"
         launch(dark: false, reset: true, awaitDailyEditor: false)
-        tapControl("daily-composer")
-        enter(text, in: control("daily-composer"))
+#if os(iOS)
+        let composer = app.textViews["daily-composer"].firstMatch
+#else
+        let composer = control("daily-composer")
+#endif
+        require(composer, "daily-composer")
+        composer.tap()
+        enter(text, in: composer)
         assertInput("daily-composer", equals: text)
 #if os(iOS)
         // Check the native text field itself. The composer container also
         // includes two rows of controls that do not hold any draft text.
-        let composer = control("daily-composer")
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.exists)
-        XCTAssertGreaterThanOrEqual(composer.frame.height, 5 * 22 + 11 + 10)
-        XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY)
+        let initialFrame = composer.frame
+        XCTAssertGreaterThanOrEqual(initialFrame.height, 5 * 22 + 11 + 10)
+        XCTAssertLessThanOrEqual(initialFrame.maxY, keyboard.frame.minY)
 #endif
         capture("preview-library-multiline-light")
         tapControl("expand-draft")
@@ -2352,11 +2398,12 @@ final class PreviewTests: XCTestCase {
         tapControl("back-to-notes")
         let feed = control("daily-scroll")
 #endif
-        tapControl("daily-composer")
-        enter(message, in: control("daily-composer"))
+        require(composer, "daily-composer")
+        composer.tap()
+        enter(message, in: composer)
         assertInput("daily-composer", equals: message)
 #if os(iOS)
-        XCTAssertLessThanOrEqual(control("daily-composer").frame.height, 46, "The next draft starts at one line")
+        XCTAssertLessThanOrEqual(composer.frame.height, 46, "The next draft starts at one line")
 #endif
         tapControl("send-capture")
         let row = app.buttons.matching(NSPredicate(format: "label == %@", message)).firstMatch
@@ -2372,7 +2419,7 @@ final class PreviewTests: XCTestCase {
         let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.5))
         start.press(forDuration: 0.09, thenDragTo: start.withOffset(CGVector(dx: -134, dy: 22)),
                     withVelocity: .slow, thenHoldForDuration: 0.14)
-        let remove = control("swipe-left")
+        let remove = app.buttons["swipe-left"].firstMatch
         require(remove, "a long swipe exposes the delete command without executing it")
         XCTAssertTrue(row.exists)
         XCTAssertFalse(control("confirm-remove-capture").exists)
@@ -2396,9 +2443,10 @@ final class PreviewTests: XCTestCase {
         tapControl(actions)
         tapControl("remove-capture")
 #endif
-        require(control("confirm-remove-capture"), "separate message confirmation")
+        let confirm = control("confirm-remove-capture")
+        require(confirm, "separate message confirmation")
         capture("preview-inbox-confirm-light")
-        tapControl("confirm-remove-capture")
+        confirm.tap()
         let removed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !row.exists }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 8), .completed)
         restoreFromTrash(message, sample: "preview-inbox-trash-light")
@@ -2410,9 +2458,10 @@ final class PreviewTests: XCTestCase {
 #else
         row.tap()
 #endif
-        require(control("file-capture"), "the message actions including file into note")
+        let file = control("file-capture")
+        require(file, "the message actions including file into note")
         capture("preview-message-actions-light")
-        tapControl("file-capture")
+        file.tap()
         let target = app.buttons.matching(NSPredicate(format:
             "identifier BEGINSWITH 'capture-target-' AND label CONTAINS %@", "План поездки")).firstMatch
         require(target, "the only long note just created from the draft")
