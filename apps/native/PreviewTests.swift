@@ -305,6 +305,7 @@ final class PreviewTests: XCTestCase {
         }
         func loadAppearanceSession() -> Bool {
             if appearanceSession != nil { return true }
+            let startedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
             let configured = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 appearanceJSON("config") != nil
             }, object: nil)
@@ -328,6 +329,12 @@ final class PreviewTests: XCTestCase {
             else if !nonceValid { branch = "nonce_format_invalid" }
             else if config["appearance"] as? String != "light" { branch = "appearance_invalid" }
             else { branch = "ready" }
+            let readAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let timing = XCTAttachment(string:
+                "startedAtMs=\(startedAtMs) readAtMs=\(readAtMs) result=\(branch)")
+            timing.name = "safari-appearance-session-timing"
+            timing.lifetime = .keepAlways
+            add(timing)
             guard branch == "ready" else {
                 let documents = file.deletingLastPathComponent()
                 let pathHash = SHA256.hash(data: Data(documents.path.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -754,9 +761,6 @@ final class PreviewTests: XCTestCase {
             // The host restores global appearance outside the XCTest budget.
             if let message = failure { XCTFail(message) }
         }
-        // Bind to the prewarmed disposable Simulator before changing permissions
-        // or the provider. A device without that runner configuration must stop.
-        guard loadAppearanceSession() else { return }
         func allow(_ permission: XCUIElement) -> Bool {
             permission.tap()
             let allow = row("Allow")
@@ -843,6 +847,13 @@ final class PreviewTests: XCTestCase {
                  "safari-settings-\(name.lowercased())-missing", settings)
             return false
         }
+        // Only a Simulator may inspect the Settings hierarchy. The coordinator
+        // locates this newly installed runner while we find the extension.
+        guard let simulator = ProcessInfo.processInfo.environment["SIMULATOR_UDID"],
+              UUID(uuidString: simulator) != nil else {
+            XCTFail("The Safari preview requires a disposable Simulator")
+            return
+        }
         // A fresh Simulator has no Spotlight index, and the previous exact
         // Safari search returned No Results. Use Settings' visible hierarchy;
         // no keyboard input or first-keyboard introduction is needed.
@@ -882,6 +893,9 @@ final class PreviewTests: XCTestCase {
             fail("The extension must have an enable switch", "safari-extension-detail", settings)
             return
         }
+        // Require the verified prewarm session before the first settings write.
+        // Keep the entire lookup inside the original eight-second timeout.
+        guard loadAppearanceSession() else { return }
         let alreadyEnabled = enabled.value as? String == "1"
             || (enabled.value as? NSNumber)?.boolValue == true
         if !alreadyEnabled {
@@ -2679,7 +2693,9 @@ final class PreviewTests: XCTestCase {
         // The app underneath and the privacy tip each have another close
         // button. Target PHPicker's own control by identifier.
         let close = app.buttons.matching(identifier: "Cancel").firstMatch
-        let options = control("capture-options")
+        // After closing PHPicker a broad descendant lookup took over 15 s
+        // on the returning AX tree in 50701461976. Keep all readiness checks.
+        let options = app.buttons["capture-options"]
         func pick(alreadyReady: Bool = false) {
             if !alreadyReady { require(options, "the capture options") }
             options.tap()
@@ -2720,6 +2736,12 @@ final class PreviewTests: XCTestCase {
         close.tap()
         cancelled()
         XCTAssertGreaterThanOrEqual(composer.frame.height, 2 * 22 + 11 + 10)
+        let expand = app.buttons["expand-draft"]
+        let sendButton = app.buttons["send-capture"]
+        XCTAssertTrue(expand.exists && sendButton.exists)
+        XCTAssertGreaterThanOrEqual(expand.frame.minX, composer.frame.maxX - 0.5)
+        XCTAssertEqual(expand.frame.minX, sendButton.frame.minX, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(expand.frame.maxY, sendButton.frame.minY)
         capture("preview-picker-cancelled-light")
         pick(alreadyReady: true)
         require(close, "a second presentation of PHPicker")
@@ -2734,6 +2756,15 @@ final class PreviewTests: XCTestCase {
                      withVelocity: .fast, thenHoldForDuration: 0.1)
         cancelled()
         capture("preview-picker-dragged-down-light")
+        let shell = control("composer-shell")
+        let aboveText = shell.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: shell.frame.width / 2, dy: 16))
+        XCTAssertLessThan(shell.frame.minY + 16, composer.frame.minY)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        aboveText.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        assertInput("daily-composer", equals: draft)
+        capture("preview-picker-caption-focused-light")
         tapControl("expand-draft")
         assertDocument(draft)
         capture("preview-picker-recovered-draft-light")
@@ -2770,20 +2801,36 @@ final class PreviewTests: XCTestCase {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("Doompile-\(UUID().uuidString).png")
         try app.screenshot().pngRepresentation.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        app.typeKey("p", modifierFlags: [.command, .shift])
-        // Use the system file panel, including its access grant.
-        let panel = app.dialogs.firstMatch
-        _ = panel.waitForExistence(timeout: 4)
-        capture("preview-system-picker-light")
-        app.typeKey("g", modifierFlags: [.command, .shift])
-        Thread.sleep(forTimeInterval: 0.6)
-        NSPasteboard.general.clearContents()
-        XCTAssertTrue(NSPasteboard.general.setString(file.path, forType: .string))
-        app.typeKey("v", modifierFlags: .command)
-        Thread.sleep(forTimeInterval: 0.7)
-        app.typeKey(.return, modifierFlags: [])
-        Thread.sleep(forTimeInterval: 0.7)
-        if !control("draft-photo").exists { app.typeKey(.return, modifierFlags: []) }
+        let panel = control("open-panel")
+        func openPanel(_ name: String) {
+            app.typeKey("p", modifierFlags: [.command, .shift])
+            // The system picker is a window with its own AX identifier.
+            XCTAssertTrue(panel.waitForExistence(timeout: 8))
+            require(control("CancelButton"), "the open panel's own cancel button")
+            XCTAssertTrue(control("cancel-photo").exists)
+            capture(name)
+        }
+        func selectImage() {
+            app.typeKey("g", modifierFlags: [.command, .shift])
+            Thread.sleep(forTimeInterval: 0.6)
+            NSPasteboard.general.clearContents()
+            XCTAssertTrue(NSPasteboard.general.setString(file.path, forType: .string))
+            app.typeKey("v", modifierFlags: .command)
+            Thread.sleep(forTimeInterval: 0.7)
+            app.typeKey(.return, modifierFlags: [])
+            // Go to Folder can either submit or select the file. A blind
+            // second Return could edit the preserved caption after dismissal.
+            let open = control("OKButton")
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                !panel.exists || (open.exists && open.isEnabled && open.isHittable)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+            if panel.exists { open.tap() }
+            require(control("discard-photo"), "a decoded image from the system picker")
+        }
+        defer { NSPasteboard.general.clearContents() }
+        openPanel("preview-system-picker-light")
+        selectImage()
 #else
         tapControl("capture-options")
         tapControl("pick-photo")
@@ -2816,6 +2863,42 @@ final class PreviewTests: XCTestCase {
         app.terminate()
         launch(dark: true, reset: true, awaitDailyEditor: false)
         XCTAssertFalse(row.exists)
+#if os(macOS)
+        resetWorkspaceAfterTest = true
+        let caption = "Список\nБилеты"
+        let composer = control("daily-composer")
+        tapControl("daily-composer")
+        enter(caption, in: composer)
+        assertInput("daily-composer", equals: caption)
+        openPanel("preview-picker-escape-dark")
+        app.typeKey(.escape, modifierFlags: [])
+        let released = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !panel.exists && !self.control("cancel-photo").exists && self.control("capture-options").exists &&
+                self.control("capture-options").isEnabled
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [released], timeout: 8), .completed)
+        assertInput("daily-composer", equals: caption)
+        XCTAssertFalse(control("discard-photo").exists)
+        XCTAssertFalse(row.exists)
+        capture("preview-picker-cancelled-dark")
+        openPanel("preview-picker-reopened-dark")
+        selectImage()
+        assertInput("daily-composer", equals: caption)
+        capture("preview-picker-with-caption-dark")
+        tapControl("send-capture")
+        require(row, "one photo with the preserved caption after Escape")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'")).count, 1)
+        XCTAssertEqual(normalized(row.label), normalized(caption))
+        waitForSaved()
+        assertHidden("discard-photo")
+        require(control("quick-photo"), "the empty composer after sending")
+        capture("preview-picker-caption-sent-dark")
+        row.tap()
+        let photo = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier MATCHES 'photo-[0-9a-f-]{36}'")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 10), "the sent message contains the selected photo")
+        capture("preview-picker-caption-detail-dark")
+#endif
     }
 
     /// One active input at a time. Both editors and the native keyboard are
@@ -2828,13 +2911,22 @@ final class PreviewTests: XCTestCase {
         launch(dark: false, reset: true)
         let day = dayKey()
         let draft = "Сохранить черновик"
+#if os(iOS)
+        let field = app.textViews["daily-composer"]
+        require(field, "an enabled Inbox input on cold launch")
+        let keyboard = app.keyboards.firstMatch
+        field.tap()
+        dismissKeyboardIntroduction()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8), "the first tap must open the keyboard")
+        field.typeText(draft)
+#else
         let field = control("daily-composer")
         field.tap()
         enter(draft, in: field)
+#endif
         assertInput("daily-composer", equals: draft)
 #if os(iOS)
-        let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        XCTAssertTrue(keyboard.exists)
         let shell = control("composer-shell")
         XCTAssertTrue(shell.waitForExistence(timeout: 8))
         XCTAssertEqual(shell.frame.height, 48, accuracy: 1)
@@ -2927,6 +3019,18 @@ final class PreviewTests: XCTestCase {
         app.typeKey("a", modifierFlags: .command)
         enter(expanded, in: field)
         assertInput("daily-composer", equals: expanded)
+        // AppKit can expose a 65 pt text view inside a clipped 44 pt
+        // viewport if Fabric coalesced the first replacement after Select All.
+        // Check before any further keystroke can publish the missing update.
+        let viewport = app.scrollViews.containing(.textView, identifier: "daily-composer").firstMatch
+        let fits = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard viewport.exists, field.exists else { return false }
+            let frame = field.frame
+            return frame.height >= 65 && viewport.frame.insetBy(dx: -1, dy: -1).contains(frame)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [fits], timeout: 10), .completed, "both lines after changing the day")
+        require(control("expand-draft"), "the first replacement reached the draft")
+        capture("preview-daily-first-replacement-light")
         for key in ["n", "k"] {
             tapControl("expand-draft")
             require(control("create-draft-note"), "local draft before a system command")

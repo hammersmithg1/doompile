@@ -111,7 +111,7 @@ class PreviewSafariTests(unittest.TestCase):
 
     def run_protocol(self, output, *, first_mutation=None, launch_exit=0, launch_stdout=b'com.apple.mobilesafari: 321',
                      launch_timeout=False, dark_mode='dark', dark_exit=0, setter_timeout=False, replace=False,
-                     wait_after_launch=False, stopped=False, clocked=False):
+                     wait_after_launch=False, stopped=False, clocked=False, delayed_container=False):
         self.appearance_session(output)
         first, second = output / REQUEST, output / SIMULATOR
         first.mkdir(); second.mkdir()
@@ -159,6 +159,10 @@ class PreviewSafariTests(unittest.TestCase):
             if clocked:
                 clock[0] += maximum
             if args[2] == 'get_app_container':
+                if delayed_container and len(calls) <= 2:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                if delayed_container and len(calls) == 3:
+                    return subprocess.CompletedProcess(args, 149, b'', b'sentinel-private')
                 return subprocess.CompletedProcess(args, 0, str(current[0]).encode(), b'')
             if args[2] == 'launch':
                 self.assertEqual(args, ['xcrun', 'simctl', 'launch', SIMULATOR, 'com.apple.mobilesafari'])
@@ -172,9 +176,38 @@ class PreviewSafariTests(unittest.TestCase):
                                                dark_mode.encode() if len(args) == 5 else b'', b'')
         with patch.object(safari.subprocess, 'run', side_effect=run), patch.object(safari, 'write_json', side_effect=write_json), \
                 patch.object(safari.signal, 'signal', side_effect=lambda number, handler: handlers.update({number: handler})), \
+                patch.object(safari.time, 'time', side_effect=lambda: clock[0]), \
                 patch.object(safari.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(safari.time, 'sleep', side_effect=sleep):
             result = safari.coordinate(SIMULATOR, output)
         return result, calls, acknowledgements, json.loads((output / 'safari-appearance-coordinator.json').read_text())
+
+    def test_safari_runner_waits_during_read_only_setup_and_validates_before_writes(self):
+        source = (ROOT / 'apps/native/PreviewTests.swift').read_text()
+        probe = source.split('private func runSafariSearchPreview(', 1)[1].split('private func document()', 1)[0]
+        self.assertIn('executionTimeAllowance = 180', probe)
+        self.assertIn('XCTWaiter.wait(for: [configured], timeout: 8)', probe)
+        setup = probe.split('func reveal(_ element:', 1)[1]
+        self.assertLess(setup.index('environment["SIMULATOR_UDID"]'), setup.index('settings.activate()'))
+        gate = setup.index('guard loadAppearanceSession() else { return }')
+        self.assertLess(setup.index('extensionRow.tap()'), gate)
+        for action in ('actualSwitch : enabled).tap()', 'allow(websites)', 'app.launch()', 'chooseProvider(restoring: false)'):
+            self.assertLess(gate, setup.index(action))
+
+    def test_delayed_container_records_publication_and_keeps_launch_and_dark_ordered(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, calls, acks, receipt = self.run_protocol(Path(directory), clocked=True, delayed_container=True)
+            self.assertEqual(result, 0)
+            self.assertEqual([call[2] for call in calls[:5]], ['get_app_container'] * 4 + ['launch'])
+            self.assertEqual([ack['action'] for ack, _ in acks], ['launch_safari', 'dark'])
+            discovery = receipt['discovery']
+            self.assertEqual(discovery['lookupTimeouts'], 2)
+            self.assertEqual(discovery['lookupFailures'], 1)
+            self.assertEqual(discovery['configPublications'], 1)
+            # The runner starts at t=100. Two slow lookups, a not-yet-installed
+            # runner and a successful lookup publish after the early 8s window.
+            self.assertEqual(discovery['firstPublishedAtMs'], 115000)
+            self.assertEqual(discovery['lastPublishedAtMs'], 115000)
+            self.assertNotIn('sentinel-private', json.dumps(receipt))
 
     def test_launch_then_dark_preserve_guards_and_stop_continuous_ipc_after_binding(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -141,7 +141,8 @@ def coordinate(simulator, output):
         return 1
     base = {'schema': 1, 'nonce': session['nonce'], 'simulatorUDID': simulator}
     documents = None
-    discovery = {'lookups': 0, 'generations': 0, 'configPublications': 0,
+    discovery = {'lookups': 0, 'lookupTimeouts': 0, 'lookupFailures': 0,
+                 'generations': 0, 'configPublications': 0,
                  'containerFound': False, 'configPresent': False, 'ignoredStaleRequests': 0,
                  'activeBinding': False}
     config = {**base, 'appearance': 'light'}
@@ -158,6 +159,11 @@ def coordinate(simulator, output):
             existing = None
         if existing != config:
             write_json(documents, APPEARANCE_PREFIX + 'config.json', config)
+            # Compare the completed atomic write with the runner's UTC read.
+            # Artifact extraction times do not describe the original handoff.
+            published = int(time.time() * 1000)
+            discovery.setdefault('firstPublishedAtMs', published)
+            discovery['lastPublishedAtMs'] = published
             discovery['configPublications'] += 1
         discovery['configPresent'] = True
     def resolve():
@@ -165,6 +171,10 @@ def coordinate(simulator, output):
         result = command(['xcrun', 'simctl', 'get_app_container', simulator, RUNNER, 'data'], deadline, maximum=3)
         discovery['lookups'] += 1
         discovery['lastCLIStatus'] = status(result)
+        if result['timedOut']:
+            discovery['lookupTimeouts'] += 1
+        elif not successful(result):
+            discovery['lookupFailures'] += 1
         next_lookup = time.monotonic() + 1
         try:
             container = Path(result['stdout'].strip())
