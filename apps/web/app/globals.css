@@ -26,6 +26,11 @@
   }
 }
 
+/* Keep the whole keyboard ring inside the row's clipping boundary. */
+[data-swipe-row] :focus-visible {
+  outline-offset: -2px;
+}
+
 /* The rounded shell provides a single focus ring around the expanding field. */
 [data-testid="doompile-app"] [data-testid="composer-shell"] [data-testid="daily-composer"]:focus-visible {
   outline: none;

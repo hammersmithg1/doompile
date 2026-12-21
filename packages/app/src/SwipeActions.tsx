@@ -236,6 +236,7 @@ export function SwipeActions({
   };
   const shortcuts = Platform.OS === "web" ? {
     ...desktop,
+    dataSet: { swipeRow: "" },
     onContextMenu: (e: React.MouseEvent) => {
       if (disabled || !menu) return;
       e.preventDefault();

@@ -108,6 +108,17 @@ test("Daily task controls and meetings reveal commands without opening, toggling
   await expect(check).toBeChecked();
   await check.press("Enter");
   await expect(check).not.toBeChecked();
+  const menu = page.getByTestId(/^actions-task-/);
+  await check.press("Tab");
+  await expect(page.getByRole("button", { name: "Открыть задачу " + task, exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(menu).toBeFocused();
+  expect(await menu.evaluate(button => {
+    const style = getComputedStyle(button);
+    const width = parseFloat(style.outlineWidth);
+    return button.matches(":focus-visible") && width > 0 && width + parseFloat(style.outlineOffset) <= 0;
+  })).toBe(true);
+  await page.screenshot({ path: info.outputPath("daily-task-menu-focus.png"), scale: "css" });
   await drag(page, check, [[0, 12]]);
   await expect(check).not.toBeChecked();
   await drag(page, check, [[23, 0], [125, 60]]);
@@ -116,7 +127,6 @@ test("Daily task controls and meetings reveal commands without opening, toggling
   await expect(check).not.toBeChecked();
   await right.click();
   await expect(check).toBeChecked();
-  const menu = page.getByTestId(/^actions-task-/);
   await drag(page, menu, [[-115, 3]]);
   await expect(left).toHaveAccessibleName("Закрепить");
   expect(await selectedText(page)).toBe("");
