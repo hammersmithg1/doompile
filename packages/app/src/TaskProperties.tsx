@@ -415,7 +415,7 @@ export function TaskContext({
 }
 
 const styles = StyleSheet.create({
-  check: { width: 44, minHeight: 44, justifyContent: "center", alignItems: "center", marginLeft: -11 },
+  check: { width: 44, minHeight: 44, justifyContent: "center", alignItems: "center" },
   box: {
     borderWidth: 1.5,
     width: 22,

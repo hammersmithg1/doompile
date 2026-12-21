@@ -4,7 +4,7 @@ import {
 } from "react";
 import {
   Animated, Pressable, Platform, ScrollView, StyleSheet, View,
-  type PressableProps, type ScrollViewProps,
+  type PressableProps, type ScrollViewProps, type StyleProp, type ViewStyle,
 } from "react-native";
 import { haptic, Icon, useListAction, webA11y } from "./Ui";
 import { ActiveHorizontalDrag, HorizontalScrollLock, useHorizontalDrag } from "./horizontal";
@@ -92,6 +92,7 @@ export const SwipeScrollView = forwardRef<ScrollView, ScrollViewProps>(function 
 
 export function SwipeActions({
   colors,
+  style,
   left,
   right,
   menu,
@@ -104,6 +105,7 @@ export function SwipeActions({
   children,
 }: {
   colors: AppColors;
+  style?: StyleProp<ViewStyle>;
   left?: Command;
   right?: Command;
   menu?: () => void;
@@ -277,7 +279,7 @@ export function SwipeActions({
     },
   };
   return (
-    <View {...handlers} {...shortcuts} style={[s.clip, Platform.OS === "web" && ({ touchAction: "pan-y" } as never)]}>
+    <View {...handlers} {...shortcuts} style={[style, s.clip, Platform.OS === "web" && ({ touchAction: "pan-y" } as never)]}>
       {action && (
         <Animated.View
           pointerEvents={uncovered ? "auto" : "none"}

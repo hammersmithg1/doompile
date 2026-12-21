@@ -2,7 +2,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
 import { addDays, dailyNoteDate, localDateKey } from "./daily";
 import { SwipeScrollView } from "./SwipeActions";
-import { TaskActions } from "./PlanActions";
+import { TaskActions, taskCheckInset } from "./PlanActions";
 import { CollapsingRows } from "./CollapsingRows";
 import { deadline, Segment, TaskCheck, TaskSheet } from "./TaskProperties";
 import { Action, Choice, controls, Field, LibraryHeader, Sheet } from "./Controls";
@@ -309,7 +309,7 @@ function TaskRow({
       {(control, canTap) => (
         <View
           testID={"task-" + task.key}
-          style={[styles.task, { borderColor: colors.line, backgroundColor: colors.background }]}
+          style={[styles.task, { backgroundColor: colors.background }]}
         >
           <TaskCheck colors={colors} task={task} onPress={() => { if (canTap()) toggle(); }} />
           <View style={{ flex: 1, minWidth: 0, paddingVertical: 5 }}>
@@ -385,6 +385,7 @@ function TaskRow({
               )}
             </View>
           </Pressable>
+          <View pointerEvents="none" style={[styles.taskDivider, { backgroundColor: colors.line }]} />
         </View>
       )}
     </TaskActions>
@@ -718,5 +719,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     borderRadius: 10,
   },
-  task: { flexDirection: "row", alignItems: "center", gap: 5, borderBottomWidth: StyleSheet.hairlineWidth },
+  task: { flexDirection: "row", alignItems: "center", gap: 5, paddingBottom: StyleSheet.hairlineWidth },
+  taskDivider: { position: "absolute", bottom: 0, left: taskCheckInset, right: 0, height: StyleSheet.hairlineWidth },
 });

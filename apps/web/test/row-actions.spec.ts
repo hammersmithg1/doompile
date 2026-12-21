@@ -76,6 +76,69 @@ test("An exposed action and a confirmation cannot delete a message edited in ano
   }
 });
 
+test("Task checks keep the full 44px target and let a swipe take precedence at 320px", async ({ page }, info) => {
+  await page.setViewportSize({ width: 320, height: 780 });
+  const today = { id: randomUUID(), title: "Позвонить", date: day };
+  const late = { id: randomUUID(), title: "Отправить", date: "2030-05-14" };
+  const other = { id: randomUUID(), title: "Написать", date: null };
+  for (const task of [today, late, other]) {
+    await seed(page, task.id, task.title, pageDocument(task.title, { taskOnly: true, taskDeadline: task.date }));
+  }
+  await open(page);
+  const id = (v: string) => page.getByTestId(v);
+  for (const task of [today, late, other]) {
+    const library = task === other;
+    if (task === late) await id("overdue-tasks").click();
+    if (library) await id("nav-tasks").click();
+    const list = id(library ? "tasks-list" : task === late ? "overdue-list" : "daily-scroll");
+    const check = list.getByRole("checkbox", { name: task.title, exact: true });
+    const text = list.getByTestId((library ? "open-task-" : "daily-task-") + task.id);
+    await check.scrollIntoViewIfNeeded();
+    await text.click({ trial: true });
+    await expect(check).toBeInViewport({ ratio: 1 });
+    const box = (await check.boundingBox())!;
+    expect(box).toMatchObject({ x: library ? 10 : 9, width: 44, height: 44 });
+    expect((await text.boundingBox())!.x).toBe(library ? 59 : 53);
+    expect(await check.evaluate(el => {
+      const { x, y } = el.getBoundingClientRect();
+      return [1, 10, 43].every(dx => [1, 22, 43].every(dy => el.contains(document.elementFromPoint(x + dx, y + dy))));
+    })).toBe(true);
+    await page.mouse.move(160, 6);
+    await page.screenshot({ path: info.outputPath("edge-" + (library ? "library" : task === late ? "late" : "daily") + ".png"), scale: "css" });
+    for (const side of ["right", "left"]) {
+      if (side === "right") await drag(page, check, [[110, 0]], 4 / box.width);
+      else await drag(page, text, [[-110, 0]], .8);
+      const action = id("swipe-" + side);
+      await expect(action).toHaveAccessibleName(side === "right" ? "Выполнить" : "Закрепить");
+      await expect(check).not.toBeChecked();
+      await text.press("Escape");
+      await expect(action).toHaveCount(0);
+      await expect.poll(async () => (await check.boundingBox())!.x).toBe(box.x);
+    }
+    const hit = async (dx: number) => {
+      await text.click({ trial: true });
+      const { x, y } = (await check.boundingBox())!;
+      if (info.project.use.hasTouch) await page.touchscreen.tap(x + dx, y + 22);
+      else await page.mouse.click(x + dx, y + 22);
+    };
+    await hit(4);
+    if (task === today) {
+      await expect(check).toBeChecked();
+      await hit(42);
+      await expect(check).not.toBeChecked();
+    } else {
+      await expect.poll(async () => {
+        const { notes } = await (await page.request.get("/api/v2/notes")).json();
+        return notes.find((n: Note) => n.id === task.id)?.content.attrs?.taskStatus;
+      }).toBe("done");
+    }
+    await expect(id(library ? "nav-tasks" : "nav-daily")).toHaveAttribute("aria-selected", "true");
+    await expect(id("save-task")).toHaveCount(0);
+    await expect(id("swipe-right")).toHaveCount(0);
+    await expect(id("swipe-left")).toHaveCount(0);
+  }
+});
+
 test("Daily task controls and meetings reveal commands without opening, toggling or scrolling", async ({ page }, info) => {
   const task = "Проверить срок";
   const title = "Сверить смету";

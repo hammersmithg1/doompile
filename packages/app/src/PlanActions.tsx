@@ -10,6 +10,10 @@ type Row = {
   open: () => void;
 };
 
+// Align the 22 pt icon to the text column. Its entire 44 pt target must
+// remain inside the clipping view that hides the swipe commands.
+export const taskCheckInset = (44 - 22) / 2;
+
 export function TaskActions({
   task, update, menu, menuButton, children, ...row
 }: Row & {
@@ -23,6 +27,7 @@ export function TaskActions({
   return (
     <SwipeActions
       {...row}
+      style={{ marginLeft: -taskCheckInset }}
       revision={JSON.stringify([task.key, task.pageId, task.path, task.text, task.date, task.status, task.checked, task.pinned])}
       menu={menu}
       menuButton={menuButton}
