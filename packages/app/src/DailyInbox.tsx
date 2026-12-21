@@ -1234,7 +1234,8 @@ export function DailyInbox(props: DailyInboxProps) {
   const [composerFocused, setComposerFocused] = useState(false);
   const [bodyFocused, setBodyFocused] = useState(false);
   const [returningToInbox, setReturningToInbox] = useState<string | null>(null);
-  const transferringFocus = returningToInbox === date && active && !composerFocused && !bodyFocused && !transport && !structured;
+  const pendingIOSFocus = useRef<TextInput | null>(null);
+  const transferringFocus = returningToInbox === date && active && !composerFocused && !transport && !structured;
   const holdKeyboardDuringSwipe = Platform.OS === "ios" && composerFocused;
   const [availableHeight, setAvailableHeight] = useState(0);
   const shortViewport = availableHeight > 0 && availableHeight < 490;
@@ -1799,23 +1800,38 @@ export function DailyInbox(props: DailyInboxProps) {
     const reveal = () => setReturningToInbox(null);
     if (!transferringFocus) return reveal();
     let hidden: ReturnType<typeof Keyboard.addListener> | undefined;
+    let dismissal: number | undefined;
     let fallback: ReturnType<typeof setTimeout> | undefined;
     const frame = requestAnimationFrame(() => {
       const input = composerRef.current;
       if (!input || !isActive.current || latest.current.date !== returningToInbox) return reveal();
-      // The outgoing editor can dismiss its keyboard before this frame.
-      // Only a dismissal after our own request should end the handoff.
-      hidden = Keyboard.addListener("keyboardDidHide", reveal);
-      input.focus();
-      // RN records focus optimistically. Release it if UIKit never confirms
-      // the request, so a later tap can try again on the same field.
-      fallback = setTimeout(() => {
-        if (input === composerRef.current) input.blur();
+      // RN considers the input focused even when UIKit refuses. Release
+      // only our unconfirmed request, never a later native first responder.
+      const abandon = () => {
+        if (pendingIOSFocus.current !== input) return;
+        pendingIOSFocus.current = null;
+        if (input === composerRef.current && isActive.current && latest.current.date === returningToInbox) {
+          input.blur();
+          if (!Keyboard.isVisible()) leaveBody();
+        }
         reveal();
-      }, 750);
+      };
+      pendingIOSFocus.current = input;
+      // The outgoing WK keyboard can hide during a successful transfer.
+      // Give a queued focus or keyboardDidShow a chance to arrive first.
+      hidden = Keyboard.addListener("keyboardDidHide", () => {
+        if (dismissal === undefined) dismissal = requestAnimationFrame(() => {
+          dismissal = undefined;
+          if (!Keyboard.isVisible()) abandon();
+        });
+      });
+      input.focus();
+      fallback = setTimeout(abandon, 750);
     });
     return () => {
+      pendingIOSFocus.current = null;
       hidden?.remove();
+      if (dismissal !== undefined) cancelAnimationFrame(dismissal);
       if (fallback !== undefined) clearTimeout(fallback);
       cancelAnimationFrame(frame);
     };
@@ -1828,12 +1844,14 @@ export function DailyInbox(props: DailyInboxProps) {
   }
   function focusComposer() {
     if (!isActive.current || transport) return;
-    leaveBody();
-    if (structured) return expand();
-    if (Platform.OS === "ios" && bodyFocused && Keyboard.isVisible()) {
+    if (Platform.OS === "ios" && bodyFocused && Keyboard.isVisible() && !structured) {
+      // Keep the editor's focus and return button if UIKit declines. Its
+      // own blur or the new input's onFocus will relinquish the editor.
       setReturningToInbox(date);
       return;
     }
+    leaveBody();
+    if (structured) return expand();
     requestAnimationFrame(() => {
       if (!isActive.current || (Platform.OS === "macos" && latest.current.date !== date)) return;
       const input = composerRef.current;
@@ -2345,7 +2363,7 @@ export function DailyInbox(props: DailyInboxProps) {
           pointerEvents={transferringFocus ? "none" : "auto"}
           accessibilityElementsHidden={transferringFocus}
           style={[s.composer, desktop && s.desktopComposer, { backgroundColor: colors.background },
-            bodyFocused && { display: "none" },
+            bodyFocused && !transferringFocus && { display: "none" },
             transferringFocus && { position: "absolute", bottom: 0, left: 0, right: 0, opacity: 0 }]}
         >
           <View
@@ -2421,6 +2439,10 @@ export function DailyInbox(props: DailyInboxProps) {
                 ref={composerRef}
                 testID="daily-composer"
                 onFocus={() => {
+                  if (pendingIOSFocus.current) {
+                    pendingIOSFocus.current = null;
+                    setReturningToInbox(null);
+                  }
                   if (isActive.current) {
                     leaveBody();
                     setComposerFocused(true);
