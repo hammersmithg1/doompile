@@ -112,7 +112,7 @@ final class PreviewTests: XCTestCase {
         var appearanceSession: [String: Any]?
         var verifiedAppearance = "unverified"
         var ownsTab = false
-        var ownsArticle = recovery
+        var ownsArticle = true
         var observedSearchRedirect = false
         var failure: String?
         func evidence(_ name: String, _ application: XCUIApplication) {
@@ -192,22 +192,54 @@ final class PreviewTests: XCTestCase {
             }
             return true
         }
-        func awaitSafariPage(_ element: XCUIElement, until deadline: Date) -> Bool {
+        struct PageControls {
+            struct Control {
+                let frame: CGRect
+                let enabled: Bool
+            }
+            let frame: CGRect
+            var matches: [String: [Control]] = [:]
+
+            func only(_ text: String) -> Control? {
+                guard let items = matches[text], items.count == 1 else { return nil }
+                return items.first
+            }
+        }
+        // A series of remote AX queries can span a status change or consume
+        // the article's entire timeout. Keep only the expected controls from
+        // one WebView snapshot in memory. Never attach a page tree or URL.
+        func pageControls(_ page: XCUIElement, text: Set<String>,
+                          buttons: Set<String> = [], links: Set<String> = []) -> PageControls? {
+            guard let current = try? page.snapshot(), finitePositive(current.frame) else { return nil }
+            var result = PageControls(frame: current.frame)
+            var stack = current.children
+            while let item = stack.popLast() {
+                stack.append(contentsOf: item.children)
+                let label = item.label
+                if (item.elementType == .staticText && text.contains(label))
+                    || (item.elementType == .button && buttons.contains(label))
+                    || (item.elementType == .link && links.contains(label)) {
+                    result.matches[label, default: []].append(.init(frame: item.frame, enabled: item.isEnabled))
+                }
+            }
+            return result
+        }
+        func awaitSafariPage(until deadline: Date, ready: @escaping () -> Bool) -> Bool {
             // The first-use tip can arrive as the article loads. Dismiss it
             // before waiting for a form timeout or traversing a large WebView.
             // Both waits share the original deadline.
             for _ in 0...1 {
                 var tip = false
-                let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let arrived = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                     tip = safariIntroductionVisible()
-                    return tip || element.exists
+                    return tip || ready()
                 }, object: nil)
-                guard XCTWaiter.wait(for: [ready], timeout: max(0, deadline.timeIntervalSinceNow)) == .completed
+                guard XCTWaiter.wait(for: [arrived], timeout: max(0, deadline.timeIntervalSinceNow)) == .completed
                     else { return false }
                 if !tip { return true }
                 guard dismissSafariIntroduction() else { return false }
             }
-            return element.exists
+            return Date() < deadline && ready()
         }
         func addressField() -> XCUIElement {
             let predicate = NSPredicate(format:
@@ -294,14 +326,18 @@ final class PreviewTests: XCTestCase {
                 action.tap()
                 let popup = popupView()
                 let link = popup.links["Настроить в Doompile"].firstMatch
-                let provider = popup.staticTexts["ГигаЧат"].firstMatch
-                let selected = popup.staticTexts["Выбрано в Doompile. Для работы нужен доступ ко всем сайтам."].firstMatch
+                let selected = "Выбрано в Doompile. Для работы нужен доступ ко всем сайтам."
+                var loaded = false
                 let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    (provider.exists && selected.exists && link.exists && link.isEnabled && link.isHittable)
-                        || safariIntroductionVisible()
+                    if let state = pageControls(popup, text: ["ГигаЧат", selected], links: ["Настроить в Doompile"]),
+                       state.only("ГигаЧат") != nil, state.only(selected) != nil,
+                       state.only("Настроить в Doompile")?.enabled == true, link.isHittable {
+                        loaded = true
+                        return true
+                    }
+                    return safariIntroductionVisible()
                 }, object: nil)
-                let settled = XCTWaiter.wait(for: [ready], timeout: 10) == .completed
-                if settled && provider.exists && selected.exists && link.exists && link.isEnabled && link.isHittable {
+                if XCTWaiter.wait(for: [ready], timeout: 10) == .completed && loaded {
                     return link
                 }
                 // The first-use tip can arrive after the initial menu tap.
@@ -504,23 +540,27 @@ final class PreviewTests: XCTestCase {
                 return invalidGeometry("The host CLI must verify the requested global appearance before its capture")
             }
             stage = "native-window"
-            let window = safari.windows.firstMatch
-            guard window.exists else { return invalidGeometry("Safari must expose its actual native window") }
+            guard let window = try? safari.windows.firstMatch.snapshot() else {
+                return invalidGeometry("Safari must expose its actual native window")
+            }
             windowFrame = window.frame
             guard finitePositive(windowFrame), windowFrame.minX == 0, windowFrame.minY == 0 else {
                 return invalidGeometry("Safari's screen window must have finite positive bounds at the screen origin")
             }
             stage = "control-geometry"
-            guard anchor.exists && anchor.isEnabled && anchor.isHittable else {
+            guard let control = try? anchor.snapshot(), control.isEnabled, anchor.isHittable else {
                 return invalidGeometry("The actual capture control must remain visible and enabled")
             }
-            if let companion, !(companion.exists && companion.isEnabled && companion.isHittable) {
-                return invalidGeometry("Both actual recovery actions must remain visible and enabled")
+            if let companion {
+                guard let adjacent = try? companion.snapshot(), adjacent.isEnabled, companion.isHittable,
+                      finitePositive(adjacent.frame), windowFrame.contains(adjacent.frame) else {
+                    return invalidGeometry("Both actual recovery actions must remain visible and enabled")
+                }
             }
             // Ready UI positions stay frozen until capture. Cache each native
             // rect once; repeated Application.frame queries returned zero and
             // consumed the previous run's pixel-poll budget before sampling.
-            bounds = anchor.frame
+            bounds = control.frame
             guard finitePositive(bounds), windowFrame.contains(bounds) else {
                 return invalidGeometry("The actual control must fit inside Safari's native window")
             }
@@ -591,13 +631,13 @@ final class PreviewTests: XCTestCase {
         func capturePopupFooter(theme: String) -> Bool {
             let popup = popupView()
             let navigation = safari.navigationBars[extensionName].firstMatch
-            let instruction = popup.staticTexts[
-                "Одно разрешение для поиска и передачи запроса. Выбор сервиса находится в Doompile."].firstMatch
-            let link = popup.links["Настроить в Doompile"].firstMatch
-            let granted = popup.buttons["Общий доступ разрешён"].firstMatch
-            let status = popup.staticTexts["Общее разрешение выдано."].firstMatch
-            let window = safari.windows.firstMatch
-            guard window.exists else {
+            let note = "Одно разрешение для поиска и передачи запроса. Выбор сервиса находится в Doompile."
+            let title = "Настроить в Doompile"
+            let granted = "Общий доступ разрешён"
+            let status = "Общее разрешение выдано."
+            let instruction = popup.staticTexts[note].firstMatch
+            let link = popup.links[title].firstMatch
+            guard let window = try? safari.windows.firstMatch.snapshot() else {
                 fail("The actual popup must expose its native window",
                      "safari-popup-\(theme)-footer-window-missing", safari)
                 return false
@@ -609,25 +649,27 @@ final class PreviewTests: XCTestCase {
                 return false
             }
             for attempt in 0...2 {
-                guard popup.exists && navigation.exists else { break }
-                // A swipe may expand the native sheet. Its window is stable,
-                // while the actual popup/navigation viewport must be refreshed.
-                let popupFrame = popup.frame
-                let navigationFrame = navigation.frame
+                // A swipe may expand the native sheet. Refresh both the
+                // viewport and the visible controls after every swipe.
+                guard let content = pageControls(popup, text: [note, status], buttons: [granted], links: [title]),
+                      let bar = try? navigation.snapshot() else { break }
+                let popupFrame = content.frame
+                let navigationFrame = bar.frame
                 guard finitePositive(popupFrame), finitePositive(navigationFrame) else { break }
                 let intersection = popupFrame.intersection(windowFrame)
                 let top = max(intersection.minY, navigationFrame.maxY)
                 guard finitePositive(intersection), top < intersection.maxY else { break }
                 let viewport = CGRect(x: intersection.minX, y: top,
                                       width: intersection.width, height: intersection.maxY - top)
-                if instruction.exists && link.exists && granted.exists && !granted.isEnabled && status.exists {
-                    let instructionFrame = instruction.frame
-                    let linkFrame = link.frame
-                    let grantFrame = granted.frame
-                    let statusFrame = status.frame
+                if let line = content.only(note), let action = content.only(title), action.enabled,
+                   let button = content.only(granted), !button.enabled, let message = content.only(status) {
+                    let instructionFrame = line.frame
+                    let linkFrame = action.frame
+                    let grantFrame = button.frame
+                    let statusFrame = message.frame
                     if [instructionFrame, linkFrame, grantFrame, statusFrame].allSatisfy({
                         finitePositive($0) && viewport.contains($0)
-                    }) && instruction.isHittable && link.isEnabled && link.isHittable {
+                    }) && instruction.isHittable && link.isHittable {
                         let bounds = XCTAttachment(string:
                             "Popup=\(popupFrame); nativeWindow=\(windowFrame); nativeNavigation=\(navigationFrame); visibleViewport=\(viewport); instruction=\(instructionFrame); link=\(linkFrame); grant=\(grantFrame); status=\(statusFrame); swipes=\(attempt)")
                         bounds.name = "safari-popup-\(theme)-footer-bounds"
@@ -647,7 +689,7 @@ final class PreviewTests: XCTestCase {
                  "safari-popup-\(theme)-instructions-unavailable", safari)
             return false
         }
-        func closeOwnedTab() -> Bool {
+        func closeOwnedTab(beforeSearch: Bool = false) -> Bool {
             guard ownsTab else { return true }
             guard safari.state != .notRunning else {
                 fail("Safari stopped before the probe's own tab cleanup could be confirmed",
@@ -712,9 +754,16 @@ final class PreviewTests: XCTestCase {
                     "URL", "Address", "Search", "giga.chat")
                 close.tap()
                 let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    !ownedCard.exists && allCards.count == previousCount - 1
-                        && !safari.textFields.matching(gigaAddress).firstMatch.exists
-                        && !safari.searchFields.matching(gigaAddress).firstMatch.exists
+                    guard !ownedCard.exists, allCards.count == previousCount - 1,
+                          !safari.textFields.matching(gigaAddress).firstMatch.exists,
+                          !safari.searchFields.matching(gigaAddress).firstMatch.exists else { return false }
+                    guard beforeSearch else { return true }
+                    // Do not attribute the previous article's address to a
+                    // fresh search. Wait for tab overview to give up the field.
+                    guard !overview.exists else { return false }
+                    let address = addressField()
+                    guard let active = try? address.snapshot(), active.isEnabled, address.isHittable else { return false }
+                    return !((active.value as? String) ?? "").lowercased().contains("giga.chat")
                 }, object: nil)
                 if XCTWaiter.wait(for: [closed], timeout: 3) == .completed {
                     ownsTab = false
@@ -728,19 +777,23 @@ final class PreviewTests: XCTestCase {
         }
         // The extension only accepts transfers for the provider actually selected
         // in Doompile. Use the same profile controls as the normal native suite.
-        func chooseProvider(restoring: Bool) -> Bool {
-            let profileEntry = app.buttons["agentic-search-open"].firstMatch
-            let back = app.buttons["agentic-search-back"].firstMatch
-            if !restoring || !back.exists {
-                if !restoring || !profileEntry.exists {
-                    let search = app.buttons["nav-search"].firstMatch
-                    guard search.waitForExistence(timeout: 40) && search.isHittable else { return false }
-                    search.press(forDuration: 0.9)
-                }
-                guard (profileEntry.exists || profileEntry.waitForExistence(timeout: 8)) && profileEntry.isHittable
+        var profileEntry: XCUIElement { app.buttons["agentic-search-open"].firstMatch }
+        var back: XCUIElement { app.buttons["agentic-search-back"].firstMatch }
+        func openProviderSettings() -> Bool {
+            if back.exists { return true }
+            if !profileEntry.exists {
+                let search = app.buttons["nav-search"].firstMatch
+                guard (search.exists || search.waitForExistence(timeout: 40)) && search.isHittable
                     else { return false }
-                profileEntry.tap()
+                search.press(forDuration: 0.9)
             }
+            guard (profileEntry.exists || profileEntry.waitForExistence(timeout: 8)) && profileEntry.isHittable
+                else { return false }
+            profileEntry.tap()
+            return back.exists || back.waitForExistence(timeout: 5)
+        }
+        func chooseProvider(restoring: Bool) -> Bool {
+            guard openProviderSettings() else { return false }
             func checked(_ option: XCUIElement, _ identifier: String) -> Bool {
                 // Read the radio's identity, enabled state and value together.
                 // Separate cold AX resolutions exceeded the 5 s window.
@@ -811,7 +864,19 @@ final class PreviewTests: XCTestCase {
         func allow(_ permission: XCUIElement) -> Bool {
             permission.tap()
             let allow = row("Allow")
-            guard allow.exists || allow.waitForExistence(timeout: 5) else {
+            // The Allow row first appears during Settings' transition.
+            // Tapping then could block on a 60 s animation notification.
+            var previous = CGRect.zero
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let choice = try? allow.snapshot(), choice.label == "Allow",
+                      choice.isEnabled, finitePositive(choice.frame) else {
+                    previous = .zero
+                    return false
+                }
+                defer { previous = choice.frame }
+                return previous == choice.frame && allow.isHittable
+            }, object: nil)
+            guard XCTWaiter.wait(for: [ready], timeout: 5) == .completed else {
                 fail("Safari must expose the requested website's Allow choice",
                      "safari-permission-allow-missing", settings)
                 return false
@@ -828,7 +893,7 @@ final class PreviewTests: XCTestCase {
                 }
                 back.tap()
             }
-            let detailSwitch = settings.switches.firstMatch
+            let detailSwitch = settings.switches["Allow Extension"].firstMatch
             guard detailSwitch.exists || detailSwitch.waitForExistence(timeout: 5) else {
                 fail("The extension detail must remain available after granting website access",
                      "safari-permission-detail-missing", settings)
@@ -894,54 +959,67 @@ final class PreviewTests: XCTestCase {
                  "safari-settings-\(name.lowercased())-missing", settings)
             return false
         }
-        // Only a Simulator may inspect the Settings hierarchy. The coordinator
-        // locates this newly installed runner while we find the extension.
+        // Bind the one-use session before bringing up the isolated review
+        // profile, navigating to Settings or touching any provider or grant.
         guard let simulator = ProcessInfo.processInfo.environment["SIMULATOR_UDID"],
               UUID(uuidString: simulator) != nil else {
             XCTFail("The Safari preview requires a disposable Simulator")
             return
         }
-        // A fresh Simulator has no Spotlight index, and the previous exact
-        // Safari search returned No Results. Use Settings' visible hierarchy;
-        // no keyboard input or first-keyboard introduction is needed.
-        settings.activate()
+        guard loadAppearanceSession() else { return }
+        hostLaunched = true
+        app.launchArguments = ["--doompile-review", "--doompile-light", "--doompile-reset"]
+        app.launch()
+        guard openProviderSettings() else {
+            fail("The review profile must provide its Safari settings", "safari-profile-missing", app)
+            return
+        }
+        // iOS 26.2 can open this extension's own detail directly from
+        // Doompile. Older systems expose only the manual Settings route.
+        let permissions = app.buttons["agentic-search-permissions"].firstMatch
+        if permissions.exists && permissions.isHittable { permissions.tap() }
+        if !settings.wait(for: .runningForeground, timeout: 5) { settings.activate() }
         guard settings.wait(for: .runningForeground, timeout: 10) else {
             fail("The prewarmed Settings app must reach the foreground",
                  "safari-settings-foreground-missing", settings)
             return
         }
-        let settingsList = settings.collectionViews.firstMatch
-        guard settingsList.exists || settingsList.waitForExistence(timeout: 10) else {
-            fail("Settings must expose its root list", "safari-settings-unavailable", settings)
-            return
-        }
-        let appsButton = settings.buttons.matching(NSPredicate(format:
-            "identifier == %@ OR label == %@", "com.apple.settings.apps", "Apps")).firstMatch
-        let apps = appsButton.exists ? appsButton : settings.cells.staticTexts["Apps"].firstMatch
-        guard reveal(apps, "Apps", swipes: 5, budget: 18) else { return }
-        apps.tap()
-        let safariButton = settings.buttons.matching(NSPredicate(format:
-            "identifier == %@ OR label == %@", "com.apple.mobilesafari", "Safari")).firstMatch
-        let safariSettings = safariButton.exists ? safariButton : settings.cells.staticTexts["Safari"].firstMatch
-        guard reveal(safariSettings, "Safari", swipes: 8, budget: 25) else { return }
-        safariSettings.tap()
-        guard reveal(row("Extensions"), "Extensions", swipes: 5, budget: 15) else { return }
-        row("Extensions").tap()
         let extensionRow = settings.staticTexts.matching(NSPredicate(format:
             "label == %@", extensionName)).firstMatch
+        let enabled = settings.switches["Allow Extension"].firstMatch
+        func correctDetail() -> Bool {
+            settings.navigationBars[extensionName].exists && row("Doompile").exists && enabled.exists
+        }
+        if !extensionRow.exists && !extensionRow.waitForExistence(timeout: 3) {
+            let settingsList = settings.collectionViews.firstMatch
+            guard settingsList.exists || settingsList.waitForExistence(timeout: 10) else {
+                fail("Settings must expose its list", "safari-settings-unavailable", settings)
+                return
+            }
+            let appsButton = settings.buttons.matching(NSPredicate(format:
+                "identifier == %@ OR label == %@", "com.apple.settings.apps", "Apps")).firstMatch
+            let apps = appsButton.exists ? appsButton : settings.cells.staticTexts["Apps"].firstMatch
+            guard reveal(apps, "Apps", swipes: 5, budget: 18) else { return }
+            apps.tap()
+            let safariButton = settings.buttons.matching(NSPredicate(format:
+                "identifier == %@ OR label == %@", "com.apple.mobilesafari", "Safari")).firstMatch
+            let safariSettings = safariButton.exists ? safariButton : settings.cells.staticTexts["Safari"].firstMatch
+            guard reveal(safariSettings, "Safari", swipes: 8, budget: 25) else { return }
+            safariSettings.tap()
+            guard reveal(row("Extensions"), "Extensions", swipes: 5, budget: 15) else { return }
+            row("Extensions").tap()
+        }
         guard extensionRow.exists || extensionRow.waitForExistence(timeout: 15) else {
             fail("The embedded extension must appear in Safari Settings", "safari-extension-missing", settings)
             return
         }
         evidence("safari-extension-listed", settings)
-        extensionRow.tap()
-        let enabled = settings.switches.firstMatch
-        guard enabled.exists || enabled.waitForExistence(timeout: 10) else {
-            fail("The extension must have an enable switch", "safari-extension-detail", settings)
+        if !settings.navigationBars[extensionName].exists { extensionRow.tap() }
+        let detail = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in correctDetail() }, object: nil)
+        guard XCTWaiter.wait(for: [detail], timeout: 10) == .completed else {
+            fail("Verify the host and extension before enabling its switch", "safari-extension-detail", settings)
             return
         }
-        // Require the verified prewarm session before the first settings write.
-        guard loadAppearanceSession() else { return }
         let alreadyEnabled = enabled.value as? String == "1"
             || (enabled.value as? NSNumber)?.boolValue == true
         if !alreadyEnabled {
@@ -966,9 +1044,11 @@ final class PreviewTests: XCTestCase {
             "label IN %@", ["Other Websites", "All Websites"])).firstMatch
         guard reveal(websites, "website-permission", swipes: 3, budget: 10), allow(websites) else { return }
         evidence("safari-extension-enabled", settings)
-        hostLaunched = true
-        app.launchArguments = ["--doompile-review", "--doompile-light", "--doompile-reset"]
-        app.launch()
+        guard app.state != .notRunning else {
+            fail("The isolated profile must remain available", "safari-profile-closed", settings)
+            return
+        }
+        app.activate()
         guard chooseProvider(restoring: false) else {
             fail("A fresh review profile must select GigaChat before either Safari probe",
                  "safari-provider-selection-failed", app)
@@ -976,52 +1056,67 @@ final class PreviewTests: XCTestCase {
         }
         let token = "doompile-safari-probe-" + UUID().uuidString.lowercased()
         guard prepareSafariNavigation() else { return }
-        let started = Date()
         ownsTab = true
         if recovery {
+            let started = Date()
             // This genuine GigaChat article is outside the home form route.
             // The production content script cannot submit here and shows its
             // own timeout recovery after 20s; no mock DOM or forced timer.
             safari.open(URL(string:
                 "https://giga.chat/blog/en/posts/gigachat-3-5-reasoning#doompile-search=" + token)!)
             guard dismissSafariIntroduction() else { return }
-            let heading = safari.webViews.staticTexts[articleHeading].firstMatch
-            let retries = safari.webViews.buttons.matching(NSPredicate(format: "label == %@", "Повторить"))
-            let cancels = safari.webViews.buttons.matching(NSPredicate(format: "label == %@", "Отменить"))
-            let retry = retries.firstMatch
-            let cancel = cancels.firstMatch
+            let article = safari.webViews.firstMatch
             let timeoutText = "Не удалось передать запрос. Войдите в ГигаЧат и нажмите «Повторить»."
             let readText = "Не удалось получить запрос из расширения. Нажмите «Повторить»."
-            let status = safari.webViews.staticTexts[timeoutText].firstMatch
-            let readFailure = safari.webViews.staticTexts[readText].firstMatch
-            let warning = safari.webViews.staticTexts.matching(NSPredicate(
-                format: "label IN %@", [timeoutText, readText])).firstMatch
+            let retry = article.buttons["Повторить"].firstMatch
+            let cancel = article.buttons["Отменить"].firstMatch
             let until = Date().addingTimeInterval(40)
-            // Only a failed read (before a transfer ID) can be retried on
-            // this article. Retrying a real form timeout opens the chat.
-            guard awaitSafariPage(warning, until: until), dismissSafariIntroduction() else {
+            func recoveryControls() -> PageControls? {
+                pageControls(article, text: [articleHeading, timeoutText, readText],
+                             buttons: ["Повторить", "Отменить"])
+            }
+            func currentWarning() -> String? {
+                guard let state = recoveryControls(), state.matches[articleHeading] != nil,
+                      state.only("Повторить")?.enabled == true, state.only("Отменить")?.enabled == true,
+                      (state.matches[readText]?.count ?? 0) + (state.matches[timeoutText]?.count ?? 0) == 1
+                else { return nil }
+                return state.only(readText) != nil ? readText : timeoutText
+            }
+            var warning: String?
+            guard awaitSafariPage(until: until, ready: {
+                warning = currentWarning()
+                return warning != nil
+            }) else {
                 if failure == nil {
                     fail("The isolated article must report a recovery state", "safari-recovery-missing", safari)
                 }
                 return
             }
-            let retried = readFailure.exists
+            let retried = warning == readText
             if retried {
-                guard heading.exists && retries.count == 1 && cancels.count == 1 &&
-                        retry.isHittable && cancel.isHittable && readFailure.exists && !status.exists else {
+                // Retry only before an ID exists. A retry of the form timeout
+                // would actually navigate to the chat. Scope the tap to the
+                // failed read as well as checking a fresh, exclusive status.
+                let readRetry = safari.webViews.containing(.staticText, identifier: readText)
+                    .buttons["Повторить"].firstMatch
+                guard readRetry.isHittable && cancel.isHittable && currentWarning() == readText else {
                     fail("The failed read must belong to this article", "safari-read-retry-unavailable", safari)
                     return
                 }
                 evidence("safari-read-before-id", safari)
-                retry.tap()
+                readRetry.tap()
+                guard awaitSafariPage(until: until, ready: { currentWarning() == timeoutText }) else {
+                    if failure == nil {
+                        fail("The genuine article must expose the extension's actual timeout recovery",
+                             currentWarning() == readText ? "safari-read-unavailable" : "safari-recovery-timeout-missing",
+                             safari)
+                    }
+                    return
+                }
             }
-            let recoveryReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                status.exists && heading.exists && retry.exists && retry.isHittable
-                    && cancel.exists && cancel.isHittable && retries.count == 1 && cancels.count == 1
-            }, object: nil)
-            guard XCTWaiter.wait(for: [recoveryReady], timeout: max(0, until.timeIntervalSinceNow)) == .completed else {
-                fail("The genuine article must expose the extension's actual timeout recovery",
-                     readFailure.exists ? "safari-read-unavailable" : "safari-recovery-timeout-missing", safari)
+            guard currentWarning() == timeoutText && retry.isHittable && cancel.isHittable else {
+                fail("The real article must expose both timeout recovery actions",
+                     "safari-recovery-actions-missing", safari)
                 return
             }
             guard dismissSafariIntroduction() else { return }
@@ -1032,21 +1127,22 @@ final class PreviewTests: XCTestCase {
             observed.lifetime = .keepAlways
             add(observed)
             guard captureSafariTheme(dark: false, anchor: retry, surface: "recovery", companion: cancel) else { return }
-            guard status.exists && cancel.exists && cancel.isHittable else {
+            guard currentWarning() == timeoutText && retry.isHittable && cancel.isHittable else {
                 fail("Both real recovery actions must remain visible through the light capture",
                      "safari-recovery-light-controls-missing", safari)
                 return
             }
             guard requestSafariDarkAppearance(dismissPopup: false) else { return }
             guard captureSafariTheme(dark: true, anchor: retry, surface: "recovery", companion: cancel) else { return }
-            guard status.exists && cancel.exists && cancel.isHittable else {
+            guard currentWarning() == timeoutText && retry.isHittable && cancel.isHittable else {
                 fail("Both real recovery actions must remain visible through the dark capture",
                      "safari-recovery-dark-controls-missing", safari)
                 return
             }
             cancel.tap()
             let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                !retry.exists && !cancel.exists && !status.exists && !readFailure.exists
+                guard let state = recoveryControls(), state.matches[articleHeading] != nil else { return false }
+                return ["Повторить", "Отменить", timeoutText, readText].allSatisfy { state.matches[$0] == nil }
             }, object: nil)
             guard XCTWaiter.wait(for: [dismissed], timeout: 5) == .completed else {
                 fail("Cancel must remove the actual timeout recovery controls",
@@ -1056,35 +1152,21 @@ final class PreviewTests: XCTestCase {
             evidence("safari-recovery-cancelled", safari)
             return
         }
-        safari.open(URL(string: "https://www.google.com/search?q=" + token)!)
-        // The address is the actual Safari location, independent of GigaChat's
-        // authentication state or external response latency.
-        let redirected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let address = addressField()
-            guard address.exists, let value = address.value as? String else { return false }
-            return value.contains("giga.chat")
-        }, object: nil)
-        let result = XCTWaiter.wait(for: [redirected], timeout: 35)
-        evidence("safari-giga-redirect", safari)
-        guard result == .completed else {
-            fail("Safari must redirect the search navigation to giga.chat", "safari-giga-redirect-failed", safari)
-            return
+        // Review the stable public article before any authentication
+        // redirects. It must load fully enough to expose its own heading.
+        func onGigaChat() -> Bool {
+            guard let field = try? addressField().snapshot(),
+                  let value = field.value as? String else { return false }
+            let url = value.contains("://") ? value : "https://" + value
+            return URL(string: url)?.host?.lowercased() == "giga.chat"
         }
-        let timing = XCTAttachment(string: String(format:
-            "Search navigation to observed giga.chat address: %.2fs; includes Safari startup, UI automation and network. No sub-millisecond claim.",
-            Date().timeIntervalSince(started)))
-        timing.name = "safari-redirect-observation"
-        timing.lifetime = .keepAlways
-        add(timing)
-        observedSearchRedirect = true
-        guard closeOwnedTab() else { return }
-        // GigaChat's home route can navigate into authentication while Safari
-        // opens its menu. Review the real popup over its stable public article.
-        ownsArticle = true
-        ownsTab = true
         safari.open(URL(string: "https://giga.chat/blog/en/posts/gigachat-3-5-reasoning")!)
-        let article = safari.webViews.staticTexts[articleHeading].firstMatch
-        guard awaitSafariPage(article, until: Date().addingTimeInterval(20)) else {
+        let article = safari.webViews.firstMatch
+        guard awaitSafariPage(until: Date().addingTimeInterval(20), ready: {
+            guard let page = pageControls(article, text: [articleHeading]),
+                  page.matches[articleHeading] != nil else { return false }
+            return onGigaChat()
+        }) else {
             if failure == nil {
                 fail("The genuine stable article must load before reviewing Safari's popup",
                      "safari-popup-article-missing", safari)
@@ -1100,6 +1182,30 @@ final class PreviewTests: XCTestCase {
         guard let darkLink = openSearchPopup() else { return }
         guard captureSafariTheme(dark: true, anchor: darkLink, surface: "popup") else { return }
         guard capturePopupFooter(theme: "dark") else { return }
+        guard closeOwnedTab(beforeSearch: true) else { return }
+        ownsArticle = false
+        ownsTab = true
+        let started = Date()
+        safari.open(URL(string: "https://www.google.com/search?q=" + token)!)
+        // The address is the actual Safari location, independent of GigaChat's
+        // authentication state or external response latency.
+        let redirected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            onGigaChat()
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [redirected], timeout: 35)
+        evidence("safari-giga-redirect", safari)
+        guard result == .completed else {
+            fail("Safari must redirect the search navigation to giga.chat", "safari-giga-redirect-failed", safari)
+            return
+        }
+        let timing = XCTAttachment(string: String(format:
+            "Search navigation to observed giga.chat address: %.2fs; includes navigation, UI automation and network. No sub-millisecond claim.",
+            Date().timeIntervalSince(started)))
+        timing.name = "safari-redirect-observation"
+        timing.lifetime = .keepAlways
+        add(timing)
+        observedSearchRedirect = true
+        guard closeOwnedTab() else { return }
     }
 #endif
 

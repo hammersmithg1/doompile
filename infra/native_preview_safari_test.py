@@ -244,9 +244,34 @@ class PreviewSafariTests(unittest.TestCase):
         setup = probe.split('func reveal(_ element:', 1)[1]
         self.assertLess(setup.index('environment["SIMULATOR_UDID"]'), setup.index('settings.activate()'))
         gate = setup.index('guard loadAppearanceSession() else { return }')
-        self.assertLess(setup.index('extensionRow.tap()'), gate)
-        for action in ('actualSwitch : enabled).tap()', 'allow(websites)', 'app.launch()', 'chooseProvider(restoring: false)'):
+        for action in ('app.launch()', 'permissions.tap()', 'settings.activate()', 'extensionRow.tap()',
+                       'actualSwitch : enabled).tap()', 'allow(websites)', 'chooseProvider(restoring: false)'):
             self.assertLess(gate, setup.index(action))
+        detail = setup.index('XCTWaiter.wait(for: [detail]')
+        for control in ('settings.navigationBars[extensionName]', 'row("Doompile")', 'settings.switches["Allow Extension"]'):
+            self.assertIn(control, setup[:detail])
+        self.assertLess(detail, setup.index('actualSwitch : enabled).tap()'))
+        self.assertLess(setup.index('allow(websites)'), setup.index('chooseProvider(restoring: false)'))
+
+    def test_safari_retries_only_a_failed_read_and_isolates_the_article_from_the_redirect(self):
+        source = (ROOT / 'apps/native/PreviewTests.swift').read_text()
+        probe = source.split('private func runSafariSearchPreview(', 1)[1].split('private func document()', 1)[0]
+        recovery, popup = probe.split('        if recovery {', 1)[1].split('        func onGigaChat()', 1)
+        self.assertEqual(recovery.count('addingTimeInterval(40)'), 1)
+        self.assertEqual(recovery.count('awaitSafariPage(until: until'), 2)
+        before, after = recovery.split('readRetry.tap()')
+        self.assertIn('warning == readText', before)
+        self.assertIn('containing(.staticText, identifier: readText)', before)
+        self.assertIn('currentWarning() == readText', before)
+        self.assertIn('currentWarning() == timeoutText', after)
+        self.assertIn('cancel.tap()', after)
+        self.assertNotIn('retry.tap()', recovery)
+        for probe, surface in ((recovery, 'recovery'), (popup, 'popup')):
+            self.assertEqual(probe.count('surface: "' + surface + '"'), 2)
+        close = popup.index('closeOwnedTab(beforeSearch: true)')
+        self.assertLess(popup.index('capturePopupFooter(theme: "dark")'), close)
+        self.assertLess(close, popup.index('safari.open(URL(string: "https://www.google.com'))
+        self.assertLess(popup.index('observedSearchRedirect = true'), popup.index('closeOwnedTab()'))
 
     def test_delayed_container_records_publication_and_keeps_launch_and_dark_ordered(self):
         with tempfile.TemporaryDirectory() as directory:
