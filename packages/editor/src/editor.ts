@@ -53,8 +53,13 @@ function menuReveal(menu: HTMLElement, caret: { top: number; bottom: number }) {
   const bounds = menu.getBoundingClientRect();
   const options = document.getElementById('block-options')!;
   const preferred = Math.min(options.scrollHeight, 5 * command.height);
-  if (preferred > options.clientHeight + 1 && options.scrollTop < 1) {
-    const room = preferred + bounds.height - options.clientHeight + 8;
+  // Before the host grows, even the first button can exceed the clip. Revealing
+  // it scrolls the list a few pixels, which is not a user scroll to later items.
+  const first = activeCommand === options.firstElementChild;
+  const atStart = options.scrollTop < 1 || (first && options.clientHeight < command.height);
+  if (atStart && (first || preferred > options.clientHeight + 1)) {
+    // Match place(): leave space both between caret and menu and at its far edge.
+    const room = preferred + bounds.height - options.clientHeight + 2 * 8;
     if (caret.top < room || bounds.top >= caret.bottom)
       return { menuTop: caret.top, menuBottom: caret.bottom + room };
     return { menuTop: caret.top - room, menuBottom: caret.bottom };
@@ -73,9 +78,14 @@ function reportCaret() {
     !!field?.closest('.tiptap, .selection-tools, .block-handle, .block-menu'));
   const rect = field?.matches('.tiptap textarea, .tiptap input') ? field.getBoundingClientRect() :
     editor.view.coordsAtPos(editor.state.selection.head);
+  // A soft wrap can pan the old, shorter WebView until the host applies the
+  // new document height. The feed measures from the document origin, so the
+  // first reveal must already include that temporary scroll.
+  const offset = window.scrollY;
+  const command = focused ? menuReveal(menu, rect) : undefined;
   const geometry = {
-    focused, top: rect.top, bottom: rect.bottom,
-    ...(focused ? menuReveal(menu, rect) : {}),
+    focused, top: rect.top + offset, bottom: rect.bottom + offset,
+    ...(command && { menuTop: command.menuTop + offset, menuBottom: command.menuBottom + offset }),
   };
   const key = JSON.stringify(geometry);
   if (reveal || key !== lastCaret) { lastCaret = key; send({ type: 'caret', documentToken, ...geometry, reveal: reveal && focused }); }

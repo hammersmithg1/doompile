@@ -288,6 +288,105 @@ test("A compact calendar names the selected month while the Inbox and embedded e
     JSON.stringify(n.content).includes("Вечер")).map(n => n.content.attrs?.dailyDate)).toEqual([selected]);
 });
 
+test("A completed task leaves room for inline commands and the wrapped caret above a short keyboard viewport", async ({ page }, info) => {
+  const id = (name: string) => page.getByTestId(name);
+  // Start wide to exercise Daily's layout observation across the desktop boundary.
+  await open(page, info.project.use.hasTouch ? 402 : 1090, 874);
+  await page.setViewportSize({ width: 402, height: 874 });
+  const feed = id("daily-scroll");
+  const task = "Собрать идеи для интерфейса";
+  await id("add-task-" + day).click();
+  await id("daily-task-input").fill(task);
+  await id("save-daily-task").click();
+  const check = feed.getByRole("checkbox", { name: task, exact: true });
+  await check.click();
+  await expect(check).toBeChecked();
+  const draft = id("daily-composer");
+  await draft.fill("Сохранить черновик");
+  const frame = page.locator('iframe[title="Заметка дня"]');
+  const body = frame.contentFrame().locator(".tiptap");
+  const menu = frame.contentFrame().locator("#block-menu");
+  await body.click();
+  await expect(body).toBeFocused();
+  await page.mouse.move(8, 8);
+  await page.setViewportSize({ width: 402, height: 410 });
+  await expect(id("calendar-week")).toBeHidden();
+  await expect(id("composer-shell")).toBeHidden();
+  await page.keyboard.insertText("/");
+  await expect(menu).toBeVisible();
+  await expect.poll(async () => {
+    const list = (await menu.locator("#block-options").boundingBox())!;
+    const clip = (await feed.boundingBox())!;
+    const row = (await body.locator("p").first().boundingBox())!;
+    const fourth = (await menu.getByRole("menuitem").nth(3).boundingBox())!;
+    return row.y >= clip.y - 1 && row.y + row.height <= list.y + 1 &&
+      list.y + list.height <= clip.y + clip.height + 1 && fourth.y + fourth.height <= list.y + list.height + 1;
+  }).toBe(true);
+  await shot(page, info, "completed-task-commands");
+  await menu.getByRole("menuitem", { name: "Текст", exact: true }).click();
+  await expect(menu).toBeHidden();
+  await expect(body).toBeFocused();
+  const lines = Array.from({ length: 8 }, (_, i) => "Строка " + (i + 1) + " заметки дня");
+  for (const line of lines) {
+    await page.keyboard.insertText(line);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => body.evaluate(el => {
+      const last = el.lastElementChild;
+      return last?.textContent === "" && last.contains(getSelection()?.focusNode ?? null);
+    })).toBe(true);
+  }
+  const last = "Сегодня довести одну хорошую идею до конца.";
+  await page.keyboard.insertText("Сегодня довести одну");
+  await expect(body.locator("p").last()).toHaveText("Сегодня довести одну");
+  await page.keyboard.insertText(" хорошую идею до конца.");
+  await expect(body.locator("p")).toHaveText([...lines, last]);
+  const caretVisible = async () => {
+    const clip = (await feed.boundingBox())!, host = (await frame.boundingBox())!;
+    const caret = await body.evaluate(el => {
+      const selection = getSelection()!, p = el.lastElementChild!;
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const rows = [...range.getClientRects()];
+      const point = selection.getRangeAt(0).getBoundingClientRect();
+      return { wrapped: rows.length > 1, bottom: rows.at(-1)!.bottom,
+        atEnd: selection.isCollapsed && selection.focusOffset === p.textContent!.length &&
+          p.contains(selection.focusNode) && point.height > 0 && Math.abs(rows.at(-1)!.bottom - point.bottom) < 2 };
+    });
+    return caret.wrapped && caret.atEnd && caret.bottom <= host.height &&
+      host.y + caret.bottom <= clip.y + clip.height - 2 && host.y + caret.bottom > clip.y;
+  };
+  await expect.poll(caretVisible).toBe(true);
+  await shot(page, info, "completed-task-wrap");
+  const top = () => feed.evaluate(el => el.scrollTop);
+  expect(await top()).toBeGreaterThan(50);
+  if (info.project.use.hasTouch) {
+    // Mobile WebKit cannot send a mouse wheel through Playwright.
+    await feed.evaluate(el => {
+      el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -300 }));
+      el.scrollTop = 0;
+    });
+  } else {
+    await page.mouse.move(8, 210);
+    await page.mouse.wheel(0, -300);
+  }
+  await expect.poll(top).toBe(0);
+  for (const height of [382, 410]) {
+    const old = (await feed.boundingBox())!.height;
+    await page.setViewportSize({ width: 402, height });
+    await expect.poll(async () => (await feed.boundingBox())!.height).not.toBe(old);
+    await expect(feed.getByRole("button", { name: "Открыть задачу " + task, exact: true })).toBeInViewport({ ratio: 1 });
+    expect(await top()).toBe(0);
+  }
+  await expect(body).toBeFocused();
+  await page.keyboard.insertText("!");
+  await expect(body.locator("p").last()).toHaveText(last + "!");
+  await expect.poll(caretVisible).toBe(true);
+  await id("focus-composer").click();
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue("Сохранить черновик");
+  await expect(check).toBeChecked();
+});
+
 test("The inline day note stays centred and keeps its caret when the feed gains or loses a second column", async ({ page }, info) => {
   const id = (value: string) => page.getByTestId(value);
   await open(page, 1090, 800);

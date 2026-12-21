@@ -2300,17 +2300,12 @@ export function DailyInbox(props: DailyInboxProps) {
   return (
     <View
       style={[s.root, desktop && s.desktopRoot]}
-      onLayout={
-        desktop
-          ? undefined
-          : (event) => {
-              const height = event.nativeEvent.layout.height;
-              // Keep a full message visible above a growing draft. Reserve
-              // the space as soon as the keyboard opens, so the calendar
-              // does not jump when the text wraps or the message is sent.
-              if (height > 0) setAvailableHeight(Math.round(height));
-            }
-      }
+      onLayout={(event) => {
+        // RN Web subscribes on mount, including when a wide window is later
+        // narrowed. Keep observing so the keyboard can collapse the calendar.
+        const height = event.nativeEvent.layout.height;
+        if (height > 0) setAvailableHeight(Math.round(height));
+      }}
       pointerEvents={active ? "auto" : "none"}
       accessibilityElementsHidden={!active}
       importantForAccessibility={active ? "auto" : "no-hide-descendants"}

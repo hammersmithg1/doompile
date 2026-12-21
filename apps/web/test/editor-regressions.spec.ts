@@ -272,6 +272,56 @@ for (const kind of ['message', 'photo']) {
   });
 }
 
+test('the first Daily reveal uses document coordinates before the embedded view grows', async ({page}) => {
+  // WKWebView starts one line high. Keep that real viewport until the bridge
+  // has requested space, just as a native host can do before its next layout.
+  await page.setViewportSize({width: 318, height: 44});
+  const html = editorDocument({ type: 'doc', content: [p()] }, false, false, false, {
+    embedded: true, trackCaret: true,
+  }, 'growing');
+  const bridge = `<script>window.reveals=[];window.ReactNativeWebView={postMessage(value){
+    const m=JSON.parse(value);
+    if(m.type==='caret' && m.reveal) window.reveals.push(m);
+  }}</script>`;
+  await page.setContent(html.replace('<head>', '<head>' + bridge));
+  const root = page.locator('.tiptap');
+  const firstReveal = () => page.evaluate(() => (window as unknown as {
+    reveals: {top: number; bottom: number; menuBottom?: number}[];
+  }).reveals[0]);
+  const clear = () => page.evaluate(() => { (window as unknown as {reveals: unknown[]}).reveals.length = 0; });
+  await root.click();
+  await frames(page);
+  await clear();
+  await page.keyboard.insertText('/');
+  await expect(page.locator('#block-menu')).toBeVisible();
+  await expect.poll(firstReveal).toBeTruthy();
+  const opening = await firstReveal();
+  expect(opening.menuBottom! - opening.bottom).toBeGreaterThanOrEqual(4 * 44);
+
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.insertText('Сегодня довести одну');
+  await expect(root).toHaveText('Сегодня довести одну');
+  await frames(page);
+  await clear();
+  await page.keyboard.insertText(' хорошую идею до конца.');
+  await expect(root).toHaveText('Сегодня довести одну хорошую идею до конца.');
+  await expect.poll(firstReveal).toBeTruthy();
+  const wrapped = await firstReveal();
+  const line = await root.evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el.querySelector('p')!);
+    const lines = [...range.getClientRects()];
+    return { count: lines.length, bottom: lines.at(-1)!.bottom - el.getBoundingClientRect().top };
+  });
+  expect(line.count).toBeGreaterThan(1);
+  expect(Math.abs(wrapped.bottom - line.bottom)).toBeLessThan(2);
+  await page.setViewportSize({width: 318, height: 100});
+  await frames(page);
+  await expect(root).toBeFocused();
+  expect(Math.abs(await root.evaluate(() => getSelection()!.getRangeAt(0).getBoundingClientRect().bottom) - wrapped.bottom)).toBeLessThan(2);
+});
+
 test('a short embedded editor asks for command space and ignores a stale viewport', async ({page}) => {
   const html = editorDocument({ type: 'doc', content: [p()] }, false, false, false, {
     embedded: true, trackCaret: true,
