@@ -38,7 +38,7 @@ CASES = {
     ('macos', 'agenda'): ['testAgendaPreview', 'testPlanActionsPreview'],
     ('macos', 'library'): ['testLibraryPreview', 'testOutlinePreview'],
     ('macos', 'links'): ['testLinksPreview'],
-    ('macos', 'photo'): ['testPhotoPreview', 'testClipboardPreview'],
+    ('macos', 'photo'): ['testPhotoPreview', 'testClipboardPreview', 'testPhotoCancellationPreview'],
 }
 
 
@@ -124,6 +124,25 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 )
                 early = platform == 'ios' and scenario in ('photo', 'share')
                 self.assertEqual(result.stdout.strip(), 'boot device-id' if early else '')
+
+    def test_only_safari_finishes_its_cold_boot_before_npm_ci(self):
+        boot = self.source.index('- name: Boot iOS Simulator after downloads')
+        block = self.source[boot:self.source.index('- run: npm ci', boot)]
+        script = textwrap.dedent(block.split('run: |', 1)[1])
+        for scenario in ('safari', 'safari-recovery', 'editor', 'history'):
+            for status in (0, 1):
+                with self.subTest(scenario=scenario, status=status):
+                    result = subprocess.run(
+                        ['bash', '-eu', '-c', 'xcrun() { echo "$*"; return "$EXIT_CODE"; }\n' + script],
+                        env={**os.environ, 'PREVIEW_SIMULATOR': 'test-device',
+                             'PREVIEW_SCENARIO': scenario, 'EXIT_CODE': str(status)},
+                        text=True, capture_output=True)
+                    if scenario in ('safari', 'safari-recovery'):
+                        self.assertEqual(result.stdout.strip(), 'simctl bootstatus test-device -b')
+                        self.assertEqual(result.returncode, status)
+                    else:
+                        self.assertEqual(result.stdout.strip(), 'simctl boot test-device')
+                        self.assertEqual(result.returncode, 0)
 
     def test_simulator_photo_is_loaded_once_and_boot_or_add_failure_stops_the_run(self):
         script = WORKFLOW.parents[2] / '.agents/ci/preview_photo.sh'

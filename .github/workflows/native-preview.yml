@@ -165,7 +165,14 @@ jobs:
       # Photo and Share already started the same device to prepare their fixture.
       - name: Boot iOS Simulator after downloads
         if: matrix.platform == 'ios' && inputs.scenario != 'photo' && inputs.scenario != 'share'
-        run: xcrun simctl boot "$PREVIEW_SIMULATOR" || true
+        run: |
+          # Safari needs Settings and SpringBoard before the XCTest session.
+          # Let the cold system boot finish before competing with npm ci.
+          if [ "$PREVIEW_SCENARIO" = safari ] || [ "$PREVIEW_SCENARIO" = safari-recovery ]; then
+            xcrun simctl bootstatus "$PREVIEW_SIMULATOR" -b
+          else
+            xcrun simctl boot "$PREVIEW_SIMULATOR" || true
+          fi
       - run: npm ci
       - run: npm run shared:check
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -377,6 +384,7 @@ jobs:
           fi
           if [ "$PREVIEW_PLATFORM" = macos ] && [ "$PREVIEW_SCENARIO" = photo ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testClipboardPreview")
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testPhotoCancellationPreview")
           fi
           if [ "$PREVIEW_SCENARIO" = navigation ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testNavigationPreview")

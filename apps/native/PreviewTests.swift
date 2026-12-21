@@ -2791,6 +2791,92 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
+#if os(macOS)
+    private func pickerFixture() throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Doompile-\(UUID().uuidString).png")
+        try app.screenshot().pngRepresentation.write(to: file)
+        return file
+    }
+
+    private var pickerPanel: XCUIElement { control("open-panel") }
+
+    private func openPanel(_ name: String) {
+        app.typeKey("p", modifierFlags: [.command, .shift])
+        // The system picker is a window with its own AX identifier.
+        XCTAssertTrue(pickerPanel.waitForExistence(timeout: 8))
+        require(control("CancelButton"), "the open panel's own cancel button")
+        XCTAssertTrue(control("cancel-photo").exists)
+        capture(name)
+    }
+
+    private func selectImage(_ file: URL) {
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        Thread.sleep(forTimeInterval: 0.6)
+        NSPasteboard.general.clearContents()
+        XCTAssertTrue(NSPasteboard.general.setString(file.path, forType: .string))
+        app.typeKey("v", modifierFlags: .command)
+        Thread.sleep(forTimeInterval: 0.7)
+        app.typeKey(.return, modifierFlags: [])
+        // Go to Folder can either submit or select the file. A blind
+        // second Return could edit the preserved caption after dismissal.
+        let open = control("OKButton")
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !self.pickerPanel.exists || (open.exists && open.isEnabled && open.isHittable)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+        if pickerPanel.exists { open.tap() }
+        require(control("discard-photo"), "a decoded image from the system picker")
+    }
+
+    // With three native panel presentations in one XCTest, AX queries in
+    // the file browser brought 50717651903 to 119.5s of its 120s limit.
+    // Keep cancellation on its own clean workspace in the same scenario.
+    func testPhotoCancellationPreview() throws {
+        launch(dark: true, reset: true, awaitDailyEditor: false)
+        let file = try pickerFixture()
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            NSPasteboard.general.clearContents()
+        }
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "daily-capture-")).firstMatch
+        XCTAssertFalse(row.exists)
+        resetWorkspaceAfterTest = true
+        let caption = "Список\nБилеты"
+        let composer = control("daily-composer")
+        tapControl("daily-composer")
+        enter(caption, in: composer)
+        assertInput("daily-composer", equals: caption)
+        openPanel("preview-picker-escape-dark")
+        app.typeKey(.escape, modifierFlags: [])
+        let released = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !self.pickerPanel.exists && !self.control("cancel-photo").exists && self.control("capture-options").exists &&
+                self.control("capture-options").isEnabled
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [released], timeout: 8), .completed)
+        assertInput("daily-composer", equals: caption)
+        XCTAssertFalse(control("discard-photo").exists)
+        XCTAssertFalse(row.exists)
+        capture("preview-picker-cancelled-dark")
+        openPanel("preview-picker-reopened-dark")
+        selectImage(file)
+        assertInput("daily-composer", equals: caption)
+        capture("preview-picker-with-caption-dark")
+        tapControl("send-capture")
+        require(row, "one photo with the preserved caption after Escape")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'")).count, 1)
+        XCTAssertEqual(normalized(row.label), normalized(caption))
+        waitForSaved()
+        assertHidden("discard-photo")
+        require(control("quick-photo"), "the empty composer after sending")
+        capture("preview-picker-caption-sent-dark")
+        row.tap()
+        let photo = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier MATCHES 'photo-[0-9a-f-]{36}'")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 10), "the sent message contains the selected photo")
+        capture("preview-picker-caption-detail-dark")
+    }
+#endif
+
     func testPhotoPreview() throws {
 #if os(iOS)
         // In 49053051479 the system picker was still loading at t = 78 s.
@@ -2798,39 +2884,13 @@ final class PreviewTests: XCTestCase {
 #endif
         launch(dark: false, reset: true, awaitDailyEditor: false)
 #if os(macOS)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Doompile-\(UUID().uuidString).png")
-        try app.screenshot().pngRepresentation.write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
-        let panel = control("open-panel")
-        func openPanel(_ name: String) {
-            app.typeKey("p", modifierFlags: [.command, .shift])
-            // The system picker is a window with its own AX identifier.
-            XCTAssertTrue(panel.waitForExistence(timeout: 8))
-            require(control("CancelButton"), "the open panel's own cancel button")
-            XCTAssertTrue(control("cancel-photo").exists)
-            capture(name)
-        }
-        func selectImage() {
-            app.typeKey("g", modifierFlags: [.command, .shift])
-            Thread.sleep(forTimeInterval: 0.6)
+        let file = try pickerFixture()
+        defer {
+            try? FileManager.default.removeItem(at: file)
             NSPasteboard.general.clearContents()
-            XCTAssertTrue(NSPasteboard.general.setString(file.path, forType: .string))
-            app.typeKey("v", modifierFlags: .command)
-            Thread.sleep(forTimeInterval: 0.7)
-            app.typeKey(.return, modifierFlags: [])
-            // Go to Folder can either submit or select the file. A blind
-            // second Return could edit the preserved caption after dismissal.
-            let open = control("OKButton")
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                !panel.exists || (open.exists && open.isEnabled && open.isHittable)
-            }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
-            if panel.exists { open.tap() }
-            require(control("discard-photo"), "a decoded image from the system picker")
         }
-        defer { NSPasteboard.general.clearContents() }
         openPanel("preview-system-picker-light")
-        selectImage()
+        selectImage(file)
 #else
         tapControl("capture-options")
         tapControl("pick-photo")
@@ -2863,42 +2923,6 @@ final class PreviewTests: XCTestCase {
         app.terminate()
         launch(dark: true, reset: true, awaitDailyEditor: false)
         XCTAssertFalse(row.exists)
-#if os(macOS)
-        resetWorkspaceAfterTest = true
-        let caption = "Список\nБилеты"
-        let composer = control("daily-composer")
-        tapControl("daily-composer")
-        enter(caption, in: composer)
-        assertInput("daily-composer", equals: caption)
-        openPanel("preview-picker-escape-dark")
-        app.typeKey(.escape, modifierFlags: [])
-        let released = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !panel.exists && !self.control("cancel-photo").exists && self.control("capture-options").exists &&
-                self.control("capture-options").isEnabled
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [released], timeout: 8), .completed)
-        assertInput("daily-composer", equals: caption)
-        XCTAssertFalse(control("discard-photo").exists)
-        XCTAssertFalse(row.exists)
-        capture("preview-picker-cancelled-dark")
-        openPanel("preview-picker-reopened-dark")
-        selectImage()
-        assertInput("daily-composer", equals: caption)
-        capture("preview-picker-with-caption-dark")
-        tapControl("send-capture")
-        require(row, "one photo with the preserved caption after Escape")
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'")).count, 1)
-        XCTAssertEqual(normalized(row.label), normalized(caption))
-        waitForSaved()
-        assertHidden("discard-photo")
-        require(control("quick-photo"), "the empty composer after sending")
-        capture("preview-picker-caption-sent-dark")
-        row.tap()
-        let photo = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier MATCHES 'photo-[0-9a-f-]{36}'")).firstMatch
-        XCTAssertTrue(photo.waitForExistence(timeout: 10), "the sent message contains the selected photo")
-        capture("preview-picker-caption-detail-dark")
-#endif
     }
 
     /// One active input at a time. Both editors and the native keyboard are
@@ -2967,9 +2991,18 @@ final class PreviewTests: XCTestCase {
         require(field, "the same Inbox draft")
 #if os(iOS)
         XCTAssertTrue(keyboard.exists)
+        XCTAssertEqual(inputView.frame.minY - shell.frame.maxY, 8, accuracy: 1)
 #endif
         capture("preview-daily-composer-return-light")
-#if os(macOS)
+#if os(iOS)
+        // The handoff itself must focus the field. Type through the app
+        // without tapping it again or setting the selection from the test.
+        app.typeText("!")
+        assertInput("daily-composer", equals: draft + "!")
+        capture("preview-daily-composer-continued-light")
+        app.typeText(XCUIKeyboardKey.delete.rawValue)
+        assertInput("daily-composer", equals: draft)
+#else
         // Type into the first responder without re-clicking the field. A
         // nonempty session can otherwise mask an empty recycled NSTextView.
         enter("!", in: field)
