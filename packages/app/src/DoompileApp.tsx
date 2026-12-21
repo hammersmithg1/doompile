@@ -259,7 +259,8 @@ export function DoompileApp(props: DoompileAppProps) {
   useEffect(() => {
     setMenu(false);
     setMove(false);
-  }, [selected?.id]);
+    if (!selected || desktop) noteTrail.current = [];
+  }, [selected?.id, desktop]);
   useEffect(() => {
     const known = new Set(props.notes.map((note) => note.id));
     setOpenIds((before) => {

@@ -415,6 +415,7 @@ export function MobileNavigation({
                     disabled: searchOpen,
                   }}
                   {...webA11y({ selected: active, disabled: searchOpen })}
+                  {...(Platform.OS === "web" && active && !compact ? { dataSet: { wideTab: "" } } : {})}
                   onPress={() => choose(item.id)}
                   style={({ pressed }) => [
                     styles.pill,

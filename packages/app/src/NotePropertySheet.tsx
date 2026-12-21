@@ -120,7 +120,7 @@ export function NotePropertySheet({
             options={(Object.keys(propertyKinds) as PropertyKind[]).map((key) => ({ key, label: propertyKinds[key] }))}
             onChange={(value) => {
               if (value === kind) return;
-              Keyboard.dismiss();
+              if (value !== "note" || target) Keyboard.dismiss();
               setKind(value);
               setError("");
             }} />
@@ -130,6 +130,8 @@ export function NotePropertySheet({
       {(kind === "text" || kind === "number") && (
         <Field colors={colors} value={text} testID="property-value" placeholder={kind === "number" ? "Число" : "Значение"}
           accessibilityLabel="Значение свойства" maxLength={propertyTextLimit}
+          multiline={kind === "text" && !!field} blurOnSubmit
+          style={kind === "text" && field ? { height: 88, textAlignVertical: "top" } : undefined}
           keyboardType={kind === "number" ? "decimal-pad" : "default"} autoFocus={!!field}
           onChangeText={setText} onSubmitEditing={save} />
       )}
@@ -152,6 +154,7 @@ export function NotePropertySheet({
       ) : (
         <View style={{ gap: 4 }}>
           <Field colors={colors} placeholder="Найти или создать заметку" accessibilityLabel="Найти или создать заметку"
+            autoFocus={!!match}
             value={query} onChangeText={setQuery} maxLength={500} testID="property-search" />
           {title && !matches.some((n) => normalize(sourceLabel(n)) === normalize(title)) ? (
             <Action colors={colors} label={"Создать «" + title + "»"} icon="plus" testID="property-create-reference"

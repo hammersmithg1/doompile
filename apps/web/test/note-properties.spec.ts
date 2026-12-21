@@ -54,6 +54,7 @@ test("A project, child task and linked person form one editable loop", async ({ 
   await add(page, "property");
   await id("property-name").fill("Ведёт");
   await id("property-kind-note").click();
+  await expect(id("property-search")).toBeFocused();
   await id("property-search").fill(person);
   await id("property-create-reference").click();
   await capture(page, info, "person-choice");
@@ -148,7 +149,8 @@ test("Typed properties stay outside text undo, survive theme changes and can be 
   await expect(heading).toHaveText("Подготовка выставки");
   await expect(checkbox).toHaveAttribute("aria-checked", "true");
   await command(page, "Изменить свойство Смета").click();
-  await id("property-name").fill("Стоимость");
+  const cost = "Стоимость подготовки выставки";
+  await id("property-name").fill(cost);
   await id("property-value").fill("0");
   if (info.project.name === "iphone") {
     await page.setViewportSize({ width: 320, height: 405 });
@@ -157,7 +159,16 @@ test("Typed properties stay outside text undo, survive theme changes and can be 
     await capture(page, info, "edit-short-viewport");
   }
   await id("property-save").click();
-  await command(page, "Стоимость · 0").click();
+  const amount = command(page, cost + " · 0");
+  if (info.project.name === "iphone") {
+    const name = command(page, "Изменить свойство " + cost);
+    await expect.poll(async () => {
+      const label = await name.boundingBox(), value = await amount.boundingBox();
+      return !!label && !!value && label.y + label.height <= value.y + 1;
+    }).toBe(true);
+    await capture(page, info, "long-property");
+  }
+  await amount.click();
   await id("property-delete").click();
   await id("property-confirm-delete").click();
   await expect(frame.locator(".property-row")).toHaveCount(2);

@@ -38,3 +38,10 @@
 [data-testid="composer-shell"]:focus-within {
   box-shadow: inset 0 0 0 1px #8b9b61;
 }
+
+/* WebKit can paint a narrower viewport before it dispatches the first
+   resize event. Match the text-only tab until RN measures the new bar. */
+@media (max-width: 374px) {
+  [data-wide-tab] > :first-child { opacity: 0 !important; }
+  [data-wide-tab] > :last-child { left: 10px !important; right: 10px !important; }
+}
