@@ -2740,6 +2740,21 @@ final class PreviewTests: XCTestCase {
     }
 
 #if os(macOS)
+    private static func resizeWindow(_ window: XCUIElement, to width: CGFloat, height: CGFloat? = nil) {
+        let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            .withOffset(CGVector(dx: -1, dy: 0))
+        let end = edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0))
+        edge.click(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertEqual(window.frame.width, width, accuracy: 3)
+        if let height {
+            let bottom = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+                .withOffset(CGVector(dx: 0, dy: -1))
+            let target = bottom.withOffset(CGVector(dx: 0, dy: height - window.frame.height))
+            bottom.click(forDuration: 0.2, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.2)
+            XCTAssertEqual(window.frame.height, height, accuracy: 3)
+        }
+    }
+
     func testWindowResizePreview() {
         resetWorkspaceAfterTest = true
         launch(dark: false, reset: true, awaitDailyEditor: false)
@@ -2748,13 +2763,7 @@ final class PreviewTests: XCTestCase {
         let wide = window.frame.width
         XCTAssertGreaterThanOrEqual(wide, 900)
         let compact: CGFloat = 600
-        func resize(to width: CGFloat) {
-            let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
-                .withOffset(CGVector(dx: -1, dy: 0))
-            let end = edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0))
-            edge.click(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
-            XCTAssertEqual(window.frame.width, width, accuracy: 3)
-        }
+        func resize(to width: CGFloat) { Self.resizeWindow(window, to: width) }
         // The app saves the frame across launches. Never leave a compact
         // sidebar in front of the next case's empty-state checks.
         addTeardownBlock {
@@ -3545,7 +3554,7 @@ final class PreviewTests: XCTestCase {
 
         // A task is the first block in this day's document. Keep both that
         // block and the later inbox message in view through the cold open.
-        let task = "Забрать ключи"
+        let task = "Собрать идеи для интерфейса"
         app.buttons["add-task-\(day)"].tap()
 #if os(iOS)
         let taskField = app.textFields["daily-task-input"]
@@ -3561,24 +3570,84 @@ final class PreviewTests: XCTestCase {
 #endif
         app.buttons["save-daily-task"].tap()
 
-#if os(macOS)
-        // Match the edited Daily state that precedes multiline entry in NotesTests.
+        // Match the completed task and keyboard sequence in NotesTests.
         let checkbox = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", task)).firstMatch
         require(checkbox, "the saved task")
-        checkbox.tap()
-        let checked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "checked"), object: checkbox)
+        XCTAssertEqual(checkbox.frame.width, 44, accuracy: 1)
+        XCTAssertEqual(checkbox.frame.height, 44, accuracy: 1)
+        // The leading 11 pt used to be outside the swipe row's clip.
+        let leadingEdge = checkbox.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 4, dy: 22))
+#if os(iOS)
+        leadingEdge.tap()
+        let checkedValue = "checkbox, checked"
+#else
+        leadingEdge.click()
+        let checkedValue = "checked"
+#endif
+        let checked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", checkedValue), object: checkbox)
         XCTAssertEqual(XCTWaiter.wait(for: [checked], timeout: 10), .completed)
         let body = requireDocument("the inline Daily editor")
+#if os(iOS)
+        let dailyFeed = control("daily-scroll")
+        let visibleBody = body.frame.intersection(dailyFeed.frame).intersection(app.frame)
+        XCTAssertGreaterThanOrEqual(visibleBody.height, 24)
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: visibleBody.midX - app.frame.minX, dy: visibleBody.midY - app.frame.minY)).tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+        app.typeText("/")
+#else
+        let dailyWindow = app.windows["Doompile"]
+        let wide = dailyWindow.frame.size
+        XCTAssertGreaterThanOrEqual(wide.width, 900)
+        addTeardownBlock {
+            if dailyWindow.exists && dailyWindow.frame.size != wide {
+                Self.resizeWindow(dailyWindow, to: wide.width, height: wide.height)
+            }
+        }
+        Self.resizeWindow(dailyWindow, to: 480, height: 520)
         body.tap()
         enter("/", in: body)
+#endif
         let paragraph = command("Текст")
         require(paragraph, "the paragraph command in Daily")
-        paragraph.tap()
-        let bodyText = "Сегодня довести одну хорошую идею до конца."
-        enter(bodyText, in: body)
-        assertDocumentValue(bodyText, in: body)
-        tapControl("focus-composer")
+        let fourth = command("Заголовок 3")
+        require(fourth, "four commands below the caret with a completed task")
+#if os(iOS)
+        let menuVisible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let clip = dailyFeed.frame.intersection(self.app.frame)
+            let visible = clip.insetBy(dx: -1, dy: -1)
+            return !clip.isEmpty && clip.maxY <= keyboard.frame.minY &&
+                visible.contains(paragraph.frame) && visible.contains(fourth.frame)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [menuVisible], timeout: 10), .completed)
 #endif
+        capture("preview-daily-task-commands-light")
+        paragraph.tap()
+        let bodyText = (1...8).map { "Строка \($0) заметки дня" }.joined(separator: "\n")
+            + "\nСегодня довести одну хорошую идею до конца."
+#if os(iOS)
+        assertDocumentValue("", in: body)
+        app.typeText(bodyText)
+#else
+        enter(bodyText, in: body)
+#endif
+        assertDocumentValue(bodyText, in: body)
+#if os(iOS)
+        XCTAssertTrue(keyboard.exists)
+        // The text view includes 8 pt of bottom padding. Only that padding
+        // may extend past the clip, never the final line itself.
+        let lastLine = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            body.frame.maxY - 8 <= dailyFeed.frame.maxY + 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [lastLine], timeout: 10), .completed)
+#else
+        capture("preview-daily-task-text-compact-light")
+        Self.resizeWindow(dailyWindow, to: wide.width, height: wide.height)
+        assertDocumentValue(bodyText, in: body)
+#endif
+        capture("preview-daily-task-wrapped-caret-light")
+        tapControl("focus-composer")
         let composer = control("daily-composer")
         require(composer, "the quick capture input")
         composer.tap()
@@ -3658,11 +3727,7 @@ final class PreviewTests: XCTestCase {
         reveal(dailyHeader, in: feed)
         dailyHeader.tap()
         let document = requireDocument("the complete Daily note")
-#if os(macOS)
         assertDocumentValue([task, bodyText, thought].joined(separator: "\n"), in: document, taskLabel: task)
-#else
-        assertDocumentValue(task + "\n" + thought, in: document, taskLabel: task)
-#endif
         require(command("Добавить блок"), "the full note toolbar")
         waitForSaved()
         capture("preview-daily-document-light")
