@@ -9,7 +9,9 @@ drafts without leaving the empty input's bright gutter behind.
 
 Fabric also addresses the multiline wrapper as its accessibility element. Route
 metadata to the real text responder, retaining its native role, value and caret.
-Synchronize actual editability and AX enabled state after backing-view changes.
+Synchronize editability and AX state after backing-view changes. A recycled
+multiline input can inherit an ignored responder even when both React inputs
+are accessible, so the usual prop comparison skips the needed update.
 Report measured glyph bounds when text changes, including padding and the final
 empty line, so a height-controlled composer can grow and shrink. Refresh native
 image tint layers when tintColor changes without replacing the source image.
@@ -58,6 +60,14 @@ EDITABLE_UPDATE = PROPS_UPDATE + b"""
       _backedTextInputView.editable && !accessibilityState.disabled;
 #endif
 """
+RESPONDER_ENABLED = b"  ((NSView *)_backedTextInputView.responder).accessibilityEnabled ="
+RESPONDER_ACCESSIBILITY = b"""  NSView *textResponder = (NSView *)_backedTextInputView.responder;
+  // Fabric can reuse the same host when switching from a search field to
+  // a multiline input. Check the actual NSTextView after the prop diff.
+  if (newTextInputProps.multiline && textResponder.accessibilityElement != newTextInputProps.accessible) {
+    textResponder.accessibilityElement = newTextInputProps.accessible;
+  }
+  textResponder.accessibilityEnabled ="""
 ACCESSIBILITY_COPY = b"""  toTextInput.accessibilityElement = fromTextInput.accessibilityElement;
   toTextInput.accessibilityHelp = fromTextInput.accessibilityHelp;
   toTextInput.accessibilityIdentifier = fromTextInput.accessibilityIdentifier;
@@ -283,6 +293,17 @@ RECYCLE_ICON = RECYCLE_IMAGE + b"""
   }
 #endif"""
 
+MEASURED_INPUT_REPLACEMENTS = (
+    (ACCESSIBILITY_GETTER, RESPONDER_GETTER),
+    (PROPS_UPDATE, EDITABLE_UPDATE),
+    (TEXT_INPUT_INTERFACE, TEXT_INPUT_MEASUREMENT_INTERFACE),
+    (LAYOUT_SIZE_EVENT, MEASURED_LAYOUT_SIZE_EVENT),
+    (b"- (void)prepareForRecycle", MEASUREMENT_HELPER),
+    (TEXT_CHANGE_EVENT, MEASURED_TEXT_CHANGE_EVENT),
+    (PROGRAMMATIC_CHANGE_END, MEASURED_PROGRAMMATIC_CHANGE_END),
+    (DEFAULT_ATTRIBUTES_END, MEASURED_DEFAULT_ATTRIBUTES_END),
+)
+
 PATCHES = (
     {
         "path": SOURCE_PATH,
@@ -296,7 +317,7 @@ PATCHES = (
     {
         "path": Path("React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputComponentView.mm"),
         "upstream": "527967ac0c3b2ef44e493b859db83595208a8171eed696db46d2f4de21711506",
-        "patched": "e7913e64113008a0c595a3852606eafdaf8567907673637a31b62dcc82a4ae11",
+        "patched": "542199287e0055c8ea5f43d46b4cd30fcffe6ece9041580279974844aa027da3",
         "previous": {
             "c5a5c183e9b913838a2c7a642d8d6f010a40e285fff4856b9421e066a0376a77":
                 ((RESPONDER_GETTER, ACCESSIBILITY_GETTER),),
@@ -304,16 +325,12 @@ PATCHES = (
                 (RESPONDER_GETTER, ACCESSIBILITY_GETTER),
                 (EDITABLE_UPDATE, PROPS_UPDATE),
             ),
+            "e7913e64113008a0c595a3852606eafdaf8567907673637a31b62dcc82a4ae11":
+                tuple((after, before) for before, after in reversed(MEASURED_INPUT_REPLACEMENTS)),
         },
         "replacements": (
-            (ACCESSIBILITY_GETTER, RESPONDER_GETTER),
-            (PROPS_UPDATE, EDITABLE_UPDATE),
-            (TEXT_INPUT_INTERFACE, TEXT_INPUT_MEASUREMENT_INTERFACE),
-            (LAYOUT_SIZE_EVENT, MEASURED_LAYOUT_SIZE_EVENT),
-            (b"- (void)prepareForRecycle", MEASUREMENT_HELPER),
-            (TEXT_CHANGE_EVENT, MEASURED_TEXT_CHANGE_EVENT),
-            (PROGRAMMATIC_CHANGE_END, MEASURED_PROGRAMMATIC_CHANGE_END),
-            (DEFAULT_ATTRIBUTES_END, MEASURED_DEFAULT_ATTRIBUTES_END),
+            *MEASURED_INPUT_REPLACEMENTS,
+            (RESPONDER_ENABLED, RESPONDER_ACCESSIBILITY),
         ),
     },
     {

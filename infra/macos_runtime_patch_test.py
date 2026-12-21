@@ -96,6 +96,40 @@ class MacOSRuntimePatchTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), patch["patched"])
         self.assertFalse(patcher.patch_macos_runtime(self.root))
 
+    def test_multiline_accessibility_follows_the_current_responder_after_reuse(self):
+        patch = patcher.PATCHES[1]
+        source = self.root / "node_modules/react-native-macos" / patch["path"]
+        self.assertTrue(patcher.patch_macos_runtime(self.root))
+        update = source.read_bytes().split(b"- (void)updateProps:", 1)[1].split(b"- (void)updateState:", 1)[0]
+        calls = [
+            b"[self _setMultiline:newTextInputProps.multiline]",
+            b"[super updateProps:props oldProps:oldProps]",
+            b"NSView *textResponder = (NSView *)_backedTextInputView.responder;",
+            b"newTextInputProps.multiline && textResponder.accessibilityElement != newTextInputProps.accessible",
+            b"textResponder.accessibilityElement = newTextInputProps.accessible;",
+            b"textResponder.accessibilityEnabled =",
+            b"_backedTextInputView.editable && !accessibilityState.disabled;",
+        ]
+        positions = [update.index(call) for call in calls]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn(b"textResponder.accessibilityRole =", update)
+        self.assertNotIn(b"textResponder.accessibilityValue =", update)
+        self.assertNotIn(b"textResponder.accessibilityElement = YES", update)
+        self.assertIn(b"toTextInput.accessibilityElement = NO;", patcher.RESPONDER_COPY)
+
+    def test_previous_measured_input_patch_is_upgraded_once(self):
+        patch = patcher.PATCHES[1]
+        source = self.root / "node_modules/react-native-macos" / patch["path"]
+        previous = self.originals[source]
+        for before, after in patcher.MEASURED_INPUT_REPLACEMENTS:
+            previous = previous.replace(before, after, 1)
+        self.assertEqual(hashlib.sha256(previous).hexdigest(),
+                         "e7913e64113008a0c595a3852606eafdaf8567907673637a31b62dcc82a4ae11")
+        source.write_bytes(previous)
+        self.assertTrue(patcher.patch_macos_runtime(self.root))
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), patch["patched"])
+        self.assertFalse(patcher.patch_macos_runtime(self.root))
+
     def test_recycled_controls_get_a_fresh_image_view_with_the_same_style(self):
         view = self.root / "node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/Image/RCTImageComponentView.mm"
         self.assertTrue(patcher.patch_macos_runtime(self.root))

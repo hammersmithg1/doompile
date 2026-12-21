@@ -1798,7 +1798,13 @@ export function DailyInbox(props: DailyInboxProps) {
     leaveBody();
     if (structured) return expand();
     requestAnimationFrame(() => {
-      if (isActive.current) composerRef.current?.focus();
+      if (!isActive.current || (Platform.OS === "macos" && latest.current.date !== date)) return;
+      const input = composerRef.current;
+      input?.focus();
+      if (Platform.OS === "macos" && bodyFocused) {
+        const end = latest.current.draft.length;
+        input?.setSelection(end, end);
+      }
     });
   }
   function expand() {
@@ -2291,7 +2297,10 @@ export function DailyInbox(props: DailyInboxProps) {
           <IconButton name="x" colors={colors} label="Закрыть" onPress={() => setError("")} />
         </View>
       )}
-      {!transport && (
+      {/* On macOS Fabric recycles a hidden NSTextView and clears its mutable
+          text storage. Remount DraftInput with this day's latest draft on
+          return from WKWebView. */}
+      {!transport && (Platform.OS !== "macos" || !bodyFocused) && (
         <View style={[s.composer, desktop && s.desktopComposer, { backgroundColor: colors.background },
           bodyFocused && { display: "none" }]}>
           <View
