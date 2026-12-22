@@ -194,6 +194,16 @@ test("The board and list use one set of tasks, support lateral drag, create in s
   await hold(page, card);
   const box = (await board.boundingBox())!;
   const target = (await id("column-doing").boundingBox())!;
+  // Passing the top of a column used to flip the caption by 96 points.
+  if (mobile) {
+    const marker = id("drag-preview");
+    const x = box.x + box.width / 2;
+    await page.mouse.move(x, box.y + 55, { steps: 4 });
+    await expect(marker).toBeVisible();
+    const first = (await marker.boundingBox())!.y;
+    await page.mouse.move(x, box.y + 90, { steps: 4 });
+    await expect.poll(async () => Math.round((await marker.boundingBox())!.y - first)).toBe(35);
+  }
   await page.mouse.move(Math.min(box.x + box.width - 18, target.x + target.width / 2), target.y + 110, { steps: 10 });
   await expect(id("drag-preview")).toContainText("В работе");
   await shot(page, info, "board-drag");
@@ -258,12 +268,16 @@ test("Creating in a filtered board keeps the nested project and person on the ne
   await expect(id("new-task-parent")).toContainText("Север");
   await expect(id("task-assignee")).toContainText("Анастасия");
   const title = "Передать в разработку";
+  await id("task-status-doing").click();
   await id("task-title").fill(title);
   await shot(page, info, "new-project-card");
   await id("save-task").click();
   await expect(id("clear-task-folder")).toContainText("Север");
   await expect(id("clear-task-person")).toContainText("Анастасия");
-  await expect(id("board-count-todo")).toHaveText("2");
+  await expect(id("board-count-todo")).toHaveText("1");
+  await expect(id("board-count-doing")).toHaveText("1");
+  await expect(id("column-doing")).toBeInViewport({ ratio: .95 });
+  if (info.project.name === "iphone") await expect(id("jump-doing")).toHaveAttribute("aria-pressed", "true");
   await expect.poll(async () => {
     const attrs = (await records(page)).find(item => item.title === title)?.content.attrs;
     return [attrs?.parentId, attrs?.properties?.[0]?.value];

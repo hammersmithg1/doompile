@@ -588,9 +588,10 @@ function DateHeader({
       </View>
       <Animated.View
         testID="calendar-panel"
+        {...(Platform.OS === "web" && !expanded ? { dataSet: { weekStrip: compact ? "compact" : "full" } } : {})}
         style={[
           s.calendarPanel,
-          compact && { display: "none" },
+          compact && Platform.OS !== "web" && { display: "none" },
           {
             height: height.interpolate({
               inputRange: [0, 1],
@@ -1310,7 +1311,26 @@ export function DailyInbox(props: DailyInboxProps) {
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
-    return () => observer.disconnect();
+    // WebKit can postpone rendering frames, including ResizeObserver, while
+    // the keyboard animates. Read after the host adjusts the visual viewport.
+    const viewport = window.visualViewport;
+    let pending = false;
+    const resize = () => {
+      if (pending) return;
+      pending = true;
+      queueMicrotask(() => {
+        if (pending) measure();
+        pending = false;
+      });
+    };
+    window.addEventListener("resize", resize);
+    viewport?.addEventListener("resize", resize);
+    return () => {
+      pending = false;
+      observer.disconnect();
+      viewport?.removeEventListener("resize", resize);
+      window.removeEventListener("resize", resize);
+    };
   }, [active, expanded]);
   const shortViewport = availableHeight > 0 && availableHeight < 490;
   const [composerWidth, setComposerWidth] = useState(0);
@@ -2374,6 +2394,7 @@ export function DailyInbox(props: DailyInboxProps) {
   return (
     <View
       ref={inboxFrame}
+      {...(Platform.OS === "web" && !desktop ? { dataSet: { mobileInbox: "true" } } : {})}
       style={[s.root, desktop && s.desktopRoot]}
       onLayout={Platform.OS === "web" ? undefined : (event) => {
         const height = event.nativeEvent.layout.height;

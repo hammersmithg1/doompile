@@ -38,6 +38,17 @@ body:has([data-inbox-docked]) {
 }
 body[data-visual-keyboard] { padding-bottom: 0; }
 
+/* The calendar follows the actual pane in the same layout pass as the
+   keyboard. WebKit may defer resize callbacks while a frame is suspended.
+   Keep the breakpoint paired with shortViewport in DailyInbox. */
+[data-mobile-inbox] { container: daily / size; }
+@container daily (height < 490px) {
+  [data-mobile-inbox] [data-week-strip] { display: none; }
+}
+@supports not (container-type: size) {
+  [data-mobile-inbox] [data-week-strip="compact"] { display: none; }
+}
+
 /* The rounded shell provides a single focus ring around the expanding field. */
 [data-testid="doompile-app"] [data-testid="composer-shell"] [data-testid="daily-composer"]:focus-visible {
   outline: none;

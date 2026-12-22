@@ -78,7 +78,9 @@ export function useDragSurface<T>({
     const labelWidth = Math.min(196, frame.width - 12);
     preview.setValue({
       x: Math.max(6, Math.min(x - labelWidth / 2, frame.width - labelWidth - 6)),
-      y: y < 72 ? Math.min(y + 28, frame.height - 60) : y - 68,
+      // The label may overlap the header. Flipping it from below the
+      // pointer to above it mid-gesture produced a 96 pt jump on the first row.
+      y: Math.max(6 - frame.y, y - 68),
     });
 
     // Keep scrolling while held at the edge, including when the finger is still.

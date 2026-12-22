@@ -629,8 +629,8 @@ export function DoompileApp(props: DoompileAppProps) {
                   )}
                   <MenuItem
                     colors={colors}
-                    icon="pin"
-                    label={selected.favorite ? "Убрать из избранного" : "В избранное"}
+                    icon={selected.favorite ? "pin-off" : "pin"}
+                    label={selected.favorite ? "Открепить" : "Закрепить"}
                     testID="favorite-note"
                     onPress={() => {
                       props.onMetadata?.(selected.id, { favorite: !selected.favorite });

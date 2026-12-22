@@ -447,6 +447,7 @@ export function TaskPanel({
   const { editing, setEditing, notice, setNotice } = actions;
   const [adding, setAdding] = useState<TaskStatus | null>(null);
   const [mode, setMode] = useState<"board" | "list">("list");
+  const [showColumn, setShowColumn] = useState<{ status: TaskStatus }>();
   const [folderId, setFolderId] = useState("");
   const [personId, setPersonId] = useState("");
   const [pick, setPick] = useState<"folder" | "person">();
@@ -463,6 +464,7 @@ export function TaskPanel({
     if (mode === value) return;
     haptic();
     picked.current = true;
+    setShowColumn(undefined);
     setMode(value);
     void repository.storage.setItem(preference, value).catch(() => {});
   };
@@ -663,7 +665,7 @@ export function TaskPanel({
         )}
       </View>
       {board && (total > 0 || (!hasFilters && !query.trim())) ? (
-        <TaskBoard tasks={list.columns} colors={colors} today={today} add={add}
+        <TaskBoard tasks={list.columns} colors={colors} today={today} add={add} showColumn={showColumn}
           edit={setEditing} open={actions.open} update={actions.update} />
       ) : (
       <SwipeScrollView
@@ -802,6 +804,9 @@ export function TaskPanel({
           onOpen={onOpen}
           onSaved={patch => {
             setNotice("");
+            if (board && patch.status && (adding || patch.status !== editing?.status)) {
+              setShowColumn({ status: patch.status });
+            }
             if (!adding) return;
             // Keep the board in context. Only clear constraints that hide the new task.
             setCollapsed(new Set());

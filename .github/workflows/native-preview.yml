@@ -298,6 +298,15 @@ jobs:
         # Settings opens from the isolated profile. Do not cold-launch it
         # through simctl as well as asking the app to open its extension.
         run: python3 .agents/ci/preview_safari.py prewarm --simulator "$PREVIEW_SIMULATOR" --output "$PREVIEW_OUTPUT" --defer-settings
+      - name: Prepare disposable Simulator contacts
+        if: matrix.platform == 'ios' && inputs.scenario == 'integrations'
+        env:
+          PREVIEW_CURRENT_APP: ${{ steps.hydrate.outputs.app }}
+        # iOS 26 presents the second Contacts prompt outside the app and
+        # SpringBoard AX trees. The in-app switch remains off at launch.
+        run: |
+          xcrun simctl install "$PREVIEW_SIMULATOR" "$PREVIEW_CURRENT_APP"
+          xcrun simctl privacy "$PREVIEW_SIMULATOR" grant contacts app.doompile
       - name: Prepare microphone for meeting preview
         if: matrix.platform == 'ios' && inputs.scenario == 'meeting'
         env:

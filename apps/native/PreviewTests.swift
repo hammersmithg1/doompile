@@ -2954,6 +2954,19 @@ final class PreviewTests: XCTestCase {
             source.frame.midY < parent.frame.midY && abs(source.frame.minX - parent.frame.minX) < 1
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [atRoot], timeout: 7), .completed)
+#if os(iOS) && targetEnvironment(simulator)
+        // The Calendar and People features both route to a stable note ID.
+        // Follow a real scheme URL on the already running Simulator app.
+        let id = String(source.identifier.dropFirst("note-".count))
+        guard UUID(uuidString: id) != nil, let url = URL(string: "doompile://notes/" + id) else {
+            return XCTFail("Missing note identity after a move")
+        }
+        tapControl("nav-daily")
+        require(control("daily-composer"), "Inbox before the link")
+        app.open(url)
+        assertDocument(child)
+        capture("preview-note-deeplink-light")
+#endif
     }
 
     func testBoardPreview() {
@@ -3086,7 +3099,9 @@ final class PreviewTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
         if alert.exists {
-            let text = ([alert.label] + alert.staticTexts.allElementsBoundByIndex.map { $0.label }).joined(separator: " ")
+            // The preview of upcoming appointments updates under the alert
+            // while it appears. Only the title identifies this permission.
+            let text = alert.label
             guard text.localizedCaseInsensitiveContains("Doompile"),
                   text.localizedCaseInsensitiveContains("calendar") || text.localizedCaseInsensitiveContains("календар") else {
                 return XCTFail("Unexpected permission request during calendar preview")
@@ -3142,7 +3157,10 @@ final class PreviewTests: XCTestCase {
         settings()
         // The Simulator adapter verifies EventKit's saved description has
         // the precise note and meeting URL before acknowledging the write.
-        require(app.staticTexts["Встреча добавлена в календарь"].firstMatch, "confirmation after calendar write", timeout: 12)
+        let confirmedTarget = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "calendar-target-0", "Встреча добавлена в календарь"
+        )).firstMatch
+        XCTAssertTrue(confirmedTarget.waitForExistence(timeout: 12), "confirmation on the selected calendar after writing")
         capture("preview-calendar-saved-light")
         reveal("calendar-disconnect")
         require(control("calendar-connect"), "the disconnected state")
@@ -3180,24 +3198,10 @@ final class PreviewTests: XCTestCase {
         XCTAssertTrue(control("contacts-off").waitForExistence(timeout: 10))
         capture("preview-people-opt-in-light")
         tapControl("contacts-toggle")
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        // The isolated Simulator has OS access, but the app must wait for
+        // this account's opt-in before exposing its live directory.
         let index = control("contacts-index-ready")
-        let consent = NSPredicate(format:
-            "label IN %@ OR label BEGINSWITH[c] 'Allow Access to All ' OR label BEGINSWITH[c] 'Разрешить доступ ко всем ' " +
-            "OR label MATCHES[c] 'Share All [0-9]+ Contacts?' OR label MATCHES[c] 'Поделиться всеми [0-9]+ контактами'",
-            ["Continue", "Продолжить", "Allow", "Разрешить", "Allow Full Access", "Разрешить полный доступ",
-             "Allow Access to All Contacts", "Разрешить доступ ко всем контактам", "OK", "ОК"])
-        let deadline = Date().addingTimeInterval(30)
-        while Date() < deadline {
-            if index.exists { break }
-            let prompt = springboard.buttons.matching(consent).firstMatch
-            if prompt.exists && prompt.isHittable { prompt.tap(); continue }
-            // Some SDKs present the second consent step inside the app.
-            let choice = app.buttons.matching(consent).firstMatch
-            if choice.exists && choice.isHittable { choice.tap(); continue }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-        }
-        XCTAssertTrue(index.waitForExistence(timeout: 4), "A permitted CNContactStore query must finish")
+        XCTAssertTrue(index.waitForExistence(timeout: 15), "A permitted CNContactStore query must finish")
         closeSheet()
         let search = control("nav-search")
         require(search, "long press for preferences")

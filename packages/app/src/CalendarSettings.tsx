@@ -68,8 +68,10 @@ export function CalendarSettings({ sync, colors }: { sync: CalendarSync; colors:
   const status = denied ? "Нет доступа" : error ? "Проверь настройки" : !enabled
     ? "Выключен" : selected ? selected.title : "Только просмотр";
   const caption = [controls.caption, { color: colors.muted }];
+  const receipt = state.saved && !error ? "Встреча добавлена в календарь" : undefined;
   const option = (title: string, id?: string, source?: string, index?: number) => (
-    <Pressable key={id ?? "view"} accessibilityRole="radio" accessibilityLabel={source ? title + " · " + source : title}
+    <Pressable key={id ?? "view"} accessibilityRole="radio"
+      accessibilityLabel={[title, source, id && id === target && receipt].filter(Boolean).join(" · ")}
       accessibilityState={{ checked: id === target, disabled: loading }}
       disabled={loading} testID={"calendar-target-" + (index ?? "none")}
       onPress={() => { if (id !== target) void sync.select(id); }}
@@ -150,9 +152,9 @@ export function CalendarSettings({ sync, colors }: { sync: CalendarSync; colors:
                     Всем с доступом к календарю будут видны время, {titles ? "название" : "подпись «Встреча»"} и ссылка на встречу.
                     Текст и аудио останутся в Doompile. Удалять события можно в календаре.
                   </Text>
-                  {state.saved && !error && (
-                    <Text testID="calendar-saved" style={[controls.caption, { color: colors.accent }]}>
-                      Встреча добавлена в календарь
+                  {receipt && (
+                    <Text testID="calendar-saved" accessibilityLiveRegion="polite" style={[controls.caption, { color: colors.accent }]}>
+                      {receipt}
                     </Text>
                   )}
                 </>

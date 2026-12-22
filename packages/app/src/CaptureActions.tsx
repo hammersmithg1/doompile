@@ -217,8 +217,8 @@ export function CaptureActions({
                 }}
               />
               <Action
-                label={noteIsFavorite(target) ? "Убрать из избранного" : "В избранное"}
-                icon="pin"
+                label={noteIsFavorite(target) ? "Открепить" : "Закрепить"}
+                icon={noteIsFavorite(target) ? "pin-off" : "pin"}
                 colors={colors}
                 onPress={() => {
                   repository.updateNoteMetadata(target.id, { favorite: !noteIsFavorite(target) });

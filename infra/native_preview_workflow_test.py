@@ -336,6 +336,22 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         self.assertIn('meeting', [choice.strip() for choice in choices[1].split(',')])
         self.assertEqual({name for _, name in CASES}, {choice.strip() for choice in choices[1].split(',')})
 
+    def test_contacts_grant_is_scoped_to_disposable_ios_integrations(self):
+        step = re.search(
+            r'- name: Prepare disposable Simulator contacts\n(.*?)        run: \|\n(.*?)(?=\n      - )',
+            self.source, re.S,
+        )
+        self.assertIsNotNone(step)
+        self.assertIn("if: matrix.platform == 'ios' && inputs.scenario == 'integrations'", step[1])
+        self.assertIn('PREVIEW_CURRENT_APP: ' + '$' + '{{ steps.hydrate.outputs.app }}', step[1])
+        self.assertEqual(step[2].strip().splitlines()[0].strip(),
+                         'xcrun simctl install "$PREVIEW_SIMULATOR" "$PREVIEW_CURRENT_APP"')
+        grant = 'xcrun simctl privacy "$PREVIEW_SIMULATOR" grant contacts app.doompile'
+        self.assertEqual(step[2].strip().splitlines()[-1].strip(), grant)
+        self.assertEqual(self.source.count('grant contacts'), 1)
+        self.assertIn('app.resetAuthorizationStatus(for: .contacts)',
+                      (WORKFLOW.parents[2] / 'apps/native/PreviewTests.swift').read_text())
+
     def test_meeting_microphone_setup_installs_validated_app_and_propagates_grant_failure(self):
         step = re.search(
             r'- name: Prepare microphone for meeting preview\n(.*?)        run: \|\n(.*?)(?=\n      - )',

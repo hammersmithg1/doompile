@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { Icon, IconButton, webA11y } from "./Ui";
+import { Icon, IconButton, useListAction, webA11y } from "./Ui";
 import { Action, controls } from "./Controls";
 import { SwipeActions, SwipeScrollView } from "./SwipeActions";
 import { deadline, TaskCheck } from "./TaskProperties";
@@ -14,7 +14,8 @@ const statuses = Object.keys(taskStates) as TaskStatus[];
 const gap = 12;
 const inset = 16;
 
-export function TaskBoard({ tasks, colors, today, add, open, edit, update }: {
+export function TaskBoard({ tasks, colors, today, add, open, edit, update, showColumn }: {
+  showColumn?: { status: TaskStatus };
   tasks: Task[];
   colors: AppColors;
   today: string;
@@ -54,11 +55,22 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update }: {
       }
     },
   });
-  const goTo = (index: number) => {
+  const goTo = useListAction((index: number) => {
     if (!narrow) return;
     setPage(index);
     surface.scroll.current?.scrollTo({ x: Math.min(index * stride, 2 * inset + 3 * column + 2 * gap - width), animated: !reduce });
-  };
+  });
+  // A new task can change status in the sheet, or be created while its
+  // column is offscreen. Wait for the scroll view to have a measured width.
+  const shown = useRef<typeof showColumn>(undefined);
+  useEffect(() => {
+    if (!width || !showColumn || shown.current === showColumn) return;
+    const frame = requestAnimationFrame(() => {
+      shown.current = showColumn;
+      goTo(statuses.indexOf(showColumn.status));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [width, showColumn, goTo]);
   function card(task: Task) {
     const late = !!task.date && task.date < today && !task.checked;
     const source = surface.active?.source === task.key;

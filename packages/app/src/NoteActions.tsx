@@ -71,7 +71,7 @@ export function NoteActions({
           <Action
             colors={colors}
             label={label}
-            icon="pin"
+            icon={favorite ? "pin-off" : "pin"}
             testID="row-favorite"
             onPress={() => run(toggle)}
           />
