@@ -210,6 +210,7 @@ export function DoompileApp(props: DoompileAppProps) {
   const [page, setPage] = useState<AppPage>("daily");
   const [agenticSearchOpen, setAgenticSearchOpen] = useState(false);
   const [menu, setMenu] = useState<false | { requestDelete: () => void; add?: boolean }>(false);
+  const [menuViewport, setMenuViewport] = useState<number>();
   const noteTrail = useRef<string[]>([]);
   const [deletion, setDeletion] = useState<{ note: NoteSummary; remove: DoompileAppProps["onDelete"] }>();
   const [move, setMove] = useState<string | false>(false);
@@ -565,10 +566,14 @@ export function DoompileApp(props: DoompileAppProps) {
         style={[
           s.menu,
           desktop && { top: 52 },
+          // On iOS a percentage maxHeight can retain the keyboard-sized
+          // viewport after WKWebView resigns. Use the actual backdrop bounds.
+          menuViewport != null && { maxHeight: Math.max(0, menuViewport - s.menu.top - 12) },
           { backgroundColor: colors.surface, borderColor: colors.line },
         ]}
       >
-        <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 540 }}>
+        <ScrollView keyboardShouldPersistTaps="handled"
+          style={[{ maxHeight: 540 }, Platform.OS === "ios" && { flexShrink: 1, flexGrow: 0 }]}>
           {menu.add ? (
             <>
               <MenuItem colors={colors} icon="tag" label="Свойство" testID="note-add-property"
@@ -826,6 +831,7 @@ export function DoompileApp(props: DoompileAppProps) {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Закрыть меню"
+            onLayout={Platform.OS === "ios" ? event => setMenuViewport(event.nativeEvent.layout.height) : undefined}
             onPress={() => {
               setMove(false);
               setMenu(false);
