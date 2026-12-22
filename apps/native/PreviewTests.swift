@@ -3041,7 +3041,8 @@ final class PreviewTests: XCTestCase {
         return
 #else
 #if os(iOS)
-        executionTimeAllowance = 180
+        // 178.5 s including the system prompt and cleanup on 50950454211.
+        executionTimeAllowance = 240
 #endif
         resetWorkspaceAfterTest = true
         launch(dark: false, reset: true, awaitDailyEditor: false, calendar: true)
@@ -3151,8 +3152,9 @@ final class PreviewTests: XCTestCase {
         tapControl("meeting-save")
         require(control("edit-event"), "the updated meeting")
         backToDaily()
-        require(rows.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch,
-                "the local meeting, with no second slot for its export")
+        let local = rows.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        require(local, "the local meeting, with no second slot for its export")
+        let localID = local.identifier
         XCTAssertEqual(rows.count, 2)
         settings()
         // The Simulator adapter verifies EventKit's saved description has
@@ -3166,8 +3168,11 @@ final class PreviewTests: XCTestCase {
         require(control("calendar-connect"), "the disconnected state")
         closeSheet()
         tapControl("nav-daily")
+        // On Mac, tapping the tab can return before Daily is mounted.
+        require(app.buttons[localID], "the same local meeting after disconnecting")
         XCTAssertFalse(fixture.exists)
         XCTAssertEqual(rows.count, 1, "The local meeting remains after disconnecting")
+        capture("preview-calendar-disconnected-light")
 #endif
     }
 
@@ -3176,7 +3181,9 @@ final class PreviewTests: XCTestCase {
     /// disposable notes account and must remain usable with access disabled.
     func testPeoplePreview() {
 #if os(iOS)
-        executionTimeAllowance = 180
+        // 168.8 s through the alias lookup and cleanup on 50950454211,
+        // before opening the same document again in the dark theme.
+        executionTimeAllowance = 240
 #endif
         resetWorkspaceAfterTest = true
         func fill(_ identifier: String, _ text: String) {
@@ -3239,13 +3246,15 @@ final class PreviewTests: XCTestCase {
         tapControl("nav-notes")
         tapControl("people-button")
         fill("person-search", alias)
-        let results = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
-                                                       "person-select-", name))
-        require(results.firstMatch, "a saved person found by alias after relaunch")
-        XCTAssertEqual(results.count, 1)
+        // A broad predicate over the keyboard and the app took 13.4 s
+        // for one snapshot. Query the exact accessible name of this row.
+        let result = app.buttons[name + ", " + alias]
+        require(result, "a saved person found by alias after relaunch", timeout: 35)
+        XCTAssertTrue(result.identifier.hasPrefix("person-select-"))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'person-select-'")).count, 1)
         XCTAssertFalse(control("contacts-index-ready").exists)
         capture("preview-person-search-dark")
-        results.firstMatch.tap()
+        result.tap()
         require(command("Изменить свойство Telegram"), "the same ordinary note after relaunch", timeout: 45)
     }
 
