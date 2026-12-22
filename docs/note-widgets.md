@@ -12,7 +12,7 @@
 
 ```jsx
 <View version="1" id="launch-overview">
-  <Query id="work" source="tasks" under="thisNote" descendants />
+  <Query id="work" source="tasks" under="thisNote" descendants="true" />
   <Grid minColumnWidth="280">
     <Bars data="work" groupBy="assignee" measure="openCount"
           onSelect="filterByAssignee" />
