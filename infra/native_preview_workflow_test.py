@@ -194,7 +194,8 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         self.assertIn('-maximum-test-execution-time-allowance "$maximum"', self.source)
         self.assertRegex(self.source, r'Exercise selected native UI without compiling\n(?: *#.*\n)* *timeout-minutes: 12\n')
         limits = {('ios', 'meeting'): 300, ('ios', 'context'): 240, ('ios', 'history'): 300,
-                  ('ios', 'daily'): 240, ('ios', 'both'): 240, ('ios', 'integrations'): 240}
+                  ('ios', 'daily'): 240, ('ios', 'both'): 240,
+                  ('ios', 'integrations'): 240, ('ios', 'library'): 240}
         driver = (WORKFLOW.parents[2] / 'apps/native/PreviewTests.swift').read_text()
         daily = driver.split('func testDailyPreview() {', 1)[1].split('\n    }', 1)[0]
         self.assertIn('resetWorkspaceAfterTest = true', daily)

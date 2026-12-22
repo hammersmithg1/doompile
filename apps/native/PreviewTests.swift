@@ -2124,7 +2124,9 @@ final class PreviewTests: XCTestCase {
 #endif
             let frame = target.frame
             if !frame.isEmpty && !viewport.isEmpty && viewport.insetBy(dx: -1, dy: -1).contains(frame) {
-                require(target, "a fully visible daily control", timeout: 5)
+                // After a long draft in 50953956925, resolving a single
+                // visible row took 4.3 s. Check enabled and hittable too.
+                require(target, "a fully visible daily control")
                 return
             }
             XCTAssertFalse(viewport.isEmpty, "The daily scroll view must have a visible viewport")
@@ -2511,9 +2513,8 @@ final class PreviewTests: XCTestCase {
     /// A parent, a task and a linked person, before and after a dark relaunch.
     func testOutlinePreview() {
 #if os(iOS)
-        // The cold launch alone took 47s in 50825525052. Reuse the resolved
-        // editors and exercise both real focus transitions without retapping.
-        executionTimeAllowance = 165
+        // 175.4 s on 50953956925 including a hot theme change and cleanup.
+        executionTimeAllowance = 210
 #endif
         func fillProperty(_ identifier: String, _ text: String) {
 #if os(iOS)
@@ -2660,9 +2661,9 @@ final class PreviewTests: XCTestCase {
     /// Exercise both paths into the same ordinary note, starting with no data.
     func testLibraryPreview() {
 #if os(iOS)
-        // The full journey took 162.5s in 50694491572. Resolve the specific
-        // text view and reuse the controls already required before captures.
-        executionTimeAllowance = 180
+        // 50953956925 needed 120 s through the first Inbox row alone;
+        // restoration, moving the saved message and cleanup follow.
+        executionTimeAllowance = 240
 #endif
         let text = "План поездки\n" + (1...24).map { "День \($0)" }.joined(separator: "\n") + "\nСмета"
         let message = "Взять билеты"
@@ -2891,6 +2892,10 @@ final class PreviewTests: XCTestCase {
     /// Use the actual keyboard, not an imported database, and keep the
     /// finger down long enough that a context menu would previously win.
     func testTreeDragPreview() {
+#if os(iOS)
+        // 50952102635 reached the link at 72 s, cleanup ended at 141 s.
+        executionTimeAllowance = 180
+#endif
         resetWorkspaceAfterTest = true
         launch(dark: false, reset: true, awaitDailyEditor: false)
         tapControl("nav-notes")
@@ -2955,21 +2960,31 @@ final class PreviewTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [atRoot], timeout: 7), .completed)
 #if os(iOS) && targetEnvironment(simulator)
-        // The Calendar and People features both route to a stable note ID.
-        // Follow a real scheme URL on the already running Simulator app.
+        // Calendar and People use the same persistent note ID. Test the
+        // real scheme with the same isolated store after a cold launch.
         let id = String(source.identifier.dropFirst("note-".count))
         guard UUID(uuidString: id) != nil, let url = URL(string: "doompile://notes/" + id) else {
             return XCTFail("Missing note identity after a move")
         }
         tapControl("nav-daily")
         require(control("daily-composer"), "Inbox before the link")
+        // XCUIApplication.open launches a new process. Reusing the setup
+        // arguments would delete the very note the URL needs to resolve.
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "--doompile-reset" }
         app.open(url)
+        require(control("back-to-notes"), "the document opened by the system URL", timeout: 40)
         assertDocument(child)
         capture("preview-note-deeplink-light")
 #endif
     }
 
     func testBoardPreview() {
+#if os(iOS)
+        // 50952102635 reached the restored card at 121 s, before the list
+        // and the mandatory cleanup of this test's local store.
+        executionTimeAllowance = 180
+#endif
         resetWorkspaceAfterTest = true
         launch(dark: false, reset: true, awaitDailyEditor: false)
         tapControl("nav-tasks")

@@ -98,7 +98,12 @@ test("A held note can be reordered, nested, taken out and linked without opening
   await shot(page, info, "tree-dark");
   await page.reload();
   await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
-  if (mobile) await id("nav-notes").click();
+  if (mobile) {
+    await id("nav-notes").click();
+    // Two frame reads during the page slide can disagree by more than
+    // the indentation of the child. Measure both after the transition.
+    await expectSettledMobilePage(page, "notes");
+  }
   await expect(link(b)).toBeVisible();
   await expect.poll(async () => (await rows()).slice(0, 3)).toEqual([c, a, b]);
   expect(await x(link(b))).toBeGreaterThan(await x(link(a)));
@@ -234,6 +239,7 @@ test("The board and list use one set of tasks, support lateral drag, create in s
   await page.reload();
   await expect(id("nav-tasks")).toBeVisible({ timeout: 45000 });
   await id("nav-tasks").click();
+  if (mobile) await expectSettledMobilePage(page, "tasks");
   await expect(id("tasks-view-board")).toHaveAttribute("aria-pressed", "true");
   await expect(id("board-count-doing")).toHaveText("3");
   await id("tasks-view-list").click();

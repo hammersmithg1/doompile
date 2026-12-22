@@ -340,7 +340,7 @@ jobs:
           # Match the measured XCTest budgets without extending the step.
           case "$PREVIEW_PLATFORM/$PREVIEW_SCENARIO" in
             ios/meeting|ios/history) maximum=300 ;;
-            ios/daily|ios/both|ios/context|ios/integrations) maximum=240 ;;
+            ios/daily|ios/both|ios/context|ios/integrations|ios/library) maximum=240 ;;
             *) maximum=180 ;;
           esac
           filters=()
