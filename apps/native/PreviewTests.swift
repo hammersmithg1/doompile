@@ -1480,7 +1480,9 @@ final class PreviewTests: XCTestCase {
             }
             return (value as? String) == expected
         }, object: nil)
-        let result = XCTWaiter.wait(for: [exact], timeout: 8)
+        // In 50974348612 the focused field received the complete value
+        // about ten seconds after typeText returned on a cold Simulator.
+        let result = XCTWaiter.wait(for: [exact], timeout: identifier == "daily-task-input" ? 18 : 8)
         if result != .completed {
             let fresh = try? field.snapshot()
             let freshValue = fresh.map { String(reflecting: $0.value as? String) } ?? "<missing>"
@@ -2161,10 +2163,10 @@ final class PreviewTests: XCTestCase {
         dismissKeyboardIntroduction()
         capture("preview-daily-task-input-ready-light")
         taskField.typeText(taskText)
-        capture("preview-daily-task-input-typed-light")
         dismissKeyboardIntroduction()
         assertNativeDraftValue("daily-task-input", equals: taskText,
                                "Rapid typing must preserve the exact task text before saving")
+        capture("preview-daily-task-input-typed-light")
         taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: taskText.count))
         assertNativeDraftValue("daily-task-input", equals: "", "Deleting a native draft must clear it")
         capture("preview-daily-task-input-first-cleared-light")
@@ -3577,7 +3579,9 @@ final class PreviewTests: XCTestCase {
     // Run after testPhotoPreview so the shorter case pays the cold PHPicker
     // startup cost. Each test still resets the app and seeds its own drafts.
     func testPhotoRecoveryPreview() {
-        executionTimeAllowance = 180
+        // In 50976574522 the first usable PHPicker arrived at 124 s.
+        // Leave time for both cancellation paths and the final two sends.
+        executionTimeAllowance = 300
         resetWorkspaceAfterTest = true
         launch(dark: false, reset: true, awaitDailyEditor: false)
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'"))
@@ -3627,7 +3631,9 @@ final class PreviewTests: XCTestCase {
         enter(draft, in: composer)
         assertInput("daily-composer", equals: draft)
         pick()
-        require(close, "cancel in PHPicker", timeout: 55)
+        // A placeholder with a painted X preceded the real Cancel button
+        // by 61 s in 50976574522. Only tap a live system control.
+        require(close, "cancel in PHPicker", timeout: 80)
         close.tap()
         cancelled()
         XCTAssertGreaterThanOrEqual(composer.frame.height, 2 * 22 + 11 + 10)
@@ -3693,13 +3699,19 @@ final class PreviewTests: XCTestCase {
         return file
     }
 
-    private var pickerPanel: XCUIElement { control("open-panel") }
+    private var pickerPanel: XCUIElement { app.windows.matching(identifier: "open-panel").firstMatch }
+
+    private func pickerButton(_ identifier: String) -> XCUIElement {
+        // NSOpenPanel exposes these buttons directly on the window. Searching
+        // through its file browser took over 9 s in 50976599484 after selection.
+        pickerPanel.children(matching: .button).matching(identifier: identifier).firstMatch
+    }
 
     private func openPanel(_ name: String) {
         app.typeKey("p", modifierFlags: [.command, .shift])
         // The system picker is a window with its own AX identifier.
         XCTAssertTrue(pickerPanel.waitForExistence(timeout: 8))
-        require(control("CancelButton"), "the open panel's own cancel button")
+        require(pickerButton("CancelButton"), "the open panel's own cancel button")
         XCTAssertTrue(control("cancel-photo").exists)
         capture(name)
     }
@@ -3714,11 +3726,11 @@ final class PreviewTests: XCTestCase {
         app.typeKey(.return, modifierFlags: [])
         // Go to Folder can either submit or select the file. A blind
         // second Return could edit the preserved caption after dismissal.
-        let open = control("OKButton")
+        let open = pickerButton("OKButton")
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             !self.pickerPanel.exists || (open.exists && open.isEnabled && open.isHittable)
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
         if pickerPanel.exists { open.tap() }
         require(control("discard-photo"), "a decoded image from the system picker")
     }
@@ -3774,8 +3786,9 @@ final class PreviewTests: XCTestCase {
 
     func testPhotoPreview() throws {
 #if os(iOS)
-        // In 49053051479 the system picker was still loading at t = 78 s.
-        executionTimeAllowance = 180
+        // In 50976574522 the picture was in the document at 169 s and
+        // the final clean launch completed at 198 s.
+        executionTimeAllowance = 240
 #endif
         launch(dark: false, reset: true, awaitDailyEditor: false)
 #if os(macOS)
@@ -3793,7 +3806,7 @@ final class PreviewTests: XCTestCase {
         // In the picker the newest asset comes first. The remote photos
         // grid exposes images, not collection view cells, on iOS 26.
         let cell = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
-        guard let point = photoCenter(cell, in: app, timeout: 55) else {
+        guard let point = photoCenter(cell, in: app, timeout: 80) else {
             return XCTFail("No complete photo in the system picker")
         }
         capture("preview-system-picker-light")

@@ -328,35 +328,40 @@ final class NotesTests: XCTestCase {
         XCTFail("The feed must reach its true, settled scroll end before testing a day pull")
     }
 
-    private func waitForClearedNativeDraft(_ identifier: String, _ description: String,
-                                           file: StaticString = #filePath, line: UInt = #line) {
+    private func assertNativeDraftValue(_ identifier: String, equals expected: String, _ description: String,
+                                        file: StaticString = #filePath, line: UInt = #line) {
         // Read value and placeholder together. A search of the entire Daily
         // tree could outlast the predicate without sampling the field once.
         let field = app.textFields[identifier]
         var lastValue = "<not sampled>"
         var lastPlaceholder = "<not sampled>"
-        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            // UIKit can finish rapid deletion after XCTest reports the event idle.
+        let exact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            // UIKit can finish applying rapid input after XCTest reports idle.
             guard let current = try? field.snapshot(), current.identifier == identifier else { return false }
             let value = current.value
             let placeholder = current.placeholderValue
             lastValue = String(reflecting: value as? String)
             lastPlaceholder = String(reflecting: placeholder)
-            guard let text = value as? String else { return value == nil }
-            return text.isEmpty || (placeholder != nil && text == placeholder)
+            if expected.isEmpty {
+                guard let text = value as? String else { return value == nil }
+                return text.isEmpty || (placeholder != nil && text == placeholder)
+            }
+            return (value as? String) == expected
         }, object: nil)
-        let result = XCTWaiter.wait(for: [cleared], timeout: 8)
+        // In 50974348612 the complete value appeared about ten seconds
+        // after typeText returned. Never type a second time to compensate.
+        let result = XCTWaiter.wait(for: [exact], timeout: 18)
         if result != .completed {
             let fresh = try? field.snapshot()
             let freshValue = fresh.map { String(reflecting: $0.value as? String) } ?? "<missing>"
             let freshPlaceholder = fresh.map { String(reflecting: $0.placeholderValue) } ?? "<missing>"
             let diagnostics = XCTAttachment(string:
-                "identifier=\(identifier)\nlast value=\(lastValue)\nlast placeholder=\(lastPlaceholder)\n" +
+                "identifier=\(identifier)\nexpected=\(String(reflecting: expected))\nlast value=\(lastValue)\nlast placeholder=\(lastPlaceholder)\n" +
                 "fresh value=\(freshValue)\nfresh placeholder=\(freshPlaceholder)\n\(app.debugDescription)")
-            diagnostics.name = "native-draft-not-cleared-\(identifier)"
+            diagnostics.name = "native-draft-value-mismatch-\(identifier)"
             diagnostics.lifetime = .keepAlways
             add(diagnostics)
-            capture("native-draft-not-cleared-\(identifier)")
+            capture("native-draft-value-mismatch-\(identifier)")
         }
         XCTAssertEqual(result, .completed,
                        "\(description); last value=\(lastValue), placeholder=\(lastPlaceholder)",
@@ -653,24 +658,25 @@ final class NotesTests: XCTestCase {
         dismissKeyboardIntroduction(timeout: 8)
         capture("daily-task-input-ready-light")
         taskField.typeText(taskText)
-        capture("daily-task-input-typed-light")
         // On a fresh Simulator the tip may arrive during the first input.
         dismissKeyboardIntroduction()
-        XCTAssertEqual(taskField.value as? String, taskText,
-                       "Rapid typing must preserve the exact task text before saving")
+        assertNativeDraftValue("daily-task-input", equals: taskText,
+                               "Rapid typing must preserve the exact task text before saving")
+        capture("daily-task-input-typed-light")
         taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: taskText.count))
-        waitForClearedNativeDraft("daily-task-input", "Deleting a native draft must clear it")
+        assertNativeDraftValue("daily-task-input", equals: "", "Deleting a native draft must clear it")
         capture("daily-task-input-first-cleared-light")
         let emojiDraft = "🧩 Идея для интерфейса"
         taskField.typeText(emojiDraft)
-        XCTAssertEqual(taskField.value as? String, emojiDraft,
-                       "Rapid native input must preserve emoji and Cyrillic together")
+        assertNativeDraftValue("daily-task-input", equals: emojiDraft,
+                               "Rapid native input must preserve emoji and Cyrillic together")
         capture("daily-task-input-emoji-light")
         taskField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: emojiDraft.count))
-        waitForClearedNativeDraft("daily-task-input", "Deleting an emoji draft must clear it")
+        assertNativeDraftValue("daily-task-input", equals: "", "Deleting an emoji draft must clear it")
         capture("daily-task-input-cleared-light")
         taskField.typeText(taskText)
-        XCTAssertEqual(taskField.value as? String, taskText)
+        assertNativeDraftValue("daily-task-input", equals: taskText,
+                               "The exact task draft must be restored before saving")
 #endif
         app.buttons["save-daily-task"].tap()
         let task = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", taskText)).firstMatch
