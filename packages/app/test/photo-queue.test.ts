@@ -19,6 +19,32 @@ async function fixture() {
   return { photos, first, second, open };
 }
 
+test("each photo passes directly from pending to confirmed even when both receipts share a timestamp", async t => {
+  const { photos, first, second } = await fixture();
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    const id = url.split("/").pop()!;
+    return Response.json({ asset: { id, mimeType: "image/png", size: (options.body as ArrayBuffer).byteLength } });
+  });
+
+  // Observers use a separate server lookup for IDs absent from both sets.
+  const unaccounted = new Set<string>();
+  const stop = photos.subscribe(() => {
+    const { items, confirmed } = photos.snapshot().uploads;
+    for (const id of [first, second]) {
+      if (!items.has(id) && !confirmed.has(id)) unaccounted.add(id);
+    }
+  });
+  await photos.sync();
+  stop();
+  const { items, confirmed, lastConfirmed } = photos.snapshot().uploads;
+  assert.equal(items.size, 0);
+  assert.deepEqual([...confirmed], [first, second]);
+  assert.equal(lastConfirmed, now);
+  assert.equal(unaccounted.size, 0);
+});
+
 test("a 503 on one photo leaves only that photo queued across automatic and manual retries", async t => {
   const { photos, first, second, open } = await fixture();
   const calls: string[] = [];

@@ -124,16 +124,18 @@ export class Photos {
     const error = uploads.unreadable || [...uploads.items.values()].some(isUploadIssue);
     if (!refresh && uploads.checked === this.state.uploads.checked &&
         uploads.unreadable === this.state.uploads.unreadable &&
+        uploads.confirmed === this.state.uploads.confirmed &&
         uploads.lastConfirmed === this.state.uploads.lastConfirmed && pending === this.state.pending &&
         [...uploads.items].every(([id, state]) => this.state.uploads.items.get(id) === state)) return;
     this.state = { uploads, pending, error, generation: this.state.generation + (refresh ? 1 : 0) };
     this.listeners.forEach(fn => fn());
   }
-  private maintain(change: (ids: Set<string>) => void) {
+  private maintain(id: string, action: "enqueue" | "confirm") {
     const key = this.prefix + "pending";
     const update = (raw: string | null) => {
       const ids = queue(raw);
-      change(ids);
+      if (action === "confirm") ids.delete(id);
+      else ids.add(id);
       return JSON.stringify([...ids]);
     };
     const work = this.saving.then(async () => {
@@ -143,7 +145,10 @@ export class Photos {
         result = update(await this.storage.getItem(key));
         await this.storage.setItem(key, result);
       }
-      this.set(uploadList(this.state.uploads, queue(result)));
+      // Only publish the receipt once the journal is durable. A subscriber
+      // must never see a successful photo as neither pending nor confirmed.
+      const uploads = uploadList(this.state.uploads, queue(result));
+      this.set(action === "confirm" ? changeUpload(uploads, id, "confirmed") : uploads);
     });
     this.saving = work.catch(() => {});
     return work;
@@ -159,7 +164,7 @@ export class Photos {
     const previous = sharedId ? await this.storage.getItem(this.prefix + id) : null;
     if (previous && previous !== data) throw new Error("Эта фотография уже существует.");
     if (!previous) await this.storage.setItem(this.prefix + id, data);
-    if (!this.env.offline) await this.maintain((ids) => ids.add(id));
+    if (!this.env.offline) await this.maintain(id, "enqueue");
     return id;
   }
   private request(id: string, method: "PUT" | "GET", data?: string) {
@@ -245,8 +250,7 @@ export class Photos {
           return;
         }
         try {
-          await this.maintain(items => items.delete(id));
-          this.set(changeUpload(this.state.uploads, id, "confirmed"));
+          await this.maintain(id, "confirm");
         } catch {
           this.set(changeUpload(this.state.uploads, id, "journal"));
           return;
