@@ -130,6 +130,36 @@ test("A held note can be reordered, nested, taken out and linked without opening
   await expect(noteEditor(page).locator("h1")).toHaveText("Север", { timeout: 45000 });
 });
 
+test("Phone note actions release the keyboard and preserve the editor and its caret", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "The mobile document menu shares the keyboard viewport");
+  const key = await seed(page, "Север");
+  await open(page);
+  await page.getByTestId("nav-notes").click();
+  await expectSettledMobilePage(page, "notes");
+  await page.getByTestId("note-" + key).first().click();
+  const frame = page.locator('iframe[data-note-id="' + key + '"]');
+  const html = frame.contentFrame().locator("html");
+  const editor = noteEditor(page);
+  const title = editor.locator("h1");
+  await expect(title).toHaveText("Север", { timeout: 45000 });
+  await title.click();
+  await page.keyboard.press("End");
+  await page.keyboard.insertText("!");
+  await expect(title).toHaveText("Север!");
+  await page.keyboard.press("ArrowLeft");
+  const document = await frame.getAttribute("srcdoc");
+  await page.getByTestId("note-more").click();
+  await expect(html).toHaveAttribute("data-active", "false");
+  await expect(page.getByTestId("delete-note")).toBeInViewport({ ratio: 1 });
+  await shot(page, info, "actions-after-typing");
+  await page.getByRole("button", { name: "Закрыть меню", exact: true }).click({ position: { x: 4, y: 120 } });
+  await expect(html).toHaveAttribute("data-active", "true");
+  await expect(frame).toHaveAttribute("srcdoc", document!);
+  await editor.focus();
+  await page.keyboard.insertText("ный");
+  await expect(title).toHaveText("Северный!");
+});
+
 test("Finger movement chooses between a normal swipe, a cancelled lift and a drop into a note", async ({ page, browserName }, info) => {
   test.skip(browserName !== "chromium", "This case sends touchscreen packets through Chromium.");
   const id = (value: string) => page.getByTestId(value);

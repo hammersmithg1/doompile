@@ -1405,7 +1405,7 @@ final class PreviewTests: XCTestCase {
         // The first usable AX tree in 49058050338 arrived ~35 s after
         // launch() returned on a cold Simulator. Keep the overall budget.
 #if os(iOS)
-        require(control("nav-daily"), "Daily navigation", timeout: 40)
+        require(app.buttons["nav-daily"], "Daily navigation", timeout: 40)
 #else
         require(control("nav-daily"), "Daily navigation")
 #endif
@@ -3275,8 +3275,9 @@ final class PreviewTests: XCTestCase {
 
     func testTaskSearchPreview() {
 #if os(iOS)
-        // 108 s on a cold Simulator with one task, now with another input.
-        executionTimeAllowance = 165
+        // 50952144977 took 180.5 s including the reset after both
+        // tasks, search, a theme change and a cold launch.
+        executionTimeAllowance = 240
 #endif
         func saveTask() {
             // After typing, three separate AX lookups consumed the entire
@@ -4317,6 +4318,11 @@ final class PreviewTests: XCTestCase {
             replace(changed, sample: theme)
             app.buttons["note-more"].tap()
             require(app.buttons["note-history"], "version history")
+            // Replacing text leaves WebKit focused. Both actions below
+            // Move must be usable immediately, without scrolling the menu.
+            require(app.buttons["delete-note"], "the bottom action after keyboard dismissal")
+            XCTAssertFalse(app.keyboards.firstMatch.exists)
+            capture("preview-history-menu-\(theme)")
             app.buttons["note-history"].tap()
             let previous = app.buttons.matching(NSPredicate(
                 format: "identifier BEGINSWITH %@ AND label ENDSWITH %@", "history-version-", ". " + title)).firstMatch
@@ -4693,6 +4699,11 @@ final class PreviewTests: XCTestCase {
 
     /// Delete through an adjacent heading in the actual daily WebView.
     func testMessageBoundaryPreview() {
+#if os(iOS)
+        // 50953986500 verified the returned message but needed 136 s
+        // through a cold relaunch with the isolated account cleared.
+        executionTimeAllowance = 180
+#endif
         resetWorkspaceAfterTest = true
         launch(dark: false, reset: true, awaitDailyEditor: false)
         let message = "Письмо"

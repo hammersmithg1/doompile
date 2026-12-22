@@ -23,7 +23,13 @@ final class NotesTests: XCTestCase {
         app.launchArguments = ["--doompile-review", dark ? "--doompile-dark" : "--doompile-light"]
         if reset { app.launchArguments.append("--doompile-reset") }
         app.launch()
+#if os(iOS)
+        // The first snapshot on a cold Simulator can take over 15 s even
+        // with Daily on screen. Resolve just the navigation button.
+        waitForInteraction(app.buttons["nav-daily"], readyTimeout: 40)
+#else
         waitForInteraction(control("nav-daily"))
+#endif
         if notes {
             control("nav-notes").tap()
             waitForInteraction(app.buttons["create-note"])
@@ -58,10 +64,10 @@ final class NotesTests: XCTestCase {
 #endif
     }
 
-    private func waitForInteraction(_ element: XCUIElement) {
+    private func waitForInteraction(_ element: XCUIElement, readyTimeout: TimeInterval = 15) {
         XCTAssertTrue(element.waitForExistence(timeout: 45))
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: element)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: readyTimeout), .completed)
         XCTAssertFalse(app.staticTexts["redbox-error"].exists)
     }
 

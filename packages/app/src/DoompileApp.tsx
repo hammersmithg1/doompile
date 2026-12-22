@@ -749,7 +749,10 @@ export function DoompileApp(props: DoompileAppProps) {
                       onChild: () => follow(),
                       dark,
                       autoFocus: fresh && active,
-                      active: interactive && !history,
+                      // Keyboard.dismiss() cannot resign the editor inside WKWebView.
+                      // Pause that document while its menu is open so the lower
+                      // actions fit without losing selection or reloading the note.
+                      active: interactive && !history && (desktop || !menu),
                       desktop,
                     })}
                   </View>
