@@ -194,13 +194,18 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         self.assertIn('-maximum-test-execution-time-allowance "$maximum"', self.source)
         self.assertRegex(self.source, r'Exercise selected native UI without compiling\n(?: *#.*\n)* *timeout-minutes: 12\n')
         limits = {('ios', 'meeting'): 300, ('ios', 'context'): 240, ('ios', 'history'): 300,
-                  ('ios', 'daily'): 240, ('ios', 'both'): 240,
+                  ('ios', 'daily'): 240, ('ios', 'both'): 240, ('ios', 'photo'): 300,
                   ('ios', 'integrations'): 240, ('ios', 'library'): 240}
         driver = (WORKFLOW.parents[2] / 'apps/native/PreviewTests.swift').read_text()
         daily = driver.split('func testDailyPreview() {', 1)[1].split('\n    }', 1)[0]
         self.assertIn('resetWorkspaceAfterTest = true', daily)
         ios_budget = daily.split('#if os(iOS)', 1)[1].split('#endif', 1)[0]
         self.assertIn('executionTimeAllowance = 240', ios_budget)
+        # xcodebuild clamps individual XCTest allowances, including cleanup.
+        photo = driver.split('func testPhotoPreview() throws {', 1)[1].split('#endif', 1)[0]
+        recovery = driver.split('func testPhotoRecoveryPreview() {', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('executionTimeAllowance = 240', photo)
+        self.assertIn('executionTimeAllowance = 300', recovery)
         for platform, scenario in CASES:
             with self.subTest(platform=platform, scenario=scenario):
                 cap = subprocess.check_output(
