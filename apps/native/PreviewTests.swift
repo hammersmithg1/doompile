@@ -1514,11 +1514,15 @@ final class PreviewTests: XCTestCase {
         )).firstMatch
         require(proceed, "the keyboard introduction Continue button")
         proceed.tap()
-        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !introduction.exists
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 8), .completed,
-                       "The system keyboard introduction must close before typing")
+        func dismissed(within seconds: TimeInterval) -> Bool {
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !introduction.exists }, object: nil)
+            return XCTWaiter.wait(for: [gone], timeout: seconds) == .completed
+        }
+        // A fresh system keyboard can highlight Continue on the first tap
+        // but keep the same QuickPath prompt over the keys.
+        if dismissed(within: 3) { return }
+        if introduction.exists && proceed.exists && proceed.isHittable { proceed.tap() }
+        XCTAssertTrue(dismissed(within: 5), "QuickPath must close before typing")
     }
 #endif
 

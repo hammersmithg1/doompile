@@ -1,6 +1,9 @@
 import XCTest
 import CoreGraphics
 import ImageIO
+#if os(iOS)
+import UIKit
+#endif
 #if os(macOS)
 import AppKit
 #endif
@@ -89,13 +92,16 @@ final class NotesTests: XCTestCase {
         add(attachment)
     }
 
+    private func decodedImage(_ screenshot: XCUIScreenshot) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
     /// AX existence does not establish that React Native has painted the bundled image.
     /// Require glyph/background contrast across the whole wordmark: a centered blank
     /// square can have global contrast while both outside thirds are still empty.
-    private func wordmarkContrast(_ screenshot: XCUIScreenshot, minimumWidth: Int = 40) -> [Int]? {
-        guard let source = CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-              image.width >= max(3, minimumWidth), image.height >= 8 else { return nil }
+    private func wordmarkContrast(_ image: CGImage?, minimumWidth: Int = 40) -> [Int]? {
+        guard let image, image.width >= max(3, minimumWidth), image.height >= 8 else { return nil }
         let width = image.width
         let height = image.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -129,22 +135,37 @@ final class NotesTests: XCTestCase {
     private func waitForBrandImage(file: StaticString = #filePath, line: UInt = #line) {
 #if os(iOS)
         let wordmark = app.images["Doompile"].firstMatch
+        let bounds = app.frame
+        var crop: CGImage?
+        var pixels = CGRect.zero
         var contrast: [Int]?
         let painted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard wordmark.exists, !wordmark.frame.isEmpty else { return false }
-            contrast = self.wordmarkContrast(wordmark.screenshot())
+            // On a cold launch RN can replace the AX image between resolving it
+            // and taking its screenshot. Read its geometry once, then sample the
+            // actual pixels of the stable application window.
+            guard let frame = try? wordmark.snapshot().frame, !frame.isEmpty,
+                  !bounds.isEmpty, bounds.contains(frame),
+                  let screen = self.decodedImage(self.app.screenshot()) else { return false }
+            let sx = CGFloat(screen.width) / bounds.width, sy = CGFloat(screen.height) / bounds.height
+            pixels = CGRect(x: ((frame.minX - bounds.minX) * sx).rounded(),
+                            y: ((frame.minY - bounds.minY) * sy).rounded(),
+                            width: (frame.width * sx).rounded(), height: (frame.height * sy).rounded())
+            let extent = CGRect(x: 0, y: 0, width: CGFloat(screen.width), height: CGFloat(screen.height))
+            guard !pixels.isEmpty, extent.contains(pixels) else { return false }
+            crop = screen.cropping(to: pixels)
+            contrast = self.wordmarkContrast(crop)
             return contrast?.allSatisfy { $0 >= 48 } == true
         }, object: nil)
         let result = XCTWaiter.wait(for: [painted], timeout: 15)
         if result != .completed {
             capture("brand-image-not-painted")
-            if wordmark.exists {
-                let image = XCTAttachment(screenshot: wordmark.screenshot())
+            if let crop {
+                let image = XCTAttachment(image: UIImage(cgImage: crop))
                 image.name = "brand-image-crop"
                 image.lifetime = .keepAlways
                 add(image)
             }
-            let diagnostics = XCTAttachment(string: "Wordmark contrast by thirds: \(String(describing: contrast))\n\(app.debugDescription)")
+            let diagnostics = XCTAttachment(string: "Wordmark crop \(pixels), contrast by thirds: \(String(describing: contrast))\n\(app.debugDescription)")
             diagnostics.name = "brand-image-diagnostics"
             diagnostics.lifetime = .keepAlways
             add(diagnostics)
@@ -202,7 +223,7 @@ final class NotesTests: XCTestCase {
             guard navigationIcon.exists, !navigationIcon.frame.isEmpty else { return false }
             // The desktop chrome button is 36pt wide; one pixel per third is
             // sufficient here. Keep the larger default for the brand wordmark.
-            contrast = self.wordmarkContrast(navigationIcon.screenshot(), minimumWidth: 3)
+            contrast = self.wordmarkContrast(self.decodedImage(navigationIcon.screenshot()), minimumWidth: 3)
             // On a light button, the pale stale template has almost no contrast;
             // the correctly re-tinted sidebar icon has contrasting dark ink.
             return contrast?.contains { $0 >= 96 } == true
@@ -382,10 +403,15 @@ final class NotesTests: XCTestCase {
         )).firstMatch
         waitForInteraction(proceed)
         proceed.tap()
-        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !introduction.exists
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed)
+        func dismissed(within seconds: TimeInterval) -> Bool {
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !introduction.exists }, object: nil)
+            return XCTWaiter.wait(for: [gone], timeout: seconds) == .completed
+        }
+        // A fresh system keyboard can highlight Continue on the first tap
+        // but keep the same QuickPath prompt over the keys.
+        if dismissed(within: 3) { return }
+        if introduction.exists && proceed.exists && proceed.isHittable { proceed.tap() }
+        XCTAssertTrue(dismissed(within: 7), "QuickPath must close before typing")
     }
 #endif
 
