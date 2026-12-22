@@ -7,6 +7,7 @@ import { TextSelection } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
 import { blocksFromText, createBlockDocument } from './content';
 import { installLinks, PlainLinks } from './link-preview';
+import { installMentions } from './mention';
 import { installEndTap } from './end-tap';
 import { installSourceNavigation } from './source-navigation';
 import { noteView } from './note-view';
@@ -252,14 +253,18 @@ if (!readOnly && !options.embedded) {
   installEndTap(editor, resumeDraft);
   installSourceNavigation(editor, () => active);
 }
-const dismissLink = installLinks(() => active, href => send({ type: 'url-open', documentToken, href }));
+const dismissMention = !readOnly && !options.embedded
+  ? installMentions(editor, action => { if (active) send({ type: 'note-action', documentToken, ...action }); })
+  : undefined;
+const dismissLink = installLinks(() => active, href => send({ type: 'url-open', documentToken, href }),
+  dismissMention ? id => send({ type: 'note-action', documentToken, action: 'open', id }) : undefined);
 // ProseMirror consumes every Escape before a key can bubble. Handle it in
 // the view, and also at document level for standalone controls and menus.
 function handleEscape(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.defaultPrevented || !active || event.repeat ||
       event.isComposing || event.keyCode === 229 || editor.view.composing ||
       event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
-  if (dismissLink() || controls?.dismissLayer()) return true;
+  if (dismissMention?.() || dismissLink() || controls?.dismissLayer()) return true;
   if (!options.collapseDraft || options.embedded || !editor.isEditable || !documentToken) return false;
   send({ type: 'collapse-draft', documentToken });
   return true;

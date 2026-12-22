@@ -31,7 +31,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
-        RCTLinkingManager.getUrlEventHandler(event, withReplyEvent: reply)
+        // A cold launch reaches the delegate before React has a URL listener.
+        if let value = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
+           let url = URL(string: value),
+           (url.scheme == "doompile" && ["note", "notes"].contains(url.host ?? "")) || url.path.hasPrefix("/notes/") {
+            InboxRoutes.shared.open("link:" + value)
+        } else {
+            RCTLinkingManager.getUrlEventHandler(event, withReplyEvent: reply)
+        }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

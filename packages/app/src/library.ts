@@ -1,6 +1,8 @@
 import { currentTask, inlineStatus, pageChanges, pageTask, statusAfter, taskOriginKey, taskStates, type TaskStatus } from "./task-pages";
 import { inTrash } from "./trash";
+import { compareTree } from "./note-order";
 import type { JSONContent } from "@tiptap/core";
+import { mentionTitle } from "../../editor/src/note-context";
 import {
   dailyNoteDate,
   dateFromKey,
@@ -14,6 +16,7 @@ import type { NoteSummary } from "./types";
 import { eventForNote } from "./agenda";
 import { isBlockDocument, noteDocument } from "../../editor/src/content";
 import { noteProperties, type NoteProperty } from "./properties";
+import { personAliases, type Assignment } from "./person-model";
 
 export type Task = {
   key: string;
@@ -34,7 +37,7 @@ export type Task = {
   canRename: boolean;
   sourceDay: string | null;
 };
-export type TaskPatch = { status?: TaskStatus; sourceUrl?: string | null; text?: string; checked?: boolean; date?: string | null; pinned?: boolean };
+export type TaskPatch = { status?: TaskStatus; sourceUrl?: string | null; text?: string; checked?: boolean; date?: string | null; pinned?: boolean; assignment?: Assignment };
 export type Scope = "all" | "notes" | "days" | "meetings" | "tasks" | "photos" | "voice" | "favorites";
 export const scopes: Record<Scope, string> = {
   all: "Все",
@@ -64,13 +67,16 @@ export function propertyText(field: NoteProperty, notes?: ReadonlyMap<string, No
   return String(field.value);
 }
 const propertySearch = (note: Note, notes?: ReadonlyMap<string, Note>) =>
-  noteProperties(note).map((field) => [field.name, propertyText(field, notes)].join(" ")).join(" ");
+  noteProperties(note).map((field) => {
+    const target = field.kind === "note" && field.value ? notes?.get(field.value) : undefined;
+    return [field.name, propertyText(field, notes), ...(target ? personAliases(target) : [])].join(" ");
+  }).join(" ");
 const ownText = (node: JSONContent) =>
   documentText({
     ...node,
     content: node.content?.filter((child) => child.type !== "taskList"),
   }).trim();
-export type Source = { task: Pick<Task, "path" | "text" | "taskId"> } | { query: string } | { captureId: string } | { assetId: string };
+export type Source = { task: Pick<Task, "path" | "text" | "taskId"> } | { query: string } | { captureId: string } | { assetId: string } | { meetingId: string };
 export type OpenSource = (id: string, source?: Source) => void;
 
 /** Locate blocks against the document that the editor actually opens. For
@@ -99,7 +105,12 @@ export function sourcePath(note: Note, source: Source): number[] | undefined {
   let found: number[] | undefined;
   let score = 0;
   function walk(node: JSONContent, path: number[]) {
-    if ("captureId" in source || "assetId" in source) {
+    if ("meetingId" in source) {
+      if (node.type === "meeting" && node.attrs?.id === source.meetingId) {
+        found = path;
+        return;
+      }
+    } else if ("captureId" in source || "assetId" in source) {
       if ("captureId" in source ? node.attrs?.captureId === source.captureId :
         node.attrs?.photoId === source.assetId || node.attrs?.audioId === source.assetId) {
         found = path;
@@ -162,12 +173,16 @@ function indexNote(note: Note) {
   if (noteIsFavorite(note)) types.add("favorites");
   if (event) types.add("meetings");
   const extra: string[] = [];
+  const mentions = new Set<string>();
   function visit(node: JSONContent, path: string, daily: boolean) {
     if (node.type === "meeting") types.add("meetings");
     if (node.type === "audio" || (node.type === "meeting" && node.attrs?.audioId)) types.add("voice");
     if (node.type === "photo") types.add("photos");
-    for (const mark of node.marks ?? [])
-      if (mark.type === "link" && typeof mark.attrs?.href === "string") extra.push(mark.attrs.href);
+    for (const mark of node.marks ?? []) {
+      if (mark.type !== "link" || typeof mark.attrs?.href !== "string") continue;
+      if (mark.attrs.title === mentionTitle) mentions.add(mark.attrs.href);
+      else extra.push(mark.attrs.href);
+    }
     if (node.type === "taskItem") {
       const text = ownText(node);
       if (text)
@@ -209,6 +224,7 @@ function indexNote(note: Note) {
     note,
     title: source,
     body: full,
+    mentions,
     preview,
     titleKey: normalize(source),
     bodyKey: normalize(full),
@@ -438,6 +454,7 @@ export function noteTree(notes: NoteSummary[], collapsed: Set<string>) {
     group.push(n);
     groups.set(parent, group);
   }
+  for (const siblings of groups.values()) siblings.sort(compareTree);
   const visited = new Set<string>();
   const entries: { note: NoteSummary; depth: number; branch: boolean }[] = [];
   const visit = (root: NoteSummary) => {

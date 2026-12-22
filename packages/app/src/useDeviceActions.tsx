@@ -54,7 +54,11 @@ export function useDeviceActions(ready: boolean, open: (action: string, text?: s
     let alive = true;
     const link = (url: string | null) => {
       const value = captureLink(url);
-      if (!alive || value === null) return;
+      if (!alive) return;
+      if (value === null) {
+        if (url && url.length < 512) navigate.current("link:" + url);
+        return;
+      }
       if (value) setIncoming(value);
       else navigate.current("capture");
     };

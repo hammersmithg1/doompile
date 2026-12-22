@@ -76,6 +76,14 @@ final class PreviewTests: XCTestCase {
                 "identifier MATCHES %@", "note-[0-9a-f-]{36}")).count, 0,
                            "The same-owner reset must remove this case's own notes")
             app.terminate()
+#if os(iOS) && targetEnvironment(simulator)
+            if app.launchEnvironment["DOOMPILE_REVIEW_CALENDAR_EVENT"] != nil {
+                app.resetAuthorizationStatus(for: .calendar)
+            }
+            if name.contains("testPeoplePreview") {
+                app.resetAuthorizationStatus(for: .contacts)
+            }
+#endif
         }
         let timing = XCTAttachment(string: String(format: "Elapsed: %.2f seconds", Date().timeIntervalSince(startedAt)))
         timing.name = "preview-duration"
@@ -1385,7 +1393,12 @@ final class PreviewTests: XCTestCase {
         return field
     }
 
-    private func launch(dark: Bool, reset: Bool = false, awaitDailyEditor: Bool = true) {
+    private func launch(dark: Bool, reset: Bool = false, awaitDailyEditor: Bool = true, calendar: Bool = false) {
+        if calendar {
+            app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] =
+                "doompile:v2:https://preview.invalid:calendar:" + UUID().uuidString.lowercased()
+            app.launchEnvironment["DOOMPILE_REVIEW_CALENDAR_EVENT"] = "Планёрка"
+        }
         app.launchArguments = ["--doompile-review", dark ? "--doompile-dark" : "--doompile-light"]
         if reset { app.launchArguments.append("--doompile-reset") }
         app.launch()
@@ -2396,11 +2409,11 @@ final class PreviewTests: XCTestCase {
         let y = row.frame.midY
         let eventY = event.frame.midY
         let lead = row.coordinate(withNormalizedOffset: CGVector(dx: 0.17, dy: 0.5))
-        lead.press(forDuration: 0.08, thenDragTo: lead.withOffset(CGVector(dx: 137, dy: -45)),
+        lead.press(forDuration: 0.08, thenDragTo: lead.withOffset(CGVector(dx: 95, dy: -30)),
                    withVelocity: .slow, thenHoldForDuration: 0.22)
-        let complete = control("swipe-right")
-        require(complete, "the task can still be completed")
-        XCTAssertEqual(complete.label, "Выполнить")
+        let pin = control("swipe-right")
+        require(pin, "the task can be pinned with the same gesture as a note")
+        XCTAssertEqual(pin.label, "Закрепить")
         XCTAssertEqual(row.frame.midY, y, accuracy: 1)
         XCTAssertEqual(event.frame.midY, eventY, accuracy: 1)
         XCTAssertFalse(control("save-task").exists)
@@ -2410,7 +2423,7 @@ final class PreviewTests: XCTestCase {
                     withVelocity: .slow, thenHoldForDuration: 0.22)
         let edit = control("swipe-left")
         require(edit, "only the meeting's parameters")
-        XCTAssertFalse(complete.exists)
+        XCTAssertFalse(pin.exists)
         XCTAssertFalse(control("meeting-title").exists)
         XCTAssertEqual(row.frame.midY, y, accuracy: 1)
         XCTAssertEqual(event.frame.midY, eventY, accuracy: 1)
@@ -2427,8 +2440,13 @@ final class PreviewTests: XCTestCase {
         app.buttons["Закрыть"].firstMatch.tap()
         require(event, "unchanged meeting after cancelling properties")
         let properties = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "actions-task-")).firstMatch
+#if os(iOS)
+        XCTAssertFalse(properties.exists)
+        row.press(forDuration: 0.68)
+#else
         require(properties, "task properties without a drag")
         properties.tap()
+#endif
         require(control("task-status-todo"), "current status")
         require(control("save-task"), "save the properties")
         capture("preview-plan-task-properties-dark")
@@ -2870,6 +2888,347 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
+    /// Use the actual keyboard, not an imported database, and keep the
+    /// finger down long enough that a context menu would previously win.
+    func testTreeDragPreview() {
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-notes")
+        func row(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier MATCHES %@ AND label == %@",
+                "note-[0-9a-f-]{36}", title)).firstMatch
+        }
+        let project = "Север"
+        let child = "Макеты"
+        for title in [project, child] {
+            tapControl("create-note")
+            let document = requireDocument("the new note")
+            document.tap()
+            enter(title, in: document)
+            assertDocumentValue(title, in: document)
+#if os(iOS)
+            tapControl("back-to-notes")
+#endif
+            require(row(title), "new note in tree")
+        }
+        let source = row(child)
+        let parent = row(project)
+        XCTAssertLessThan(source.frame.midY, parent.frame.midY)
+        capture("preview-tree-aligned-light")
+        func move(_ from: XCUIElement, _ to: XCUIElement, at y: CGFloat) {
+            let start = from.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: 0.5))
+            let end = to.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: y))
+#if os(iOS)
+            start.press(forDuration: 0.72, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.36)
+#else
+            start.click(forDuration: 0.55, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.36)
+#endif
+            XCTAssertFalse(control("row-move").exists)
+            XCTAssertFalse(control("row-delete").exists)
+        }
+        move(source, parent, at: 0.88)
+        let reordered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            source.frame.midY > parent.frame.midY && abs(source.frame.minX - parent.frame.minX) < 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [reordered], timeout: 7), .completed, "lower edge reorders siblings")
+        capture("preview-tree-reordered-light")
+        move(source, parent, at: 0.5)
+        let nested = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            source.frame.minX > parent.frame.minX + 8
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [nested], timeout: 7), .completed, "center nests the note")
+        capture("preview-tree-nested-light")
+#if os(iOS)
+        source.press(forDuration: 0.64)
+#else
+        let action = control("actions-" + String(source.identifier.dropFirst("note-".count)))
+        source.hover()
+        require(action, "desktop action for a child")
+        action.tap()
+#endif
+        require(control("row-move"), "stationary hold or menu opens actions")
+        capture("preview-tree-menu-light")
+        tapControl("row-move")
+        tapControl("move-root")
+        let atRoot = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            source.frame.midY < parent.frame.midY && abs(source.frame.minX - parent.frame.minX) < 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [atRoot], timeout: 7), .completed)
+    }
+
+    func testBoardPreview() {
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-tasks")
+        tapControl("tasks-view-board")
+        require(control("board-add-todo"), "empty board")
+        capture("preview-board-empty-light")
+        tapControl("board-add-todo")
+        let text = "Согласовать бюджет"
+        let input = control("task-title")
+        require(input, "task title")
+        input.tap()
+        enter(text, in: input)
+        assertInput("task-title", equals: text)
+        tapControl("save-task")
+        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                    "board-task-", text)).firstMatch
+        require(card, "task on the board")
+        let board = control("tasks-board")
+        require(board, "board container")
+        capture("preview-board-todo-light")
+        let start = card.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.55))
+#if os(iOS)
+        // The next column peeks out at the right. Hold at the edge until
+        // the next column has scrolled into reach, then release the card.
+        let end = board.coordinate(withNormalizedOffset: CGVector(dx: 0.89, dy: 0.38))
+        start.press(forDuration: 0.74, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.18)
+#else
+        let next = control("column-doing")
+        require(next, "the middle column")
+        let end = next.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.42))
+        start.click(forDuration: 0.52, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.24)
+#endif
+#if os(iOS)
+        let count = ("jump-doing", "В работе, 1")
+#else
+        let count = ("board-count-doing", "1")
+#endif
+        let moved = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@",
+            count.0, count.1)).firstMatch
+        XCTAssertTrue(moved.waitForExistence(timeout: 8), "Drop persisted the in-progress status")
+        XCTAssertFalse(control("save-task").exists)
+        capture("preview-board-doing-light")
+        app.terminate()
+        launch(dark: true, awaitDailyEditor: false)
+        tapControl("nav-tasks")
+        require(control("tasks-board"), "local board preference after relaunch")
+#if os(iOS)
+        tapControl("jump-doing")
+#endif
+        require(card, "saved card in dark mode")
+        capture("preview-board-restored-dark")
+        tapControl("tasks-view-list")
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                    "open-task-", text)).firstMatch
+        require(row, "the same task on the list")
+        require(app.staticTexts["В работе"].firstMatch, "the saved status on the list")
+        capture("preview-board-list-dark")
+    }
+
+    /// One empty review account. Simulator exercises EventKit only in its
+    /// own temporary local calendar. macOS uses the isolated review adapter.
+    func testCalendarPreview() {
+#if os(iOS) && !targetEnvironment(simulator)
+        return
+#else
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false, calendar: true)
+        let day = dayKey()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'event-'"))
+        XCTAssertEqual(rows.count, 0)
+        func reveal(_ id: String) {
+            let item = control(id)
+            XCTAssertTrue(item.waitForExistence(timeout: 12))
+            let scroller = app.scrollViews.containing(.button, identifier: id).firstMatch
+            for _ in 0..<4 {
+                if item.isHittable { break }
+#if os(macOS)
+                scroller.scroll(byDeltaX: 0, deltaY: -180)
+#else
+                scroller.swipeUp(velocity: .slow)
+#endif
+            }
+            tapControl(id)
+        }
+        func settings() {
+#if os(macOS)
+            tapControl("nav-profile")
+#else
+            let search = control("nav-search")
+            require(search, "profile via the navigation bar")
+            search.press(forDuration: 0.9)
+#endif
+            reveal("calendar-settings")
+        }
+        func closeSheet() {
+            let close = app.buttons["Закрыть"].firstMatch
+            require(close, "dismiss calendar details")
+            close.tap()
+        }
+        func backToDaily() {
+#if os(macOS)
+            tapControl("nav-daily")
+#else
+            tapControl("back-to-notes")
+#endif
+        }
+
+        settings()
+        require(control("calendar-connect"), "the opt-in explanation before requesting access")
+        capture("preview-calendar-connect-light")
+        tapControl("calendar-connect")
+#if targetEnvironment(simulator)
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        if alert.waitForExistence(timeout: 5) {
+            let text = ([alert.label] + alert.staticTexts.allElementsBoundByIndex.map { $0.label }).joined(separator: " ")
+            guard text.localizedCaseInsensitiveContains("Doompile"),
+                  text.localizedCaseInsensitiveContains("calendar") || text.localizedCaseInsensitiveContains("календар") else {
+                return XCTFail("Unexpected permission request during calendar preview")
+            }
+            let grant = alert.buttons.matching(NSPredicate(format:
+                "label BEGINSWITH[c] %@ OR label CONTAINS[c] %@",
+                "Allow Full Access", "полный доступ")).firstMatch
+            XCTAssertTrue(grant.waitForExistence(timeout: 5))
+            grant.tap()
+        }
+#endif
+        tapControl("calendar-target-0")
+        require(control("calendar-titles"), "the optional meeting name sharing preference")
+        capture("preview-calendar-target-light")
+        closeSheet()
+        tapControl("nav-daily")
+        let fixture = rows.matching(NSPredicate(format: "label CONTAINS %@", "Планёрка")).firstMatch
+        require(fixture, "the only external appointment")
+        XCTAssertEqual(rows.count, 1)
+        capture("preview-calendar-incoming-light")
+        fixture.tap()
+        require(control("calendar-add-note"), "explicit note creation for an external event")
+        capture("preview-calendar-details-light")
+        tapControl("calendar-add-note")
+        requireDocument("the new, editable meeting note")
+        backToDaily()
+        require(fixture, "the calendar slot retained after taking notes")
+        XCTAssertEqual(rows.count, 1)
+        fixture.tap()
+        require(control("calendar-open-note"), "the same attached note")
+        closeSheet()
+
+        let title = "Обсуждение"
+        tapControl("add-meeting-" + day)
+        tapControl("meeting-title")
+        enter(title, in: control("meeting-title"))
+        assertInput("meeting-title", equals: title)
+#if os(iOS)
+        control("meeting-title").typeText("\n")
+#endif
+        tapControl("meeting-now")
+        tapControl("meeting-save")
+        tapControl("edit-event")
+        let duration = app.buttons["15 мин"].firstMatch
+        require(duration, "update the exported meeting in place")
+        duration.tap()
+        tapControl("meeting-save")
+        require(control("edit-event"), "the updated meeting")
+        backToDaily()
+        require(rows.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch,
+                "the local meeting, with no second slot for its export")
+        XCTAssertEqual(rows.count, 2)
+        settings()
+        // The Simulator adapter verifies EventKit's saved description has
+        // the precise note and meeting URL before acknowledging the write.
+        XCTAssertTrue(control("calendar-saved").waitForExistence(timeout: 12))
+        capture("preview-calendar-saved-light")
+        reveal("calendar-disconnect")
+        require(control("calendar-connect"), "the disconnected state")
+        closeSheet()
+        tapControl("nav-daily")
+        XCTAssertFalse(fixture.exists)
+        XCTAssertEqual(rows.count, 1, "The local meeting remains after disconnecting")
+#endif
+    }
+
+    /// Exercise the address book only on the isolated review Simulator.
+    /// No fixture is written to Contacts. The person belongs to this test's
+    /// disposable notes account and must remain usable with access disabled.
+    func testPeoplePreview() {
+#if os(iOS)
+        executionTimeAllowance = 180
+#endif
+        resetWorkspaceAfterTest = true
+        func fill(_ identifier: String, _ text: String) {
+            let field = control(identifier)
+            require(field, identifier)
+            field.tap()
+            enter(text, in: field)
+            assertInput(identifier, equals: text)
+        }
+        func closeSheet() {
+            let close = app.buttons["Закрыть"].firstMatch
+            require(close, "the current sheet's close button")
+            close.tap()
+        }
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-notes")
+        tapControl("people-button")
+#if os(iOS) && targetEnvironment(simulator)
+        XCTAssertTrue(control("contacts-off").waitForExistence(timeout: 10))
+        capture("preview-people-opt-in-light")
+        tapControl("contacts-toggle")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let index = control("contacts-index-ready")
+        let consent = NSPredicate(format:
+            "label IN %@ OR label BEGINSWITH[c] 'Allow Access to All ' OR label BEGINSWITH[c] 'Разрешить доступ ко всем '",
+            ["Continue", "Продолжить", "Allow", "Разрешить", "Allow Full Access", "Разрешить полный доступ",
+             "Allow Access to All Contacts", "Разрешить доступ ко всем контактам", "OK", "ОК"])
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            if index.exists { break }
+            let prompt = springboard.buttons.matching(consent).firstMatch
+            if prompt.exists && prompt.isHittable { prompt.tap(); continue }
+            // Some SDKs present the second consent step inside the app.
+            let choice = app.buttons.matching(consent).firstMatch
+            if choice.exists && choice.isHittable { choice.tap(); continue }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        XCTAssertTrue(index.waitForExistence(timeout: 4), "A permitted CNContactStore query must finish")
+        closeSheet()
+        let search = control("nav-search")
+        require(search, "long press for preferences")
+        search.press(forDuration: 0.9)
+        let toggle = control("contacts-toggle")
+        XCTAssertTrue(toggle.waitForExistence(timeout: 12))
+        if !toggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(control("contacts-granted").waitForExistence(timeout: 10))
+        capture("preview-contacts-settings-light")
+        tapControl("contacts-toggle")
+        XCTAssertTrue(control("contacts-off").waitForExistence(timeout: 10))
+        tapControl("nav-notes")
+        tapControl("people-button")
+        XCTAssertFalse(index.exists)
+#endif
+        let name = "Elena Preview"
+        let alias = "samplepath"
+        fill("person-search", name)
+        tapControl("person-create")
+        assertDocument(name)
+        tapControl("note-more")
+        tapControl("note-person")
+        tapControl("person-add-alias")
+        fill("person-alias-label", "Telegram")
+        fill("person-alias-value", alias)
+        capture("preview-person-alias-light")
+        tapControl("person-save-alias")
+        require(control("person-add-alias"), "the saved person's card")
+        closeSheet()
+        require(command("Изменить свойство Telegram"), "the alias stored as a regular note property")
+        waitForSaved()
+        capture("preview-person-note-light")
+        app.terminate()
+        launch(dark: true, awaitDailyEditor: false)
+        tapControl("nav-notes")
+        tapControl("people-button")
+        fill("person-search", alias)
+        let results = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                       "person-select-", name))
+        require(results.firstMatch, "a saved person found by alias after relaunch")
+        XCTAssertEqual(results.count, 1)
+        XCTAssertFalse(control("contacts-index-ready").exists)
+        capture("preview-person-search-dark")
+        results.firstMatch.tap()
+        require(command("Изменить свойство Telegram"), "the same ordinary note after relaunch", timeout: 45)
+    }
+
     func testTaskSearchPreview() {
 #if os(iOS)
         // 108 s on a cold Simulator with one task, now with another input.
@@ -2909,6 +3268,7 @@ final class PreviewTests: XCTestCase {
         enter("Купить билеты", in: field)
         assertInput("task-title", equals: "Купить билеты")
         saveTask()
+        tapControl("task-filters")
         tapControl("tasks-by-note")
         require(task, "the first task grouped without a source note")
         require(control("task-group-standalone"), "standalone tasks must not be filed into today")
@@ -3428,6 +3788,12 @@ final class PreviewTests: XCTestCase {
 #if os(iOS)
         let field = app.textViews["daily-composer"]
         require(field, "an enabled Inbox input on cold launch")
+        let atRest = control("composer-shell")
+        require(atRest, "resting composer")
+        let gap = app.frame.maxY - atRest.frame.maxY
+        XCTAssertGreaterThanOrEqual(gap, 7)
+        XCTAssertLessThanOrEqual(gap, 21, "avoid adding full bottom safe area and input padding twice")
+        capture("preview-daily-composer-rest-light")
         let keyboard = app.keyboards.firstMatch
         field.tap()
         dismissKeyboardIntroduction()

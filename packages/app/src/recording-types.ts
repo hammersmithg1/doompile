@@ -40,6 +40,8 @@ export type AudioPlayback = {
   positionMs: number;
 };
 export type EditorMediaState = {
+  mentionOrigin?: string;
+  mention?: import("../../editor/src/note-context").MentionResult;
   noteContext?: import("../../editor/src/note-context").NoteContext;
   recordingStartFailed?: boolean;
   reveal?: { key: string; path: number[] };

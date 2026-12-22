@@ -22,12 +22,24 @@ export type Plan = {
   except?: string[];
 };
 export type MeetingDraft = Plan & { title: string; agenda?: string };
+/** External appointments only live in the device calendar. Their optional
+ * minutes are ordinary notes and never own the external schedule. */
+export type CalendarSource = {
+  name: string;
+  start: number;
+  end: number;
+  allDay: boolean;
+  url?: string;
+  noteId?: string;
+  meetingId?: string;
+};
 export type Event = Plan & {
   note: Note;
   rootId: string;
   occurrence: string;
   title: string;
   virtual: boolean;
+  calendar?: CalendarSource;
 };
 
 /** Project a future slot without assigning a document until it is opened or changed. */
@@ -249,7 +261,10 @@ export function agendaIndex(notes: Note[]) {
   };
   return { on, nearby, series, events, before, seriesStartConflict };
 }
-export type AgendaIndex = ReturnType<typeof agendaIndex>;
+export type AgendaIndex = ReturnType<typeof agendaIndex> & {
+  /** Read an additional window while browsing without selecting a day. */
+  browseCalendar?: (month?: string) => void;
+};
 
 /** Match independently opened occurrences across devices, including offline. */
 export function slotId(rootId: string, date: string) {

@@ -1,12 +1,12 @@
-import { useDeferredValue, useEffect, useMemo, useState } from "react";
-import { Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { Keyboard, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { addDays, dailyNoteDate, localDateKey } from "./daily";
 import { SwipeScrollView } from "./SwipeActions";
 import { TaskActions, taskCheckInset } from "./PlanActions";
 import { CollapsingRows } from "./CollapsingRows";
 import { deadline, Segment, TaskCheck, TaskSheet } from "./TaskProperties";
-import { Action, Choice, controls, Field, LibraryHeader, Sheet } from "./Controls";
-import { Icon, IconButton, webA11y } from "./Ui";
+import { Action, Choice, controls, Field, Sheet } from "./Controls";
+import { haptic, Icon, IconButton, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import {
   dayLabel,
@@ -25,6 +25,9 @@ import {
 import type { NotesRepository } from "./repository";
 import { NoteActions, type NoteCommands } from "./NoteActions";
 import { eventForNote } from "./agenda";
+import { TaskBoard } from "./TaskBoard";
+import { assignedField } from "./person-model";
+import type { TaskStatus } from "./task-pages";
 
 function More({ colors, onPress }: { colors: AppColors; onPress: () => void }) {
   return <Action colors={colors} label="Показать ещё" onPress={onPress} icon="plus" />;
@@ -417,6 +420,8 @@ export function TaskPanel({
   today: string;
   active: boolean;
 }) {
+  const viewport = useWindowDimensions();
+  const compact = viewport.width < 380 * Math.max(viewport.fontScale, 1);
   const [filter, setFilter] = useState<Filter>("all");
   const [scope, setScope] = useState<TimeFilter>("any");
   const [filters, setFilters] = useState(false);
@@ -425,7 +430,30 @@ export function TaskPanel({
   const [limit, setLimit] = useState(60);
   const actions = useTaskActions(repository, onOpen);
   const { editing, setEditing, notice, setNotice } = actions;
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<TaskStatus | null>(null);
+  const [mode, setMode] = useState<"board" | "list">("list");
+  const [folderId, setFolderId] = useState("");
+  const [personId, setPersonId] = useState("");
+  const [pick, setPick] = useState<"folder" | "person">();
+  const preference = "doompile:prefs:tasks:" + repository.key;
+  const picked = useRef(false);
+  useEffect(() => {
+    let alive = true;
+    void repository.storage.getItem(preference).then(value => {
+      if (alive && !picked.current && (value === "board" || value === "list")) setMode(value);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [repository, preference]);
+  const switchView = (value: "board" | "list") => {
+    if (mode === value) return;
+    haptic();
+    picked.current = true;
+    setMode(value);
+    void repository.storage.setItem(preference, value).catch(() => {});
+  };
+  const board = mode === "board";
+  const add = (status: TaskStatus) => { setNotice(""); setAdding(status); };
+
   const [byNote, setByNote] = useState(false);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const deferred = useDeferredValue(query);
@@ -437,12 +465,20 @@ export function TaskPanel({
     const terms = termsFor(deferred);
     const groups = new Map<string, { label: string; tasks: Task[] }>();
     const counts = { all: 0, open: 0, done: 0 };
-    let total = 0;
+    const columns: Task[] = [];
+    const projects = new Map<string, string>();
+    const people = new Map<string, string>();
     for (const task of ordered) {
       const folder =
         !task.path && !notesById.get(task.noteId)?.content.attrs?.parentId
           ? standalone
           : folders.get(task.noteId) ?? standalone;
+      projects.set(folder.id, folder.label);
+      const field = task.pageId ? assignedField(notesById.get(task.pageId)) : null;
+      const assignee = field?.kind === "note" ? field.value : null;
+      if (assignee && notesById.has(assignee)) people.set(assignee, notesById.get(assignee)!.title || "Без имени");
+      if (folderId && folderId !== folder.id) continue;
+      if (personId && (personId === "none" ? !!assignee : personId !== assignee)) continue;
       const hit = taskSearchHit(
         task,
         terms,
@@ -461,15 +497,18 @@ export function TaskPanel({
       counts.all++;
       counts[task.checked ? "done" : "open"]++;
       if ((filter === "open" && task.checked) || (filter === "done" && !task.checked)) continue;
+      const parent = notesById.get(task.noteId)?.content.attrs?.parentId;
+      const owner = !task.path && parent ? notesById.get(parent) : undefined;
+      const row = owner && !hit.source ? { ...hit, source: owner.title.trim() || "Без названия" } : hit;
       const label = byNote ? folder.label : taskGroup(task, today);
       const key = byNote ? folder.id : label;
       const group = groups.get(key) ?? { label, tasks: [] };
-      group.tasks.push(hit);
+      group.tasks.push(row);
       groups.set(key, group);
-      total++;
+      columns.push(row);
     }
-    return { groups, counts, total };
-  }, [ordered, folders, filter, byNote, deferred, today, scope, notesById]);
+    return { groups, counts, total: columns.length, columns, projects, people };
+  }, [ordered, folders, filter, byNote, deferred, today, scope, notesById, personId, folderId]);
   const { counts, total } = list;
   const visible = [];
   let remaining = limit;
@@ -485,13 +524,15 @@ export function TaskPanel({
     visible.push({ key, label: group.label, count: group.tasks.length, items, folded });
     remaining -= Math.max(1, items.length);
   }
-  useEffect(() => setLimit(60), [filter, query, byNote, scope]);
+  useEffect(() => setLimit(60), [filter, query, byNote, scope, personId, folderId]);
   useEffect(() => {
     if (openDue && active) {
       setQuery("");
       setByNote(false);
       setFilter("open");
       setScope("overdue");
+      setPersonId("");
+      setFolderId("");
       setSearch(false);
       setCollapsed(new Set());
       clearOpenDue();
@@ -500,21 +541,61 @@ export function TaskPanel({
   const close = () => {
     Keyboard.dismiss();
     setEditing(null);
-    setAdding(false);
+    setAdding(null);
   };
   const reset = () => {
     setQuery("");
     setSearch(false);
     setScope("any");
+    setPersonId("");
+    setFolderId("");
     setFilter("all");
     setByNote(false);
     setCollapsed(new Set());
   };
+  const hasFilters = scope !== "any" || !!folderId || !!personId || filter !== "all";
+  const closeFilters = () => { setFilters(false); setPick(undefined); };
+  const currentPerson = personId === "none" ? "Без исполнителя" : list.people.get(personId) ?? "Исполнитель";
+  const currentFolder = list.projects.get(folderId) ?? "Заметка";
+  const statuses = (
+    <View style={[controls.row, { minHeight: 44, maxWidth: 470 }]} testID="tasks-count">
+      <Segment colors={colors} prefix="tasks" value={filter}
+        options={(Object.keys(taskScopes) as Filter[]).map(key => ({
+          key, label: taskScopes[key], count: counts[key],
+        }))}
+        onChange={key => {
+          setFilter(key);
+          setCollapsed(new Set());
+          if (filters) closeFilters();
+        }} />
+    </View>
+  );
   return (
-    <View style={controls.page}>
-      <LibraryHeader title="Задачи" createLabel="Новая задача" testID="new-task"
-        colors={colors} disabled={!repository.getSnapshot().ready}
-        create={() => { setNotice(""); setAdding(true); }}>
+    <View style={[controls.page, { maxWidth: 1280 }]}>
+      <View style={[controls.row, { paddingHorizontal: compact ? 14 : 21, gap: compact ? 4 : 9,
+        paddingVertical: viewport.width >= 900 ? 18 : 10 }]}>
+        {viewport.width >= 900 && <Text accessibilityRole="header"
+          style={[controls.pageTitle, { color: colors.text, marginRight: 22 }]}>Задачи</Text>}
+        <View style={[controls.row, { minHeight: 44, gap: compact ? 14 : 18, flexShrink: 1 }]}>
+          {(["list", "board"] as const).map(value => {
+            const selected = mode === value;
+            const label = value === "list" ? "Список" : "Доска";
+            const color = selected ? colors.text : colors.muted;
+            return (
+              <Pressable key={value} accessibilityRole="button" accessibilityLabel={label}
+                accessibilityState={{ selected }} {...webA11y({ pressed: selected })}
+                testID={"tasks-view-" + value} onPress={() => switchView(value)}
+                style={({ pressed }) => [controls.row, { minHeight: 44, flexShrink: 1, gap: 6, opacity: pressed ? .6 : 1 }]}>
+                {!compact && <Icon name={value === "list" ? "list" : "kanban"} size={18} color={color} />}
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.8}
+                  style={{ fontWeight: selected ? "600" : "500", fontSize: 16, flexShrink: 1, color }}>{label}</Text>
+                {selected && <View style={{ position: "absolute", bottom: 1, left: 0, right: 0, height: 3,
+                  borderRadius: 2, backgroundColor: colors.accent }} />}
+              </Pressable>
+            );
+          })}
+        </View>
+        <View style={{ flex: 1 }} />
           <IconButton
             name="search"
             label="Поиск по задачам"
@@ -526,14 +607,14 @@ export function TaskPanel({
               setQuery("");
             }}
           />
-      </LibraryHeader>
-      <SwipeScrollView
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        directionalLockEnabled
-        testID="tasks-list"
-        contentContainerStyle={styles.content}
-      >
+          <IconButton name="list-filter" label="Фильтры и группировка" testID="task-filters"
+            colors={colors} active={filters || hasFilters || (!board && byNote)}
+            onPress={() => { Keyboard.dismiss(); setFilters(true); }} />
+          <IconButton name="plus" label="Новая задача" testID="new-task" colors={colors}
+            disabled={!repository.getSnapshot().ready} onPress={() => add("todo")}
+            style={{ backgroundColor: colors.lime }} iconColor={colors.onLime} />
+      </View>
+      <View style={{ paddingHorizontal: 21, gap: 6, paddingBottom: 5 }}>
         {search && (
           <View style={{ marginBottom: 12 }}>
             <Field
@@ -548,59 +629,42 @@ export function TaskPanel({
             />
           </View>
         )}
-        <View style={[controls.row, { marginBottom: 6 }]} testID="tasks-count">
-          <Segment
-            colors={colors}
-            prefix="tasks"
-            value={filter}
-            options={(Object.keys(taskScopes) as Filter[]).map((key) => ({
-              key,
-              label: taskScopes[key],
-              count: counts[key],
-            }))}
-            onChange={(key) => {
-              setFilter(key);
-              setCollapsed(new Set());
-            }}
-          />
-          <IconButton
-            name="settings2"
-            label="Фильтр по сроку"
-            testID="task-filters"
-            colors={colors}
-            active={scope !== "any"}
-            onPress={() => {
-              Keyboard.dismiss();
-              setFilters(true);
-            }}
-          />
-        </View>
-        {scope !== "any" && (
-          <View style={[controls.wrap, { marginTop: 6 }]}>
-            <Choice colors={colors} label={timeScopes[scope]} icon="x" selected
-              testID="clear-task-date" onPress={() => setScope("any")} />
+          {!board && byNote && <Pressable accessibilityRole="button" testID="grouping-summary"
+            accessibilityLabel="Группировка по заметке" onPress={() => setFilters(true)}
+            style={[controls.row, { minHeight: 44, flexShrink: 1, gap: 4 }]}>
+            <Icon name="folder" size={16} color={colors.muted} />
+            <Text numberOfLines={1} style={{ fontSize: 13, flexShrink: 1, color: colors.muted }}>По заметке</Text>
+          </Pressable>}
+        {!board && statuses}
+        {(scope !== "any" || folderId || personId || (board && filter !== "all")) ? (
+          <View style={controls.wrap}>
+            {scope !== "any" && <Choice colors={colors} label={timeScopes[scope]} icon="x" selected
+              testID="clear-task-date" onPress={() => setScope("any")} />}
+            {!!folderId && <Choice colors={colors} label={currentFolder} icon="x" selected
+              testID="clear-task-folder" onPress={() => setFolderId("")} />}
+            {!!personId && <Choice colors={colors} label={currentPerson} icon="x" selected
+              testID="clear-task-person" onPress={() => setPersonId("")} />}
+            {board && filter !== "all" && <Choice colors={colors} label={taskScopes[filter]} icon="x" selected
+              testID="clear-task-status" onPress={() => setFilter("all")} />}
           </View>
-        )}
-        {(tasks.length > 1 || byNote) && (
-          <View style={[controls.wrap, { marginTop: 8, marginBottom: 4 }]}>
-            <Text style={[controls.caption, { color: colors.muted }]}>Группировка</Text>
-            <View style={{ minWidth: 201, flex: 1, maxWidth: 340 }}>
-              <View style={controls.row}>
-                <Segment colors={colors} prefix="tasks" value={byNote ? "by-note" : "by-date"}
-                  options={[{ key: "by-date", label: "По сроку" }, { key: "by-note", label: "По заметке" }]}
-                  onChange={mode => {
-                    setByNote(mode === "by-note");
-                    setCollapsed(new Set());
-                  }} />
-              </View>
-            </View>
-          </View>
-        )}
+        ) : null}
         {Boolean(notice) && (
           <Text accessibilityRole="alert" style={{ color: colors.danger }}>
             {notice}
           </Text>
         )}
+      </View>
+      {board && (total > 0 || (!hasFilters && !query.trim())) ? (
+        <TaskBoard tasks={list.columns} colors={colors} today={today} add={add}
+          edit={setEditing} open={actions.open} update={actions.update} />
+      ) : (
+      <SwipeScrollView
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        directionalLockEnabled
+        testID="tasks-list"
+        contentContainerStyle={styles.content}
+      >
         {visible.map(({ key, label, count, items, folded }) => (
           <View key={key}>
             <Pressable
@@ -667,8 +731,38 @@ export function TaskPanel({
         )}
         {more && <More colors={colors} onPress={() => setLimit((n) => n + 60)} />}
       </SwipeScrollView>
-      {active && filters && (
-        <Sheet colors={colors} title="Срок" close={() => setFilters(false)}>
+      )}
+      {active && filters && pick && (
+        <TaskFacet colors={colors} title={pick === "folder" ? "Заметка" : "Исполнитель"}
+          kind={pick} options={pick === "folder" ? list.projects : list.people} close={closeFilters}
+          onSelect={value => {
+            if (pick === "folder") setFolderId(value);
+            else setPersonId(value);
+            setCollapsed(new Set());
+            closeFilters();
+          }} />
+      )}
+      {active && filters && !pick && (
+        <Sheet colors={colors} title={board ? "Фильтры" : "Настройки списка"} close={closeFilters}>
+          {board ? statuses : (
+            <>
+              <Text style={[controls.caption, { color: colors.muted }]}>Группировка</Text>
+              <View style={[controls.row, { minHeight: 44 }]}>
+                <Segment colors={colors} prefix="tasks" value={byNote ? "by-note" : "by-date"}
+                  options={[{ key: "by-date", label: "По сроку" }, { key: "by-note", label: "По заметке" }]}
+                  onChange={mode => {
+                    setByNote(mode === "by-note");
+                    setCollapsed(new Set());
+                    closeFilters();
+                  }} />
+              </View>
+            </>
+          )}
+          {(list.projects.size > 1 || folderId) ? <Action colors={colors} icon="folder" label="Заметка"
+            detail={folderId ? currentFolder : "Все заметки"} testID="filter-by-folder" onPress={() => setPick("folder")} /> : null}
+          {(list.people.size || personId) ? <Action colors={colors} icon="user" label="Исполнитель"
+            detail={personId ? currentPerson : "Все задачи"} testID="filter-by-person" onPress={() => setPick("person")} /> : null}
+          <Text style={[controls.caption, { color: colors.muted }]}>Срок</Text>
           {(Object.keys(timeScopes) as TimeFilter[]).map((key) => (
             <Action
               colors={colors}
@@ -684,6 +778,8 @@ export function TaskPanel({
               }}
             />
           ))}
+          {hasFilters && <Action colors={colors} label="Сбросить фильтры" icon="x" testID="reset-filters"
+            onPress={() => { reset(); closeFilters(); }} />}
         </Sheet>
       )}
       {active && (adding || editing) && (
@@ -691,6 +787,7 @@ export function TaskPanel({
           colors={colors}
           repository={repository}
           task={editing ?? undefined}
+          initialStatus={adding ?? undefined}
           close={close}
           onOpen={onOpen}
           onSaved={() => {
@@ -700,6 +797,33 @@ export function TaskPanel({
         />
       )}
     </View>
+  );
+}
+
+function TaskFacet({ colors, title, kind, options, onSelect, close }: {
+  colors: AppColors;
+  title: string;
+  kind: "person" | "folder";
+  options: ReadonlyMap<string, string>;
+  onSelect: (id: string) => void;
+  close: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(30);
+  const rows = [...options].filter(([, label]) => label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  return (
+    <Sheet colors={colors} title={title} close={close}>
+      {options.size > 6 && <Field colors={colors} value={query} onChangeText={setQuery}
+        placeholder="Найти" accessibilityLabel="Найти" autoCorrect={false} />}
+      {!query && <Action colors={colors} label={kind === "folder" ? "Все заметки" : "Все задачи"}
+        icon="list" onPress={() => onSelect("")} />}
+      {kind === "person" && !query && <Action colors={colors} label="Без исполнителя"
+        icon="minus" testID="facet-unassigned" onPress={() => onSelect("none")} />}
+      {rows.slice(0, limit).map(([id, label]) => <Action key={id} colors={colors} label={label}
+        icon={kind === "folder" ? "folder" : "user"} testID={"facet-" + id} onPress={() => onSelect(id)} />)}
+      {!rows.length && !!query && <Text style={{ color: colors.muted }}>Нет совпадений</Text>}
+      {rows.length > limit && <More colors={colors} onPress={() => setLimit(n => n + 30)} />}
+    </Sheet>
   );
 }
 

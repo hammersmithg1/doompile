@@ -3,9 +3,19 @@ import {
   type ComponentProps, type MutableRefObject,
 } from "react";
 import { PanResponder, Platform, type View } from "react-native";
-import { useListAction } from "./Ui";
+import { haptic, useListAction } from "./Ui";
 
-type Axis = "row" | "list" | undefined;
+type Axis = "row" | "list" | "held" | "drag" | undefined;
+export type DragPoint = { x: number; y: number };
+export type RowDrag = {
+  /** Tree rows still support horizontal swiping with a mouse. */
+  mouse: "vertical" | "both";
+  start: (point: DragPoint) => void;
+  move: (point: DragPoint) => void;
+  finish: (commit: boolean) => void;
+};
+
+const holdDelay = 340;
 
 // Decide once, before a horizontal drag competes with the vertical list.
 // The finger may leave the row or drift vertically after that decision.
@@ -61,59 +71,108 @@ function guardDragSelection(doc: Document, previous?: Range) {
 }
 
 export function useHorizontalDrag({
-  canStart, move, finish, begin, moved, enabled = true,
+  canStart, move, finish, begin, moved, lift, enabled = true,
 }: {
   canStart: (dx: number) => boolean;
   move: (dx: number) => void;
   finish: (commit: boolean, velocity: number) => void;
   begin?: (localX: number) => void;
   moved?: (active: boolean) => void;
+  lift?: RowDrag & { menu: () => void };
   enabled?: boolean;
 }): ComponentProps<typeof View> {
   const axis = useRef<Axis>(undefined);
   const release = useRef<(() => void) | null>(null);
   const lock = useContext(HorizontalScrollLock);
   const active = useContext(ActiveHorizontalDrag);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unlock = useRef<(() => void) | null>(null);
+  const mouse = useRef(false);
+  const origin = useRef<DragPoint>({ x: 0, y: 0 });
   const allowed = useRef(canStart);
   allowed.current = canStart;
-  const start = useListAction((x: number) => {
-    axis.current = undefined;
-    begin?.(x);
-  });
+  const stopTimer = useCallback(() => {
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+  }, []);
   const preventTap = useListAction((moving: boolean) => moved?.(moving));
-  const choose = useCallback((dx: number, dy: number) => {
-    if (!axis.current) {
-      const intent = horizontalIntent(dx, dy);
-      axis.current = intent === "row" && !allowed.current(dx) ? "list" : intent;
-    }
-    if (axis.current) preventTap(true);
-    return axis.current === "row";
-  }, [preventTap]);
+
   const end = useListAction((commit: boolean, velocity: number = 0) => {
     if (active?.current === cancelDrag) active.current = null;
+    stopTimer();
+    unlock.current?.();
+    unlock.current = null;
     release.current?.();
     release.current = null;
     const intent = axis.current;
     axis.current = undefined;
     if (intent) preventTap(false);
     if (intent === "row") finish(commit, Number.isFinite(velocity) ? velocity : 0);
+    if (intent === "held" || intent === "drag") {
+      lift?.finish(commit && intent === "drag");
+      if (intent === "held" && commit) lift?.menu();
+    }
   });
   const cancelDrag = useListAction(() => end(false));
-  const drag = useListAction((dx: number) => {
+  const claim = useListAction(() => {
     if (active && active.current !== cancelDrag) {
       active.current?.();
       active.current = cancelDrag;
     }
-    move(dx);
+    unlock.current ??= lock?.() ?? null;
+  });
+  const hold = useListAction(() => {
+    stopTimer();
+    if (!enabled || !lift || axis.current) return;
+    axis.current = "held";
+    claim();
+    preventTap(true);
+    haptic();
+    lift.start(origin.current);
+  });
+  const start = useListAction((localX: number, x: number, y: number, pointerMouse: boolean) => {
+    stopTimer();
+    axis.current = undefined;
+    origin.current = { x, y };
+    mouse.current = pointerMouse;
+    begin?.(localX);
+    if (lift) {
+      if (active && active.current !== cancelDrag) {
+        active.current?.();
+        active.current = cancelDrag;
+      }
+      timer.current = setTimeout(hold, holdDelay);
+    }
+  });
+  const choose = useListAction((dx: number, dy: number) => {
+    if (!axis.current) {
+      const intent = horizontalIntent(dx, dy);
+      if (!intent) return false;
+      stopTimer();
+      if (lift && mouse.current && (intent === "list" || lift.mouse === "both")) hold();
+      else axis.current = intent === "row" && !allowed.current(dx) ? "list" : intent;
+    }
+    if (axis.current === "held" && Math.max(Math.abs(dx), Math.abs(dy)) >= 6) axis.current = "drag";
+    if (axis.current) preventTap(true);
+    return axis.current === "row" || axis.current === "drag";
+  });
+  const drag = useListAction((dx: number, point: DragPoint) => {
+    claim();
+    if (axis.current === "drag") lift?.move(point);
+    else if (axis.current === "row") move(dx);
   });
   useLayoutEffect(() => {
     if (!enabled) end(false);
     return () => {
       if (active?.current === cancelDrag) active.current = null;
+      stopTimer();
+      unlock.current?.();
+      unlock.current = null;
       release.current?.();
       release.current = null;
+      if (axis.current === "held" || axis.current === "drag") cancelDrag();
     };
-  }, [active, cancelDrag, enabled, end]);
+  }, [active, cancelDrag, enabled, end, stopTimer]);
   return useMemo(() => {
     if (!enabled) return {};
     if (Platform.OS === "web") {
@@ -131,7 +190,7 @@ export function useHorizontalDrag({
           const previous = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : undefined;
           let releaseSelection: (() => void) | undefined;
           let last = x, at = event.timeStamp, velocity = 0;
-          start(x - root.getBoundingClientRect().left);
+          start(x - root.getBoundingClientRect().left, x, y, pointerType === "mouse");
           function update(e: PointerEvent) {
             if (e.pointerId !== pointerId) return;
             const dx = e.clientX - x;
@@ -146,7 +205,7 @@ export function useHorizontalDrag({
               last = e.clientX;
               at = e.timeStamp;
             }
-            drag(dx);
+            drag(dx, { x: e.clientX, y: e.clientY });
           }
           function touch(e: TouchEvent) {
             if (e.touches.length !== 1) return cancel();
@@ -160,9 +219,13 @@ export function useHorizontalDrag({
           function cancel() {
             end(false);
           }
+          function escape(e: KeyboardEvent) {
+            if (e.key === "Escape") cancel();
+          }
           function lost(e: PointerEvent) {
             if (e.target === root && e.pointerId === pointerId) cancel();
           }
+          doc.addEventListener("keydown", escape, true);
           doc.addEventListener("pointermove", update, true);
           doc.addEventListener("pointerup", up, true);
           doc.addEventListener("pointercancel", cancel, true);
@@ -173,6 +236,7 @@ export function useHorizontalDrag({
           release.current = () => {
             releaseSelection?.();
             if (axis.current) suppressDragClick(doc);
+            doc.removeEventListener("keydown", escape, true);
             doc.removeEventListener("pointermove", update, true);
             doc.removeEventListener("pointerup", up, true);
             doc.removeEventListener("pointercancel", cancel, true);
@@ -190,7 +254,10 @@ export function useHorizontalDrag({
     let claimed = 0;
     const pan = PanResponder.create({
       onStartShouldSetPanResponderCapture: (e, g) => {
-        if (g.numberActiveTouches === 1) start(e.nativeEvent.locationX);
+        if (g.numberActiveTouches === 1) {
+          const { locationX, pageX, pageY } = e.nativeEvent;
+          start(locationX, pageX, pageY, Platform.OS === "macos");
+        }
         else end(false);
         return false;
       },
@@ -199,24 +266,30 @@ export function useHorizontalDrag({
         claimed = g.dx;
         return true;
       },
-      onPanResponderGrant: () => {
-        release.current = lock?.() ?? null;
-        drag(claimed);
+      onPanResponderGrant: e => {
+        drag(claimed, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
       },
       // A second finger can land and lift without a move after the first
       // already won the responder. Cancel before that release can commit.
       onPanResponderStart: (_, g) => {
         if (g.numberActiveTouches > 1) end(false);
       },
-      onPanResponderTerminationRequest: () => axis.current !== "row",
-      onPanResponderMove: (_, g) => {
+      onPanResponderTerminationRequest: () => axis.current !== "row" && axis.current !== "drag",
+      onPanResponderMove: (e, g) => {
         if (g.numberActiveTouches > 1) end(false);
-        else if (axis.current === "row") drag(claimed + g.dx);
+        else drag(claimed + g.dx, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
       },
       onPanResponderRelease: (_, g) => end(true, g.vx),
       onPanResponderTerminate: () => end(false),
     });
-    const releaseList = () => { if (axis.current === "list") end(false); };
-    return { ...pan.panHandlers, onTouchEnd: releaseList, onTouchCancel: releaseList };
+    // A stationary finger never claims the PanResponder. Resolve it on
+    // release, so even a long pause before moving cannot open a sheet.
+    return {
+      ...pan.panHandlers,
+      onTouchEnd: () => {
+        if (axis.current !== "drag" && axis.current !== "row") end(true);
+      },
+      onTouchCancel: () => end(false),
+    };
   }, [choose, drag, enabled, end, lock, start]);
 }

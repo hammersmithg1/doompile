@@ -45,7 +45,7 @@ test("An exposed action and a confirmation cannot delete a message edited in ano
     await open(other);
     const change = async (text: string) => {
       await other.bringToFront();
-      await other.getByTestId("capture-actions-" + message).click();
+      await other.getByTestId("daily-capture-" + message).press("Shift+F10");
       await other.getByTestId("edit-capture").click();
       await other.getByTestId("capture-edit-text").fill(text);
       await other.getByTestId("capture-save").click();
@@ -109,7 +109,7 @@ test("Task checks keep the full 44px target and let a swipe take precedence at 3
       if (side === "right") await drag(page, check, [[110, 0]], 4 / box.width);
       else await drag(page, text, [[-110, 0]], .8);
       const action = id("swipe-" + side);
-      await expect(action).toHaveAccessibleName(side === "right" ? "Выполнить" : "Закрепить");
+      await expect(action).toHaveAccessibleName(side === "right" ? "Закрепить" : "Выполнить");
       await expect(check).not.toBeChecked();
       await text.press("Escape");
       await expect(action).toHaveCount(0);
@@ -161,7 +161,7 @@ test("Daily task controls and meetings reveal commands without opening, toggling
   await expect(id("meeting-title")).toBeVisible();
   await expect(left).toHaveCount(0);
   await page.keyboard.press("Escape");
-  await drag(page, inbox, [[120, 0]], .2);
+  await drag(page, inbox, [[154, 0]], .2);
   const check = id("daily-scroll").getByRole("checkbox", { name: task, exact: true });
   await expect(check).toHaveCount(1);
   await expect(inbox).toHaveCount(0);
@@ -174,6 +174,7 @@ test("Daily task controls and meetings reveal commands without opening, toggling
   const menu = page.getByTestId(/^actions-task-/);
   await check.press("Tab");
   await expect(page.getByRole("button", { name: "Открыть задачу " + task, exact: true })).toBeFocused();
+  if (info.project.name === "desktop") {
   await page.keyboard.press("Tab");
   await expect(menu).toBeFocused();
   expect(await menu.evaluate(button => {
@@ -182,20 +183,25 @@ test("Daily task controls and meetings reveal commands without opening, toggling
     return button.matches(":focus-visible") && width > 0 && width + parseFloat(style.outlineOffset) <= 0;
   })).toBe(true);
   await page.screenshot({ path: info.outputPath("daily-task-menu-focus.png"), scale: "css" });
+  } else await expect(menu).toHaveCount(0);
+  const titleButton = page.getByRole("button", { name: "Открыть задачу " + task, exact: true });
   await drag(page, check, [[0, 12]]);
   await expect(check).not.toBeChecked();
   await drag(page, check, [[23, 0], [125, 60]]);
-  await expect(right).toHaveAccessibleName("Выполнить");
+  await expect(right).toHaveAccessibleName("Закрепить");
   expect(await selectedText(page)).toBe("");
   await expect(check).not.toBeChecked();
   await right.click();
-  await expect(check).toBeChecked();
-  await drag(page, menu, [[-115, 3]]);
-  await expect(left).toHaveAccessibleName("Закрепить");
+  await expect(check).not.toBeChecked();
+  await titleButton.click({ trial: true });
+  await drag(page, info.project.name === "desktop" ? menu : titleButton, [[-115, 3]], .78);
+  await expect(left).toHaveAccessibleName("Выполнить");
   expect(await selectedText(page)).toBe("");
   await expect(id("save-task")).toHaveCount(0);
   await left.click();
-  await menu.press("Enter");
+  await expect(check).toBeChecked();
+  if (info.project.name === "desktop") await menu.press("Enter");
+  else await titleButton.press("Shift+F10");
   await expect(id("task-important")).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await drag(page, meeting, [[-26, 0], [-123, 44]], .72);
@@ -239,7 +245,7 @@ test("A promoted note that now owns a series names the consequence in both delet
   await id("cancel-delete-note").click();
   if (info.project.name === "desktop") await id("nav-daily").click();
   else await id("back-to-notes").click();
-  await id("capture-actions-" + capture).press("Enter");
+  await link.press("Shift+F10");
   await expect(id("remove-capture")).toHaveAccessibleName("Удалить серию встреч");
   await id("remove-capture").click();
   await expect(confirm).toContainText("со всем повторяющимся расписанием");
@@ -273,6 +279,7 @@ test("Tasks without a parent stay in one named group with the same query and fil
   const rows = id("tasks-list").getByRole("checkbox");
   await expect(rows).toHaveCount(2);
   const summary = await id("tasks-count").textContent();
+  await id("task-filters").click();
   await id("tasks-by-note").click();
   await expect(id("task-group-standalone")).toContainText("Самостоятельные");
   await expect(id("tasks-list").getByTestId(/^task-group-/)).toHaveCount(1);
@@ -420,8 +427,10 @@ test("Dragging a paused track only seeks, and its own menu never covers the cont
     await expect.poll(position).toBe(0);
     await track.press("ArrowRight");
     await expect.poll(position).toBe(5000);
-    await menu.hover();
-    for (const control of [play, track, menu])
+    const mobile = await page.getByTestId("nav-bar").count() > 0;
+    if (mobile) await expect(menu).toHaveCount(0);
+    else await menu.hover();
+    for (const control of (mobile ? [play, track] : [play, track, menu]))
       expect(await control.evaluate(el => {
         const b = el.getBoundingClientRect();
         return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
@@ -442,7 +451,8 @@ test("Dragging a paused track only seeks, and its own menu never covers the cont
     await expect.poll(position).toBeGreaterThan(paused + 100);
     await play.click();
     await expect(play).toHaveAccessibleName(/^Воспроизвести/);
-    await menu.click();
+    if (mobile) await play.press("Shift+F10");
+    else await menu.click();
     await expect(page.getByTestId("remove-capture")).toBeVisible();
   } finally {
     await localVoice(false);

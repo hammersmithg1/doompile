@@ -40,6 +40,10 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Doompile показывает события в расписании и добавляет ваши встречи со ссылкой на заметку в выбранный календарь.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Выбирайте людей для заметок и задач. Контакты остаются на iPhone, пока вы не добавите их в заметку.</string>
 	<key>UIApplicationShortcutItems</key>
 	<array>
 		<dict>

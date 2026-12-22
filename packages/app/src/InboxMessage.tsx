@@ -114,7 +114,8 @@ export const InboxMessage = memo(function InboxMessage({
             ? undefined
             : item.noteId
               ? {
-                  icon: "pin",
+                  icon: favorite ? "pin-off" : "pin",
+                  quick: true,
                   label: pin,
                   hint: pin,
                   run: () => command("pin"),

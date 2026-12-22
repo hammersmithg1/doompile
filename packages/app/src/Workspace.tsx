@@ -5,6 +5,7 @@ import { dayLabel, library, sourcePath, type OpenSource } from "./library";
 import { agendaIndex, eventForNote, type Event } from "./agenda";
 import { SearchResults, TaskPanel } from "./LibraryViews";
 import { MeetingContext, MeetingSheet } from "./MeetingViews";
+import { CalendarSettings, useCalendar } from "./CalendarSettings";
 import { Photos } from "./photos";
 import { MediaChecks } from "./media-checks";
 import { workspaceDelivery } from "./delivery";
@@ -17,6 +18,8 @@ import { uuid, type Note } from "./model";
 import { confirmRecoveredDrafts, DailyDrafts, DailySessionStore, draftPrefix, updateDraft } from "./drafts";
 import { TaskContext, TaskSheet } from "./TaskProperties";
 import { NotePropertySheet } from "./NotePropertySheet";
+import { ContactSettings, PeopleButton, PeopleProvider, PersonSheet, PickAndSave } from "./People";
+import { isPerson } from "./person-model";
 import { fieldRows, noteContext, noteRelations } from "./note-context";
 import { noteProperties, type NoteProperty } from "./properties";
 import { haptic } from "./Ui";
@@ -30,10 +33,11 @@ import { HistoryPanel } from "./HistoryPanel";
 import type { EditorMediaAction, EditorMediaState, RecordingEnvironment } from "./recording-types";
 import { useRecordings } from "./useRecordings";
 import { RecordingStatus } from "./RecordingControls";
+import { noteTarget, type NoteTarget } from "./note-link";
 import { useMeetingAlerts } from "./useDeviceActions";
 import type { InboxCommand } from "./reminders";
 import { useAgenticSearch } from "./useAgenticSearch";
-import type { NoteAction } from "../../editor/src/note-context";
+import type { MentionResult, NoteAction } from "../../editor/src/note-context";
 
 export type EditorCaret = {
   focused: boolean;
@@ -94,6 +98,7 @@ export function Workspace({
 }) {
   const state = useSyncExternalStore(repository.subscribe, repository.getSnapshot, repository.getSnapshot);
   const [selectedId, setSelectedId] = useState<string | null>(initialNoteId ?? null);
+  const [link, setLink] = useState<NoteTarget | null>(null);
   const [destination, setDestination] = useState<{ noteId: string; key: string; path: number[] } | null>(
     null,
   );
@@ -189,10 +194,16 @@ export function Workspace({
   const [editing, setEditing] = useState<Event | null>(null);
   const [photoError, setPhotoError] = useState("");
   const index = useMemo(() => library(state.notes), [state.notes]);
-  const relations = useMemo(() => noteRelations(index), [index]);
+  const mentionOrigin = Platform.OS === "web" && typeof window !== "undefined" ? window.location.origin
+    : recordingEnvironment?.apiOrigin.replace(/\/$/, "");
+  const relations = useMemo(() => noteRelations(index, mentionOrigin), [index, mentionOrigin]);
   const [adding, setAdding] = useState<{ id: string; type: "task" | "property"; field?: NoteProperty }>();
-  const agenda = useMemo(() => agendaIndex(state.notes), [state.notes]);
-  const reminders = useMeetingAlerts(repository.storage, repository.key, synced, agenda, state.ready);
+  const [personId, setPersonId] = useState<string>();
+  const [mention, setMention] = useState<{ noteId: string; id: string; query: string }>();
+  const [mentionResult, setMentionResult] = useState<{ noteId: string; value: MentionResult }>();
+  const plans = useMemo(() => agendaIndex(state.notes), [state.notes]);
+  const reminders = useMeetingAlerts(repository.storage, repository.key, synced, plans, state.ready);
+  const { agenda, sync: calendar } = useCalendar(repository, dailySession, plans, state.notes, state.ready, synced);
   const photos = useMemo(
     () =>
       new Photos(
@@ -227,6 +238,8 @@ export function Workspace({
         return {
           id: note.id,
           updatedAt: note.updatedAt,
+          createdAt: note.createdAt,
+          treeOrder: note.content.attrs?.treeOrder,
           preview: note.preview,
           title: date ? date + " · " + event!.title : note.title,
           parentId: noteParentId(note),
@@ -234,6 +247,7 @@ export function Workspace({
           dailyDate: dailyNoteDate(note),
           task: isTaskNote(note),
           taskOnly: note.content.attrs?.taskOnly === true,
+          person: isPerson(note),
           sourceTask: !!note.content.attrs?.taskSourceId,
           meeting: !!event || (note.content.attrs?.inboxOriginId === note.id &&
             note.content.content?.some(block => block.type === "meeting")),
@@ -328,6 +342,8 @@ export function Workspace({
         },
         mediaState: {
           ...recordings?.editorState(props.note),
+          ...(!props.readOnly && !props.embedded && { mentionOrigin,
+            mention: mentionResult?.noteId === props.note.id ? mentionResult.value : undefined }),
           ...(!props.embedded && { noteContext: props.readOnly
             ? { fields: fieldRows(props.note, relations.notes), children: [], backlinks: [] }
             : noteContext(props.note, relations, today) }),
@@ -354,9 +370,23 @@ export function Workspace({
     if (initialNoteId) setSelectedId(initialNoteId);
   }, [initialNoteId]);
   useEffect(() => {
+    if (!link || !state.ready) return;
+    // The local cache may be empty when a Calendar link launches the app.
+    if (!state.notes.some(note => note.id === link.id)) {
+      if (state.status === "saved" || state.status === "offline" || state.error) setLink(null);
+      return;
+    }
+    setSearchOpen(false);
+    openSource(setSelectedId)(link.id, link.meeting ? { meetingId: link.meeting } : undefined);
+    setLink(null);
+  }, [link, state]);
+  useEffect(() => {
     setHistoryOpen(false);
     setEditing(null);
     setAdding(undefined);
+    setPersonId(undefined);
+    setMention(undefined);
+    setMentionResult(undefined);
     setScheduleSelected(null);
   }, [selectedId]);
   useEffect(() => {
@@ -397,6 +427,7 @@ export function Workspace({
     };
   }, [repository, today, photos, checks, setDailySession]);
   return (
+    <PeopleProvider key={repository.key} repository={repository} notes={relations.notes}>
     <DoompileApp
       agenticSearch={agenticSearch}
       dark={theme}
@@ -427,6 +458,7 @@ export function Workspace({
       setSearchOpen={setSearchOpen}
       onCreate={(parentId) => setSelectedId(repository.create(parentId))}
       onAddToNote={(id, type) => setAdding({ id, type })}
+      onMoveNote={(id, drop) => repository.moveNote(id, drop)}
       onMetadata={(id, metadata) => repository.updateNoteMetadata(id, metadata)}
       onMakeTask={(id) => {
         if (repository.makeTask(id)) {
@@ -439,6 +471,10 @@ export function Workspace({
         // A notification can target today's already selected day underneath
         // a draft or a calendar that has been scrolled to another month.
         setCommand({ kind: "day", date });
+      }}
+      onNoteLink={url => {
+        const target = noteTarget(url, recordingEnvironment?.apiOrigin ?? "");
+        if (target) setLink(target);
       }}
       shortcutsReady={state.ready && draftState === "ready"}
       onShortcut={(action) => {
@@ -463,6 +499,7 @@ export function Workspace({
         setCommand(action);
       }}
       renderReminders={({ dark }) => reminders(appColors(dark))}
+      renderCalendarSettings={calendar ? ({ dark }) => <CalendarSettings sync={calendar} colors={appColors(dark)} /> : undefined}
       renderTransfers={renderTransfers ? ({ dark }) => renderTransfers({ photos, dark, onAudioReady: () => void recordings?.recover() }) : undefined}
       renderSearch={({ dark, ...rest }) => (
         <SearchResults
@@ -492,6 +529,17 @@ export function Workspace({
         selected
           ? ({ dark, onOpen, onDay }) => (
               <>
+              {personId === selected.id && <PersonSheet key={selected.id} note={selected}
+                edit={field => { setPersonId(undefined); setAdding({ id: selected.id, type: "property", field }); }}
+                colors={appColors(dark)} close={() => setPersonId(undefined)} />}
+              {mention?.noteId === selected.id && <PickAndSave key={mention.id} title="Упомянуть человека"
+                colors={appColors(dark)} initial={mention.query} exclude={selected.id}
+                close={() => {
+                  setMention(undefined);
+                  setMentionResult({ noteId: selected.id, value: { request: mention.id } });
+                }}
+                onSelect={(id, title) => setMentionResult({ noteId: selected.id,
+                  value: { request: mention.id, person: { id, title } } })} />}
               {selectedTask && <TaskContext key={selectedTask.key} task={selectedTask}
                 repository={repository} colors={appColors(dark)} onOpen={openSource(onOpen)} />}
               {adding?.id === selected.id && (adding.type === "property" ? (
@@ -625,6 +673,9 @@ export function Workspace({
           : undefined
       }
       renderTrash={({ dark }) => <TrashButton colors={appColors(dark)} repository={repository} />}
+      onPerson={setPersonId}
+      renderPeople={({ dark, onOpen }) => <PeopleButton colors={appColors(dark)} onOpen={onOpen} />}
+      renderContactSettings={({ dark }) => <ContactSettings colors={appColors(dark)} />}
       renderSync={({ dark, onOpen }) => (
         <SyncProfile repository={repository} context={delivery} recordings={recordings} retained={audio.retained}
           colors={appColors(dark)} onOpen={openSource(onOpen)}
@@ -656,6 +707,7 @@ export function Workspace({
                   case "add-child": return onChild();
                   case "add-task": return setAdding({ id: noteId, type: "task" });
                   case "add-property": return setAdding({ id: noteId, type: "property" });
+                  case "mention": return setMention({ noteId, id: command.id, query: command.query });
                   case "edit-property":
                   case "check-property": {
                     const field = noteProperties(note).find((f) => f.id === command.id);
@@ -674,6 +726,7 @@ export function Workspace({
                   case "open":
                     if (relations.notes.has(command.id) && (noteParentId(note) === command.id ||
                         relations.incoming.get(noteId)?.has(command.id) ||
+                        relations.incoming.get(command.id)?.has(noteId) ||
                         noteProperties(note).some((f) => f.kind === "note" && f.value === command.id)))
                       onRelated(command.id);
                 }
@@ -683,5 +736,6 @@ export function Workspace({
           : null;
       }}
     />
+    </PeopleProvider>
   );
 }

@@ -24,6 +24,8 @@ CASES = {
     ('ios', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
     ('ios', 'agenda'): ['testAgendaPreview', 'testPlanActionsPreview'],
     ('ios', 'library'): ['testLibraryPreview', 'testOutlinePreview'],
+    ('ios', 'organize'): ['testTreeDragPreview', 'testBoardPreview'],
+    ('ios', 'integrations'): ['testCalendarPreview', 'testPeoplePreview'],
     ('ios', 'links'): ['testLinksPreview'],
     ('ios', 'photo'): ['testPhotoPreview', 'testPhotoRecoveryPreview'],
     ('ios', 'share'): ['testSharePreview'],
@@ -37,6 +39,8 @@ CASES = {
     ('macos', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
     ('macos', 'agenda'): ['testAgendaPreview', 'testPlanActionsPreview'],
     ('macos', 'library'): ['testLibraryPreview', 'testOutlinePreview', 'testWindowResizePreview'],
+    ('macos', 'organize'): ['testTreeDragPreview', 'testBoardPreview'],
+    ('macos', 'integrations'): ['testCalendarPreview', 'testPeoplePreview'],
     ('macos', 'links'): ['testLinksPreview'],
     ('macos', 'photo'): ['testPhotoPreview', 'testClipboardPreview', 'testPhotoCancellationPreview'],
 }
@@ -211,7 +215,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 result = self.check_options(platform, platform, scenario)
                 self.assertEqual(result.returncode, 0, result.stderr)
         for platform in ('ios', 'macos'):
-            for scenario in ('daily', 'both', 'meeting', 'context', 'agenda', 'library', 'links', 'photo'):
+            for scenario in ('daily', 'both', 'meeting', 'context', 'agenda', 'library', 'organize', 'integrations', 'links', 'photo'):
                 with self.subTest(requested='both', platform=platform, scenario=scenario):
                     result = self.check_options('both', platform, scenario)
                     self.assertEqual(result.returncode, 0, result.stderr)

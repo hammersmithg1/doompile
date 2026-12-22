@@ -332,6 +332,33 @@ test("2.3 fields are bounded, root-only and protected from older editing clients
   } finally { fixture.cleanup(); }
 });
 
+test("a person is a note with optional root boolean and portable mention links", async () => {
+  const fixture = testEnvironment(), account = fixture.account("people");
+  try {
+    const plain = draft();
+    const link = { type: "link", attrs: { title: "Упоминание", href: origin + "/notes/" + randomUUID() } };
+    const person = { ...plain, content: { type: "doc", attrs: { person: true }, content: [
+      { type: "paragraph", content: [{ type: "text", text: "@Имя", marks: [link] }] },
+    ] } };
+    assert.deepEqual(parseNote(person, plain.id).content, person.content);
+    for (const invalid of ["true", 1, null, { contactId: randomUUID() }]) {
+      assert.throws(() => parseNote({ ...person, content: { ...person.content, attrs: { person: invalid } } }, plain.id));
+    }
+    assert.throws(() => parseNote({ ...person, content: { type: "doc", content: [
+      { type: "paragraph", attrs: { person: true } },
+    ] } }, plain.id));
+    function device(message: Request, version: string) {
+      message.headers.set("X-Doompile-User-ID", account.user.id);
+      message.headers.set("X-Doompile-API-Version", version);
+      return message;
+    }
+    assert.equal((await put(device(request(account.token, person, 0), noteApiVersion), context(plain.id))).status, 200);
+    assert.equal((await list(device(authorized(account.token, "/api/v2/notes"), "2.2"))).status, 426);
+    assert.equal((await put(device(request(account.token, plain, 1), "2.2"), context(plain.id))).status, 426);
+    assert.deepEqual(notes(account.user.id).get(plain.id)?.content, person.content);
+  } finally { fixture.cleanup(); }
+});
+
 test("2.1 clients keep their existing documents but cannot erase task or trash metadata", async () => {
   const fixture = testEnvironment(), account = fixture.account("properties");
   try {

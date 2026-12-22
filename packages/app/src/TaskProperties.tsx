@@ -2,6 +2,9 @@ import { useState } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import { LinkChoices } from "./LinkChoices";
+import { PersonPicker } from "./People";
+import { allowedChoice, bindChoice, type PersonChoice, usePeople } from "./ContactViews";
+import { assignedField } from "./person-model";
 import { dayLabel, type OpenSource, type Task, type TaskPatch } from "./library";
 import { addDays, localDateKey } from "./daily";
 import { taskStates, type TaskStatus } from "./task-pages";
@@ -134,6 +137,7 @@ export function TaskCheck({
 
 export function TaskSheet({
   parentId,
+  initialStatus = "todo",
   task,
   colors,
   repository,
@@ -144,6 +148,7 @@ export function TaskSheet({
 }: {
   task?: Task;
   parentId?: string;
+  initialStatus?: TaskStatus;
   colors: AppColors;
   repository: NotesRepository;
   onOpen: OpenSource;
@@ -154,9 +159,17 @@ export function TaskSheet({
   const [text, setText] = useState(task?.text ?? "");
   const [due, setDue] = useState(task?.date ?? null);
   const [pinned, setPinned] = useState(!!task?.pinned);
-  const [status, setStatus] = useState<TaskStatus>(task?.status ?? "todo");
+  const [status, setStatus] = useState<TaskStatus>(task?.status ?? initialStatus);
   const [url, setUrl] = useState(task?.sourceUrl ?? "");
   const [linkField, setLinkField] = useState(!!task?.sourceUrl);
+  const { directory, notes } = usePeople();
+  const [before] = useState(() => assignedField(task?.pageId ? notes.get(task.pageId) : undefined));
+  const [assignee, setAssignee] = useState<PersonChoice | null>();
+  const [picking, setPicking] = useState(false);
+  const assignedId = before?.kind === "note" ? before.value : null;
+  const who = assignee === undefined
+    ? assignedId && (notes.get(assignedId)?.title || "Заметка недоступна")
+    : assignee?.title;
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const link = webLink(url.trim());
@@ -166,12 +179,15 @@ export function TaskSheet({
   const save = (title = text, openPage = false) => {
     if (canEdit && !title.trim()) return;
     if (url.trim() && !link) return setError("Введи полный адрес с http:// или https://.");
+    if (!allowedChoice(directory, assignee)) return setError("Доступ к контактам изменился. Выбери исполнителя заново.");
     const patch: TaskPatch = { date: due, pinned, status, sourceUrl: link?.href ?? null };
+    if (assignee !== undefined) patch.assignment = { before, target: assignee?.target ?? null };
     if (task) {
       // Materialize the source first so following the link never loses edits.
       const id = openPage ? repository.openTask(task) : task.pageId;
       if (openPage && !id) return setError("Не удалось открыть задачу. Проверь исходную заметку.");
       const changed =
+        !!patch.assignment ||
         status !== task.status ||
         due !== task.date ||
         pinned !== task.pinned ||
@@ -192,8 +208,15 @@ export function TaskSheet({
         return setError("Не удалось создать задачу. Проверь заголовок и свободное место.");
       close();
     }
+    bindChoice(directory, assignee);
     onSaved?.();
   };
+  if (picking) return (
+    <PersonPicker title="Исполнитель" colors={colors} exclude={task?.pageId}
+      close={() => setPicking(false)}
+      onClear={who ? () => { setAssignee(assignedId ? null : undefined); setError(""); setPicking(false); } : undefined}
+      onPick={choice => { setAssignee(choice); setError(""); setPicking(false); return true; }} />
+  );
   if (confirm && task) {
     return (
       <Sheet colors={colors} title="Убрать из задач?" close={() => setConfirm(false)}>
@@ -280,6 +303,9 @@ export function TaskSheet({
           selected={pinned}
           onPress={() => setPinned(!pinned)}
         />
+        <Choice colors={colors} testID="task-assignee" icon="user" selected={!!who}
+          label={who ? (who.length > 25 ? who.slice(0, 24) + "…" : who) : "Исполнитель"}
+          onPress={() => { Keyboard.dismiss(); setPicking(true); }} />
         {!task?.path && !linkField && (
           <Choice
             colors={colors}

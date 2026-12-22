@@ -19,8 +19,10 @@ import {
   type Event,
   type MeetingDraft,
 } from "./agenda";
+import { planMove, type NoteDrop } from "./note-order";
 import { library, patchTask, type Task, type TaskPatch } from "./library";
 import { noteProperties, propertyNameKey, sameProperty, type NoteProperty } from "./properties";
+import { isPerson, personDraft, withAssignment, type Assignment, type PersonTarget } from "./person-model";
 import { currentTask, isTaskNote, legacyItemId, pageChanges, pageDocument, pageTask, taskOriginKey } from "./task-pages";
 import { RemoteError, SyncUnavailable } from "./network";
 import { samePart, type Delivery, type RowPart } from "./delivery";
@@ -81,6 +83,13 @@ export type Snapshot = {
   status: SaveStatus;
   error: string | null;
 };
+/** Only explicit changes on this device are eligible for calendar export.
+ * Network pulls, viewing an occurrence and ICS imports never emit a change. */
+export type LocalMeeting = {
+  noteId: string;
+  meetingId: string;
+  kind: "plan" | "edit" | "recording";
+};
 export interface Remote {
   list(): Promise<Note[]>;
   changes?(after?: string): Promise<{ notes: Note[]; cursor?: string }>;
@@ -135,6 +144,13 @@ export class NotesRepository {
     private remote?: Remote,
   ) {}
   getSnapshot = () => this.snapshot;
+  private meetingListener?: (change: LocalMeeting) => void;
+  onMeetingSaved(listener: (change: LocalMeeting) => void) {
+    this.meetingListener = listener;
+    return () => {
+      if (this.meetingListener === listener) this.meetingListener = undefined;
+    };
+  }
   transferSummary() {
     return {
       pending: [...this.pending.keys()],
@@ -806,7 +822,7 @@ export class NotesRepository {
     }
     const page = this.changedDocument(newNote(), pageDocument(title, parentId ? { parentId } : { taskOnly: true }));
     const doc = pageChanges(page, patch);
-    return doc && this.saveDraftNotes(this.changedDocument(page, doc)) ? page.id : "";
+    return doc && this.saveTaskChanges([this.changedDocument(page, doc)], patch.assignment) ? page.id : "";
   }
 
   makeTask(id: string) {
@@ -859,7 +875,11 @@ export class NotesRepository {
 
   patchTask(task: Task, patch: TaskPatch) {
     const note = this.notes.get(task.noteId);
-    const content = note && patchTask(note, task, patch);
+    // An assigned checklist item needs a rich page for its properties.
+    // Give the original item and that page the same ID in a single save.
+    const proposed = task.path && !task.pageId && patch.assignment ? task.taskId ?? legacyItemId(task) : undefined;
+    const item = proposed && !task.taskId && this.notes.has(proposed) ? uuid() : proposed;
+    const content = note && patchTask(note, task, patch, item);
     if (!note || !content) return false;
     const edits = [this.changedDocument(note, content)];
     if (task.path) {
@@ -872,8 +892,31 @@ export class NotesRepository {
         if (!changed) return false;
         edits.push(this.changedDocument(page, changed));
       } else if (task.pageId || patch.sourceUrl) return false;
+      else if (item) {
+        const draft = this.taskDocument(task, item);
+        const changed = pageChanges(draft, patch);
+        if (!changed) return false;
+        edits.push(this.changedDocument(draft, changed));
+      }
     }
-    return this.saveDraftNotes(...edits);
+    return this.saveTaskChanges(edits, patch.assignment);
+  }
+
+  private saveTaskChanges(edits: Note[], assignment?: Assignment) {
+    if (!assignment) return this.saveDraftNotes(...edits);
+    const page = edits[edits.length - 1];
+    if (!isTaskNote(page)) return false;
+    const content = withAssignment(page, assignment);
+    if (!content) return false;
+    // A person's own checklist may also be assigned to that person. Mark
+    // the already edited source rather than replacing it with a stale copy.
+    const source = edits.length === 2 ? edits[0] : undefined;
+    if (source && assignment.target && source.id === assignment.target.id) {
+      const person = personDraft(assignment.target, source);
+      return !!person && this.saveDraftNotes(person, this.changedDocument(page, content));
+    }
+    const person = assignment.target ? this.personChanges(assignment.target) : [];
+    return !!person && this.saveDraftNotes(...edits.slice(0, -1), this.changedDocument(page, content), ...person);
   }
 
   /** Changes made directly inside the rich editor also reach the linked
@@ -931,7 +974,9 @@ export class NotesRepository {
     if (!this.writable) return "";
     if (!id) {
       const note = newNote();
-      return this.saveDraftNotes(this.changedDocument(note, meetingDocument(note.id, plan))) ? note.id : "";
+      if (!this.saveDraftNotes(this.changedDocument(note, meetingDocument(note.id, plan)))) return "";
+      this.meetingListener?.({ noteId: note.id, meetingId: note.id, kind: "plan" });
+      return note.id;
     }
     const note = this.scheduleTarget(id, expected);
     if (!note) return "";
@@ -961,11 +1006,17 @@ export class NotesRepository {
         content: addAgenda ? [...(blank ? [] : body), ...block.content!] : first.content,
       };
     }
-    return this.saveDraftNotes(this.changedDocument(note, {
+    if (!this.saveDraftNotes(this.changedDocument(note, {
       ...note.content,
       attrs: { ...note.content.attrs, editorVersion: 2, ...planAttrs(plan) },
       content,
-    })) ? id : "";
+    }))) return "";
+    const meetingId = content[0].attrs?.id;
+    if (typeof meetingId === "string" && uuidPattern.test(meetingId) &&
+        note.content.attrs?.importKey !== id && (!current || current.rootId === id)) {
+      this.meetingListener?.({ noteId: id, meetingId, kind: current ? "edit" : "plan" });
+    }
+    return id;
   }
 
   openOccurrence(event: Event): string {
@@ -1190,6 +1241,7 @@ export class NotesRepository {
       content: [...(daily.content.content ?? []), meetingCaptureNode(meeting.id, { ...recording, title: meeting.title })],
     };
     this.saveRecording(meeting, this.changedDocument(daily, dailyContent));
+    this.meetingListener?.({ noteId: meeting.id, meetingId: recording.id, kind: "recording" });
     return meeting.id;
   }
   attachMeetingRecording(noteId: string, meetingId: string, recording: RecordingMetadata): boolean {
@@ -1247,7 +1299,14 @@ export class NotesRepository {
       return node.content ? { ...node, content: node.content.map(attach) } : node;
     };
     const content = attach(note.content);
-    if (changed) this.saveRecording(this.changedDocument(note, content));
+    if (changed) {
+      this.saveRecording(this.changedDocument(note, content));
+      // Recording an existing appointment is not a second appointment.
+      const first = note.content.content?.[0];
+      if (!(first?.type === "meeting" && first.attrs?.id === meetingId &&
+          (eventForNote(note) || note.content.attrs?.importKey === noteId)))
+        this.meetingListener?.({ noteId, meetingId, kind: "recording" });
+    }
     return matched;
   }
   /** Wait only for local durability; network availability cannot block Watch ACK. */
@@ -1351,9 +1410,26 @@ export class NotesRepository {
           };
     this.update(id, { content: change(note.content, 0) });
   }
+  private personChanges(target: PersonTarget) {
+    const existing = this.notes.get(target.id);
+    const draft = personDraft(target, existing);
+    if (!draft) return null;
+    return draft === existing ? [] : [this.changedDocument(draft, draft.content)];
+  }
+  savePerson(target: PersonTarget) {
+    const changes = this.personChanges(target);
+    return !!changes && (!changes.length || this.saveDraftNotes(...changes));
+  }
+  unmarkPerson(id: string) {
+    const note = this.notes.get(id);
+    if (!isPerson(note)) return false;
+    const attrs: Record<string, unknown> = { ...note.content.attrs };
+    delete attrs.person;
+    return this.saveDraftNotes(this.changedDocument(note, { ...note.content, attrs }));
+  }
   /** Compare only the edited field so a remote title change or another field
    * never invalidates the form. A new reference and its target save together. */
-  changeProperty(id: string, before: NoteProperty | null, after: NoteProperty | null, createTitle?: string) {
+  changeProperty(id: string, before: NoteProperty | null, after: NoteProperty | null, createTitle?: string | PersonTarget) {
     const note = this.notes.get(id);
     if (!note || note.deletedAt || inTrash(note) || (!before && !after)) return false;
     const fields = [...noteProperties(note)];
@@ -1363,7 +1439,12 @@ export class NotesRepository {
     const nameKey = after && propertyNameKey(after.name);
     if (nameKey && fields.some((field, i) => i !== index && propertyNameKey(field.name) === nameKey)) return false;
     let target: Note | undefined;
-    if (createTitle !== undefined) {
+    if (typeof createTitle === "object") {
+      if (after?.kind !== "note" || createTitle.id !== after.value || createTitle.id === id) return false;
+      const person = this.personChanges(createTitle);
+      if (!person) return false;
+      target = person[0];
+    } else if (createTitle !== undefined) {
       const title = createTitle.trim();
       if (!title || title.length > 500 || /[\r\n]/.test(title) || after?.kind !== "note") return false;
       const draft = newNote();
@@ -1383,6 +1464,23 @@ export class NotesRepository {
     const next = this.changedDocument(note, { ...note.content, attrs });
     return this.saveDraftNotes(next, ...(target ? [target] : []));
   }
+  moveNote(id: string, drop: NoteDrop) {
+    const rows = this.currentIndex().notes.filter(note => !dailyNoteDate(note)).map(note => ({
+      id: note.id, parentId: noteParentId(note), createdAt: note.createdAt,
+      treeOrder: note.content.attrs?.treeOrder,
+    }));
+    const plan = planMove(rows, id, drop);
+    if (!plan) return false;
+    if (!plan.length) return true;
+    const edits = plan.map(move => {
+      const current = this.notes.get(move.id)!;
+      const attrs = { ...current.content.attrs, parentId: move.parentId, treeOrder: move.treeOrder };
+      // A deliberately placed task must stay visible after being moved to the root.
+      if (move.id === id && current.content.attrs?.taskOnly) Object.assign(attrs, { taskOnly: false });
+      return this.changedDocument(current, { ...current.content, attrs });
+    });
+    return this.saveDraftNotes(...edits);
+  }
   updateNoteMetadata(id: string, metadata: NoteMetadata) {
     const note = this.notes.get(id);
     if (!note || note.deletedAt || inTrash(note)) return;
@@ -1400,6 +1498,10 @@ export class NotesRepository {
           const nextId = noteParentId(ancestor);
           ancestor = nextId ? this.notes.get(nextId) : undefined;
         }
+      }
+      if (parentId !== noteParentId(note)) {
+        attrs.treeOrder = null;
+        if (attrs.taskOnly) attrs.taskOnly = false;
       }
       attrs.parentId = parentId;
     }

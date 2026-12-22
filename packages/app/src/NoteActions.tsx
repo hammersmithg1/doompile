@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableProps } from "react-native";
 import { Action, controls, Field, Sheet } from "./Controls";
 import { haptic, Icon } from "./Ui";
+import type { RowDrag } from "./horizontal";
 import { SwipeActions } from "./SwipeActions";
 import type { AppColors } from "./theme";
 import type { NoteSummary } from "./types";
@@ -15,6 +16,9 @@ export type NoteCommands = {
   prepareDelete: (id: string) => () => void;
   child: (id: string) => void;
   asTask?: (id: string) => void;
+  place?: import("./note-order").MoveNote;
+  move?: (id: string) => void;
+  copy?: (id: string) => void;
 };
 
 export function NoteActions({
@@ -22,11 +26,13 @@ export function NoteActions({
   colors,
   open,
   commands,
+  drag,
   children,
 }: {
   note: NoteSummary;
   colors: AppColors;
   commands: NoteCommands;
+  drag?: RowDrag;
   open: () => void;
   children: (props: PressableProps, canTap: () => boolean) => ReactNode;
 }) {
@@ -47,7 +53,8 @@ export function NoteActions({
         menuID={"actions-" + note.id}
         menuLabel={"Действия · " + (note.title || "Без названия")}
         open={open}
-        right={{ icon: "pin", label, hint: favorite ? "Открепить" : "Закрепить", run: toggle }}
+        drag={drag}
+        right={{ icon: favorite ? "pin-off" : "pin", quick: true, label, hint: favorite ? "Открепить" : "Закрепить", run: toggle }}
         left={{
           icon: "trash2",
           label: "Удалить",
@@ -68,6 +75,14 @@ export function NoteActions({
             testID="row-favorite"
             onPress={() => run(toggle)}
           />
+          {commands.copy && (
+            <Action colors={colors} label="Скопировать ссылку" icon="link2" testID="row-copy-link"
+              onPress={() => run(() => commands.copy?.(note.id))} />
+          )}
+          {!note.dailyDate && commands.move && (
+            <Action colors={colors} label="Переместить" icon="folder" testID="row-move"
+              onPress={() => run(() => commands.move?.(note.id))} />
+          )}
           {!note.dailyDate && (
             <>
               {commands.asTask && !note.task && (

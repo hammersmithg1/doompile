@@ -12,8 +12,10 @@ import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
 import { Icon, IconButton } from "./Ui";
 import { Segment } from "./TaskProperties";
+import { allowedChoice, bindChoice, ContactResults, type PersonChoice, usePeople } from "./ContactViews";
+import { isPerson, personMatches } from "./person-model";
 
-type Reference = { id: string } | { create: string };
+type Reference = { id: string; person?: PersonChoice } | { create: string };
 
 export function NotePropertySheet({
   note, notes, field, colors, close, repository,
@@ -26,6 +28,7 @@ export function NotePropertySheet({
   repository: NotesRepository;
 }) {
   const [name, setName] = useState(field?.name ?? "");
+  const { directory } = usePeople();
   const [kind, setKind] = useState<PropertyKind>(field?.kind ?? "text");
   const [text, setText] = useState(field?.kind === "text" || field?.kind === "number" ? String(field.value ?? "") : "");
   const [date, setDate] = useState(field?.kind === "date" ? field.value : null);
@@ -58,7 +61,7 @@ export function NotePropertySheet({
     if (kind !== "note" || target) return [];
     const value = normalize(query);
     return [...notes.values()].filter((item) => item.id !== note.id && !dailyNoteDate(item) &&
-      normalize(sourceLabel(item)).includes(value)).sort((a, b) =>
+      (normalize(sourceLabel(item)).includes(value) || (isPerson(item) && personMatches(item, value)))).sort((a, b) =>
         Number(normalize(sourceLabel(b)) === value) - Number(normalize(sourceLabel(a)) === value),
       ).slice(0, 6);
   }, [note.id, notes, query, kind, target]);
@@ -67,6 +70,7 @@ export function NotePropertySheet({
   const invalidNumber = kind === "number" && !!number &&
     (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(number) || !Number.isFinite(Number(number)));
   const pendingSearch = kind === "note" && !target && !!title;
+  const person = kind === "note" && target && "id" in target ? target.person : undefined;
   const invalid = full ? "В этой заметке уже " + propertyLimit + " свойств." :
     duplicate ? "Свойство с таким названием уже есть." :
     invalidNumber ? "Введи число, например 12,5." : "";
@@ -81,9 +85,11 @@ export function NotePropertySheet({
       case "checkbox": next = { ...base, kind, value: checked }; break;
       case "note": next = { ...base, kind, value: target && "id" in target ? target.id : null }; break;
     }
-    if (repository.changeProperty(note.id, field ?? null, next, kind === "note" && target && "create" in target ? target.create : undefined))
+    if (!allowedChoice(directory, person)) return setError("Доступ к контактам изменился. Выбери контакт заново.");
+    if (repository.changeProperty(note.id, field ?? null, next, kind === "note" && target && "create" in target ? target.create : person?.target)) {
+      bindChoice(directory, person);
       close();
-    else setError("Не удалось сохранить свойство. Проверь, не изменилась ли заметка.");
+    } else setError("Не удалось сохранить свойство. Проверь, не изменилась ли заметка.");
   };
   if (confirm && field) return (
     <Sheet title="Удалить свойство?" colors={colors} close={() => setConfirm(false)}>
@@ -144,9 +150,10 @@ export function NotePropertySheet({
       )}
       {kind === "note" && (target ? (
         <View style={[controls.row, { borderRadius: 12, paddingLeft: 12, backgroundColor: colors.tool }]}>
-          <Icon name="file-text" color={colors.muted} size={19} />
+          <Icon name={person || isPerson(targetNote) ? "user" : "file-text"} color={colors.muted} size={19} />
           <Text style={{ color: colors.text, fontSize: 16, flex: 1 }} numberOfLines={2}>
-            {"create" in target ? "Новая заметка «" + target.create + "»" : targetNote ? sourceLabel(targetNote) : "Заметка недоступна"}
+            {"create" in target ? "Новая заметка «" + target.create + "»" : targetNote ? sourceLabel(targetNote)
+              : person ? "Новая заметка «" + person.title + "»" : "Заметка недоступна"}
           </Text>
           <IconButton name="x" colors={colors} label="Убрать связь" testID="property-clear-reference"
             onPress={() => { setTarget(null); setQuery(""); }} />
@@ -167,7 +174,7 @@ export function NotePropertySheet({
                 testID={"property-select-" + item.id}
                 onPress={() => { Keyboard.dismiss(); setTarget({ id: item.id }); }}
                 style={({ pressed }) => [controls.row, { minHeight: 44, padding: 7, borderRadius: 10, backgroundColor: pressed ? colors.tool : "transparent" }]}>
-                <Icon name="file-text" size={18} color={colors.muted} />
+                <Icon name={isPerson(item) ? "user" : "file-text"} size={18} color={colors.muted} />
                 <View style={{ flex: 1 }}>
                   <Text style={{ color: colors.text, fontSize: 16 }} numberOfLines={1}>{sourceLabel(item)}</Text>
                   {parent && <Text style={caption} numberOfLines={1}>{sourceLabel(parent)}</Text>}
@@ -175,6 +182,8 @@ export function NotePropertySheet({
               </Pressable>
             );
           })}
+          {!!title && <ContactResults colors={colors} query={title} exclude={note.id} omit={matches.map(item => item.id)}
+            choose={choice => { Keyboard.dismiss(); setTarget({ id: choice.target.id, person: choice }); setError(""); }} />}
         </View>
       ))}
       {!!(invalid || error) && (

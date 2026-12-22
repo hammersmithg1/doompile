@@ -17,7 +17,7 @@ import { appColors, useAppColorScheme, type AppColors } from "./theme";
 import { useDeviceActions } from "./useDeviceActions";
 import { localDateKey, validDateKey } from "./daily";
 import { brandCopy } from "../../design/copy";
-import { ConfirmNoteDeletion, NoteActions, type NoteCommands } from "./NoteActions";
+import { ConfirmNoteDeletion, type NoteCommands } from "./NoteActions";
 import { SwipeGroup, SwipeScrollView } from "./SwipeActions";
 import { CollapsingRows, RemovedRows } from "./CollapsingRows";
 import { Icon, IconButton, useListAction, webA11y } from "./Ui";
@@ -27,8 +27,11 @@ import { DesktopShell } from "./DesktopShell";
 import { MobileNavigation } from "./MobileNavigation";
 import { MobilePageTransition } from "./MobilePageTransition";
 import { AgenticSearchSettings } from "./AgenticSearchSettings";
-import { dayLabel, libraryOutline, noteTree, normalize } from "./library";
-import { Choice, controls, Field, LibraryHeader, SheetHost } from "./Controls";
+import { dayLabel } from "./library";
+import { useNoteRows } from "./NoteRows";
+import { MoveNoteSheet, useCopyNoteLink } from "./NoteTools";
+import type { NoteDrop } from "./note-order";
+import { Choice, controls, LibraryHeader, SheetHost } from "./Controls";
 import { agenticSearchProviderLabel } from "./agentic-search";
 
 const title = (note: NoteSummary) => note.dailyDate ? dayLabel(note.dailyDate) : note.title.trim() || "Без названия";
@@ -97,6 +100,7 @@ function Notes({
   props,
   colors,
   closed,
+  dark,
   setClosed,
   expanded,
   setExpanded,
@@ -105,6 +109,7 @@ function Notes({
   commands: NoteCommands;
   colors: AppColors;
   closed: Set<string>;
+  dark: boolean;
   setClosed: Dispatch<SetStateAction<Set<string>>>;
   expanded: Map<string, boolean>;
   setExpanded: Dispatch<SetStateAction<Map<string, boolean>>>;
@@ -115,54 +120,14 @@ function Notes({
       value.has(key) ? value.delete(key) : value.add(key);
       return value;
     });
-  const { entries, ordinary, favorites, branches, collapsed } = useMemo(
-    () => libraryOutline(props.notes, expanded),
-    [props.notes, expanded],
-  );
+  const { entries, ordinary, favorites, surface, root, row, error } = useNoteRows({
+    notes: props.notes, colors, commands, select: props.onSelect, expansion: expanded,
+    toggle: (id, value) => setExpanded(old => new Map(old).set(id, value)),
+  });
   const [limit, setLimit] = useState(60);
-  function row(note: NoteSummary, level = 0, tree = false) {
-    const nested = branches.get(note.id) ?? [];
-    const open = !collapsed.has(note.id);
-    return (
-      <NoteActions key={note.id} note={note} colors={colors} commands={commands} open={() => props.onSelect(note.id)}>
-        {(control, canTap) => <View style={[s.noteRow, { paddingLeft: tree ? Math.min(level, 5) * 18 : 0 }]}>
-          {tree && nested.length > 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${open ? "Свернуть" : "Развернуть"} ${title(note)}`}
-              accessibilityState={{ expanded: open }}
-              {...webA11y({ expanded: open })}
-              onPress={() => { if (canTap()) setExpanded((old) => new Map(old).set(note.id, !open)); }}
-              style={s.expand}
-            >
-              <Icon name="chevron-right" color={colors.muted} size={17} rotate={open ? 90 : 0} />
-            </Pressable>
-          ) : tree ? (
-            <View style={s.expand} />
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={title(note)}
-            testID={`note-${note.id}`}
-            {...control}
-            style={({ pressed }) => [s.noteLink, { opacity: pressed ? 0.5 : 1 }]}
-          >
-            <Icon
-              name={nested.length ? "folder" : note.favorite && !tree ? "pin" : note.task ? "circle-check" : "file"}
-              color={colors.muted}
-              size={22}
-            />
-            <Text numberOfLines={2} style={[s.noteTitle, { color: colors.text }]}>
-              {title(note)}
-            </Text>
-          </Pressable>
-        </View>}
-      </NoteActions>
-    );
-  }
   const sections = [
     { id: "favorites", label: "Избранное", notes: favorites },
-    { id: "recent", label: "Недавние", notes: ordinary.slice(0, 5) },
+    { id: "recent", label: "Недавние", notes: ordinary.slice(0, 3) },
     { id: "all", label: "Мои заметки", notes: entries.map((entry) => entry.note) },
   ].filter(
     (section) =>
@@ -172,8 +137,12 @@ function Notes({
     <View style={s.notesPage}>
       <LibraryHeader
         colors={colors} title="Заметки" createLabel="Новая заметка" testID="create-note"
-        disabled={props.loading} create={() => props.onCreate()} />
-      <SwipeScrollView testID="note-list" contentContainerStyle={s.noteContent}>
+        disabled={props.loading} create={() => props.onCreate()}>
+        {props.renderPeople?.({ dark, onOpen: props.onSelect })}
+      </LibraryHeader>
+      {error}
+      <View style={{ flex: 1, minHeight: 0 }} ref={surface.view} collapsable={false}>
+      <SwipeScrollView ref={surface.scroll} {...surface.scrollProps} testID="note-list" contentContainerStyle={s.noteContent}>
         {props.loading ? (
           <Text style={{ color: colors.muted }}>Загружаем заметки…</Text>
         ) : ordinary.length === 0 ? (
@@ -184,14 +153,15 @@ function Notes({
           </View>
         ) : (
           sections.map((section) => (
-            <View key={section.id} style={s.noteSection}>
+            <View key={section.id} style={!closed.has(section.id) && s.noteSection}>
               <Pressable
+                {...(section.id === "all" ? root : {})}
                 accessibilityRole="button"
                 accessibilityLabel={section.label}
                 accessibilityState={{ expanded: !closed.has(section.id) }}
                 {...webA11y({ expanded: !closed.has(section.id) })}
                 onPress={() => toggle(section.id, setClosed)}
-                style={s.sectionLabel}
+                style={[s.sectionLabel, section.id === "all" && root.style]}
               >
                 <Text style={{ color: colors.muted, fontSize: 15 }}>{section.label}</Text>
                 <Icon
@@ -207,7 +177,7 @@ function Notes({
                     <CollapsingRows>{section.notes
                       .slice(0, limit)
                       .map((n, i) =>
-                        row(n, section.id === "all" ? entries[i].depth : 0, section.id === "all"),
+                        row(n, section.id === "all" ? entries[i].depth : 0, section.id as "all" | "favorites" | "recent"),
                       )}</CollapsingRows>
                     {section.notes.length > limit && (
                       <Choice colors={colors} label="Показать ещё" onPress={() => setLimit((n) => n + 60)} />
@@ -225,6 +195,8 @@ function Notes({
           <Text style={[s.offline, { color: colors.muted }]}>{statusText(props.saveStatus, props.statusLabel)}</Text>
         )}
       </SwipeScrollView>
+      {surface.overlay}
+      </View>
     </View>
   );
 }
@@ -240,11 +212,10 @@ export function DoompileApp(props: DoompileAppProps) {
   const [menu, setMenu] = useState<false | { requestDelete: () => void; add?: boolean }>(false);
   const noteTrail = useRef<string[]>([]);
   const [deletion, setDeletion] = useState<{ note: NoteSummary; remove: DoompileAppProps["onDelete"] }>();
-  const [move, setMove] = useState(false);
+  const [move, setMove] = useState<string | false>(false);
+  const { copy, receipt } = useCopyNoteLink(colors);
   const [fresh, setFresh] = useState(false);
   const [expandedDraft, setExpandedDraft] = useState(false);
-  const [moveQuery, setMoveQuery] = useState("");
-  const [moveLimit, setMoveLimit] = useState(40);
   const { searchOpen, setSearchOpen } = props;
   const [searchQuery, setSearchQuery] = useState("");
   const [openIds, setOpenIds] = useState<string[]>([]);
@@ -393,6 +364,10 @@ export function DoompileApp(props: DoompileAppProps) {
       openSearch();
       return;
     }
+    if (action.startsWith("link:")) {
+      props.onNoteLink?.(action.slice(5));
+      return;
+    }
     if (action.startsWith("day:")) {
       const date = action.slice(4);
       if (validDateKey(date)) {
@@ -408,9 +383,14 @@ export function DoompileApp(props: DoompileAppProps) {
   const pinRow = useListAction((id: string, favorite: boolean) => props.onMetadata?.(id, { favorite }));
   const child = useListAction((id: string) => create(id));
   const makeTask = useListAction((id: string) => props.onMakeTask?.(id));
+  const place = useListAction((id: string, drop: NoteDrop) => props.onMoveNote?.(id, drop) ?? false);
   const commands: NoteCommands = useMemo(() => ({
+    copy, move: props.onMoveNote ? setMove : undefined, place: props.onMoveNote ? place : undefined,
     prepareDelete, pin: pinRow, child, asTask: props.onMakeTask ? makeTask : undefined,
-  }), [prepareDelete, pinRow, child, makeTask, Boolean(props.onMakeTask)]);
+  }), [copy, place, prepareDelete, pinRow, child, makeTask, Boolean(props.onMakeTask), Boolean(props.onMoveNote)]);
+  const openPerson = useListAction((id: string) => select(id));
+  const people = useMemo(() => desktop && props.renderPeople?.({ dark, onOpen: openPerson }),
+    [desktop, dark, openPerson, Boolean(props.renderPeople)]);
   const pageProps = { ...props, onSelect: select, onCreate: create };
   const searchResults = searchOpen
     ? props.renderSearch?.({ dark, query: searchQuery, onOpen: select, commands })
@@ -439,6 +419,7 @@ export function DoompileApp(props: DoompileAppProps) {
         })
       ) : (
         <Notes
+          dark={dark}
           commands={commands}
           props={pageProps}
           colors={colors}
@@ -518,6 +499,13 @@ export function DoompileApp(props: DoompileAppProps) {
             </Pressable>
           </>
         )}
+        {((Platform.OS === "ios" && props.renderContactSettings) || props.renderCalendarSettings) && (
+          <>
+            <Text style={[s.profileLabel, { color: colors.muted }]}>Интеграции</Text>
+            {props.renderCalendarSettings?.({ dark })}
+            {Platform.OS === "ios" && props.renderContactSettings?.({ dark })}
+          </>
+        )}
         {props.renderReminders?.({ dark })}
         <Text style={[s.profileLabel, { color: colors.muted }]}>Хранение заметок</Text>
         {props.renderSync?.({ dark, onOpen: select }) ?? (
@@ -535,16 +523,7 @@ export function DoompileApp(props: DoompileAppProps) {
       </ScrollView>
     );
   };
-  function parents() {
-    if (!selected || !move) return [];
-    const { branches, ordinary } = noteTree(props.notes, new Set());
-    const excluded = new Set([selected.id]);
-    for (const id of excluded) for (const child of branches.get(id) ?? []) excluded.add(child.id);
-    return ordinary.filter(
-      (note) => !excluded.has(note.id) && normalize(title(note)).includes(normalize(moveQuery)),
-    );
-  }
-  const targets = parents();
+  const moving = props.notes.find(note => note.id === move);
   const noteActions = selected ? (
     <>
       <Status
@@ -589,7 +568,7 @@ export function DoompileApp(props: DoompileAppProps) {
           { backgroundColor: colors.surface, borderColor: colors.line },
         ]}
       >
-        <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 400 }}>
+        <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 540 }}>
           {menu.add ? (
             <>
               <MenuItem colors={colors} icon="tag" label="Свойство" testID="note-add-property"
@@ -598,42 +577,6 @@ export function DoompileApp(props: DoompileAppProps) {
                 onPress={() => { setMenu(false); props.onAddToNote?.(selected.id, "task"); }} />
               <MenuItem colors={colors} icon="file-text" label="Дочерняя заметка" testID="note-add-child"
                 onPress={() => follow()} />
-            </>
-          ) : move ? (
-            <>
-              <MenuItem colors={colors} icon="arrow-left" label="Назад" onPress={() => setMove(false)} />
-              <MenuItem
-                colors={colors}
-                icon="file"
-                label="В корень заметок"
-                onPress={() => {
-                  props.onMetadata?.(selected.id, { parentId: null });
-                  setMenu(false);
-                }}
-              />
-              <Field
-                colors={colors}
-                autoCorrect={false}
-                accessibilityLabel="Найти родительскую заметку"
-                placeholder="Найти заметку"
-                value={moveQuery}
-                onChangeText={setMoveQuery}
-              />
-              {targets.slice(0, moveLimit).map((note) => (
-                <MenuItem
-                  key={note.id}
-                  colors={colors}
-                  icon="folder"
-                  label={title(note)}
-                  onPress={() => {
-                    props.onMetadata?.(selected.id, { parentId: note.id });
-                    setMenu(false);
-                  }}
-                />
-              ))}
-              {targets.length > moveLimit && (
-                <Choice colors={colors} label="Показать ещё" onPress={() => setMoveLimit((n) => n + 60)} />
-              )}
             </>
           ) : (
             <>
@@ -647,6 +590,12 @@ export function DoompileApp(props: DoompileAppProps) {
               {selected.dailyDate && props.onAddToNote && (
                 <MenuItem colors={colors} icon="tag" label="Добавить свойство" testID="note-add-property"
                   onPress={() => { setMenu(false); props.onAddToNote?.(selected.id, "property"); }} />
+              )}
+              <MenuItem colors={colors} icon="link2" label="Скопировать ссылку" testID="copy-note-link"
+                onPress={() => { setMenu(false); copy(selected.id); }} />
+              {!selected.dailyDate && props.onPerson && (
+                <MenuItem colors={colors} icon="user" label={selected.person ? "Карточка человека" : "Добавить в люди"}
+                  testID="note-person" onPress={() => { setMenu(false); props.onPerson?.(selected.id); }} />
               )}
               {props.onPhoto && (
                 <MenuItem
@@ -700,11 +649,7 @@ export function DoompileApp(props: DoompileAppProps) {
                     icon="folder"
                     label="Переместить"
                     testID="move-note"
-                    onPress={() => {
-                      setMoveQuery("");
-                      setMoveLimit(40);
-                      setMove(true);
-                    }}
+                    onPress={() => { setMenu(false); setMove(selected.id); }}
                   />
                 </>
               )}
@@ -847,6 +792,7 @@ export function DoompileApp(props: DoompileAppProps) {
         {Platform.OS === "ios" ? workspace : (
           <DesktopShell
             enabled={desktop && !immersive}
+            people={people}
             commands={commands}
             colors={colors}
             dark={dark}
@@ -885,6 +831,9 @@ export function DoompileApp(props: DoompileAppProps) {
           />
         )}
         {noteMenu}
+        {receipt}
+        {moving && <MoveNoteSheet note={moving} notes={props.notes} colors={colors}
+          close={() => setMove(false)} move={place} />}
         {deletion && (
           <ConfirmNoteDeletion note={deletion.note} recording={props.recordingNoteId === deletion.note.id}
             colors={colors} close={() => setDeletion(undefined)} confirm={confirmDelete} />
@@ -945,29 +894,13 @@ const s = StyleSheet.create({
     alignSelf: "center",
   },
   noteContent: { paddingHorizontal: 21, paddingBottom: 36 },
-  noteSection: { marginBottom: 30 },
+  noteSection: { marginBottom: 18 },
   sectionLabel: {
     flexDirection: "row",
     gap: 9,
     alignItems: "center",
     minHeight: 44,
     marginBottom: 4,
-  },
-  noteRow: { flexDirection: "row", minHeight: 42, alignItems: "center" },
-  noteLink: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 13,
-    minHeight: 46,
-    paddingVertical: 6,
-    flex: 1,
-  },
-  noteTitle: { fontSize: 17, lineHeight: 24, flex: 1 },
-  expand: {
-    width: 24,
-    height: 42,
-    justifyContent: "center",
-    alignItems: "flex-start",
   },
   favoritesEmpty: { fontSize: 13, lineHeight: 20, paddingTop: 5 },
   empty: { paddingTop: 72, alignItems: "center", gap: 15 },
@@ -1002,6 +935,7 @@ const s = StyleSheet.create({
     left: undefined,
     width: 286,
     maxWidth: "90%",
+    maxHeight: "80%",
     borderWidth: 1,
     borderRadius: 18,
     padding: 17,

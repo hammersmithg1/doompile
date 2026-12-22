@@ -3,6 +3,7 @@ import { Plugin } from "@tiptap/pm/state";
 import type { Node } from "@tiptap/pm/model";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { linkRanges, webLink } from "./external-links";
+import { mentionId, mentionTitle } from "./note-context";
 import "./bridge";
 
 // Pasted bookmarks and calendar descriptions are plain text. Detect them
@@ -49,7 +50,7 @@ export const PlainLinks = Extension.create({
   },
 });
 
-export function installLinks(active: () => boolean, openWeb: (href: string) => void) {
+export function installLinks(active: () => boolean, openWeb: (href: string) => void, openPerson?: (id: string) => void) {
   const panel = document.createElement("div");
   panel.className = "open-link";
   panel.hidden = true;
@@ -67,9 +68,17 @@ export function installLinks(active: () => boolean, openWeb: (href: string) => v
     panel.hidden = true;
   };
   const editor = document.getElementById("editor")!;
-  function reveal(target: Element, keyboard: boolean) {
+  function reveal(target: Element, keyboard: boolean, activation = true) {
     if (!active() || !editor.contains(target)) return;
     const value = target.getAttribute("href") || target.getAttribute("data-open-url");
+    if (openPerson && value && target.getAttribute("title") === mentionTitle) {
+      const id = mentionId(value, window.__DOOMPILE_MEDIA_STATE__?.mentionOrigin);
+      if (id) {
+        // Scrolling/repositioning an existing popover must never navigate.
+        if (activation) { dismiss(); openPerson(id); }
+        return true;
+      }
+    }
     const link = webLink(value);
     const mail = typeof value === "string" && /^mailto:[^\s<>\\?@]+@[^\s<>\\?@]+$/i.test(value);
     if (!link && !mail) return;
@@ -152,8 +161,7 @@ export function installLinks(active: () => boolean, openWeb: (href: string) => v
       if (Math.hypot(end.clientX - start.x, end.clientY - start.y) > 10) return;
       const hit = document.elementFromPoint(end.clientX, end.clientY);
       if (!start.link.contains(hit)) return;
-      reveal(start.link, false);
-      if (current === start.link) event.preventDefault();
+      if (reveal(start.link, false) || current === start.link) event.preventDefault();
     },
     { passive: false },
   );
@@ -190,7 +198,7 @@ export function installLinks(active: () => boolean, openWeb: (href: string) => v
     if (!current) return;
     const rect = current.getBoundingClientRect();
     if (!current.isConnected || rect.bottom < 0 || rect.top >= innerHeight) dismiss();
-    else reveal(current, false);
+    else reveal(current, false, false);
   };
   window.addEventListener("resize", layout);
   document.addEventListener("scroll", layout, true);

@@ -64,6 +64,8 @@ export function validNote(value: unknown): value is Note {
     Boolean(
       note.content &&
       note.content.type === "doc" &&
+      (note.content.attrs?.treeOrder == null || Number.isFinite(note.content.attrs.treeOrder)) &&
+      (note.content.attrs?.person === undefined || typeof note.content.attrs.person === "boolean") &&
       (note.content.attrs?.properties === undefined || validProperties(note.content.attrs.properties, note.id)) &&
       validDocument(note.content),
     ) &&

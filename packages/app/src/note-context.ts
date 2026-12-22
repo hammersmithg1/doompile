@@ -1,4 +1,5 @@
 import type { NoteContext, PropertyRow, RelatedRow } from "../../editor/src/note-context";
+import { mentionId, mentionTitle } from "../../editor/src/note-context";
 import { noteParentId } from "./daily";
 import { dayLabel, propertyText, sourceLabel, taskOrder, type IndexedNote, type Task } from "./library";
 import type { Note } from "./model";
@@ -6,12 +7,12 @@ import { noteProperties } from "./properties";
 
 /** Resolve parents and incoming fields only from active local documents.
  * A child referring to its parent is listed once, with the field name. */
-export function noteRelations({ rows, tasks }: { rows: IndexedNote[]; tasks: Task[] }) {
+export function noteRelations({ rows, tasks }: { rows: IndexedNote[]; tasks: Task[] }, origin?: string) {
   const notes = new Map(rows.map(({ note }) => [note.id, note]));
   const pages = new Map<string, Task>();
   const incoming = new Map<string, Map<string, string[]>>();
   for (const task of tasks) if (task.pageId) pages.set(task.pageId, task);
-  for (const { note } of rows) {
+  for (const { note, mentions } of rows) {
     const link = (target: string, reason?: string) => {
       if (target === note.id || !notes.has(target)) return;
       let sources = incoming.get(target);
@@ -24,6 +25,10 @@ export function noteRelations({ rows, tasks }: { rows: IndexedNote[]; tasks: Tas
     if (parent) link(parent);
     for (const field of noteProperties(note))
       if (field.kind === "note" && field.value) link(field.value, field.name);
+    for (const href of mentions) {
+      const id = mentionId(href, origin);
+      if (id) link(id, mentionTitle);
+    }
   }
   return { notes, pages, incoming };
 }

@@ -25,7 +25,7 @@ export function legacyEditor(request: Request): Legacy {
 }
 
 function requiresUpgrade(node: Note["content"], legacy: Legacy): boolean {
-  if (node.type === "doc" && node.attrs?.properties?.length) return true;
+  if (node.type === "doc" && (node.attrs?.properties?.length || node.attrs?.person)) return true;
   if (legacy === "2.2") return false;
   if (node.type === "doc" && (node.attrs?.trashedAt || pageFields.some(field => node.attrs?.[field] != null))) return true;
   if (node.type === "taskItem" && node.attrs?.inProgress) return true;
@@ -60,6 +60,8 @@ function attributes(value: unknown, owner?: string): value is DocumentNode["attr
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   return Object.entries(value).every(([key, entry]) => {
     if (key === "properties") return !!owner && validProperties(entry, owner);
+    if (key === "treeOrder") return !!owner && (entry === null || (typeof entry === "number" && Number.isFinite(entry)));
+    if (key === "person") return !!owner && typeof entry === "boolean";
     return key.length < 100 && !["__proto__", "constructor", "prototype"].includes(key) &&
       (entry === null || typeof entry === "boolean" || (typeof entry === "number" && Number.isFinite(entry)) ||
         (typeof entry === "string" && entry.length <= 8192));

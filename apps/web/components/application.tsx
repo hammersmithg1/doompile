@@ -50,6 +50,7 @@ function Notes({ userId, initialNoteId, onUnauthorized }: { userId: string; init
     if (!viewport) return;
     const style = document.body.style;
     const restore = () => {
+      delete document.body.dataset.visualKeyboard;
       style.removeProperty("height");
       style.removeProperty("position");
       style.removeProperty("top");
@@ -57,6 +58,7 @@ function Notes({ userId, initialNoteId, onUnauthorized }: { userId: string; init
     const resize = () => {
       if (viewport.scale !== 1 || viewport.height <= 0 ||
           (viewport.height >= window.innerHeight - 1 && viewport.offsetTop < 1)) return restore();
+      document.body.dataset.visualKeyboard = "true";
       style.height = Math.round(viewport.height) + "px";
       style.position = "relative";
       style.top = Math.round(viewport.offsetTop) + "px";

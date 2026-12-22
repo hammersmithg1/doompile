@@ -513,13 +513,17 @@ test("A meeting action changes only an explicit occurrence and protects the seri
   const event = id("event-" + root + "-" + day);
   await expect(event).toContainText("09:30");
   const original = (await notes(page))[0]!;
-  await id(action(day)).press("Enter");
+  if (mobile) {
+    await expect(id(action(day))).toHaveCount(0);
+    await event.press("Shift+F10");
+  } else await id(action(day)).press("Enter");
   await expect(id("meeting-title")).toHaveValue(title);
   await expect(id("edit-series")).toHaveCount(0);
   await id("meeting-time").fill("11:30");
   await page.keyboard.press("Escape");
   await expect(id("meeting-title")).toHaveCount(0);
-  await id(action(day)).click();
+  if (mobile) await event.press("Shift+F10");
+  else await id(action(day)).click();
   await expect(id("meeting-time")).toHaveValue("09:30");
   await id("meeting-save").click();
   await expect(id("meeting-title")).toHaveCount(0);
@@ -529,7 +533,8 @@ test("A meeting action changes only an explicit occurrence and protects the seri
   const week = page.getByRole("dialog");
   await expect(id("week-day-" + day)).toBeVisible();
   await id("week-back").click();
-  await week.getByTestId(action(first)).click();
+  if (mobile) await week.getByTestId("week-event-" + root + "-" + first).press("Shift+F10");
+  else await week.getByTestId(action(first)).click();
   await expect(id("edit-series")).toBeVisible();
   await expect(id("meeting-title")).toHaveCount(0);
   await shot(page, info, "first-occurrence");
@@ -540,7 +545,8 @@ test("A meeting action changes only an explicit occurrence and protects the seri
   await expect(id("meeting-title")).toHaveCount(0);
   await expect(id("week-day-" + first)).toBeVisible();
   await id("week-forward").click();
-  await week.getByTestId(action(day)).click();
+  if (mobile) await week.getByTestId("week-event-" + root + "-" + day).press("Shift+F10");
+  else await week.getByTestId(action(day)).click();
   await expect(id("meeting-title")).toHaveValue(title);
   await id("meeting-time").fill("11:30");
   await shot(page, info, "one-occurrence");

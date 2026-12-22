@@ -2,6 +2,7 @@ import {
   forwardRef,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -31,6 +32,7 @@ import {
 import type { EditorProps, EditorCaret, EditorViewport } from "./Workspace";
 import type { Note } from "./model";
 import { SwipeScrollView, useDismissSwipe } from "./SwipeActions";
+import { InboxInset } from "./inbox-inset";
 import { TaskActions } from "./PlanActions";
 import { emptyUploads } from "./uploads";
 import { CollapsingRows } from "./CollapsingRows";
@@ -316,6 +318,12 @@ function DateHeader({
   // change its draft or select the day that will receive a message.
   const [center, setCenter] = useState(date);
   const [month, setMonth] = useState(date.slice(0, 7));
+  const visibleMonth = expanded ? month : center.slice(0, 7);
+  useEffect(() => {
+    if (!active || visibleMonth === date.slice(0, 7)) return;
+    agenda.browseCalendar?.(visibleMonth);
+    return () => agenda.browseCalendar?.();
+  }, [active, visibleMonth, date, agenda.browseCalendar]);
   const [resetStrip, setResetStrip] = useState(0);
   const browse = (day: string) => {
     setCenter(day);
@@ -774,6 +782,7 @@ function Day({
   const interactionDisabled = disabled || !active;
   const events = agenda.on(date);
   const openEvent = (event: Event) => {
+    if (event.calendar) return onEditEvent(event);
     const id = repository.openOccurrence(event);
     if (id) onOpen(id);
   };
@@ -1278,6 +1287,13 @@ export function DailyInbox(props: DailyInboxProps) {
   const [returningToInbox, setReturningToInbox] = useState<string | null>(null);
   const pendingIOSFocus = useRef<TextInput | null>(null);
   const transferringFocus = returningToInbox === date && active && !composerFocused && !transport && !structured;
+  const adjustInset = useContext(InboxInset);
+  const docked = active && !desktop && !transport && !expanded && !bodyFocused;
+  useLayoutEffect(() => {
+    if (!docked || !adjustInset) return;
+    adjustInset(true);
+    return () => adjustInset(false);
+  }, [docked, adjustInset]);
   const holdKeyboardDuringSwipe = Platform.OS === "ios" && composerFocused;
   const [availableHeight, setAvailableHeight] = useState(0);
   const shortViewport = availableHeight > 0 && availableHeight < 490;
@@ -2406,6 +2422,7 @@ export function DailyInbox(props: DailyInboxProps) {
           <View
             onLayout={desktop ? (event) => setComposerWidth(event.nativeEvent.layout.width) : undefined}
             testID="composer-shell"
+            {...(Platform.OS === "web" && docked ? { dataSet: { inboxDocked: "true" } } : {})}
             style={[
               s.composerShell,
               desktop && s.desktopComposerShell,
@@ -2714,6 +2731,7 @@ export function DailyInbox(props: DailyInboxProps) {
             setMeetingDay(day);
           }}
           onOpen={(event) => {
+            if (event.calendar) return setEditingEvent(event);
             const id = repository.openOccurrence(event);
             if (id) {
               setWeek(false);
@@ -2725,6 +2743,11 @@ export function DailyInbox(props: DailyInboxProps) {
       )}
       {editingEvent && (
         <OccurrenceSheet event={editingEvent} colors={colors} index={agenda} repository={repository}
+          onOpen={(id, source) => {
+            setWeek(false);
+            if (editingEvent.date !== date) select(editingEvent.date);
+            onOpen(id, source);
+          }}
           close={() => setEditingEvent(undefined)} />
       )}
       {meetingDay && (

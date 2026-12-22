@@ -33,14 +33,16 @@ export function TaskActions({
       menuButton={menuButton}
       menuID={"actions-task-" + task.key}
       menuLabel={"Свойства задачи · " + task.text}
-      right={{
+      left={{
+        quick: true,
         icon: task.checked ? "undo2" : "check",
         label: task.checked ? "Вернуть в работу" : "Выполнить",
         hint: task.checked ? "Вернуть" : "Готово",
         run: () => update({ checked: !task.checked }),
       }}
-      left={{
-        icon: "pin",
+      right={{
+        quick: true,
+        icon: task.pinned ? "pin-off" : "pin",
         label: pin,
         hint: pin,
         run: () => update({ pinned: !task.pinned }),
@@ -58,15 +60,16 @@ export function EventActions({
   menu?: () => void;
   children: (control: RowControl) => ReactNode;
 }) {
+  const details = event.calendar ? undefined : menu;
   return (
     <SwipeActions
       {...row}
       revision={JSON.stringify([event.rootId, event.occurrence, event.note.id, event.note.updatedAt, event.title, event.date, event.time])}
       menu={menu}
       menuID={"actions-event-" + event.rootId + "-" + event.occurrence}
-      menuLabel={"Параметры встречи · " + event.title}
+      menuLabel={(event.calendar ? "Сведения о встрече · " : "Параметры встречи · ") + event.title}
       right={{ icon: "calendar", label: "Открыть встречу", hint: "Открыть", run: row.open }}
-      left={menu ? { icon: "settings2", label: "Параметры встречи", hint: "Параметры", run: menu } : undefined}
+      left={details ? { icon: "settings2", label: "Параметры встречи", hint: "Параметры", run: details } : undefined}
     >
       {children}
     </SwipeActions>

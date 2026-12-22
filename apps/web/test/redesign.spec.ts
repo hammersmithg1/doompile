@@ -79,17 +79,16 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   if (mobile) {
     const lastVisible = addDays(day, 3);
     await page.getByTestId(`date-${lastVisible}`).focus();
-    // Both rows now expose their own keyboard-accessible action buttons.
+    // Phone rows use hold or Shift+F10. No extra tab stops between them.
+    await expect(page.getByTestId(/^actions-task-/)).toHaveCount(0);
     // Check every stop from the last visible date to the document link.
     for (const target of [
       page.getByTestId(`add-task-${day}`),
       page.getByTestId(`add-meeting-${day}`),
       page.getByRole('checkbox', { name: 'Собрать идеи для главного экрана', exact: true }),
       page.getByTestId(`daily-task-${id}/0.0`),
-      page.getByTestId(`actions-task-${id}/0.0`),
       page.getByRole('checkbox', { name: 'Разобрать входящие', exact: true }),
       page.getByTestId(`daily-task-${id}/0.1`),
-      page.getByTestId(`actions-task-${id}/0.1`),
       page.getByTestId(`daily-open-note-${day}`),
     ]) {
       await page.keyboard.press('Tab');

@@ -12,6 +12,8 @@ export type EditorMediaAction =
   | { type: 'note-open'; noteId: string };
 
 export type EditorMediaState = {
+  mentionOrigin?: string;
+  mention?: import('./note-context').MentionResult;
   noteContext?: import('./note-context').NoteContext;
   dark?: boolean;
   recordingStartFailed?: boolean;

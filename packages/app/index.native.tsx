@@ -7,6 +7,7 @@ import { photoIds, Photos } from "./src/photos";
 import { readCache } from "./src/cache";
 import { clearDeviceAlerts } from "./src/useDeviceActions";
 import { clearSharedDestination } from "./src/useSharedInbox";
+import { InboxInset } from './src/inbox-inset';
 import { draftPrefix } from './src/drafts';
 import type { Storage } from './src/model';
 import { apiRemote } from './src/remote';
@@ -146,10 +147,10 @@ function RichEditor({
   );
 }
 
-function Notes({ apiOrigin, session, reviewMode, reviewStorageKey, onUnauthorized, noteId }: { apiOrigin: string; session: Session | null; reviewMode?: boolean; reviewStorageKey: string; onUnauthorized: () => void; noteId?: string }) {
+function Notes({ apiOrigin, session, reviewMode, reviewStorageKey, onUnauthorized }: { apiOrigin: string; session: Session | null; reviewMode?: boolean; reviewStorageKey: string; onUnauthorized: () => void }) {
   const repository = useMemo(() => new NotesRepository(storage, reviewMode ? reviewStorageKey : `doompile:v2:${apiOrigin}:${session!.user.id}`, session ? apiRemote(apiOrigin, session.user.id, session.token, onUnauthorized) : undefined), [apiOrigin, session, reviewMode, reviewStorageKey]);
   const reviewAudioOwner = reviewRecordingOwner(reviewStorageKey);
-  return <Workspace key={repository.key} repository={repository} initialNoteId={noteId} synced={Boolean(session)} recordingEnvironment={{ apiOrigin, userId: session?.user.id ?? reviewAudioOwner, token: session?.token, offline: !session }} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
+  return <Workspace key={repository.key} repository={repository} synced={Boolean(session)} recordingEnvironment={{ apiOrigin, userId: session?.user.id ?? reviewAudioOwner, token: session?.token, offline: !session }} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
 }
 export default function Application({ apiOrigin, reviewMode = false, reviewReset = false, reviewStorageKey = 'doompile:v2:review' }: NativeProps) {
   const dark = useColorScheme() === 'dark';
@@ -157,7 +158,6 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
   const [ready, setReady] = useState(false);
   const [pairing, setPairing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [noteId, setNoteId] = useState<string | undefined>();
   const generation = useRef(0);
   const active = useRef(true);
   useEffect(() => {
@@ -178,6 +178,10 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
               const photos=new Photos(storage,{apiOrigin,userId:reviewRecordingOwner(reviewStorageKey),offline:true});
               await photos.clearReview(cache.notes.flatMap(note=>photoIds(note.content)));
             }
+            if (reviewStorageKey.startsWith('doompile:v2:https://preview.invalid:calendar:')) await NativeModules.DPCalendar?.disconnect?.();
+            await storage.setItem('doompile:calendar:' + reviewStorageKey, '');
+            await storage.setItem('doompile:prefs:contacts:' + reviewStorageKey, '');
+            await storage.setItem('doompile:prefs:tasks:' + reviewStorageKey, '');
             await storage.setItem(draftPrefix(reviewStorageKey) + 'text', '');
             await storage.setItem(draftPrefix(reviewStorageKey) + 'photos', '');
             await storage.setItem(reviewStorageKey, JSON.stringify({ version: 2, notes: [], pending: [] }));
@@ -200,16 +204,6 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
     })();
     return () => { active.current = false; generation.current++; };
   }, [apiOrigin, reviewMode, reviewReset, reviewStorageKey]);
-  useEffect(() => {
-    const open = (url: string | null) => {
-      if (!url) return;
-      const match = /^(?:https?:\/\/[^/]+\/notes\/|doompile:\/\/notes\/)([0-9a-f-]{36})(?:[?#].*)?$/i.exec(url);
-      if (match) setNoteId(match[1].toLowerCase());
-    };
-    void Linking.getInitialURL().then(open).catch(() => {});
-    const listener = Linking.addEventListener('url', event => open(event.url));
-    return () => listener.remove();
-  }, []);
   async function connect() {
     const attempt = ++generation.current;
     setPairing(true); setError(null);
@@ -247,7 +241,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
   const activeSession = useRef(session);
   activeSession.current = session;
   // Resolve local session/reset state before mounting either screen's Images.
-  const content = !ready ? null : (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} reviewStorageKey={reviewStorageKey} noteId={noteId} onUnauthorized={() => {
+  const content = !ready ? null : (reviewMode || session) ? <Notes apiOrigin={apiOrigin} session={session} reviewMode={reviewMode} reviewStorageKey={reviewStorageKey} onUnauthorized={() => {
     if (activeSession.current?.token !== session?.token) return;
     setSession(null);
     clearDeviceAlerts();
@@ -259,5 +253,26 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
     actions={pairing ? [{ label: 'Отменить', onPress: () => { generation.current++; setPairing(false); void storage.setItem(`session:${apiOrigin}`, '').catch(() => {}); } }] : [{ label: 'Войти в Doompile', onPress: () => { void connect(); }, disabled: !ready }]}
   />;
   const Container = Platform.OS === 'ios' ? SafeAreaView : View;
-  return <Container style={{ flex: 1, backgroundColor: appColors(dark).background }}><StatusBar barStyle={dark ? 'light-content' : 'dark-content'} /><KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>{content}{ready && !session && !reviewMode ? <DetachedRecordingStatus dark={dark} /> : null}</KeyboardAvoidingView></Container>;
+  const [docked, setDocked] = useState(false);
+  const [height, setHeight] = useState(0);
+  const [safeEnd, setSafeEnd] = useState(0);
+  // A zero-height sibling measures the real lower safe edge even on devices
+  // with no home indicator. Extend the keyboard-avoiding frame itself, so the
+  // keyboard still leaves exactly the composer's own 8 pt of spacing.
+  const inset = height && safeEnd ? height - safeEnd : 0;
+  const extra = docked ? Math.max(0, Math.min(24, inset - 12)) : 0;
+  return (
+    <Container style={{ flex: 1, backgroundColor: appColors(dark).background }}
+      onLayout={Platform.OS === 'ios' ? event => setHeight(event.nativeEvent.layout.height) : undefined}>
+      <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
+      <KeyboardAvoidingView style={{ flex: 1, marginBottom: -extra }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <InboxInset.Provider value={Platform.OS === 'ios' ? setDocked : null}>
+          {content}
+          {ready && !session && !reviewMode ? <DetachedRecordingStatus dark={dark} /> : null}
+        </InboxInset.Provider>
+      </KeyboardAvoidingView>
+      {Platform.OS === 'ios' && <View collapsable={false} pointerEvents="none" style={{ height: 0 }}
+        onLayout={event => setSafeEnd(event.nativeEvent.layout.y)} />}
+    </Container>
+  );
 }

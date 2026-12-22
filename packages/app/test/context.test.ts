@@ -743,7 +743,7 @@ test("a busy day shows the active meeting and upcoming ones without losing earli
 
 test("large folders start folded and respect the user's explicit expansion", () => {
   const parent = newNote();
-  const other = newNote();
+  const other = { ...newNote(), createdAt: "2020-01-02T00:00:00Z" };
   const children = Array.from({ length: 100 }, () => ({ ...newNote(), parentId: parent.id }));
   const items = [parent, ...children, other];
   assert.deepEqual(

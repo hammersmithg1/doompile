@@ -487,7 +487,7 @@ export function MobileNavigation({
                 ref={input}
                 testID="search-input"
                 accessibilityLabel="Поиск по заметкам"
-                placeholder="Поиск по заметкам"
+                placeholder={barWidth < 324 ? "Поиск" : "Поиск по заметкам"}
                 placeholderTextColor={colors.muted}
                 value={searchQuery}
                 onChangeText={onSearchChange}
@@ -508,6 +508,13 @@ export function MobileNavigation({
                     : undefined,
                 ]}
               />
+              {!searchQuery && (
+                <Pressable testID="open-preferences" accessibilityRole="button" accessibilityLabel="Настройки"
+                  disabled={!searchOpen} onPress={() => { Keyboard.dismiss(); onChange("profile"); }}
+                  style={({ pressed }) => [styles.circle, { opacity: pressed ? .55 : 1 }]}>
+                  <Icon name="settings" color={colors.muted} size={21} />
+                </Pressable>
+              )}
               <Pressable
                 testID="search-close"
                 accessibilityRole="button"

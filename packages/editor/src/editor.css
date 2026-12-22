@@ -16,6 +16,10 @@
 .block-drop{position:absolute;left:28px;right:20px;height:2px;border-radius:2px;pointer-events:none;background:var(--accent);z-index:4}
 #block-options{touch-action:pan-y}#block-options button:disabled{opacity:.42;cursor:default}
 .tiptap p.inbox-message{border-inline-start:2px solid var(--line);padding-left:9px}
+#mention-person{min-height:44px;padding:0 14px;cursor:pointer;font-size:15px;color:var(--text)}
+#mention-person:hover{background:var(--tool)}
+.tiptap a[title="Упоминание"]{background:var(--tool);border-radius:4px;text-decoration:none;cursor:pointer}
+.tiptap a[title="Упоминание"]:hover{text-decoration:underline}
 .applying-indent .tiptap > *{transition:none}
 #block-options::-webkit-scrollbar{width:10px}#block-options::-webkit-scrollbar-track{background:transparent}#block-options::-webkit-scrollbar-thumb{background:var(--muted);border:2px solid transparent;border-radius:8px;background-clip:padding-box}
 .block-menu[data-compact=true]{border-width:0}.block-menu[data-compact=true] .menu-heading,.block-menu[data-compact=true] .menu-footer,.block-menu[data-compact=true] .command-copy small{display:none}.block-menu[data-compact=true] #block-options{padding:0 4px;max-height:none}.block-menu[data-compact=true] #block-options button{min-height:44px;padding:5px 6px}

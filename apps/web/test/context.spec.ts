@@ -72,7 +72,7 @@ test("Inbox gestures act on the intended item and trash restores the actual note
   await drag("Книжный на углу", -37);
   await expect(id("swipe-left")).toHaveAccessibleName("Удалить");
   await expect(message("Книжный на углу")).toHaveCount(1);
-  await drag("Забрать посылку", 115);
+  await drag("Забрать посылку", 155);
   await expect(id("swipe-left")).toHaveCount(0);
   await expect(page.getByRole("checkbox", { name: "Забрать посылку" })).toHaveCount(1);
   await expect(message("Забрать посылку")).toHaveCount(0);
@@ -1399,6 +1399,7 @@ test("Review a private import, sync once, skip duplicates and export original me
   await id("task-title").pressSequentially("Обычная задача");
   await id("task-title").press("Enter");
   await expect(page.getByRole("checkbox", { name: "Обычная задача" })).toHaveCount(1);
+  await id("task-filters").click();
   await id("tasks-by-note").click();
   await expect(id("task-group-" + parent.id)).toHaveText(/Проект/);
   await expect(id("task-group-standalone")).toBeVisible();

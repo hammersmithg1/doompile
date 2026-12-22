@@ -549,15 +549,15 @@ test("A horizontal row drag keeps its axis through drift and cancellation across
   await page.emulateMedia({ reducedMotion: "reduce" });
   await id("nav-tasks").click();
   const taskTitle = page.locator('[data-testid^="open-task-"]').filter({ hasText: title });
-  await drag(taskTitle, [[-23, 0], [-50, 25]]);
+  await drag(taskTitle, [[23, 0], [50, 25]]);
   await expect(button).toHaveAccessibleName("Закрепить");
   await button.click();
-  await drag(taskTitle, [[-48, 0]]);
+  await drag(taskTitle, [[48, 0]]);
   await expect(button).toHaveAccessibleName("Открепить");
   await shot(page, info, "pinned-task-action");
-  await drag(taskTitle, [[80, 0]]);
+  await drag(taskTitle, [[-80, 0]]);
   await expect(button).toHaveCount(0);
-  await drag(taskTitle, [[39, 1]]);
+  await drag(taskTitle, [[-39, 1]]);
   await expect(button).toHaveAccessibleName("Выполнить");
   await button.click();
   await expect(task).toBeChecked();
@@ -724,12 +724,14 @@ test("Grouping keeps the same tasks, filters and search while creation stays wit
   const initial = await values();
   expect(initial).toHaveLength(4);
   const summary = await id("tasks-count").textContent();
-  await expect(id("tasks-by-date")).toHaveAttribute("aria-pressed", "true");
+  await expect(id("tasks-view-list")).toHaveAttribute("aria-pressed", "true");
   await expect(id("task-group-Завтра")).toBeVisible();
   await id("tasks-list").evaluate(el => { el.scrollTop = 0; });
   await shot(page, info, "group-date");
+  await id("task-filters").click();
+  await expect(id("tasks-by-date")).toHaveAttribute("aria-pressed", "true");
   await id("tasks-by-note").click();
-  await expect(id("tasks-by-note")).toHaveAttribute("aria-pressed", "true");
+  await expect(id("grouping-summary")).toBeVisible();
   await expect(id("task-group-standalone")).toBeVisible();
   await expect(id("task-group-Завтра")).toHaveCount(0);
   expect(await values()).toEqual(initial);
@@ -741,6 +743,8 @@ test("Grouping keeps the same tasks, filters and search while creation stays wit
   await id("task-filters").click();
   await id("tasks-upcoming").click();
   await expect.poll(values).toEqual(["План на завтра"]);
+  await id("grouping-summary").click();
+  await expect(id("tasks-by-note")).toHaveAttribute("aria-pressed", "true");
   await id("tasks-by-date").click();
   await expect(id("task-query")).toHaveValue("План");
   await expect(id("clear-task-date")).toContainText("Предстоящие");
@@ -840,7 +844,7 @@ test("Removing a row from thirty visible messages animates its own slot and pres
   const actual = (rows: typeof listed) => rows.evaluateAll(items => items.map(item =>
     item.getAttribute("aria-label") + "/" + item.getAttribute("data-testid")?.replace(/^(note|result)-/, "")).sort());
   await expect.poll(() => actual(listed)).toEqual(expected());
-  if (mobile) await expect(recent).toHaveCount(5);
+  if (mobile) await expect(recent).toHaveCount(3);
   const bottom = listed.last();
   const removed = await bottom.getAttribute("aria-label");
   expect(targets).toContain(removed);
@@ -861,7 +865,7 @@ test("Removing a row from thirty visible messages animates its own slot and pres
   await remove(bottom, "notes-long-list-confirm");
   await expect(listed).toHaveCount(15);
   await expect.poll(() => actual(listed)).toEqual(expected(removed!));
-  if (mobile) await expect(recent).toHaveCount(5);
+  if (mobile) await expect(recent).toHaveCount(3);
   await expect(list.getByRole("button", { name: removed!, exact: true })).toHaveCount(0);
   if (mobile) await expect(id("create-note")).toBeInViewport({ ratio: 1 });
   await restoreFromTrash(page);

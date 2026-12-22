@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { EventActions } from "./PlanActions";
 import { useDismissSwipe } from "./SwipeActions";
 import { LinkChoices } from "./LinkChoices";
-import { documentLinks } from "../../editor/src/external-links";
+import { documentLinks, webLink } from "../../editor/src/external-links";
+import { calendarNote } from "./calendar-events";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import {
@@ -24,7 +25,7 @@ import {
   type Repeat,
 } from "./agenda";
 import { addDays, dateFromKey, localDateKey } from "./daily";
-import { dayLabel } from "./library";
+import { dayLabel, type OpenSource } from "./library";
 import type { Note } from "./model";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
@@ -390,15 +391,65 @@ export function MeetingSheet({
 }
 
 export function OccurrenceSheet({
-  event, colors, index, repository, close,
+  event, colors, index, repository, close, onOpen,
 }: {
   event: Event;
   colors: AppColors;
   index: AgendaIndex;
   repository: NotesRepository;
+  onOpen: OpenSource;
   close: () => void;
 }) {
   const [series, setSeries] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  if (event.calendar) {
+    const item = index.on(event.date).find((row) => row.rootId === event.rootId && row.calendar);
+    const calendar = item?.calendar;
+    if (!calendar || !item) return (
+      <Sheet colors={colors} title="Календарь" close={close}>
+        <Text style={{ color: colors.muted }}>Встреча изменилась. Открой расписание ещё раз.</Text>
+      </Sheet>
+    );
+    const link = webLink(calendar.url);
+    const from = new Date(calendar.start);
+    const until = new Date(calendar.end - (calendar.allDay ? 1 : 0));
+    const when = (point: Date, showDay: boolean) => [
+      showDay && dayLabel(localDateKey(point)), !calendar.allDay && localTime(point),
+    ].filter(Boolean).join(" · ");
+    const sameDay = localDateKey(from) === localDateKey(until);
+    return (
+      <Sheet colors={colors} title="Календарь" close={close}>
+        <Text style={{ color: colors.text, fontSize: 19, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
+        <Text style={{ color: colors.text, fontSize: 16, lineHeight: 22 }}>
+          {when(from, true) + (calendar.allDay && sameDay ? " · Весь день" : " — " + when(until, !sameDay))}
+        </Text>
+        <Text style={[controls.caption, { color: colors.muted }]}>{calendar.name}</Text>
+        {link && <LinkChoices links={[link]} colors={colors} testID="calendar-url" />}
+        {!calendar.noteId && (
+          <Text style={{ color: colors.muted, fontSize: 14, lineHeight: 20 }}>
+            В заметку попадут название и время встречи. Событие в календаре останется без изменений.
+          </Text>
+        )}
+        {unavailable && <Text accessibilityRole="alert" style={{ color: colors.danger }}>
+          Не удалось открыть заметку. Проверь корзину и доступное место.
+        </Text>}
+        <Action colors={colors} primary icon={calendar.noteId ? "arrow-up-right" : "plus"}
+          testID={calendar.noteId ? "calendar-open-note" : "calendar-add-note"}
+          label={calendar.noteId ? "Открыть заметку" : "Создать заметку"}
+          onPress={() => {
+            const id = calendar.noteId ?? item.rootId;
+            if (!calendar.noteId) {
+              try {
+                if (!repository.importNotes([calendarNote(item)])) return setUnavailable(true);
+              } catch { return setUnavailable(true); }
+            }
+            close();
+            onOpen(id, calendar.meetingId ? { meetingId: calendar.meetingId } : undefined);
+          }}
+        />
+      </Sheet>
+    );
+  }
   if (!event.virtual && event.repeat !== "none" && !series) {
     return (
       <Sheet colors={colors} title="Первая встреча серии" close={close}>
@@ -551,9 +602,10 @@ export function DayAgenda({
                   >
                     {item.title}
                   </Text>
-                  {(item.repeat !== "none" || item.note.id !== item.rootId || current) && (
-                    <Text style={{ color: colors.muted, fontSize: 12 }}>
-                      {current ? "Сейчас" : item.note.id !== item.rootId ? "Встреча серии" : repeats[item.repeat]}
+                  {(item.calendar || item.repeat !== "none" || item.note.id !== item.rootId || current) && (
+                    <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 12 }}>
+                      {item.calendar ? (current ? "Сейчас · " : "") + item.calendar.name :
+                        current ? "Сейчас" : item.note.id !== item.rootId ? "Встреча серии" : repeats[item.repeat]}
                     </Text>
                   )}
                 </View>
@@ -859,6 +911,11 @@ export function WeekAgenda({
 }) {
   const [start, setStart] = useState(day);
   useDismissSwipe(start);
+  const month = start.slice(0, 7);
+  useEffect(() => {
+    index.browseCalendar?.(month);
+    return () => index.browseCalendar?.();
+  }, [month, index.browseCalendar]);
   const today = localDateKey();
   function label(date: string) {
     const value = shortDay.format(dateFromKey(date));

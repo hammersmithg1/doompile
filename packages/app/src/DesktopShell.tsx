@@ -16,9 +16,9 @@ import {
 import type { AppColors } from "./theme";
 import type { NoteSummary } from "./types";
 import type { AppPage, OpenDocumentTab } from "./navigation";
-import { libraryOutline } from "./library";
+import { useNoteRows } from "./NoteRows";
 import { SwipeScrollView } from "./SwipeActions";
-import { NoteActions, type NoteCommands } from "./NoteActions";
+import { type NoteCommands } from "./NoteActions";
 import { Choice } from "./Controls";
 import { DocumentPaneSize } from "./OpeningText";
 import { Icon, IconButton, useListAction, webA11y } from "./Ui";
@@ -44,6 +44,7 @@ export interface DesktopShellProps {
   loading?: boolean;
   children: ReactNode;
   headerActions?: ReactNode;
+  people?: ReactNode;
   footerStatus?: ReactNode;
   searchOverlay?: ReactNode;
 }
@@ -62,6 +63,7 @@ const clampWidth = (width: number) => Math.min(360, Math.max(224, width));
 const NoteTree = memo(
   function NoteTree({
     commands,
+    people,
     notes,
     colors,
     selectedId,
@@ -73,6 +75,7 @@ const NoteTree = memo(
   }: {
     notes: NoteSummary[];
     commands: NoteCommands;
+    people?: ReactNode;
     colors: AppColors;
     selectedId: string | null;
     onSelect: (id: string) => void;
@@ -81,64 +84,14 @@ const NoteTree = memo(
     expansion: Map<string, boolean>;
     onToggle: (id: string, open: boolean) => void;
   }) {
-    const { entries, favorites, branches, collapsed } = useMemo(
-      () => libraryOutline(notes, expansion),
-      [notes, expansion],
-    );
+    const { entries, favorites, surface, root, row, error } = useNoteRows({
+      notes, colors, commands, select: onSelect, expansion, toggle: onToggle, desktop: true, selected: selectedId,
+    });
     const [limit, setLimit] = useState(60);
-    function row(note: NoteSummary, depth = 0, tree = false): ReactNode {
-      const nested = branches.get(note.id) ?? [];
-      const expanded = !collapsed.has(note.id);
-      const selected = selectedId === note.id;
-      return (
-        <NoteActions key={note.id} note={note} colors={colors} commands={commands} open={() => onSelect(note.id)}>
-          {(control, canTap) => <View
-            style={[
-              styles.treeRow,
-              {
-                paddingLeft: tree ? Math.min(depth, 8) * 14 : 0,
-                backgroundColor: selected ? colors.tool : "transparent",
-              },
-            ]}
-          >
-            {tree && nested.length > 0 ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`${expanded ? "Свернуть" : "Развернуть"} ${label(note)}`}
-                accessibilityState={{ expanded }}
-                {...webA11y({ expanded })}
-                onPress={() => { if (canTap()) onToggle(note.id, !expanded); }}
-                style={styles.treeChevron}
-              >
-                <Icon name="chevron-right" size={14} rotate={expanded ? 90 : 0} color={colors.muted} />
-              </Pressable>
-            ) : tree ? (
-              <View style={styles.treeChevron} />
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={label(note)}
-              accessibilityState={{ selected }}
-              {...webA11y({ selected })}
-              testID={`${tree ? "note" : "desktop-favorite"}-${note.id}`}
-              {...control}
-              style={({ pressed }) => [styles.treeLink, { opacity: pressed ? 0.6 : 1 }]}
-            >
-              <Icon
-                name={nested.length ? "folder" : note.task ? "circle-check" : "file"}
-                size={18}
-                color={selected ? colors.text : colors.muted}
-              />
-              <Text numberOfLines={1} style={[styles.treeText, { color: colors.text }]}>
-                {label(note)}
-              </Text>
-            </Pressable>
-          </View>}
-        </NoteActions>
-      );
-    }
     return (
-      <SwipeScrollView
+      <View style={{ flex: 1, minHeight: 0 }} ref={surface.view} collapsable={false}>
+      {error}
+      <SwipeScrollView ref={surface.scroll} {...surface.scrollProps}
         testID="desktop-note-tree"
         style={{ flex: 1 }}
         contentContainerStyle={styles.treeContent}
@@ -147,15 +100,16 @@ const NoteTree = memo(
         {favorites.length > 0 && (
           <View style={styles.treeSection}>
             <Text style={[styles.sectionLabel, { color: colors.muted }]}>Избранное</Text>
-            {favorites.slice(0, limit).map((note) => row(note))}
+            {favorites.slice(0, limit).map((note) => row(note, 0, "favorites"))}
             {favorites.length > limit && (
               <Choice colors={colors} label="Показать ещё" onPress={() => setLimit((n) => n + 60)} />
             )}
           </View>
         )}
         <View style={styles.treeSection}>
-          <View style={styles.sectionHeading}>
-            <Text style={[styles.sectionLabel, { color: colors.muted, marginBottom: 0 }]}>Мои заметки</Text>
+          <View {...root} style={[styles.sectionHeading, root.style]}>
+            <Text style={[styles.sectionLabel, { flex: 1, paddingHorizontal: 0, color: colors.muted, marginBottom: 0 }]}>Мои заметки</Text>
+            {people}
             <IconButton
               colors={colors}
               name="square-pen"
@@ -170,7 +124,7 @@ const NoteTree = memo(
             <Text style={[styles.emptyTree, { color: colors.muted }]}>Загружаем заметки…</Text>
           ) : entries.length ? (
             <>
-              {entries.slice(0, limit).map((entry) => row(entry.note, entry.depth, true))}
+              {entries.slice(0, limit).map((entry) => row(entry.note, entry.depth))}
               {entries.length > limit && (
                 <Choice colors={colors} label="Показать ещё" onPress={() => setLimit((n) => n + 60)} />
               )}
@@ -182,11 +136,14 @@ const NoteTree = memo(
           )}
         </View>
       </SwipeScrollView>
+      {surface.overlay}
+      </View>
     );
   },
   (a, b) =>
     a.colors === b.colors &&
     a.commands === b.commands &&
+    a.people === b.people &&
     a.selectedId === b.selectedId &&
     a.loading === b.loading &&
     a.expansion === b.expansion &&
@@ -201,6 +158,9 @@ const NoteTree = memo(
             entry.id === next.id &&
             entry.title === next.title &&
             entry.parentId === next.parentId &&
+            entry.createdAt === next.createdAt && entry.treeOrder === next.treeOrder &&
+            entry.person === next.person && entry.meeting === next.meeting &&
+            entry.taskOnly === next.taskOnly &&
             entry.task === next.task && entry.favorite === next.favorite
           );
         }))),
@@ -227,6 +187,7 @@ export function DesktopShell({
   loading = false,
   children,
   headerActions,
+  people,
   footerStatus,
   searchOverlay,
 }: DesktopShellProps) {
@@ -435,6 +396,7 @@ export function DesktopShell({
             ))}
           </View>
           <NoteTree
+            people={people}
             commands={commands}
             notes={ordinaryNotes}
             colors={colors}
@@ -765,28 +727,6 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     marginBottom: 9,
     paddingHorizontal: 10,
-  },
-  treeRow: {
-    minHeight: 34,
-    flexDirection: "row",
-    alignItems: "center",
-    borderRadius: 6,
-  },
-  treeChevron: {
-    width: 20,
-    height: 34,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  treeLink: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: 34,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 9,
-    paddingVertical: 5,
-    paddingHorizontal: 9,
   },
   treeText: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20 },
   emptyTree: {

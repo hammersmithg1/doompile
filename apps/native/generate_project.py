@@ -34,17 +34,20 @@ def generate(platform):
         'RCTNewArchEnabled': True,
         'CFBundleURLTypes': [{'CFBundleURLName': bundle, 'CFBundleURLSchemes': ['doompile']}],
     })
+    info['NSCalendarsFullAccessUsageDescription'] = 'Doompile показывает события в расписании и добавляет ваши встречи со ссылкой на заметку в выбранный календарь.'
     entitlements = dict(link_entitlements)
     if mac:
         sys.path.insert(0, str(root))
         from update_configuration import update_configuration, release_build_number
         info.update(update_configuration())
+        entitlements['com.apple.security.personal-information.calendars'] = True
         info.update({'NSMicrophoneUsageDescription': 'Doompile записывает голосовые заметки и встречи по вашей команде.', 'NSPrincipalClass': 'NSApplication', 'LSMinimumSystemVersion': '$(MACOSX_DEPLOYMENT_TARGET)', 'NSHighResolutionCapable': True, 'SUEnableInstallerLauncherService': True})
         entitlements.update({'com.apple.security.device.audio-input': True, 'com.apple.security.network.client': True, 'com.apple.security.temporary-exception.mach-lookup.global-name': ['$(PRODUCT_BUNDLE_IDENTIFIER)-spks', '$(PRODUCT_BUNDLE_IDENTIFIER)-spki']})
         if os.environ.get('DOOMPILE_MACOS_HOST_SANDBOX', '1') != '0':
             entitlements['com.apple.security.app-sandbox'] = True
             entitlements['com.apple.security.files.user-selected.read-only'] = True
     else:
+        info['NSContactsUsageDescription'] = 'Выбирайте людей для заметок и задач. Контакты остаются на iPhone, пока вы не добавите их в заметку.'
         info['UIApplicationShortcutItems'] = [
             {'UIApplicationShortcutItemType': 'app.doompile.' + action, 'UIApplicationShortcutItemTitle': title, 'UIApplicationShortcutItemIconSymbolName': symbol}
             for action, title, symbol in [('capture', 'Быстрая заметка', 'square.and.pencil'), ('photo', 'Добавить фото', 'photo'), ('meeting', 'Новая встреча', 'calendar.badge.plus')]
@@ -87,6 +90,9 @@ def generate(platform):
 
     app_source = file('Doompile/' + ('DoompileApp.swift' if mac else 'AppDelegate.swift'), 'sourcecode.swift')
     sources = [app_source, file('../native/DPEditor.mm', 'sourcecode.cpp.objcpp'), file('../native/NotesStorage.mm', 'sourcecode.cpp.objcpp'), file('../native/AudioRecordingStore.swift', 'sourcecode.swift'), file('../native/DPAudioRecorder.swift', 'sourcecode.swift'), file('../native/DPAudioRecorder.mm', 'sourcecode.cpp.objcpp')]
+    sources.extend([file('../native/DPCalendar.swift', 'sourcecode.swift'), file('../native/DPCalendar.mm', 'sourcecode.cpp.objcpp')])
+    if not mac:
+        sources.extend([file('../native/DPContacts.swift', 'sourcecode.swift'), file('../native/DPContacts.mm', 'sourcecode.cpp.objcpp')])
     sources.extend([file('../native/DPInbox.swift', 'sourcecode.swift'), file('../native/DPInbox.mm', 'sourcecode.cpp.objcpp')])
     sources.extend([file('../native/DPPhotos.swift', 'sourcecode.swift'), file('../native/DPPhotos.mm', 'sourcecode.cpp.objcpp')])
     photo_source = file('../native/PhotoData.swift', 'sourcecode.swift')
@@ -127,14 +133,14 @@ def generate(platform):
         'CLANG_ENABLE_MODULES': 'YES', 'CLANG_ENABLE_OBJC_ARC': 'YES', 'CLANG_CXX_LANGUAGE_STANDARD': q('c++20'),
         'CURRENT_PROJECT_VERSION': q(build_number), 'MARKETING_VERSION': q(json.loads((REPO / 'package.json').read_text())['version']),
         'ENABLE_USER_SCRIPT_SANDBOXING': 'NO', 'GENERATE_INFOPLIST_FILE': 'NO',
-        'OTHER_LDFLAGS': q('$(inherited) -ObjC -framework WebKit -framework Security'),
+        'OTHER_LDFLAGS': q('$(inherited) -ObjC -framework WebKit -framework Security -framework EventKit'),
         'ASSETCATALOG_COMPILER_APPICON_NAME': q('AppIcon'),
         'LD_RUNPATH_SEARCH_PATHS': q('$(inherited) @executable_path/../Frameworks' if mac else '$(inherited) @executable_path/Frameworks'),
     }
     deployment = {'MACOSX_DEPLOYMENT_TARGET': '14.0', 'SDKROOT': 'macosx', 'ENABLE_HARDENED_RUNTIME': 'YES'} if mac else {'SDKROOT': 'iphoneos', 'SUPPORTED_PLATFORMS': q('iphoneos iphonesimulator'), 'IPHONEOS_DEPLOYMENT_TARGET': '17.0', 'TARGETED_DEVICE_FAMILY': q('1'), 'PROVISIONING_PROFILE_SPECIFIER': q('$(DOOMPILE_PROFILE_APP)')}
     settings.update(deployment)
     if not mac:
-        settings['OTHER_LDFLAGS'] = q('$(inherited) -ObjC -framework WebKit -framework Security -framework SafariServices')
+        settings['OTHER_LDFLAGS'] = q('$(inherited) -ObjC -framework WebKit -framework Security -framework SafariServices -framework EventKit -framework Contacts')
     packages, package_products, framework_files = [], [], []
     if mac:
         sparkle = obj('package:Sparkle', 'XCRemoteSwiftPackageReference', repositoryURL=q('https://github.com/sparkle-project/Sparkle'), requirement='{kind = exactVersion; version = 2.10.0;}')

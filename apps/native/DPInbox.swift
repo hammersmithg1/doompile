@@ -3,6 +3,8 @@ import React
 import UserNotifications
 #if os(macOS)
 import AppKit
+#else
+import UIKit
 #endif
 
 /// Keep a cold-start shortcut until the workspace has loaded the local account.
@@ -48,6 +50,21 @@ final class InboxRoutes: NSObject, UNUserNotificationCenterDelegate {
 
 @objc(DPInbox)
 final class DPInbox: RCTEventEmitter {
+    @objc(copyNoteLink:resolver:rejecter:)
+    func copyNoteLink(_ link: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        #if os(macOS)
+        let board = NSPasteboard.general
+        board.clearContents()
+        guard board.setString(link, forType: .string) else {
+            reject("clipboard", "Не удалось скопировать ссылку", nil)
+            return
+        }
+        #else
+        UIPasteboard.general.string = link
+        #endif
+        resolve(true)
+    }
+
     override func supportedEvents() -> [String]! { ["DoompileOpenInbox"] }
 
     override func startObserving() {

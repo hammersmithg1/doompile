@@ -3,13 +3,13 @@ import {
   useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps, type ReactNode,
 } from "react";
 import {
-  Animated, Pressable, Platform, ScrollView, StyleSheet, View,
+  Animated, Pressable, Platform, ScrollView, StyleSheet, View, useWindowDimensions,
   type PressableProps, type ScrollViewProps, type StyleProp, type ViewStyle,
 } from "react-native";
 import { haptic, Icon, useListAction, webA11y } from "./Ui";
-import { ActiveHorizontalDrag, HorizontalScrollLock, useHorizontalDrag } from "./horizontal";
+import { ActiveHorizontalDrag, HorizontalScrollLock, useHorizontalDrag, type RowDrag } from "./horizontal";
 import { useReducedMotion } from "./useReducedMotion";
-import type { AppColors } from "./theme";
+import { type AppColors } from "./theme";
 
 type Command = {
   icon: ComponentProps<typeof Icon>["name"];
@@ -33,16 +33,19 @@ export type RowControl = Pick<
 >;
 
 const width = 80;
-const trigger = 92;
+// Far enough beyond a revealed button that inspection never performs an action.
+const trigger = 132;
 type Dismiss = () => void;
-export const SwipeScope = createContext<{ exposed: MutableRefObject<Dismiss | null>; reduce: boolean } | null>(null);
+export const SwipeScope = createContext<{ exposed: MutableRefObject<Dismiss | null>; reduce: boolean; showMenus: boolean } | null>(null);
 
 /** Only one row in the workspace can expose an action. */
 export function SwipeGroup({ children, route }: { children: ReactNode; route: string }) {
   const reduce = useReducedMotion();
+  const viewport = useWindowDimensions();
+  const showMenus = Platform.OS === "macos" || (Platform.OS === "web" && viewport.width >= 900);
   const exposed = useRef<Dismiss | null>(null);
   const active = useRef<Dismiss | null>(null);
-  const value = useMemo(() => ({ exposed, reduce }), [reduce]);
+  const value = useMemo(() => ({ exposed, reduce, showMenus }), [reduce, showMenus]);
   useLayoutEffect(() => {
     active.current?.();
     exposed.current?.();
@@ -75,17 +78,24 @@ export const SwipeScrollView = forwardRef<ScrollView, ScrollViewProps>(function 
     enabled.current = props.scrollEnabled !== false;
     if (owners.current) scroll.current?.setNativeProps({ scrollEnabled: false });
   }, [props.scrollEnabled]);
+  const exposed = useContext(SwipeScope)?.exposed;
+  const outer = useContext(HorizontalScrollLock);
   const lock = useCallback(() => {
+    const releaseOuter = outer?.();
     const node = scroll.current;
     if (++owners.current === 1) node?.setNativeProps({ scrollEnabled: false });
     return () => {
+      releaseOuter?.();
       owners.current--;
       if (!owners.current && node === scroll.current) node?.setNativeProps({ scrollEnabled: enabled.current });
     };
-  }, []);
+  }, [outer]);
   return (
     <HorizontalScrollLock.Provider value={Platform.OS === "ios" ? lock : null}>
-      <ScrollView directionalLockEnabled {...props} ref={scroll} />
+      <ScrollView directionalLockEnabled {...props} ref={scroll} onScrollBeginDrag={event => {
+        exposed?.current?.();
+        props.onScrollBeginDrag?.(event);
+      }} />
     </HorizontalScrollLock.Provider>
   );
 });
@@ -99,6 +109,7 @@ export function SwipeActions({
   menuLabel,
   menuID,
   menuButton = true,
+  drag,
   revision,
   open,
   disabled,
@@ -112,6 +123,7 @@ export function SwipeActions({
   menuLabel?: string;
   menuID?: string;
   menuButton?: boolean;
+  drag?: RowDrag;
   revision?: string;
   open: () => void;
   disabled?: boolean;
@@ -122,8 +134,10 @@ export function SwipeActions({
   const [side, setSide] = useState(0);
   const [hot, setHot] = useState(false);
   const [hover, setHover] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [uncovered, setUncovered] = useState(false);
   const dragging = useRef(false);
+  const lifted = useRef(false);
   const distance = useRef(0);
   const start = useRef(0);
   const direction = useRef(0);
@@ -167,7 +181,7 @@ export function SwipeActions({
     }
   }, [revision, disabled, Boolean(left), Boolean(right), close]);
   const canTap = () => {
-    if (disabled || dragging.current || Date.now() < suppress.current) return false;
+    if (disabled || lifted.current || dragging.current || Date.now() < suppress.current) return false;
     closeOthers();
     if (!opened.current) return true;
     close();
@@ -185,7 +199,22 @@ export function SwipeActions({
       suppress.current = 0;
       snapshot.current = revision;
     },
-    moved: moving => { suppress.current = moving ? Infinity : Date.now() + 300; },
+    lift: drag && {
+      mouse: drag.mouse,
+      start: point => {
+        closeOthers();
+        if (opened.current) close();
+        lifted.current = true;
+        drag.start(point);
+      },
+      move: drag.move,
+      finish: commit => {
+        lifted.current = false;
+        drag.finish(commit && !disabled && revision === snapshot.current);
+      },
+      menu: () => { if (!disabled && revision === snapshot.current) menu?.(); },
+    },
+    moved: moving => { suppress.current = moving ? Infinity : Date.now() + 220; },
     canStart: dx => revision === snapshot.current && Boolean(opened.current || (dx > 0 ? right : left)),
     move: dx => {
       if (disabled || snapshot.current !== revision) return;
@@ -204,14 +233,15 @@ export function SwipeActions({
       const amount = Math.max(0, (start.current ? width : 0) + sign * dx);
       distance.current = amount;
       const quick = button?.quick && !button.danger;
-      const ready = Boolean(quick && amount >= (start.current ? width + 44 : trigger));
+      const ready = Boolean(quick && amount >= trigger - (armed.current ? 14 : 0));
       if (armed.current !== ready) {
         if (ready) haptic();
         armed.current = ready;
         setHot(ready);
       }
       setSide(sign);
-      const travel = quick ? Math.min(115, Math.min(amount, trigger) + Math.max(0, amount - trigger) * .19) : Math.min(amount, width);
+      const extra = Math.max(0, amount - width);
+      const travel = Math.min(amount, width) + (quick ? 40 : 14) * (1 - Math.exp(-extra / 60));
       offset.setValue(sign * travel);
     },
     finish: (commit, speed) => {
@@ -239,10 +269,12 @@ export function SwipeActions({
   const shortcuts = Platform.OS === "web" ? {
     ...desktop,
     dataSet: { swipeRow: "" },
+    onFocus: () => setFocused(true),
+    onBlur: () => setFocused(false),
     onContextMenu: (e: React.MouseEvent) => {
       if (disabled || !menu) return;
       e.preventDefault();
-      showMenu();
+      if (!drag || (!lifted.current && !e.buttons)) showMenu();
     },
     onKeyDownCapture: (e: React.KeyboardEvent) => {
       if (disabled) return;
@@ -261,9 +293,9 @@ export function SwipeActions({
   const action = side > 0 ? right : side < 0 ? left : null;
   const control: RowControl = {
     onPress: () => { if (canTap()) open(); },
-    onLongPress: menu ? showMenu : undefined,
+    onLongPress: menu && !drag ? showMenu : undefined,
     delayLongPress: 415,
-    accessibilityHint: menu ? "Удерживай, чтобы показать действия" : undefined,
+    accessibilityHint: menu ? (drag ? "Удерживай и отпусти для меню или перемещай после удержания" : "Удерживай, чтобы показать действия") : undefined,
     accessibilityActions: [
       ...(menu ? [{ name: "menu", label: menuLabel }] : []),
       ...(right ? [{ name: "right", label: right.label }] : []),
@@ -279,12 +311,13 @@ export function SwipeActions({
     },
   };
   return (
-    <View {...handlers} {...shortcuts} style={[style, s.clip, Platform.OS === "web" && ({ touchAction: "pan-y" } as never)]}>
+    <View {...handlers} {...shortcuts} style={[style, s.clip, Platform.OS === "web" && ({ touchAction: drag?.mouse === "both" ? "auto" : "pan-y", WebkitTouchCallout: "none", userSelect: drag ? "none" : undefined } as never)]}>
       {action && (
         <Animated.View
           pointerEvents={uncovered ? "auto" : "none"}
           style={[
             s.band,
+            hot && { width: width + 20 },
             side > 0 ? { left: 0 } : { right: 0 },
             {
               opacity: offset.interpolate({
@@ -292,7 +325,7 @@ export function SwipeActions({
                 outputRange: [1, 0, 1],
                 extrapolate: "clamp",
               }),
-              backgroundColor: action.danger ? colors.urgent : hot ? colors.lime : colors.tool,
+              backgroundColor: action.danger ? colors.urgent : hot ? colors.lime : colors.limeSoft,
             },
           ]}
         >
@@ -305,9 +338,9 @@ export function SwipeActions({
             disabled={!uncovered || disabled}
             testID={uncovered ? (side > 0 ? "swipe-right" : "swipe-left") : undefined}
             onPress={() => {
-              if (disabled || side !== opened.current || dragging.current || revision !== snapshot.current ||
-                Date.now() < suppress.current) return;
+              if (disabled || side !== opened.current || dragging.current || revision !== snapshot.current) return;
               const run = revealed.current;
+              haptic();
               close();
               run?.();
             }}
@@ -339,8 +372,8 @@ export function SwipeActions({
       <Animated.View style={[s.main, { transform: [{ translateX: offset }],
         backgroundColor: side ? colors.background : undefined }]}>
         <View style={s.body}>{children(control, canTap)}</View>
-        {menu && menuButton && (
-          <View style={s.trailing}>
+        {menu && menuButton && group?.showMenus && (
+          <View style={[s.trailing, Platform.OS === "web" && !hover && !focused && { opacity: 0 }]}>
             <Pressable
               testID={menuID}
               disabled={disabled}

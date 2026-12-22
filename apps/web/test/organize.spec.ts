@@ -1,0 +1,228 @@
+import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { isolated as test } from "./isolated";
+import { setBrowserDate } from "./browser-date";
+import { expectSettledMobilePage, noteEditor, setAppTheme } from "./editor-helpers";
+import type { Note } from "../../../packages/app/src/model";
+import { pageDocument } from "../../../packages/app/src/task-pages";
+import { dailyNoteId, quickCaptureNode } from "../../../packages/app/src/daily";
+
+const day = "2030-05-15";
+const records = async (page: Page): Promise<Note[]> => (await (await page.request.get("/api/v2/notes")).json()).notes;
+async function seed(page: Page, title: string, attrs: Record<string, unknown> = {}, order = 0, content?: Note["content"]) {
+  const id = attrs.dailyDate ? dailyNoteId(day) : randomUUID();
+  const time = day + "T11:00:0" + order + ".000Z";
+  const note = { id, title, preview: "", content: content ?? pageDocument(title, { taskStatus: null, ...attrs }),
+    revision: 0, createdAt: time, updatedAt: time, deletedAt: null };
+  const saved = await page.request.put("/api/v2/notes/" + id, { data: { baseRevision: 0, note } });
+  expect(saved.ok()).toBe(true);
+  return id;
+}
+async function open(page: Page) {
+  await setBrowserDate(page, new Date(day + "T11:05:00"));
+  await page.goto("/doompile");
+  await expect(page.getByTestId("daily-composer")).toBeEditable({ timeout: 45000 });
+}
+async function shot(page: Page, info: TestInfo, name: string) {
+  const path = info.outputPath(name + ".png");
+  await page.screenshot({ path, scale: "css" });
+  await info.attach(name, { path, contentType: "image/png" });
+}
+async function hold(page: Page, row: Locator) {
+  await row.scrollIntoViewIfNeeded();
+  await row.click({ trial: true });
+  const box = (await row.boundingBox())!;
+  await page.mouse.move(box.x + box.width * .42, box.y + box.height * .5);
+  await page.mouse.down();
+  await page.waitForTimeout(540);
+}
+
+test("A held note can be reordered, nested, taken out and linked without opening a menu while dragging", async ({ page }, info) => {
+  const mobile = info.project.name === "iphone";
+  const id = (value: string) => page.getByTestId(value);
+  const a = await seed(page, "Работа", {}, 5);
+  const b = await seed(page, "Север", {}, 4);
+  const c = await seed(page, "Обратная связь", {}, 3);
+  await seed(page, "Личное", {}, 2);
+  await seed(page, "Цели", {}, 1);
+  await seed(page, "Архив");
+  await open(page);
+  if (mobile) {
+    await id("nav-notes").click();
+    await expectSettledMobilePage(page, "notes");
+  }
+  const tree = (item: string) => id("tree-all-" + item);
+  const link = (item: string) => tree(item).getByTestId("note-" + item);
+  const rows = () => page.getByTestId(/^tree-all-/).evaluateAll(els => els.map(el => el.getAttribute("data-testid")!.slice(9)));
+  await expect(link(a)).toBeVisible();
+  expect((await rows()).slice(0, 3)).toEqual([a, b, c]);
+  const x = async (locator: Locator) => (await locator.boundingBox())!.x;
+  if (mobile) {
+    await expect(page.getByTestId(/^actions-/)).toHaveCount(0);
+    expect(await x(id("tree-recent-" + a).getByText("Работа"))).toEqual(await x(link(a).getByText("Работа")));
+    await shot(page, info, "aligned-notes");
+    await page.getByRole("button", { name: "Недавние", exact: true }).click();
+  }
+  const drag = async (source: string, target: string, fraction: number, label?: string) => {
+    await hold(page, link(source));
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const box = (await tree(target).boundingBox())!;
+    await page.mouse.move(box.x + box.width * .46, box.y + box.height * fraction, { steps: 8 });
+    await expect(id("drag-preview")).toBeVisible();
+    if (label) {
+      await expect(id("drag-preview")).toContainText(label);
+      await shot(page, info, "drag-" + (fraction === .5 ? "nest" : "order"));
+    }
+    await page.mouse.up();
+    await expect(id("drag-preview")).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(id("note-more")).toHaveCount(0);
+  };
+  await drag(c, a, .12, "Выше");
+  await expect.poll(async () => (await rows()).slice(0, 3)).toEqual([c, a, b]);
+  await drag(b, a, .5, "Вложить");
+  await expect.poll(async () => (await records(page)).find(item => item.id === b)?.content.attrs?.parentId).toBe(a);
+  expect(await x(link(b))).toBeGreaterThan(await x(link(a)));
+  await drag(a, b, .5);
+  expect(await x(link(b))).toBeGreaterThan(await x(link(a)));
+  await page.getByRole("button", { name: "Свернуть Работа", exact: true }).click();
+  await expect(tree(b)).toHaveCount(0);
+  await page.getByRole("button", { name: "Развернуть Работа", exact: true }).click();
+  await setAppTheme(page, "dark");
+  await shot(page, info, "tree-dark");
+  await page.reload();
+  await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
+  if (mobile) await id("nav-notes").click();
+  await expect(link(b)).toBeVisible();
+  await expect.poll(async () => (await rows()).slice(0, 3)).toEqual([c, a, b]);
+  expect(await x(link(b))).toBeGreaterThan(await x(link(a)));
+  await hold(page, link(b));
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.mouse.up();
+  await id("row-move").click();
+  await shot(page, info, "move-sheet");
+  await id("move-root").click();
+  await expect.poll(async () => (await rows())[0]).toBe(b);
+  await link(b).click();
+  await expect(noteEditor(page).locator("h1")).toHaveText("Север", { timeout: 45000 });
+  await id("note-more").click();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (value: string) => document.documentElement.dataset.noteUrl = value,
+    } });
+  });
+  await id("copy-note-link").click();
+  await expect(id("note-link-copied")).toBeVisible();
+  const url = await page.evaluate(() => document.documentElement.dataset.noteUrl);
+  expect(url).toBe(new URL("/notes/" + b, page.url()).href);
+  await page.goto(url!);
+  await expect(noteEditor(page).locator("h1")).toHaveText("Север", { timeout: 45000 });
+});
+
+test("The board and list use one set of tasks, support lateral drag, create in status and restore the chosen view", async ({ page }, info) => {
+  const id = (value: string) => page.getByTestId(value);
+  const mobile = info.project.name === "iphone";
+  const project = await seed(page, "Север");
+  const task = await seed(page, "Согласовать план запуска", { taskStatus: "todo", parentId: project, taskDeadline: day, taskPinned: true }, 2);
+  await seed(page, "Проверить бюджет", { taskStatus: "todo", taskOnly: true, taskDeadline: "2030-05-12" }, 1);
+  await seed(page, "Подготовить материалы для обсуждения с командой", { taskStatus: "doing", parentId: project }, 3);
+  await seed(page, "Выбрать площадку", { taskStatus: "done", taskOnly: true }, 4);
+  await open(page);
+  await id("nav-tasks").click();
+  if (mobile) await expectSettledMobilePage(page, "tasks");
+  await expect(id("tasks-view-list")).toHaveAttribute("aria-pressed", "true");
+  await shot(page, info, "list");
+  await id("tasks-view-board").click();
+  const board = id("tasks-board");
+  await expect(board).toBeVisible();
+  await expect(id("board-count-todo")).toHaveText("2");
+  await expect(id("board-count-doing")).toHaveText("1");
+  await shot(page, info, "board");
+  const card = id("board-task-" + task);
+  await hold(page, card);
+  const box = (await board.boundingBox())!;
+  const target = (await id("column-doing").boundingBox())!;
+  await page.mouse.move(Math.min(box.x + box.width - 18, target.x + target.width / 2), target.y + 110, { steps: 10 });
+  await expect(id("drag-preview")).toContainText("В работе");
+  await shot(page, info, "board-drag");
+  await page.mouse.up();
+  await expect(id("board-count-doing")).toHaveText("2");
+  await expect(id("board-count-todo")).toHaveText("1");
+  await expect.poll(async () => (await records(page)).find(note => note.id === task)?.content.attrs?.taskStatus).toBe("doing");
+  await id("board-add-doing").click();
+  await expect(id("task-status-doing")).toHaveAttribute("aria-pressed", "true");
+  await id("task-title").fill("Назначить встречу с дизайном");
+  await id("save-task").click();
+  await expect(id("board-count-doing")).toHaveText("3");
+  await id("task-filters").click();
+  await id("filter-by-folder").click();
+  await id("facet-" + project).click();
+  await expect(id("board-count-doing")).toHaveText("2");
+  await expect(id("board-count-done")).toHaveText("0");
+  await id("clear-task-folder").click();
+  await expect(id("board-count-doing")).toHaveText("3");
+  await setAppTheme(page, "dark");
+  if (mobile) {
+    await id("jump-done").click();
+    await expect(id("column-done")).toBeInViewport({ ratio: .95 });
+    await id("jump-doing").click();
+    await expect(id("column-doing")).toBeInViewport({ ratio: .95 });
+  }
+  await shot(page, info, "board-dark");
+  await page.reload();
+  await expect(id("nav-tasks")).toBeVisible({ timeout: 45000 });
+  await id("nav-tasks").click();
+  await expect(id("tasks-view-board")).toHaveAttribute("aria-pressed", "true");
+  await expect(id("board-count-doing")).toHaveText("3");
+  await id("tasks-view-list").click();
+  await expect(id("task-" + task)).toContainText("В работе");
+  await expect(id("tasks-list").getByRole("checkbox")).toHaveCount(5);
+});
+
+test("Inbox actions on phone keep controls out of the feed and distinguish a short swipe from a full one", async ({ page }, info) => {
+  const mobile = info.project.name === "iphone";
+  const id = (value: string) => page.getByTestId(value);
+  const message = randomUUID();
+  await seed(page, "", { dailyDate: day }, 0, { type: "doc", attrs: { editorVersion: 2, dailyDate: day },
+    content: [quickCaptureNode(message, "Перенесли открытие на пятницу", day + "T11:00:00Z")] });
+  const task = await seed(page, "Жду договор от подрядчика", { taskStatus: "todo", taskDeadline: day, taskOnly: true });
+  await open(page);
+  const row = id("daily-capture-" + message);
+  const title = id("daily-task-" + task);
+  await expect(row).toBeVisible();
+  if (mobile) {
+    await expect(id("capture-actions-" + message)).toHaveCount(0);
+    await expect(id("actions-task-" + task)).toHaveCount(0);
+  }
+  await shot(page, info, "inbox-rest");
+  await hold(page, row);
+  await page.mouse.up();
+  await expect(id("edit-capture")).toBeVisible();
+  await page.keyboard.press("Escape");
+  const swipe = async (distances: number[]) => {
+    await title.click({ trial: true });
+    const pos = (await title.boundingBox())!;
+    const start = pos.x + 14;
+    await page.mouse.move(start, pos.y + 16);
+    await page.mouse.down();
+    for (const distance of distances) await page.mouse.move(start + distance, pos.y + 16, { steps: 6 });
+    await page.mouse.up();
+  };
+  await swipe([60]);
+  await expect(id("swipe-right")).toHaveAccessibleName("Закрепить");
+  await title.press("Escape");
+  await swipe([164, 3]);
+  await expect(id("swipe-right")).toHaveCount(0);
+  await swipe([168]);
+  await expect.poll(async () => (await records(page)).find(note => note.id === task)?.content.attrs?.taskPinned).toBe(true);
+  await expect(id("swipe-right")).toHaveCount(0);
+  await expect(title).toBeVisible();
+  if (mobile) {
+    await id("nav-search").click();
+    await id("open-preferences").click();
+    await expect(id("profile-save-status").or(id("trash")).first()).toBeAttached();
+    await shot(page, info, "profile-motion");
+    await expectSettledMobilePage(page, "profile");
+    await shot(page, info, "profile");
+  }
+});

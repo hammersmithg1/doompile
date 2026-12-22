@@ -31,6 +31,13 @@
   outline-offset: -2px;
 }
 
+/* Keep the message pill close to the home indicator on full-screen phones.
+   The visual viewport already stops above an open software keyboard. */
+body:has([data-inbox-docked]) {
+  padding-bottom: min(env(safe-area-inset-bottom), 12px);
+}
+body[data-visual-keyboard] { padding-bottom: 0; }
+
 /* The rounded shell provides a single focus ring around the expanding field. */
 [data-testid="doompile-app"] [data-testid="composer-shell"] [data-testid="daily-composer"]:focus-visible {
   outline: none;

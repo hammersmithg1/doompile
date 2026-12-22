@@ -10,6 +10,8 @@ export interface NoteSummary {
   title: string;
   preview?: string;
   updatedAt: string;
+  createdAt?: string;
+  treeOrder?: number;
   parentId?: string | null;
   favorite?: boolean;
   dailyDate?: string | null;
@@ -18,6 +20,7 @@ export interface NoteSummary {
   sourceTask?: boolean;
   meeting?: boolean;
   series?: boolean;
+  person?: boolean;
 }
 
 export type SaveStatus = "saved" | "saving" | "offline" | "error";
@@ -46,10 +49,16 @@ export interface DoompileAppProps {
   onThemeChange?: (dark: boolean | null) => void;
   onShortcut?: (action:InboxCommand)=>void;
   shortcutsReady?:boolean;
+  onNoteLink?: (url: string) => void;
   renderReminders?: (props:{dark:boolean})=>ReactNode;
+  renderCalendarSettings?: (props: { dark: boolean }) => ReactNode;
+  renderContactSettings?: (props: { dark: boolean }) => ReactNode;
+  renderPeople?: (props: { dark: boolean; onOpen: (id: string) => void }) => ReactNode;
+  onPerson?: (id: string) => void;
   agenticSearch?: AgenticSearchControls;
   onSelect: (id: string | null) => void;
   onCreate: (parentId?: string) => void;
+  onMoveNote?: import("./note-order").MoveNote;
   onMetadata?: (
     id: string,
     metadata: { parentId?: string | null; favorite?: boolean },
