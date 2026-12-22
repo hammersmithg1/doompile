@@ -8,9 +8,11 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import {
+  Animated,
   Keyboard,
   Platform,
   Pressable,
@@ -26,16 +28,19 @@ import { addDays, dateFromKey, localDateKey } from "./daily";
 import { Icon, IconButton, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import { dayLabel } from "./library";
-import { SwipeScrollView, useDismissSwipe } from "./SwipeActions";
+import { SwipeScrollView, useDismissSwipe, type RowMenu } from "./SwipeActions";
+import { DragWindowInset, type DropBox } from "./DragSurface";
+import { useReducedMotion } from "./useReducedMotion";
 
-type PanelOutlet = (id: string, sheet: ReactNode) => void;
+type PanelElement = ReactElement<{ menu?: RowMenu }>;
+type PanelOutlet = (id: string, sheet: PanelElement | null) => void;
 const SheetOutlet = createContext<PanelOutlet | null>(null);
 const SheetFocus = createContext<((field: TextInput, active: boolean) => void) | null>(null);
 
 /** Render a sheet above both navigation and content. Keeping its source
  * mounted preserves a draft, selection and the scroll position underneath. */
 export function SheetHost({ children }: { children: ReactNode }) {
-  const [panels, setPanels] = useState(new Map<string, ReactNode>());
+  const [panels, setPanels] = useState(new Map<string, PanelElement>());
   const show = useCallback<PanelOutlet>((id, element) => {
     setPanels((old) => {
       if (!element && !old.has(id)) return old;
@@ -45,7 +50,10 @@ export function SheetHost({ children }: { children: ReactNode }) {
       return next;
     });
   }, []);
-  const blocked = panels.size > 0;
+  const panel = Array.from(panels.values()).at(-1);
+  // The preview must not cancel the underlying iOS responder or make the
+  // original DOM target inert before the user decides to release or drag.
+  const blocked = !!panel && !panel.props.menu?.held;
   return (
     <SheetOutlet.Provider value={show}>
       <View
@@ -58,7 +66,7 @@ export function SheetHost({ children }: { children: ReactNode }) {
       >
         {children}
       </View>
-      {Array.from(panels.values()).at(-1)}
+      {panel}
     </SheetOutlet.Provider>
   );
 }
@@ -82,16 +90,48 @@ function Panel({
   colors,
   close,
   footer,
+  menu,
 }: {
   title: string;
   children: ReactNode;
   colors: AppColors;
   close: () => void;
   footer?: ReactNode;
+  menu?: RowMenu;
 }) {
   const { width } = useWindowDimensions();
   const wide = width >= 650;
-  useDismissSwipe();
+  const held = !!menu?.held;
+  useDismissSwipe(undefined, !held);
+  const inset = useContext(DragWindowInset);
+  const plane = useRef<View>(null);
+  const [frame, setFrame] = useState<DropBox>();
+  const [size, setSize] = useState<{ width: number; height: number }>();
+  const point = menu?.point;
+  const anchored = point && frame && size;
+  let position;
+  if (point && frame && size) {
+    const y = point.y - frame.y - inset;
+    const below = frame.height - y;
+    const top = below >= size.height + 38 || below >= y ? y + 26 : y - size.height - 26;
+    position = {
+      position: "absolute" as const,
+      top: Math.max(10, Math.min(top, frame.height - size.height - 10)),
+      left: Math.max(10, Math.min(point.x - frame.x - size.width / 2, frame.width - size.width - 10)),
+    };
+  }
+  const reduce = useReducedMotion();
+  const [appear] = useState(() => new Animated.Value(menu && !reduce ? 0 : 1));
+  const ready = !point || !!anchored;
+  useLayoutEffect(() => {
+    if (!ready || !menu) return;
+    if (reduce) return appear.setValue(1);
+    const animation = Animated.timing(appear, {
+      toValue: 1, duration: 125, useNativeDriver: Platform.OS !== "web",
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [appear, ready, reduce, !!menu]);
   const dialog = useRef<View>(null);
   const scroll = useRef<ScrollView>(null);
   const offset = useRef(0);
@@ -150,7 +190,7 @@ function Panel({
   const dismiss = useRef(close);
   dismiss.current = close;
   useEffect(() => {
-    if (Platform.OS !== "web") return;
+    if (held || Platform.OS !== "web") return;
     const element = dialog.current as unknown as HTMLElement;
     const previous = document.activeElement;
     const targets = () =>
@@ -186,35 +226,54 @@ function Panel({
       if (previous instanceof HTMLElement && previous.isConnected && !element.contains(previous))
         previous.focus({ preventScroll: true });
     };
-  }, [reveal]);
+  }, [reveal, held]);
   return (
-    <View
+    <Animated.View
+      ref={plane}
+      pointerEvents={held ? "none" : "auto"}
+      onLayout={point ? () => plane.current?.measure((_x, _y, width, height, x, y) => {
+        setFrame({ x, y, width, height });
+      }) : undefined}
       style={[
         StyleSheet.absoluteFill,
-        { zIndex: 50, alignItems: "center", justifyContent: wide ? "center" : "flex-end" },
+        { zIndex: 50, alignItems: "center", justifyContent: menu || wide ? "center" : "flex-end" },
+        menu && { opacity: ready ? appear : 0 },
       ]}
-      accessibilityViewIsModal
+      accessibilityViewIsModal={!held}
+      accessibilityElementsHidden={held}
+      {...webA11y({ hidden: held })}
       onAccessibilityEscape={close}
     >
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Закрыть окно"
         onPress={close}
-        style={[StyleSheet.absoluteFill, { backgroundColor: "#15161b55" }]}
+        style={[StyleSheet.absoluteFill, { backgroundColor: menu ? "#0e101638" : "#15161b55" }]}
       />
       <View
         ref={dialog}
+        testID={menu ? "row-menu" : undefined}
+        onLayout={point ? e => {
+          const { width, height } = e.nativeEvent.layout;
+          setSize(old => old?.width === width && old.height === height ? old : { width, height });
+        } : undefined}
         {...(Platform.OS === "web"
-          ? { "aria-modal": true, role: "dialog" as const, "aria-label": title }
+          ? { "aria-modal": !held, role: "dialog" as const, "aria-label": title, inert: held }
           : {})}
         style={[
           styles.sheet,
           { backgroundColor: colors.surface, borderColor: colors.line },
           wide && { borderRadius: 22, maxHeight: "92%" },
+          menu && styles.menu,
+          position,
         ]}
       >
-        <View style={styles.sheetTitle}>
-          <Text style={{ flex: 1, color: colors.text, fontSize: 21, fontWeight: "700" }}>{title}</Text>
+        <View style={[styles.sheetTitle, menu && {
+          paddingVertical: 2, paddingLeft: 17, paddingRight: 4,
+          borderBottomColor: colors.line, borderBottomWidth: StyleSheet.hairlineWidth,
+        }]}>
+          <Text numberOfLines={menu ? 2 : undefined} style={[{ flex: 1, color: colors.text, fontSize: 21, fontWeight: "700" },
+            menu && { color: colors.muted, fontSize: 14, fontWeight: "600", paddingVertical: 8 }]}>{title}</Text>
           <IconButton colors={colors} name="x" label="Закрыть" onPress={close} />
         </View>
         <SwipeScrollView
@@ -228,7 +287,8 @@ function Panel({
           // React Native Web also blurs on programmatic scroll-to-reveal.
           keyboardDismissMode={Platform.OS === "web" ? "none" : "on-drag"}
           style={{ flexShrink: 1, flexGrow: 0 }}
-          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 20, gap: 12 }}
+          contentContainerStyle={menu ? { paddingHorizontal: 10, paddingVertical: 3 } :
+            { paddingHorizontal: 20, paddingBottom: 20, gap: 12 }}
         >
           <SheetFocus.Provider value={focus}>{children}</SheetFocus.Provider>
         </SwipeScrollView>
@@ -246,7 +306,7 @@ function Panel({
           </View>
         )}
       </View>
-    </View>
+    </Animated.View>
   );
 }
 
@@ -546,6 +606,10 @@ export const controls = StyleSheet.create({
   row: { flexDirection: "row", gap: 10, alignItems: "center" },
 });
 const styles = StyleSheet.create({
+  menu: {
+    width: "92%", maxWidth: 306, maxHeight: "94%", borderRadius: 20,
+    borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingBottom: 1,
+  },
   sheet: {
     width: "100%",
     maxWidth: 510,

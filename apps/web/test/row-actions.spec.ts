@@ -31,6 +31,135 @@ async function drag(page: Page, row: Locator, points: [number, number][], fracti
 }
 const selectedText = (page: Page) => page.evaluate(() => window.getSelection()?.toString() ?? "");
 
+test("Holding anywhere on a task opens actions once, and deleting restores only the chosen item", async ({ page }, info) => {
+  const title = "Согласовать договор";
+  const sibling = "Проверить бюджет";
+  const taskId = randomUUID();
+  const dayId = dailyNoteId(day);
+  const own = randomUUID();
+  const doc = { type: "doc", attrs: { editorVersion: 2, dailyDate: day }, content: [
+    { type: "taskList", attrs: { dailyTasks: true }, content: [
+      { type: "taskItem", attrs: { taskId, checked: false },
+        content: [{ type: "paragraph", content: [{ type: "text", text: title, marks: [{ type: "bold" }] }] }] },
+      { type: "taskItem", attrs: { taskId: randomUUID(), checked: false },
+        content: [{ type: "paragraph", content: [{ type: "text", text: sibling }] }] },
+    ] },
+    { type: "paragraph", content: [{ type: "text", text: "Не потерять записи за день" }] },
+  ] };
+  await seed(page, dayId, "", doc);
+  await seed(page, own, "Подготовить отчёт", pageDocument("Подготовить отчёт", { taskOnly: true }));
+  await open(page);
+  const id = (value: string) => page.getByTestId(value);
+  const shot = (name: string) => page.screenshot({ path: info.outputPath(name + ".png"), scale: "css" });
+  const taskKey = dayId + "/" + taskId;
+  async function hold(row: Locator, name: string) {
+    await row.click({ trial: true });
+    const box = (await row.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await expect(id("row-delete")).toBeVisible();
+    await expect(id("row-task-edit")).toBeVisible();
+    await page.mouse.move(x + 5, y + 4);
+    // Releasing well past the previous 400 ms suppression window must
+    // neither navigate nor activate a button in the newly opened menu.
+    await page.waitForTimeout(800);
+    await shot(name + "-held");
+    await page.mouse.up();
+    await expect(id("row-menu")).toBeInViewport({ ratio: 1 });
+    await expect(id("note-more")).toHaveCount(0);
+    await expect(id("save-task")).toHaveCount(0);
+    await expect(id("confirm-delete-note")).toHaveCount(0);
+    await shot(name + "-released");
+  }
+  const check = () => page.getByRole("checkbox", { name: title, exact: true });
+  await hold(check(), "daily-check");
+  await id("row-task-edit").click();
+  await expect(id("save-task")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(check()).not.toBeChecked();
+  const dailyLink = id("daily-task-" + taskKey);
+  await drag(page, dailyLink, [[-28, 1], [-180, 8]], .86);
+  const remove = id("swipe-left");
+  await expect(remove).toHaveAccessibleName("Удалить");
+  await expect(check()).not.toBeChecked();
+  await expect(id("confirm-delete-note")).toHaveCount(0);
+  await shot("delete-revealed");
+  await remove.click();
+  await shot("delete-confirmation");
+  await id("cancel-delete-note").click();
+  await expect(check()).not.toBeChecked();
+  await id("nav-tasks").click();
+  const item = id("open-task-" + taskKey);
+  await hold(id("edit-task-" + taskKey), "list-date");
+  await id("row-delete").click();
+  await expect(page.getByRole("dialog")).toContainText(title);
+  await id("confirm-delete-note").click();
+  await expect(item).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: sibling, exact: true })).toBeVisible();
+  const list = async (): Promise<Note[]> => (await (await page.request.get("/api/v2/notes")).json()).notes;
+  await expect.poll(async () => (await list()).find(n => n.id === taskId)?.content.attrs?.trashKind).toBe("checklist");
+  await expect.poll(async () => (await list()).find(n => n.id === dayId)?.content.content?.[0].content?.length).toBe(1);
+  await restoreFromTrash(page, title);
+  await expect.poll(async () => (await list()).find(n => n.id === dayId)?.content).toEqual(doc);
+  await id("nav-tasks").click();
+  await expect(item).toBeVisible();
+  const separate = id("open-task-" + own);
+  await drag(page, separate, [[-38, 0], [-95, 4]], .9);
+  await remove.click();
+  await id("confirm-delete-note").click();
+  await expect(separate).toHaveCount(0);
+  await id("tasks-view-board").click();
+  await hold(id("board-task-" + taskKey), "board");
+  await id("row-delete").click();
+  await id("cancel-delete-note").click();
+  await id("board-task-" + taskKey).click();
+  await expect(id("note-more")).toBeVisible();
+});
+
+test("Settings group real controls in both themes and keep the system preference explicit", async ({ page }, info) => {
+  await open(page);
+  const id = (value: string) => page.getByTestId(value);
+  const mobile = info.project.name === "iphone";
+  await page.emulateMedia({ colorScheme: "light" });
+  if (mobile) await id("nav-search").click({ delay: 660 });
+  else await id("nav-profile").click();
+  const profile = id("settings-page");
+  const dark = profile.getByRole("switch", { name: "Тёмная тема" });
+  const automatic = profile.getByRole("switch", { name: "Как в системе" });
+  await expect(profile.getByTestId("people-button")).toBeVisible();
+  await expect(profile.getByTestId("trash")).toBeVisible();
+  await expect(id("settings-sync")).toHaveAttribute("aria-expanded", "false");
+  await expect(dark).not.toBeChecked();
+  await expect(automatic).toBeChecked();
+  for (const state of ["light", "dark"]) {
+    if (state === "dark") {
+      await id("theme-toggle").click();
+      await expect(dark).toBeChecked();
+      await expect(automatic).not.toBeChecked();
+    }
+    await id("theme-toggle").click({ trial: true });
+    await page.screenshot({ path: info.outputPath("settings-" + state + ".png"), scale: "css" });
+  }
+  await id("system-theme").click();
+  await expect(automatic).toBeChecked();
+  await expect(dark).not.toBeChecked();
+  await id("settings-sync").click();
+  await expect(id("sync-audio")).toBeVisible();
+  await id("settings-sync").click();
+  if (mobile) {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await id("settings-transfers").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("settings-narrow.png"), scale: "css" });
+  }
+  await id("settings-transfers").click();
+  await expect(id("select-import")).toBeVisible();
+  await id("settings-transfers").click();
+  await expect(id("select-import")).toBeHidden();
+  await id("people-button").click();
+  await expect(id("person-search")).toBeVisible();
+});
+
 test("An exposed action and a confirmation cannot delete a message edited in another tab", async ({ page }) => {
   const message = randomUUID();
   const initial = "Взять билет";
@@ -109,7 +238,7 @@ test("Task checks keep the full 44px target and let a swipe take precedence at 3
       if (side === "right") await drag(page, check, [[110, 0]], 4 / box.width);
       else await drag(page, text, [[-110, 0]], .8);
       const action = id("swipe-" + side);
-      await expect(action).toHaveAccessibleName(side === "right" ? "Закрепить" : "Выполнить");
+      await expect(action).toHaveAccessibleName(side === "right" ? "Закрепить" : "Удалить");
       await expect(check).not.toBeChecked();
       await text.press("Escape");
       await expect(action).toHaveCount(0);
@@ -195,13 +324,18 @@ test("Daily task controls and meetings reveal commands without opening, toggling
   await expect(check).not.toBeChecked();
   await titleButton.click({ trial: true });
   await drag(page, info.project.name === "desktop" ? menu : titleButton, [[-115, 3]], .78);
-  await expect(left).toHaveAccessibleName("Выполнить");
+  await expect(left).toHaveAccessibleName("Удалить");
   expect(await selectedText(page)).toBe("");
   await expect(id("save-task")).toHaveCount(0);
   await left.click();
+  await expect(id("confirm-delete-note")).toBeVisible();
+  await id("cancel-delete-note").click();
+  await expect(check).not.toBeChecked();
+  await check.click();
   await expect(check).toBeChecked();
   if (info.project.name === "desktop") await menu.press("Enter");
   else await titleButton.press("Shift+F10");
+  await id("row-task-edit").click();
   await expect(id("task-important")).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await drag(page, meeting, [[-26, 0], [-123, 44]], .72);

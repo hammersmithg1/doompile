@@ -177,7 +177,7 @@ test('desktop sidebar, search and settings preserve the document; history and de
   await page.getByTestId('desktop-toggle-sidebar').click();
   await expect(resizer).toHaveAttribute('aria-valuenow', '360');
   await page.getByTestId('nav-profile').click();
-  await expect(page.getByText('Профиль', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('settings-page').getByRole('heading', { name: 'Doompile' })).toBeVisible();
   await expect(page.getByTestId(`desktop-tab-${documents[0].id}`)).toBeVisible();
   await page.screenshot({ path: info.outputPath('desktop-settings.png') });
   await page.getByTestId(`desktop-tab-${documents[0].id}`).click();

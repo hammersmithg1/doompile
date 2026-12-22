@@ -7,7 +7,7 @@ import {
   type PressableProps, type ScrollViewProps, type StyleProp, type ViewStyle,
 } from "react-native";
 import { haptic, Icon, useListAction, webA11y } from "./Ui";
-import { ActiveHorizontalDrag, HorizontalScrollLock, useHorizontalDrag, type RowDrag } from "./horizontal";
+import { ActiveHorizontalDrag, HorizontalScrollLock, useHorizontalDrag, type DragPoint, type RowDrag, type RowHold } from "./horizontal";
 import { useReducedMotion } from "./useReducedMotion";
 import { type AppColors } from "./theme";
 
@@ -58,13 +58,35 @@ export function SwipeGroup({ children, route }: { children: ReactNode; route: st
 }
 
 /** Call on sheet mount or when the visible day/week changes. */
-export function useDismissSwipe(context?: string) {
+export function useDismissSwipe(context?: string, enabled = true) {
   const active = useContext(ActiveHorizontalDrag);
   const exposed = useContext(SwipeScope)?.exposed;
   useLayoutEffect(() => {
+    if (!enabled) return;
     active?.current?.();
     exposed?.current?.();
-  }, [active, exposed, context]);
+  }, [active, exposed, context, enabled]);
+}
+
+export type RowMenu = { held: boolean; point?: DragPoint };
+
+// Capture the commands once, at the same time as the visible row. The
+// finger may stay down while a background sync re-renders the workspace.
+export function useRowMenu<T>(prepare: () => T) {
+  const [menu, setMenu] = useState<(RowMenu & { actions: T })>();
+  const close = () => setMenu(undefined);
+  const show = () => setMenu({ held: false, actions: prepare() });
+  const onHold: RowHold = (phase, point) => {
+    if (phase === "preview") setMenu({ held: true, point, actions: prepare() });
+    else setMenu(previous => previous?.held
+      ? phase === "release" ? { ...previous, held: false } : undefined
+      : previous);
+  };
+  const run = (action: () => void) => {
+    close();
+    action();
+  };
+  return { menu, close, show, onHold, run };
 }
 
 // A descendant responder alone cannot keep an iOS UIScrollView from taking
@@ -106,6 +128,7 @@ export function SwipeActions({
   left,
   right,
   menu,
+  onHold,
   menuLabel,
   menuID,
   menuButton = true,
@@ -120,6 +143,7 @@ export function SwipeActions({
   left?: Command;
   right?: Command;
   menu?: () => void;
+  onHold?: RowHold;
   menuLabel?: string;
   menuID?: string;
   menuButton?: boolean;
@@ -199,6 +223,13 @@ export function SwipeActions({
       suppress.current = 0;
       snapshot.current = revision;
     },
+    onHold: onHold && ((phase, point) => {
+      if (phase === "preview") {
+        closeOthers();
+        if (opened.current) close();
+      }
+      onHold(!disabled && revision === snapshot.current ? phase : "cancel", point);
+    }),
     lift: drag && {
       mouse: drag.mouse,
       start: point => {
@@ -212,9 +243,8 @@ export function SwipeActions({
         lifted.current = false;
         drag.finish(commit && !disabled && revision === snapshot.current);
       },
-      menu: () => { if (!disabled && revision === snapshot.current) menu?.(); },
     },
-    moved: moving => { suppress.current = moving ? Infinity : Date.now() + 220; },
+    moved: moving => { suppress.current = moving ? Infinity : Date.now() + 450; },
     canStart: dx => revision === snapshot.current && Boolean(opened.current || (dx > 0 ? right : left)),
     move: dx => {
       if (disabled || snapshot.current !== revision) return;
@@ -276,7 +306,8 @@ export function SwipeActions({
       e.preventDefault();
       // Browsers can fire contextmenu on right button down or up. A true
       // secondary click is distinct from the touch-and-hold used to lift.
-      if (!drag || (!lifted.current && (!e.buttons || e.button === 2))) showMenu();
+      if (onHold && (e.nativeEvent as PointerEvent).pointerType === "touch") return;
+      if (!lifted.current && (!e.buttons || e.button === 2)) showMenu();
     },
     onKeyDownCapture: (e: React.KeyboardEvent) => {
       if (disabled) return;
@@ -295,9 +326,9 @@ export function SwipeActions({
   const action = side > 0 ? right : side < 0 ? left : null;
   const control: RowControl = {
     onPress: () => { if (canTap()) open(); },
-    onLongPress: menu && !drag ? showMenu : undefined,
+    onLongPress: menu && !onHold ? showMenu : undefined,
     delayLongPress: 415,
-    accessibilityHint: menu ? (drag ? "Удерживай и отпусти для меню или перемещай после удержания" : "Удерживай, чтобы показать действия") : undefined,
+    accessibilityHint: menu ? (drag ? "Удерживай для меню, затем тяни для перемещения" : "Удерживай, чтобы показать действия") : undefined,
     accessibilityActions: [
       ...(menu ? [{ name: "menu", label: menuLabel }] : []),
       ...(right ? [{ name: "right", label: right.label }] : []),
@@ -313,7 +344,7 @@ export function SwipeActions({
     },
   };
   return (
-    <View {...handlers} {...shortcuts} style={[style, s.clip, Platform.OS === "web" && ({ touchAction: drag?.mouse === "both" ? "auto" : "pan-y", WebkitTouchCallout: "none", userSelect: drag ? "none" : undefined } as never)]}>
+    <View {...handlers} {...shortcuts} style={[style, s.clip, Platform.OS === "web" && ({ touchAction: drag?.mouse === "both" ? "auto" : "pan-y", WebkitTouchCallout: "none", userSelect: onHold ? "none" : undefined } as never)]}>
       {action && (
         <Animated.View
           pointerEvents={uncovered ? "auto" : "none"}

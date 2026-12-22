@@ -19,6 +19,7 @@ isolated("Profile keeps two same-day audio failures and a dismissed import tied 
     await id("nav-search").click({ delay: 620 });
     await expectSettledMobilePage(page, "profile");
   } else await id("nav-profile").click();
+  await id("settings-sync").click();
   await expect(id("sync-audio")).toContainText("Очередь пуста");
 
   // This checks the queue and the returned bytes, not the recorder or decoder.

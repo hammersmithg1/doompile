@@ -2446,11 +2446,16 @@ final class PreviewTests: XCTestCase {
         let properties = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "actions-task-")).firstMatch
 #if os(iOS)
         XCTAssertFalse(properties.exists)
-        row.press(forDuration: 0.68)
+        row.press(forDuration: 1.24)
 #else
         require(properties, "task properties without a drag")
         properties.tap()
 #endif
+        require(control("row-task-edit"), "a task has its own actions, including properties")
+        require(control("row-delete"), "delete without opening")
+        XCTAssertFalse(control("note-more").exists, "lifting the finger did not open the task")
+        capture("preview-plan-task-menu-dark")
+        tapControl("row-task-edit")
         require(control("task-status-todo"), "current status")
         require(control("save-task"), "save the properties")
         capture("preview-plan-task-properties-dark")
@@ -2891,8 +2896,8 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
-    /// Use the actual keyboard, not an imported database, and keep the
-    /// finger down long enough that a context menu would previously win.
+    /// Keep the finger down through the visible menu, then move without
+    /// releasing. Both the initial menu and handoff are visible on video.
     func testTreeDragPreview() {
 #if os(iOS)
         // 50952102635 reached the link at 72 s, cleanup ended at 141 s.
@@ -2926,7 +2931,7 @@ final class PreviewTests: XCTestCase {
             let start = from.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: 0.5))
             let end = to.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: y))
 #if os(iOS)
-            start.press(forDuration: 0.72, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.36)
+            start.press(forDuration: 1.15, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.36)
 #else
             start.click(forDuration: 0.55, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.36)
 #endif
@@ -2946,7 +2951,8 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [nested], timeout: 7), .completed, "center nests the note")
         capture("preview-tree-nested-light")
 #if os(iOS)
-        source.press(forDuration: 0.64)
+        source.press(forDuration: 1.35)
+        XCTAssertFalse(control("note-more").exists, "lifting after a hold must not open the document")
 #else
         let action = control("actions-" + String(source.identifier.dropFirst("note-".count)))
         source.hover()
@@ -2983,9 +2989,9 @@ final class PreviewTests: XCTestCase {
 
     func testBoardPreview() {
 #if os(iOS)
-        // 50952102635 reached the restored card at 121 s, before the list
-        // and the mandatory cleanup of this test's local store.
-        executionTimeAllowance = 180
+        // 50952102635 reached the restored card at 121 s. The remaining
+        // pass now includes the list, delete, trash and a restore.
+        executionTimeAllowance = 240
 #endif
         resetWorkspaceAfterTest = true
         launch(dark: false, reset: true, awaitDailyEditor: false)
@@ -3010,7 +3016,7 @@ final class PreviewTests: XCTestCase {
         // The next column peeks out at the right. Hold at the edge until
         // the next column has scrolled into reach, then release the card.
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.48))
-        start.press(forDuration: 0.74, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.18)
+        start.press(forDuration: 1.15, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.18)
 #else
         // NSScrollView does not expose the React testID to XCTest. Locate
         // the column by its accessible add control and drop inside its body.
@@ -3041,6 +3047,13 @@ final class PreviewTests: XCTestCase {
 #endif
         require(card, "saved card in dark mode")
         capture("preview-board-restored-dark")
+#if os(iOS)
+        card.press(forDuration: 1.2)
+        require(control("row-delete"), "a stationary hold on the card leaves its menu up")
+        XCTAssertFalse(control("save-task").exists)
+        capture("preview-board-card-actions-dark")
+        app.buttons["Закрыть"].firstMatch.tap()
+#endif
         tapControl("tasks-view-list")
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
                                                     "open-task-", text)).firstMatch
@@ -3049,6 +3062,36 @@ final class PreviewTests: XCTestCase {
                                                       "edit-task-", text, "В работе")).firstMatch
         require(status, "the saved status on the list")
         capture("preview-board-list-dark")
+#if os(iOS)
+        row.press(forDuration: 1.2)
+        require(control("row-delete"), "the list offers the same delete action")
+        XCTAssertFalse(control("note-more").exists)
+        capture("preview-list-task-actions-dark")
+        app.buttons["Закрыть"].firstMatch.tap()
+        let trailing = row.coordinate(withNormalizedOffset: CGVector(dx: 0.84, dy: 0.5))
+        trailing.press(forDuration: 0.08, thenDragTo: trailing.withOffset(CGVector(dx: -158, dy: 3)),
+                       withVelocity: .slow, thenHoldForDuration: 0.24)
+        let remove = control("swipe-left")
+        require(remove, "a full left swipe reveals deletion without executing")
+        XCTAssertEqual(remove.label, "Удалить")
+        XCTAssertFalse(control("confirm-delete-note").exists)
+        XCTAssertGreaterThan(remove.frame.midX, app.frame.midX)
+        capture("preview-list-task-delete-dark")
+        remove.tap()
+#else
+        let held = row.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        held.click(forDuration: 1.1, thenDragTo: held.withOffset(CGVector(dx: 1, dy: 0)))
+        require(control("row-delete"), "the same actions on the task row")
+        capture("preview-list-task-actions-dark")
+        tapControl("row-delete")
+#endif
+        require(control("confirm-delete-note"), "deletion always takes a separate tap")
+        capture("preview-list-task-confirm-dark")
+        tapControl("confirm-delete-note")
+        restoreFromTrash(text, sample: "preview-list-task-trash-dark")
+        tapControl("nav-tasks")
+        require(status, "restoring from trash preserves the status")
+        capture("preview-list-task-restored-dark")
     }
 
     /// One empty review account. Simulator exercises EventKit only in its
@@ -3215,9 +3258,23 @@ final class PreviewTests: XCTestCase {
             require(close, "the current sheet's close button")
             close.tap()
         }
+        func directory(_ theme: String) {
+            tapControl("nav-notes")
+            require(control("create-note"), "notes header")
+            XCTAssertFalse(control("people-button").exists)
+#if os(iOS)
+            let search = control("nav-search")
+            require(search, "long press for preferences")
+            search.press(forDuration: 0.9)
+#else
+            tapControl("nav-profile")
+#endif
+            require(control("people-button"), "directory in settings")
+            capture("preview-people-settings-" + theme)
+            tapControl("people-button")
+        }
         launch(dark: false, reset: true, awaitDailyEditor: false)
-        tapControl("nav-notes")
-        tapControl("people-button")
+        directory("light")
 #if os(iOS) && targetEnvironment(simulator)
         XCTAssertTrue(control("contacts-off").waitForExistence(timeout: 10))
         capture("preview-people-opt-in-light")
@@ -3227,9 +3284,7 @@ final class PreviewTests: XCTestCase {
         let index = control("contacts-index-ready")
         XCTAssertTrue(index.waitForExistence(timeout: 15), "A permitted CNContactStore query must finish")
         closeSheet()
-        let search = control("nav-search")
-        require(search, "long press for preferences")
-        search.press(forDuration: 0.9)
+        tapControl("settings-contacts")
         let toggle = control("contacts-toggle")
         XCTAssertTrue(toggle.waitForExistence(timeout: 12))
         if !toggle.isHittable { app.swipeUp() }
@@ -3237,7 +3292,7 @@ final class PreviewTests: XCTestCase {
         capture("preview-contacts-settings-light")
         tapControl("contacts-toggle")
         XCTAssertTrue(control("contacts-off").waitForExistence(timeout: 10))
-        tapControl("nav-notes")
+        closeSheet()
         tapControl("people-button")
         XCTAssertFalse(index.exists)
 #endif
@@ -3260,8 +3315,7 @@ final class PreviewTests: XCTestCase {
         capture("preview-person-note-light")
         app.terminate()
         launch(dark: true, awaitDailyEditor: false)
-        tapControl("nav-notes")
-        tapControl("people-button")
+        directory("dark")
         fill("person-search", alias)
         // A broad predicate over the keyboard and the app took 13.4 s
         // for one snapshot. Query the exact accessible name of this row.
@@ -5172,6 +5226,8 @@ final class PreviewTests: XCTestCase {
         control("nav-search").tap()
         let search = control("search-input")
         require(search, "the expanded navigation search input")
+        XCTAssertFalse(control("open-preferences").exists)
+        capture("preview-navigation-empty-search-dark")
         enter("заметка", in: search)
         assertInput("search-input", equals: "заметка")
         XCTAssertGreaterThan(search.frame.width, app.frame.width * 0.45,

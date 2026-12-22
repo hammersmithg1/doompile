@@ -359,6 +359,39 @@ test("a person is a note with optional root boolean and portable mention links",
   } finally { fixture.cleanup(); }
 });
 
+test("A checklist archive round-trips with its item and cannot be restored as a plain page by a 2.3 editor", async () => {
+  const fixture = testEnvironment(), account = fixture.account("checklist");
+  try {
+    function device(message: Request, version: string) {
+      message.headers.set("X-Doompile-User-ID", account.user.id);
+      message.headers.set("X-Doompile-API-Version", version);
+      return message;
+    }
+    const note = draft();
+    const id = note.id;
+    const original = pageDocument("Задача", { taskSourceId: randomUUID(), taskSourceItem: id, taskOnly: true });
+    const attrs = { ...original.attrs, trashKind: "checklist", trashTaskPath: "2.0", trashedAt: time(1),
+      trashTaskParent: "doc", trashTaskEmpty: false, trashTaskKept: false, trashTaskAnchor: null, trashTaskAfter: true };
+    const item = { type: "taskItem", attrs: { taskId: id }, content: lines("Задача").content };
+    const archive = { ...note, content: { ...original, attrs, content: [
+      ...original.content!, { type: "taskList", content: [item] },
+    ] } };
+    assert.throws(() => parseNote({ ...note, content: { ...original, attrs } }, id));
+    for (const patch of [{ trashTaskPath: "oops" }, { trashTaskPath: "2.900000" },
+      { taskSourceItem: randomUUID() }, { trashTaskAnchor: "oops" }, { trashTaskParent: 0 }]) {
+      assert.throws(() => parseNote({ ...note, content: { ...archive.content, attrs: { ...attrs, ...patch } } }, id));
+    }
+    const plain = { ...note, content: original };
+    assert.equal((await put(device(request(account.token, plain, 0), "2.3"), context(id))).status, 200);
+    assert.equal((await put(device(request(account.token, archive, 1), noteApiVersion), context(id))).status, 200);
+    assert.equal((await list(device(authorized(account.token, "/api/v2/notes"), "2.3"))).status, 426);
+    assert.equal((await put(device(request(account.token, plain, 2), "2.3"), context(id))).status, 426);
+    assert.deepEqual(notes(account.user.id).get(id)?.content, archive.content);
+    assert.equal((await put(device(request(account.token, plain, 2), noteApiVersion), context(id))).status, 200);
+    assert.equal((await list(device(authorized(account.token, "/api/v2/notes"), "2.3"))).status, 200);
+  } finally { fixture.cleanup(); }
+});
+
 test("2.1 clients keep their existing documents but cannot erase task or trash metadata", async () => {
   const fixture = testEnvironment(), account = fixture.account("properties");
   try {

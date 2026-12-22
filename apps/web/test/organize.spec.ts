@@ -65,10 +65,11 @@ test("A held note can be reordered, nested, taken out and linked without opening
   }
   const drag = async (source: string, target: string, fraction: number, label?: string) => {
     await hold(page, link(source));
-    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(id("row-menu")).toBeVisible();
     const box = (await tree(target).boundingBox())!;
     await page.mouse.move(box.x + box.width * .46, box.y + box.height * fraction, { steps: 8 });
     await expect(id("drag-preview")).toBeVisible();
+    await expect(id("row-menu")).toHaveCount(0);
     if (label) {
       await expect(id("drag-preview")).toContainText(label);
       await shot(page, info, "drag-" + (fraction === .5 ? "nest" : "order"));
@@ -108,8 +109,10 @@ test("A held note can be reordered, nested, taken out and linked without opening
   await expect.poll(async () => (await rows()).slice(0, 3)).toEqual([c, a, b]);
   expect(await x(link(b))).toBeGreaterThan(await x(link(a)));
   await hold(page, link(b));
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(id("row-move")).toBeVisible();
+  await shot(page, info, "held-note-menu");
   await page.mouse.up();
+  await expect(id("note-more")).toHaveCount(0);
   await id("row-move").click();
   await shot(page, info, "move-sheet");
   await id("move-root").click();
@@ -190,8 +193,9 @@ test("Finger movement chooses between a normal swipe, a cancelled lift and a dro
     for (const action of ["touchCancel", "touchEnd"] as const) {
       await touch("touchStart", x, y);
       await page.waitForTimeout(540);
-      await expect(id("row-move")).toHaveCount(0);
+      await expect(id("row-move")).toBeVisible();
       await touch("touchMove", x, y + 10);
+      await expect(id("row-move")).toBeVisible();
       await touch("touchMove", x, target);
       await expect(id("drag-preview")).toContainText("Вложить");
       if (action === "touchEnd") await shot(page, info, "finger-drop");
@@ -227,6 +231,8 @@ test("The board and list use one set of tasks, support lateral drag, create in s
   await shot(page, info, "board");
   const card = id("board-task-" + task);
   await hold(page, card);
+  await expect(id("row-task-edit")).toBeVisible();
+  await shot(page, info, "held-board-menu");
   const box = (await board.boundingBox())!;
   const target = (await id("column-doing").boundingBox())!;
   // Passing the top of a column used to flip the caption by 96 points.
@@ -369,7 +375,12 @@ test("Inbox actions on phone keep controls out of the feed and distinguish a sho
   await expect(title).toBeVisible();
   if (mobile) {
     await id("nav-search").click();
-    await id("open-preferences").click();
+    await expect(id("search-input")).toBeFocused();
+    await expect(id("open-preferences")).toHaveCount(0);
+    await shot(page, info, "search");
+    await id("search-close").click();
+    await expect(id("search-overlay")).toHaveCount(0);
+    await id("nav-search").click({ delay: 650 });
     await expect(id("profile-save-status").or(id("trash")).first()).toBeAttached();
     await shot(page, info, "profile-motion");
     await expectSettledMobilePage(page, "profile");

@@ -12,8 +12,9 @@ import { uuid, type Note } from "./model";
 import { noteProperties, propertyNameLimit, propertyTextLimit, type NoteProperty } from "./properties";
 import type { AppColors } from "./theme";
 import { Icon, IconButton } from "./Ui";
+import { SettingsRow } from "./SettingsRow";
 
-export { ContactSettings, PeopleProvider } from "./ContactViews";
+export { ContactSettingsRow, PeopleProvider } from "./ContactViews";
 
 function NoteRow({ note, query, colors, onPress }: { note: Note; query: string; colors: AppColors; onPress: () => void }) {
   const name = sourceLabel(note);
@@ -112,8 +113,8 @@ export function PersonPicker({ title, colors, close, onPick, onClear, initial = 
 export function PeopleButton({ colors, onOpen }: { colors: AppColors; onOpen: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   return <>
-    <IconButton name="users" colors={colors} label="Люди" onPress={() => setOpen(true)} testID="people-button"
-      style={{ minWidth: 44, minHeight: 44 }} />
+    <SettingsRow colors={colors} icon="users" tile="people" label="Люди"
+      testID="people-button" onPress={() => setOpen(true)} />
     {open && <PickAndSave title="Люди" colors={colors} close={() => setOpen(false)} browse onSelect={onOpen} />}
   </>;
 }

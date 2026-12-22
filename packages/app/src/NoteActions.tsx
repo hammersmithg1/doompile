@@ -3,7 +3,8 @@ import { Pressable, Text, View, type PressableProps } from "react-native";
 import { Action, controls, Field, Sheet } from "./Controls";
 import { haptic, Icon } from "./Ui";
 import type { RowDrag } from "./horizontal";
-import { SwipeActions } from "./SwipeActions";
+import { SwipeActions, useRowMenu } from "./SwipeActions";
+import { SettingsRow } from "./SettingsRow";
 import type { AppColors } from "./theme";
 import type { NoteSummary } from "./types";
 import type { NotesRepository } from "./repository";
@@ -36,20 +37,19 @@ export function NoteActions({
   open: () => void;
   children: (props: PressableProps, canTap: () => boolean) => ReactNode;
 }) {
-  const [menu, setMenu] = useState<{ note: NoteSummary; requestDelete: () => void }>();
+  const { menu, close, show, run, onHold } = useRowMenu(() => ({
+    note, requestDelete: commands.prepareDelete(note.id),
+  }));
   const favorite = note.favorite;
   const label = favorite ? "Открепить" : "Закрепить";
   const toggle = () => commands.pin(note.id, !favorite);
-  const run = (action: () => void) => {
-    setMenu(undefined);
-    action();
-  };
   return (
     <>
       <SwipeActions
         colors={colors}
         revision={JSON.stringify([note.id, note.updatedAt, note.title, note.favorite])}
-        menu={() => setMenu({ note, requestDelete: commands.prepareDelete(note.id) })}
+        menu={show}
+        onHold={onHold}
         menuID={"actions-" + note.id}
         menuLabel={"Действия · " + (note.title || "Без названия")}
         open={open}
@@ -66,7 +66,7 @@ export function NoteActions({
         {children}
       </SwipeActions>
       {menu && (
-        <Sheet colors={colors} title={menu.note.title || "Без названия"} close={() => setMenu(undefined)}>
+        <Sheet colors={colors} title={menu.actions.note.title || "Без названия"} menu={menu} close={close}>
           <Action colors={colors} label="Открыть" icon="file-text" onPress={() => run(open)} />
           <Action
             colors={colors}
@@ -108,7 +108,7 @@ export function NoteActions({
             icon="trash2"
             danger
             testID="row-delete"
-            onPress={() => run(menu.requestDelete)}
+            onPress={() => run(menu.actions.requestDelete)}
           />
         </Sheet>
       )}
@@ -116,12 +116,13 @@ export function NoteActions({
   );
 }
 
-export function ConfirmNoteDeletion({ note, colors, close, confirm, recording }: {
+export function ConfirmNoteDeletion({ note, colors, close, confirm, recording, checklist }: {
   note: NoteSummary;
   colors: AppColors;
   close: () => void;
   confirm: () => boolean;
   recording?: boolean;
+  checklist?: boolean;
 }) {
   const [changed, setChanged] = useState(false);
   const { title, detail } = noteDeletion(note);
@@ -136,7 +137,9 @@ export function ConfirmNoteDeletion({ note, colors, close, confirm, recording }:
         </Text>
       ) : (
         <>
-          <Text style={{ color: colors.muted }}>{detail}</Text>
+          <Text style={{ color: colors.muted }}>{checklist
+            ? "Задача исчезнет из списка в заметке. Её можно будет вернуть из корзины."
+            : detail}</Text>
           <Action colors={colors} label="В корзину" icon="trash2" danger testID="confirm-delete-note"
             onPress={() => { if (!confirm()) setChanged(true); }} />
         </>
@@ -146,7 +149,9 @@ export function ConfirmNoteDeletion({ note, colors, close, confirm, recording }:
   );
 }
 
-export function TrashButton({ colors, repository }: { colors: AppColors; repository: NotesRepository }) {
+export function TrashButton({ colors, repository, settings }: {
+  colors: AppColors; repository: NotesRepository; settings?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
@@ -161,7 +166,10 @@ export function TrashButton({ colors, repository }: { colors: AppColors; reposit
   const rows = open ? trash.filter((note) => normalize(trashTitle(note)).includes(normalize(query))) : [];
   return (
     <>
-      <Pressable
+      {settings ? (
+        <SettingsRow colors={colors} label="Корзина" icon="trash2" tile="trash" value={String(trash.length)}
+          onPress={() => setOpen(true)} testID="trash" />
+      ) : <Pressable
         testID="trash"
         accessibilityRole="button"
         accessibilityLabel="Корзина"
@@ -173,7 +181,7 @@ export function TrashButton({ colors, repository }: { colors: AppColors; reposit
       >
         <Icon name="trash2" size={18} color={colors.muted} />
         <Text style={{ color: colors.muted, fontSize: 15 }}>Корзина · {trash.length}</Text>
-      </Pressable>
+      </Pressable>}
       {open && (
         <Sheet colors={colors} title="Корзина" close={close}>
           {(trash.length > 10 || !!query) && (

@@ -64,6 +64,7 @@ test("Fresh clients retrieve imported media and share the original checklist", a
   );
   await open(page);
   await page.getByTestId("nav-profile").click();
+  await page.getByTestId("settings-transfers").click();
   const saved = new Set<string>();
   page.on("response", (r) => {
     if (r.request().method() === "PUT" && r.url().includes("/api/v2/media/") && r.ok()) saved.add(r.url());

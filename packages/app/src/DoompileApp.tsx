@@ -8,7 +8,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   View,
   useWindowDimensions,
@@ -16,8 +15,9 @@ import {
 import { appColors, useAppColorScheme, type AppColors } from "./theme";
 import { useDeviceActions } from "./useDeviceActions";
 import { localDateKey, validDateKey } from "./daily";
-import { brandCopy } from "../../design/copy";
+import { SettingsPage } from "./SettingsPage";
 import { ConfirmNoteDeletion, type NoteCommands } from "./NoteActions";
+import { PrepareTaskDeletion } from "./PlanActions";
 import { SwipeGroup, SwipeScrollView } from "./SwipeActions";
 import { CollapsingRows, RemovedRows } from "./CollapsingRows";
 import { Icon, IconButton, useListAction, webA11y } from "./Ui";
@@ -27,12 +27,11 @@ import { DesktopShell } from "./DesktopShell";
 import { MobileNavigation } from "./MobileNavigation";
 import { MobilePageTransition } from "./MobilePageTransition";
 import { AgenticSearchSettings } from "./AgenticSearchSettings";
-import { dayLabel } from "./library";
+import { dayLabel, type Task } from "./library";
 import { useNoteRows } from "./NoteRows";
 import { MoveNoteSheet, useCopyNoteLink } from "./NoteTools";
 import type { NoteDrop } from "./note-order";
-import { Choice, controls, LibraryHeader, SheetHost } from "./Controls";
-import { agenticSearchProviderLabel } from "./agentic-search";
+import { Choice, LibraryHeader, SheetHost } from "./Controls";
 
 const title = (note: NoteSummary) => note.dailyDate ? dayLabel(note.dailyDate) : note.title.trim() || "Без названия";
 function statusText(status?: SaveStatus, label?: string) {
@@ -100,7 +99,6 @@ function Notes({
   props,
   colors,
   closed,
-  dark,
   setClosed,
   expanded,
   setExpanded,
@@ -109,7 +107,6 @@ function Notes({
   commands: NoteCommands;
   colors: AppColors;
   closed: Set<string>;
-  dark: boolean;
   setClosed: Dispatch<SetStateAction<Set<string>>>;
   expanded: Map<string, boolean>;
   setExpanded: Dispatch<SetStateAction<Map<string, boolean>>>;
@@ -137,9 +134,7 @@ function Notes({
     <View style={s.notesPage}>
       <LibraryHeader
         colors={colors} title="Заметки" createLabel="Новая заметка" testID="create-note"
-        disabled={props.loading} create={() => props.onCreate()}>
-        {props.renderPeople?.({ dark, onOpen: props.onSelect })}
-      </LibraryHeader>
+        disabled={props.loading} create={() => props.onCreate()} />
       {error}
       <View style={{ flex: 1, minHeight: 0 }} ref={surface.view} collapsable={false}>
       <SwipeScrollView ref={surface.scroll} {...surface.scrollProps} testID="note-list" contentContainerStyle={s.noteContent}>
@@ -212,7 +207,7 @@ export function DoompileApp(props: DoompileAppProps) {
   const [menu, setMenu] = useState<false | { requestDelete: () => void; add?: boolean }>(false);
   const [menuViewport, setMenuViewport] = useState<number>();
   const noteTrail = useRef<string[]>([]);
-  const [deletion, setDeletion] = useState<{ note: NoteSummary; remove: DoompileAppProps["onDelete"] }>();
+  const [deletion, setDeletion] = useState<{ note: NoteSummary; sourceId?: string; remove: DoompileAppProps["onDelete"] }>();
   const [move, setMove] = useState<string | false>(false);
   const { copy, receipt } = useCopyNoteLink(colors);
   const [fresh, setFresh] = useState(false);
@@ -336,12 +331,27 @@ export function DoompileApp(props: DoompileAppProps) {
       if (note) setDeletion({ note, remove });
     };
   });
+  const prepareTaskDelete = useListAction((task: Task) => {
+    if (!task.path) return prepareDelete(task.noteId);
+    const remove = props.onDeleteChecklistItem;
+    const source = props.notes.find(item => item.id === task.noteId);
+    return () => {
+      Keyboard.dismiss();
+      if (source) setDeletion({
+        note: { id: task.pageId ?? task.key, title: task.text, updatedAt: source.updatedAt, task: true },
+        sourceId: task.noteId,
+        remove: () => remove(task),
+      });
+    };
+  });
+  const recordingTarget = !!deletion && !!props.recordingNoteId &&
+    (props.recordingNoteId === deletion.note.id || props.recordingNoteId === deletion.sourceId);
   const confirmDelete = () => {
     if (!deletion) return false;
     const id = deletion.note.id;
     const index = visibleIds.indexOf(id);
     const remaining = visibleIds.filter((value) => value !== id);
-    if (id === props.recordingNoteId || deletion.remove(id) === false) return false;
+    if (recordingTarget || deletion.remove(id) === false) return false;
     setDeletion(undefined);
     setOpenIds(remaining);
     setMenu(false);
@@ -389,9 +399,6 @@ export function DoompileApp(props: DoompileAppProps) {
     copy, move: props.onMoveNote ? setMove : undefined, place: props.onMoveNote ? place : undefined,
     prepareDelete, pin: pinRow, child, asTask: props.onMakeTask ? makeTask : undefined,
   }), [copy, place, prepareDelete, pinRow, child, makeTask, Boolean(props.onMakeTask), Boolean(props.onMoveNote)]);
-  const openPerson = useListAction((id: string) => select(id));
-  const people = useMemo(() => desktop && props.renderPeople?.({ dark, onOpen: openPerson }),
-    [desktop, dark, openPerson, Boolean(props.renderPeople)]);
   const pageProps = { ...props, onSelect: select, onCreate: create };
   const searchResults = searchOpen
     ? props.renderSearch?.({ dark, query: searchQuery, onOpen: select, commands })
@@ -420,7 +427,6 @@ export function DoompileApp(props: DoompileAppProps) {
         })
       ) : (
         <Notes
-          dark={dark}
           commands={commands}
           props={pageProps}
           colors={colors}
@@ -452,76 +458,9 @@ export function DoompileApp(props: DoompileAppProps) {
         />
       );
     return (
-      <ScrollView contentContainerStyle={s.profile}>
-        <View style={[controls.row, { justifyContent: "space-between" }]}>
-          <Text style={[s.pageTitle, { color: colors.text }]}>Профиль</Text>
-        </View>
-        <Text style={[s.profileLabel, { color: colors.muted }]}>Оформление</Text>
-        <View style={s.setting}>
-          <View style={s.settingName}>
-            <Icon name={dark ? "moon" : "sun"} color={colors.text} />
-            <Text style={{ color: colors.text, fontSize: 17 }}>Тёмная тема</Text>
-          </View>
-          <Switch
-            testID="theme-toggle"
-            accessibilityLabel="Тёмная тема"
-            value={dark}
-            onValueChange={changeTheme}
-            trackColor={{ false: colors.line, true: colors.accent }}
-            thumbColor={colors.text}
-            {...(Platform.OS === "web" ? { activeThumbColor: colors.text } : {})}
-          />
-        </View>
-        <Pressable accessibilityRole="button" onPress={() => changeTheme(null)} style={s.systemTheme}>
-          <Text style={{ color: colors.muted, fontSize: 14 }}>Как в системе</Text>
-        </Pressable>
-        {props.agenticSearch && (
-          <>
-            <Text style={[s.profileLabel, { color: colors.muted }]}>Safari</Text>
-            <Pressable
-              testID="agentic-search-open"
-              accessibilityRole="button"
-              onPress={() => setAgenticSearchOpen(true)}
-              style={({ pressed }) => [s.setting, { gap: 12, opacity: pressed ? 0.55 : 1 }]}
-            >
-              <View style={[s.settingName, { flex: 1 }]}>
-                <Icon name="search" color={colors.text} />
-                <View style={{ flex: 1, gap: 3 }}>
-                  <Text style={{ color: colors.text, fontSize: 17 }}>{brandCopy.agenticSearch}</Text>
-                  <Text
-                    testID="agentic-search-current-provider"
-                    style={{ color: colors.muted, fontSize: 13 }}
-                  >
-                    {agenticSearchProviderLabel(props.agenticSearch.provider)}
-                  </Text>
-                </View>
-              </View>
-              <Icon name="chevron-right" color={colors.muted} size={18} />
-            </Pressable>
-          </>
-        )}
-        {((Platform.OS === "ios" && props.renderContactSettings) || props.renderCalendarSettings) && (
-          <>
-            <Text style={[s.profileLabel, { color: colors.muted }]}>Интеграции</Text>
-            {props.renderCalendarSettings?.({ dark })}
-            {Platform.OS === "ios" && props.renderContactSettings?.({ dark })}
-          </>
-        )}
-        {props.renderReminders?.({ dark })}
-        <Text style={[s.profileLabel, { color: colors.muted }]}>Хранение заметок</Text>
-        {props.renderSync?.({ dark, onOpen: select }) ?? (
-          <>
-            <Status status={props.saveStatus} label={props.statusLabel} colors={colors} testID="profile-save-status" />
-            {props.onRetry && (
-              <MenuItem colors={colors} icon="refresh-cw" label="Синхронизировать" onPress={props.onRetry} />
-            )}
-          </>
-        )}
-        {props.renderTrash?.({ dark })}
-        {props.renderTransfers?.({ dark })}
-        <Text style={[s.profileLabel, { color: colors.muted, marginTop: 42 }]}>Doompile</Text>
-        <Text style={{ color: colors.muted, fontSize: 13 }}>{brandCopy.motto}</Text>
-      </ScrollView>
+      <SettingsPage app={props} colors={colors} dark={dark}
+        automatic={props.dark == null && override == null} changeTheme={changeTheme}
+        openSearchSettings={() => setAgenticSearchOpen(true)} select={select} />
     );
   };
   const moving = props.notes.find(note => note.id === move);
@@ -796,11 +735,11 @@ export function DoompileApp(props: DoompileAppProps) {
     <View testID="doompile-app" style={[s.root, { backgroundColor: colors.background }]}>
       <RemovedRows.Provider value={props.removedRows}>
       <SwipeGroup route={searchOpen ? "search" : selected?.id ?? page}>
+      <PrepareTaskDeletion.Provider value={prepareTaskDelete}>
       <SheetHost>
         {Platform.OS === "ios" ? workspace : (
           <DesktopShell
             enabled={desktop && !immersive}
-            people={people}
             commands={commands}
             colors={colors}
             dark={dark}
@@ -844,12 +783,13 @@ export function DoompileApp(props: DoompileAppProps) {
         {moving && <MoveNoteSheet note={moving} notes={props.notes} colors={colors}
           close={() => setMove(false)} move={place} />}
         {deletion && (
-          <ConfirmNoteDeletion note={deletion.note} recording={props.recordingNoteId === deletion.note.id}
+          <ConfirmNoteDeletion note={deletion.note} recording={recordingTarget} checklist={!!deletion.sourceId}
             colors={colors} close={() => setDeletion(undefined)} confirm={confirmDelete} />
         )}
         {props.renderOverlay?.({ dark })}
         {capturePrompt(colors)}
       </SheetHost>
+      </PrepareTaskDeletion.Provider>
       </SwipeGroup>
       </RemovedRows.Provider>
     </View>
@@ -959,23 +899,6 @@ const s = StyleSheet.create({
     minHeight: 46,
     gap: 12,
   },
-  profile: {
-    paddingHorizontal: 28,
-    paddingTop: 20,
-    width: "100%",
-    maxWidth: 700,
-    alignSelf: "center",
-  },
-  pageTitle: { fontSize: 30, fontWeight: "700" },
-  profileLabel: { fontSize: 13, marginTop: 30, marginBottom: 14 },
-  setting: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    minHeight: 50,
-  },
-  settingName: { flexDirection: "row", gap: 14, alignItems: "center" },
-  systemTheme: { minHeight: 44, justifyContent: "center", paddingLeft: 36 },
   banners: {
     // Reserve room for actions even with the keyboard or recorder open.
     paddingHorizontal: 12,

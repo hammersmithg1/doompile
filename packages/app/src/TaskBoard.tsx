@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { Icon, IconButton, useListAction, webA11y } from "./Ui";
 import { Action, controls } from "./Controls";
-import { SwipeActions, SwipeScrollView } from "./SwipeActions";
+import { SwipeScrollView } from "./SwipeActions";
+import { TaskActions } from "./PlanActions";
 import { deadline, TaskCheck } from "./TaskProperties";
 import { taskStates, type TaskStatus } from "./task-pages";
 import { useDragSurface } from "./DragSurface";
@@ -84,9 +85,8 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
           opacity: source && surface.active?.moving ? .42 : 1,
         },
       ]}>
-        <SwipeActions colors={colors} open={() => open(task)} menuButton={false}
-          menuLabel={"Настроить задачу " + task.text} menu={() => edit(task)}
-          revision={JSON.stringify([task.key, task.status, task.text, task.date, task.pinned, task.relation])}
+        <TaskActions colors={colors} task={task} open={() => open(task)} menuButton={false}
+          edit={() => edit(task)} update={patch => update(task, patch)}
           drag={{ ...drag, start: point => { dragging.current = task; drag.start(point); },
             finish: commit => { drag.finish(commit); dragging.current = null; } }}>
           {(control, canTap) => (
@@ -116,7 +116,7 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
               </Pressable>
             </View>
           )}
-        </SwipeActions>
+        </TaskActions>
       </View>
     );
   }

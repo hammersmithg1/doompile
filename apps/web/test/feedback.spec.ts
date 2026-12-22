@@ -558,8 +558,11 @@ test("A horizontal row drag keeps its axis through drift and cancellation across
   await drag(taskTitle, [[-80, 0]]);
   await expect(button).toHaveCount(0);
   await drag(taskTitle, [[-39, 1]]);
-  await expect(button).toHaveAccessibleName("Выполнить");
+  await expect(button).toHaveAccessibleName("Удалить");
   await button.click();
+  await id("cancel-delete-note").click();
+  await expect(task).not.toBeChecked();
+  await task.click();
   await expect(task).toBeChecked();
   await id("nav-daily").click();
   await drag(message(note), [[32, 0], [51, 45]]);

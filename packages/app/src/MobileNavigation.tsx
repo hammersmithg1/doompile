@@ -513,13 +513,6 @@ export function MobileNavigation({
                     : undefined,
                 ]}
               />
-              {!searchQuery && (
-                <Pressable testID="open-preferences" accessibilityRole="button" accessibilityLabel="Настройки"
-                  disabled={!searchOpen} onPress={showProfile}
-                  style={({ pressed }) => [styles.circle, { opacity: pressed ? .55 : 1 }]}>
-                  <Icon name="settings" color={colors.muted} size={21} />
-                </Pressable>
-              )}
               <Pressable
                 testID="search-close"
                 accessibilityRole="button"

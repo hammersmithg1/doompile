@@ -4,6 +4,7 @@ import {
   Platform, Pressable, StyleSheet, Switch, Text, View,
 } from "react-native";
 import { Action, controls, Sheet } from "./Controls";
+import { SettingsRow } from "./SettingsRow";
 import { Icon } from "./Ui";
 import type { AppColors } from "./theme";
 import type { NotesRepository } from "./repository";
@@ -86,17 +87,9 @@ export function CalendarSettings({ sync, colors }: { sync: CalendarSync; colors:
 
   return (
     <>
-      <Pressable accessibilityRole="button" accessibilityLabel={"Календарь · " + status}
-        testID="calendar-settings" onPress={() => setOpen(true)}
-        style={({ pressed }) => [styles.row, { opacity: pressed ? 0.55 : 1 }]}>
-        <Icon name="calendar" color={colors.text} />
-        <View style={styles.text}>
-          <Text style={{ color: colors.text, fontSize: 17 }}>Календарь</Text>
-          <Text numberOfLines={1} style={{ color: error || denied ? colors.danger : colors.muted, fontSize: 13 }}>{status}</Text>
-        </View>
-        {loading ? <ActivityIndicator size="small" color={colors.muted} /> :
-          <Icon name="chevron-right" color={colors.muted} size={18} />}
-      </Pressable>
+      <SettingsRow colors={colors} icon="calendar" tile="calendar" label="Календарь"
+        value={status} alert={!!error || denied} testID="calendar-settings" onPress={() => setOpen(true)}
+        action={loading ? <ActivityIndicator size="small" color={colors.muted} /> : undefined} />
       {open && (
         <Sheet colors={colors} title="Календарь" close={() => setOpen(false)}>
           {denied ? (

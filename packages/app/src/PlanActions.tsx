@@ -1,7 +1,9 @@
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import type { Event } from "./agenda";
 import type { Task, TaskPatch } from "./library";
-import { SwipeActions, type RowControl } from "./SwipeActions";
+import { SwipeActions, useRowMenu, type RowControl } from "./SwipeActions";
+import { Action, Sheet } from "./Controls";
+import type { RowDrag } from "./horizontal";
 import type { AppColors } from "./theme";
 
 type Row = {
@@ -14,42 +16,57 @@ type Row = {
 // remain inside the clipping view that hides the swipe commands.
 export const taskCheckInset = (44 - 22) / 2;
 
+export const PrepareTaskDeletion = createContext<((task: Task) => () => void) | null>(null);
+
 export function TaskActions({
-  task, update, menu, menuButton, children, ...row
+  task, update, edit, menuButton, drag, children, ...row
 }: Row & {
   task: Task;
   update: (patch: TaskPatch) => void;
-  menu: () => void;
+  edit: () => void;
+  drag?: RowDrag;
   menuButton?: boolean;
   children: (control: RowControl, canTap: () => boolean) => ReactNode;
 }) {
+  const { colors, open } = row;
+  const prepare = useContext(PrepareTaskDeletion);
+  if (!prepare) throw new Error("Missing task deletion provider");
+  const request = () => prepare(task);
+  const { menu, close, show, run, onHold } = useRowMenu(() => ({ task, requestDelete: request() }));
   const pin = task.pinned ? "Открепить" : "Закрепить";
+  const pinIcon = task.pinned ? "pin-off" : "pin";
+  const toggle = () => update({ pinned: !task.pinned });
   return (
-    <SwipeActions
-      {...row}
-      style={{ marginLeft: -taskCheckInset }}
-      revision={JSON.stringify([task.key, task.pageId, task.path, task.text, task.date, task.status, task.checked, task.pinned])}
-      menu={menu}
-      menuButton={menuButton}
-      menuID={"actions-task-" + task.key}
-      menuLabel={"Свойства задачи · " + task.text}
-      left={{
-        quick: true,
-        icon: task.checked ? "undo2" : "check",
-        label: task.checked ? "Вернуть в работу" : "Выполнить",
-        hint: task.checked ? "Вернуть" : "Готово",
-        run: () => update({ checked: !task.checked }),
-      }}
-      right={{
-        quick: true,
-        icon: task.pinned ? "pin-off" : "pin",
-        label: pin,
-        hint: pin,
-        run: () => update({ pinned: !task.pinned }),
-      }}
-    >
-      {children}
-    </SwipeActions>
+    <>
+      <SwipeActions
+        {...row}
+        style={!drag && { marginLeft: -taskCheckInset }}
+        revision={JSON.stringify([task.key, task.pageId, task.path, task.text, task.date, task.status, task.checked, task.pinned, task.relation])}
+        drag={drag}
+        menu={show}
+        onHold={onHold}
+        menuButton={menuButton}
+        menuID={"actions-task-" + task.key}
+        menuLabel={"Действия · " + task.text}
+        left={drag ? undefined : {
+          icon: "trash2", label: "Удалить", hint: "Удалить", danger: true, prepare: request,
+        }}
+        right={drag ? undefined : {
+          quick: true, icon: pinIcon, label: pin, hint: pin, run: toggle,
+        }}
+      >
+        {children}
+      </SwipeActions>
+      {menu && (
+        <Sheet colors={colors} title={menu.actions.task.text} menu={menu} close={close}>
+          <Action colors={colors} label="Открыть" icon="file-text" onPress={() => run(open)} />
+          <Action colors={colors} label={pin} icon={pinIcon} testID="row-favorite" onPress={() => run(toggle)} />
+          <Action colors={colors} label="Свойства задачи" icon="settings2" testID="row-task-edit" onPress={() => run(edit)} />
+          <Action colors={colors} label="Удалить" icon="trash2" danger testID="row-delete"
+            onPress={() => run(menu.actions.requestDelete)} />
+        </Sheet>
+      )}
+    </>
   );
 }
 

@@ -155,6 +155,12 @@ export function withoutTrash(content: JSONContent) {
     "trashCapturedAt",
     "trashDuration",
     "trashDayId",
+    "trashTaskPath",
+    "trashTaskEmpty",
+    "trashTaskKept",
+    "trashTaskParent",
+    "trashTaskAnchor",
+    "trashTaskAfter",
   ])
     delete attrs[key];
   return { ...content, attrs };

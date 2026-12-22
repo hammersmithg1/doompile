@@ -44,7 +44,6 @@ export interface DesktopShellProps {
   loading?: boolean;
   children: ReactNode;
   headerActions?: ReactNode;
-  people?: ReactNode;
   footerStatus?: ReactNode;
   searchOverlay?: ReactNode;
 }
@@ -63,7 +62,6 @@ const clampWidth = (width: number) => Math.min(360, Math.max(224, width));
 const NoteTree = memo(
   function NoteTree({
     commands,
-    people,
     notes,
     colors,
     selectedId,
@@ -75,7 +73,6 @@ const NoteTree = memo(
   }: {
     notes: NoteSummary[];
     commands: NoteCommands;
-    people?: ReactNode;
     colors: AppColors;
     selectedId: string | null;
     onSelect: (id: string) => void;
@@ -109,7 +106,6 @@ const NoteTree = memo(
         <View style={styles.treeSection}>
           <View {...root} style={[styles.sectionHeading, root.style]}>
             <Text style={[styles.sectionLabel, { flex: 1, paddingHorizontal: 0, color: colors.muted, marginBottom: 0 }]}>Мои заметки</Text>
-            {people}
             <IconButton
               colors={colors}
               name="square-pen"
@@ -143,7 +139,6 @@ const NoteTree = memo(
   (a, b) =>
     a.colors === b.colors &&
     a.commands === b.commands &&
-    a.people === b.people &&
     a.selectedId === b.selectedId &&
     a.loading === b.loading &&
     a.expansion === b.expansion &&
@@ -187,7 +182,6 @@ export function DesktopShell({
   loading = false,
   children,
   headerActions,
-  people,
   footerStatus,
   searchOverlay,
 }: DesktopShellProps) {
@@ -396,7 +390,6 @@ export function DesktopShell({
             ))}
           </View>
           <NoteTree
-            people={people}
             commands={commands}
             notes={ordinaryNotes}
             colors={colors}

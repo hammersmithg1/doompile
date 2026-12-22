@@ -45,6 +45,7 @@ import {
   type NoteMetadata,
 } from "./daily";
 import { deletionFor, insertAt, inTrash, removedCapture, withoutTrash, type Deletion } from "./trash";
+import { cutChecklistItem, restoreChecklistItem, validChecklistArchive } from "./task-trash";
 import type { JSONContent } from "@tiptap/core";
 import {
   blocksFromText,
@@ -691,26 +692,69 @@ export class NotesRepository {
     return this.archiveWithTasks(note, archived, ...(root ? [root] : []));
   }
 
-  /** Materialize any unopened checkboxes before their source leaves the index.
-   * Keep the original day ID on links, even when the backup has another ID. */
-  private archiveWithTasks(source: Note, archive: Note, ...others: Note[]) {
+  /** Revalidate both sides of the link captured at menu/swipe time. A task
+   * created meanwhile at the same path must never become the delete target. */
+  trashChecklistItem(task: Task, expected: readonly Note[]): string {
+    if (!task.path) return "";
+    const unchanged = (id: string) => {
+      const current = this.notes.get(id);
+      const previous = expected.find(note => note.id === id);
+      if (current && previous && !current.deletedAt && !inTrash(current) &&
+          current.title === previous.title && equal(current.content, previous.content)) return current;
+    };
+    const owner = unchanged(task.noteId);
+    if (!owner) return "";
+    const links = this.currentIndex().taskPagesBySource.get(owner.id)?.filter(n => taskOriginKey(n) === task.key) ?? [];
+    if (links.length > 1 || links[0]?.id !== task.pageId) return "";
+    const id = task.taskId ?? uuid();
+    const content = patchTask(owner, task, {}, id);
+    if (!content) return "";
+    const page = task.pageId ? unchanged(task.pageId) : this.taskDocument(task, id);
+    if (!page || !isTaskNote(page) || page.id === owner.id) return "";
+    const children = this.materializeTasks({ ...owner, content }, task.path);
+    const details = this.materializeTasks(page);
+    if (!children || !details) return "";
+    const cut = cutChecklistItem(children.source.content, task.path);
+    if (!cut) return "";
+    const body = details.source.content;
+    const archive = this.changedDocument(page, {
+      ...body,
+      attrs: { ...body.attrs, trashedAt: new Date().toISOString(), trashKind: "checklist", ...cut.attrs },
+      content: [...(body.content ?? []), cut.saved],
+    });
+    if (!validChecklistArchive(archive.content)) return "";
+    const edits = [archive, this.changedDocument(owner, cut.source), ...children.pages, ...details.pages];
+    if (new Set(edits.map(note => note.id)).size !== edits.length) return "";
+    return this.saveDraftNotes(...edits) ? archive.id : "";
+  }
+
+  /** Materialize unopened checkboxes before their source leaves the index.
+   * Deleting a single item leaves its child tasks available independently. */
+  private materializeTasks(source: Note, below?: string) {
     const linked = new Set(this.currentIndex().notes.map(taskOriginKey));
     const pages: Note[] = [];
     const used = new Set<string>();
     for (const task of library([source]).tasks) {
-      if (!task.path) continue;
+      if (!task.path || (below && !task.path.startsWith(below + "."))) continue;
       const proposed = task.taskId || legacyItemId(task);
       const id = used.has(proposed) || (!task.taskId && this.notes.has(proposed)) ? uuid() : proposed;
       used.add(id);
       if (id !== task.taskId) {
         const content = patchTask(source, task, {}, id);
-        if (!content) return false;
+        if (!content) return;
         source = { ...source, content };
       }
       if (!linked.has(source.id + "/" + id)) pages.push(this.taskDocument(task, id));
     }
-    const content = { ...source.content, attrs: archive.content.attrs };
-    return this.saveDraftNotes(...pages, { ...archive, content }, ...others);
+    return { source, pages };
+  }
+
+  private archiveWithTasks(source: Note, archive: Note, ...others: Note[]) {
+    const saved = this.materializeTasks(source);
+    if (!saved) return false;
+    // Keep the original day ID on links even when the backup has another ID.
+    const content = { ...saved.source.content, attrs: archive.content.attrs };
+    return this.saveDraftNotes(...saved.pages, { ...archive, content }, ...others);
   }
 
   /** Checkboxes may have been completed, rescheduled or renamed while their
@@ -740,6 +784,16 @@ export class NotesRepository {
     const note = this.notes.get(id);
     if (!note || note.deletedAt || !inTrash(note)) return false;
     const attrs = note.content.attrs!;
+    if (attrs.trashKind === "checklist") {
+      const owner = this.notes.get(attrs.taskSourceId);
+      const key = taskOriginKey(note);
+      if (!owner || owner.deletedAt || inTrash(owner) || !key || !isTaskNote(note) ||
+          this.currentIndex().taskPagesBySource.get(owner.id)?.some(page => taskOriginKey(page) === key)) return false;
+      const restored = restoreChecklistItem(owner.content, note.content);
+      if (!restored) return false;
+      return this.saveDraftNotes(this.rejoinTasks(this.changedDocument(owner, restored.source)),
+        this.rejoinTasks(this.changedDocument(note, restored.page)));
+    }
     if (attrs.trashKind === "day") {
       const current = this.notes.get(attrs.trashDayId);
       const day = dailyNoteDate(note);

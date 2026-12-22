@@ -1,7 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 
-/** 2.3 adds typed properties to the root of a note. */
-export const noteApiVersion = "2.3";
+/** 2.4 can restore an archived checklist item to its source. */
+export const noteApiVersion = "2.4";
 
 export interface Note {
   id: string;

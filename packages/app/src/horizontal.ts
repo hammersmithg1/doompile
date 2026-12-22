@@ -7,6 +7,7 @@ import { haptic, useListAction } from "./Ui";
 
 type Axis = "row" | "list" | "held" | "drag" | undefined;
 export type DragPoint = { x: number; y: number };
+export type RowHold = (phase: "preview" | "release" | "cancel", point: DragPoint) => void;
 export type RowDrag = {
   /** Tree rows still support horizontal swiping with a mouse. */
   mouse: "vertical" | "both";
@@ -15,7 +16,8 @@ export type RowDrag = {
   finish: (commit: boolean) => void;
 };
 
-const holdDelay = 340;
+const holdDelay = 380;
+const dragThreshold = 13;
 
 // Decide once, before a horizontal drag competes with the vertical list.
 // The finger may leave the row or drift vertically after that decision.
@@ -71,14 +73,15 @@ function guardDragSelection(doc: Document, previous?: Range) {
 }
 
 export function useHorizontalDrag({
-  canStart, move, finish, begin, moved, lift, enabled = true,
+  canStart, move, finish, begin, moved, lift, onHold, enabled = true,
 }: {
   canStart: (dx: number) => boolean;
   move: (dx: number) => void;
   finish: (commit: boolean, velocity: number) => void;
   begin?: (localX: number) => void;
   moved?: (active: boolean) => void;
-  lift?: RowDrag & { menu: () => void };
+  lift?: RowDrag;
+  onHold?: RowHold;
   enabled?: boolean;
 }): ComponentProps<typeof View> {
   const axis = useRef<Axis>(undefined);
@@ -89,6 +92,7 @@ export function useHorizontalDrag({
   const unlock = useRef<(() => void) | null>(null);
   const mouse = useRef(false);
   const origin = useRef<DragPoint>({ x: 0, y: 0 });
+  const drift = useRef<DragPoint>({ x: 0, y: 0 });
   const allowed = useRef(canStart);
   allowed.current = canStart;
   const stopTimer = useCallback(() => {
@@ -108,10 +112,8 @@ export function useHorizontalDrag({
     axis.current = undefined;
     if (intent) preventTap(false);
     if (intent === "row") finish(commit, Number.isFinite(velocity) ? velocity : 0);
-    if (intent === "held" || intent === "drag") {
-      lift?.finish(commit && intent === "drag");
-      if (intent === "held" && commit) lift?.menu();
-    }
+    if (intent === "held") onHold?.(commit ? "release" : "cancel", origin.current);
+    if (intent === "held" || intent === "drag") lift?.finish(commit && intent === "drag");
   });
   const cancelDrag = useListAction(() => end(false));
   const claim = useListAction(() => {
@@ -121,38 +123,49 @@ export function useHorizontalDrag({
     }
     unlock.current ??= lock?.() ?? null;
   });
-  const hold = useListAction(() => {
+  const hold = useListAction((immediateDrag = false) => {
     stopTimer();
-    if (!enabled || !lift || axis.current) return;
-    axis.current = "held";
+    if (!enabled || (!lift && !onHold) || axis.current) return;
+    axis.current = immediateDrag ? "drag" : "held";
     claim();
     preventTap(true);
     haptic();
-    lift.start(origin.current);
+    lift?.start(origin.current);
+    if (!immediateDrag) onHold?.("preview", origin.current);
   });
   const start = useListAction((localX: number, x: number, y: number, pointerMouse: boolean) => {
     stopTimer();
     axis.current = undefined;
     origin.current = { x, y };
+    drift.current = { x: 0, y: 0 };
     mouse.current = pointerMouse;
     begin?.(localX);
-    if (lift) {
+    if (lift || onHold) {
       if (active && active.current !== cancelDrag) {
         active.current?.();
         active.current = cancelDrag;
       }
-      timer.current = setTimeout(hold, holdDelay);
+      timer.current = setTimeout(() => hold(), holdDelay);
     }
   });
   const choose = useListAction((dx: number, dy: number) => {
     if (!axis.current) {
       const intent = horizontalIntent(dx, dy);
-      if (!intent) return false;
+      if (!intent) {
+        drift.current = { x: dx, y: dy };
+        return false;
+      }
       stopTimer();
-      if (lift && mouse.current && (intent === "list" || lift.mouse === "both")) hold();
+      if (lift && mouse.current && (intent === "list" || lift.mouse === "both")) hold(true);
       else axis.current = intent === "row" && !allowed.current(dx) ? "list" : intent;
     }
-    if (axis.current === "held" && Math.max(Math.abs(dx), Math.abs(dy)) >= 6) axis.current = "drag";
+    // Measure deliberate movement from the position at the haptic, so a
+    // thumb settling on the glass doesn't immediately dismiss the menu.
+    if (axis.current === "held" && lift &&
+        Math.hypot(dx - drift.current.x, dy - drift.current.y) >= dragThreshold) {
+      axis.current = "drag";
+      onHold?.("cancel", origin.current);
+    }
     if (axis.current) preventTap(true);
     return axis.current === "row" || axis.current === "drag";
   });
@@ -210,7 +223,8 @@ export function useHorizontalDrag({
           function touch(e: TouchEvent) {
             if (e.touches.length !== 1) return cancel();
             const point = e.touches[0];
-            if (choose(point.clientX - x, point.clientY - y) && e.cancelable) e.preventDefault();
+            if ((choose(point.clientX - x, point.clientY - y) || axis.current === "held") && e.cancelable)
+              e.preventDefault();
           }
           function up(e: PointerEvent) {
             if (e.pointerId !== pointerId) return;
@@ -274,7 +288,7 @@ export function useHorizontalDrag({
       onPanResponderStart: (_, g) => {
         if (g.numberActiveTouches > 1) end(false);
       },
-      onPanResponderTerminationRequest: () => axis.current !== "row" && axis.current !== "drag",
+      onPanResponderTerminationRequest: () => axis.current !== "row" && axis.current !== "drag" && axis.current !== "held",
       onPanResponderMove: (e, g) => {
         if (g.numberActiveTouches > 1) end(false);
         else drag(claimed + g.dx, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
@@ -282,8 +296,8 @@ export function useHorizontalDrag({
       onPanResponderRelease: (_, g) => end(true, g.vx),
       onPanResponderTerminate: () => end(false),
     });
-    // A stationary finger never claims the PanResponder. Resolve it on
-    // release, so even a long pause before moving cannot open a sheet.
+    // A stationary touch stays with its original Pressable. Keep suppressing
+    // the release tap even if the menu has already been visible for seconds.
     return {
       ...pan.panHandlers,
       onTouchEnd: () => {

@@ -81,6 +81,7 @@ export interface DoompileAppProps {
   onScheduleNote?:()=>void;
   onDay?: (date: string) => void;
   onDelete: (id: string) => void | boolean;
+  onDeleteChecklistItem: (task: import("./library").Task) => boolean;
   onMakeTask?: (id: string) => void;
   onAddToNote?: (id: string, type: "task" | "property") => void;
   renderTrash?: (props: { dark: boolean }) => ReactNode;

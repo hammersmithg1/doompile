@@ -23,6 +23,9 @@ test("People share aliases across assignments, note fields and editable @mention
   await page.goto("/doompile");
   await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
   await id("nav-notes").click();
+  await expect(id("people-button")).toHaveCount(0);
+  if (info.project.name === "iphone") await id("nav-search").click({ delay: 650 });
+  else await id("nav-profile").click();
   await id("people-button").click();
   await expect(id("contacts-toggle")).toHaveCount(0);
   await id("person-search").fill(name);
@@ -44,6 +47,7 @@ test("People share aliases across assignments, note fields and editable @mention
   const person = (await notes()).find(note => note.content.attrs?.person)!;
 
   if (info.project.name === "iphone") await id("back-to-notes").click();
+  await id("nav-notes").click();
   await id("create-note").click();
   await editor.locator("h1").click();
   await page.keyboard.insertText(project);

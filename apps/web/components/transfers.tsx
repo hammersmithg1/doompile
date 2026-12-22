@@ -109,8 +109,7 @@ export function Transfers({
     }
   };
   return (
-    <View style={{ marginTop: 25, gap: 8 }}>
-      <Text style={{ color: colors.muted, fontSize: 13 }}>Перенос данных</Text>
+    <View style={{ gap: 8 }}>
       <input
         type="file"
         ref={input}

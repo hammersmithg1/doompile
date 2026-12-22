@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { AppState, Linking, NativeEventEmitter, NativeModules, Platform, Text, View } from "react-native";
-import { Action, Choice, controls, Sheet } from "./Controls";
+import { AppState, Linking, NativeEventEmitter, NativeModules, Platform, Pressable, Text, View } from "react-native";
+import { Action, controls, Sheet } from "./Controls";
+import { Icon } from "./Ui";
+import { SettingsRow } from "./SettingsRow";
 import { captureLink, meetingAlerts, type AlertTime, type MeetingAlert } from "./reminders";
 import type { Storage } from "./model";
 import type { AgendaIndex } from "./agenda";
@@ -168,7 +170,7 @@ export function useMeetingAlerts(
       clearTimeout(timer);
     };
   }, [available, agenda, lead, generation, ready]);
-  async function select(value: AlertTime | null) {
+  async function select(value: AlertTime | null, close: () => void) {
     if (!available) {
       setError("Настройка доступна после входа.");
       return;
@@ -182,6 +184,7 @@ export function useMeetingAlerts(
       await storage.setItem(preference, String(value));
       last.current = "";
       setLead(value);
+      close();
       setError("");
       refresh((v) => v + 1);
     } catch {
@@ -190,32 +193,50 @@ export function useMeetingAlerts(
       setBusy(false);
     }
   }
-  return (colors: AppColors) =>
-    inbox ? (
-      <View style={{ marginTop: 25, gap: 10 }}>
-        <Text style={{ color: colors.muted, fontSize: 13 }}>Напоминания о встречах</Text>
-        <View style={controls.wrap}>
-          {[null, ...options].map((value) => (
-            <Choice
-              key={String(value)}
-              label={label(value)}
-              colors={colors}
-              selected={(lead ?? null) === value}
-              disabled={busy || (available && lead === undefined)}
-              onPress={() => void select(value)}
-              testID={"alerts-" + value}
-            />
-          ))}
-        </View>
-        <Text style={[controls.caption, { color: colors.muted }]}>
-          Только на этом устройстве. В уведомлении видно время встречи. При открытии обновляются ближайшие 48
-          напоминаний на 90 дней вперёд. События на весь день пропускаются.
-        </Text>
-        {Boolean(error) && (
-          <Text accessibilityRole="alert" style={{ color: colors.danger, fontSize: 14 }}>
-            {error}
+  return (colors: AppColors) => inbox ? (
+    <ReminderSettings colors={colors} error={error} lead={lead}
+      loading={available && lead === undefined} busy={busy} select={select} />
+  ) : null;
+}
+
+function ReminderSettings({ colors, error, lead, loading, busy, select }: {
+  colors: AppColors;
+  error: string;
+  lead?: AlertTime | null;
+  loading: boolean;
+  busy: boolean;
+  select: (value: AlertTime | null, close: () => void) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  return (
+    <>
+      <SettingsRow colors={colors} label="Напоминания" tile="alerts" icon="history" testID="settings-alerts"
+        value={error ? "Проверить" : loading ? "…" : label(lead ?? null)}
+        alert={!!error} onPress={() => setOpen(true)} />
+      {open && (
+        <Sheet colors={colors} title="Напоминания о встречах" close={close}>
+          <View>
+            {[null, ...options].map(value => (
+              <Pressable key={String(value)} testID={"alerts-" + value}
+                accessibilityRole="radio" accessibilityLabel={label(value)}
+                accessibilityState={{ checked: (lead ?? null) === value, disabled: busy || loading }}
+                disabled={busy || loading} onPress={() => void select(value, close)}
+                style={({ pressed }) => [controls.row, {
+                  minHeight: 46, opacity: pressed || busy || loading ? .55 : 1,
+                }]}>
+                <Text style={{ flex: 1, color: colors.text, fontSize: 17 }}>{label(value)}</Text>
+                {(lead ?? null) === value && <Icon name="check" color={colors.accent} size={20} />}
+              </Pressable>
+            ))}
+          </View>
+          <Text style={[controls.caption, { color: colors.muted }]}>
+            Уведомления приходят только на это устройство. В них видно время встречи.
+            Напоминания действуют для ближайших 48 встреч на 90 дней вперёд, кроме событий на весь день.
           </Text>
-        )}
-      </View>
-    ) : null;
+          {!!error && <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text>}
+        </Sheet>
+      )}
+    </>
+  );
 }

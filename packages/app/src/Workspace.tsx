@@ -18,7 +18,7 @@ import { uuid, type Note } from "./model";
 import { confirmRecoveredDrafts, DailyDrafts, DailySessionStore, draftPrefix, updateDraft } from "./drafts";
 import { TaskContext, TaskSheet } from "./TaskProperties";
 import { NotePropertySheet } from "./NotePropertySheet";
-import { ContactSettings, PeopleButton, PeopleProvider, PersonSheet, PickAndSave } from "./People";
+import { ContactSettingsRow, PeopleButton, PeopleProvider, PersonSheet, PickAndSave } from "./People";
 import { isPerson } from "./person-model";
 import { fieldRows, noteContext, noteRelations } from "./note-context";
 import { noteProperties, type NoteProperty } from "./properties";
@@ -672,16 +672,23 @@ export function Workspace({
             )
           : undefined
       }
-      renderTrash={({ dark }) => <TrashButton colors={appColors(dark)} repository={repository} />}
+      renderTrash={({ dark }) => <TrashButton settings colors={appColors(dark)} repository={repository} />}
       onPerson={setPersonId}
       renderPeople={({ dark, onOpen }) => <PeopleButton colors={appColors(dark)} onOpen={onOpen} />}
-      renderContactSettings={({ dark }) => <ContactSettings colors={appColors(dark)} />}
+      renderContactSettings={({ dark }) => <ContactSettingsRow colors={appColors(dark)} />}
       renderSync={({ dark, onOpen }) => (
         <SyncProfile repository={repository} context={delivery} recordings={recordings} retained={audio.retained}
           colors={appColors(dark)} onOpen={openSource(onOpen)}
           onRetry={retry} retrying={retrying} />
       )}
       onDelete={remove}
+      onDeleteChecklistItem={task => {
+        const id = repository.trashChecklistItem(task, state.notes);
+        if (!id) return false;
+        setSelectedId(current => current === id ? null : current);
+        onDeleted(id);
+        return true;
+      }}
       onRetry={retry}
       renderRecording={({ dark }) => (
         <RecordingStatus controller={recordings} state={audio} selectedId={searchOpen || historyOpen ? null : selectedId} colors={appColors(dark)} />

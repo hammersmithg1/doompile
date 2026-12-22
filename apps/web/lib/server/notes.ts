@@ -11,20 +11,23 @@ import { dataDirectory } from "./identity";
 import { RequestError } from "./http";
 import { webLink } from "../../../../packages/editor/src/external-links";
 import { taskStatus } from "../../../../packages/app/src/task-pages";
+import { validChecklistArchive } from "../../../../packages/app/src/task-trash";
 import { validProperties, type NoteProperty } from "../../../../packages/app/src/properties";
 import { documentTitle, documentPreview, isBlockDocument, metadataFields, pageFields, maxDocumentDepth, maxDocumentNodes } from "../../../../packages/editor/src/content";
 
 /** Desktop, web and iOS before protocol 2.1 bind their user ID but omit
  * a protocol. Raw JSON tools do not load documents in a Tiptap editor.
  * This is a compatibility check only. Authorisation always happens in api(). */
-type Legacy = boolean | "2.1" | "2.2";
+type Legacy = boolean | "2.1" | "2.2" | "2.3";
 export function legacyEditor(request: Request): Legacy {
   const version = request.headers.get("X-Doompile-API-Version");
   if (!request.headers.has("X-Doompile-User-ID") || version === noteApiVersion) return false;
-  return version === "2.1" || version === "2.2" ? version : true;
+  return version === "2.1" || version === "2.2" || version === "2.3" ? version : true;
 }
 
 function requiresUpgrade(node: Note["content"], legacy: Legacy): boolean {
+  if (node.type === "doc" && node.attrs?.trashKind === "checklist") return true;
+  if (legacy === "2.3") return false;
   if (node.type === "doc" && (node.attrs?.properties?.length || node.attrs?.person)) return true;
   if (legacy === "2.2") return false;
   if (node.type === "doc" && (node.attrs?.trashedAt || pageFields.some(field => node.attrs?.[field] != null))) return true;
@@ -106,7 +109,7 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
           (metadata.trashedAt != null && !timestamp(metadata.trashedAt)) ||
           (metadata.trashDay != null && !validDateKey(metadata.trashDay)) ||
           (metadata.trashCapturedAt != null && !timestamp(metadata.trashCapturedAt)) ||
-          (metadata.trashKind != null && !["note", "meeting", "message", "fragment", "day"].includes(String(metadata.trashKind))) ||
+          (metadata.trashKind != null && !["note", "meeting", "message", "fragment", "day", "checklist"].includes(String(metadata.trashKind))) ||
           ["trashIndex", "trashTargetIndex", "trashDuration"].some((key) =>
             metadata[key] != null && (!Number.isSafeInteger(metadata[key]) || Number(metadata[key]) < 0))) {
         throw new RequestError("Некорректные свойства заметки.");
@@ -153,6 +156,8 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
   }
   const content = visit(note.content, 0);
   if (content.type !== "doc") throw new RequestError("Документ должен начинаться с doc.");
+  if (content.attrs?.trashKind === "checklist" && !validChecklistArchive(content))
+    throw new RequestError("Не удалось определить удалённый пункт списка.");
   return { id, title: isBlockDocument(content) ? documentTitle(content) : note.title, content, preview: isBlockDocument(content) ? documentPreview(content) : text.join("").replace(/\s+/g, " ").trim().slice(0, 280), createdAt: typeof note.createdAt === "string" ? new Date(note.createdAt).toISOString() : new Date(note.updatedAt).toISOString(), updatedAt: new Date(note.updatedAt).toISOString(), deletedAt: typeof note.deletedAt === "string" ? new Date(note.deletedAt).toISOString() : null };
 }
 

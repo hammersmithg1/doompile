@@ -897,7 +897,7 @@ function Day({
         const id = repository.openTask(item);
         if (id) onOpen(id);
       }}
-      menu={() => setEditingTask(item)}
+      edit={() => setEditingTask(item)}
       update={(patch) => repository.patchTask(item, patch)}
     >
       {(control, canTap) => (

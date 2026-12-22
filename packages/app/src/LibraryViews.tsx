@@ -318,7 +318,7 @@ function TaskRow({
       colors={colors}
       menuButton={false}
       open={() => open(task)}
-      menu={() => setEditing(task)}
+      edit={() => setEditing(task)}
       update={patch => update(task, patch)}
     >
       {(control, canTap) => (

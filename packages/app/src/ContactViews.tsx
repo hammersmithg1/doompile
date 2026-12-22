@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AppState, Linking, NativeEventEmitter, NativeModules, Platform, Switch, Text, View } from "react-native";
-import { Action, Choice, controls } from "./Controls";
+import { Action, Choice, controls, Sheet } from "./Controls";
+import { SettingsRow } from "./SettingsRow";
 import { ContactDirectory, canReadContacts, type PhoneContact } from "./contacts";
 import { isPerson, type PersonTarget } from "./person-model";
 import { sourceLabel } from "./library";
@@ -58,6 +59,26 @@ export function allowedChoice(directory: ContactDirectory, value?: PersonChoice 
 }
 export function bindChoice(directory: ContactDirectory, choice?: PersonChoice | null) {
   if (choice?.contact) directory.bind(choice.contact.id, choice.target.id, choice.contact.previous);
+}
+
+export function ContactSettingsRow({ colors }: { colors: AppColors }) {
+  const [open, setOpen] = useState(false);
+  const { ready, enabled, access, error, busy } = useDirectory();
+  if (!driver) return null;
+  const value = !ready || busy ? "…" : error ? "Проверить" : !enabled ? "Выкл." :
+    access === "limited" ? "Выбранные" : access === "authorized" ? "Вкл." : "Нет доступа";
+  return (
+    <>
+      <SettingsRow colors={colors} icon="user" tile="contacts" label="Контакты iPhone"
+        value={value} alert={!!error || (enabled && access === "denied")} testID="settings-contacts"
+        onPress={() => setOpen(true)} />
+      {open && (
+        <Sheet colors={colors} title="Поиск контактов" close={() => setOpen(false)}>
+          <ContactSettings colors={colors} />
+        </Sheet>
+      )}
+    </>
+  );
 }
 
 export function ContactSettings({ colors }: { colors: AppColors }) {

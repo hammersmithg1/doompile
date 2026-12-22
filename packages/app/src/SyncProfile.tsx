@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { JSONContent } from "@tiptap/core";
 import { Action, Choice } from "./Controls";
+import { SettingsRow } from "./SettingsRow";
 import { deliveryIcons, deliveryLabels, type Delivery, type DeliveryContext } from "./delivery";
 import { sourceLabel, type OpenSource } from "./library";
 import type { Note } from "./model";
@@ -238,19 +239,34 @@ export function SyncProfile({ repository, context, colors, onRetry, retrying, on
   const allDone = sections.every(group => group.state === "confirmed");
   const heading = !context ? local + (saved ? ". " : " ") + "Облако не подключено." : retrying ? "Синхронизируем…" :
     allDone ? "Синхронизировано" : "Синхронизация не завершена";
+  const failed = status === "error" || sections.some(section => section.state === "failed");
+  const [expanded, setExpanded] = useState(failed);
+  // Surface a new failure without making a healthy profile a diagnostics
+  // screen. Keep it open after retry so the user sees the confirmation.
+  useEffect(() => {
+    if (failed) setExpanded(true);
+  }, [failed]);
+  const detail = (
+    <Text testID="profile-save-status" accessibilityLiveRegion="polite"
+      style={[styles.info, { color: failed ? colors.danger : colors.muted }]}>{heading}</Text>
+  );
+  const hasQueue = !!context || status === "error" || !!retained?.length;
   return (
-    <View>
-      <View testID="profile-save-status" accessible accessibilityLabel={heading} accessibilityLiveRegion="polite">
-        <Text style={[styles.info, { color: colors.muted }]}>{heading}</Text>
-      </View>
-      {sections.map(section => <Group key={section.kind} section={section} colors={colors}
-        onOpen={onOpen} recordings={recordings} />)}
-      {(context || status === "error" || !!retained?.length) && (
-        <Action testID="sync-retry" icon="refresh-cw" colors={colors} disabled={retrying}
-          label={retrying ? (context ? "Синхронизируем…" : "Сохраняем…") : !context ? "Повторить сохранение" :
-            allDone ? "Синхронизировать" : "Повторить синхронизацию"} onPress={onRetry} />
+    <>
+      <SettingsRow colors={colors} label={context ? "Заметки и файлы" : "Хранение заметок"}
+        tile="sync" icon={context ? "cloud" : "folder"} testID="settings-sync" detail={detail}
+        expanded={hasQueue ? expanded : undefined}
+        onPress={hasQueue ? () => setExpanded(value => !value) : undefined} />
+      {expanded && hasQueue && (
+        <View style={{ paddingHorizontal: 20, paddingBottom: 8 }}>
+          {sections.map(section => <Group key={section.kind} section={section} colors={colors}
+            onOpen={onOpen} recordings={recordings} />)}
+          <Action testID="sync-retry" icon="refresh-cw" colors={colors} disabled={retrying}
+            label={retrying ? (context ? "Синхронизируем…" : "Сохраняем…") : !context ? "Повторить сохранение" :
+              allDone ? "Синхронизировать" : "Повторить синхронизацию"} onPress={onRetry} />
+        </View>
       )}
-    </View>
+    </>
   );
 }
 

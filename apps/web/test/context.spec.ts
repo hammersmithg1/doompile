@@ -1305,6 +1305,7 @@ test("Review a private import, sync once, skip duplicates and export original me
       { name: "Work.ics", mimeType: "text/calendar", buffer: schedule },
       { name: "Telegram.zip", mimeType: "application/zip", buffer: telegram },
     ]);
+  await id("settings-transfers").click();
   await load();
   const preview = id("import-preview");
   await expect(preview).toContainText("Заметки · 2", { timeout: 20000 });
