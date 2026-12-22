@@ -1296,6 +1296,22 @@ export function DailyInbox(props: DailyInboxProps) {
   }, [docked, adjustInset]);
   const holdKeyboardDuringSwipe = Platform.OS === "ios" && composerFocused;
   const [availableHeight, setAvailableHeight] = useState(0);
+  const inboxFrame = useRef<View>(null);
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web" || !active || expanded || !inboxFrame.current) return;
+    // The browser can shrink the visible area and pan it in the same frame.
+    // Read the new pane height directly. RN Web's deferred measurement can
+    // arrive after a later focus/resize and leave the week in the wrong mode.
+    const node = inboxFrame.current as unknown as HTMLElement;
+    const measure = () => {
+      const height = Math.round(node.getBoundingClientRect().height);
+      if (height > 0) setAvailableHeight(height);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active, expanded]);
   const shortViewport = availableHeight > 0 && availableHeight < 490;
   const [composerWidth, setComposerWidth] = useState(0);
   const [feedWidth, setFeedWidth] = useState(0);
@@ -2357,10 +2373,9 @@ export function DailyInbox(props: DailyInboxProps) {
   );
   return (
     <View
+      ref={inboxFrame}
       style={[s.root, desktop && s.desktopRoot]}
-      onLayout={(event) => {
-        // RN Web subscribes on mount, including when a wide window is later
-        // narrowed. Keep observing so the keyboard can collapse the calendar.
+      onLayout={Platform.OS === "web" ? undefined : (event) => {
         const height = event.nativeEvent.layout.height;
         if (height > 0) setAvailableHeight(Math.round(height));
       }}

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NotesRepository } from "../src/repository";
 import { dailyNoteDate, noteParentId } from "../src/daily";
-import { library, noteTree, sourcePath } from "../src/library";
+import { library, noteTree, sourcePath, taskParents, taskSearchHit } from "../src/library";
 import { uuid, type Storage, type Note } from "../src/model";
 import { noteTarget, noteURL, parseNoteURL } from "../src/note-link";
 import { planMove, compareTree } from "../src/note-order";
@@ -72,6 +72,26 @@ test("Even tied ranks stay strictly ordered after repeated insertions into the s
     assert.equal(items.length, 95);
     assert.equal(new Set(items.map(item => item.treeOrder)).size, items.length);
   }
+});
+
+test("A task can be filtered or found by a higher project, including after a tree move", async () => {
+  const { repo } = await isolated();
+  const work = repo.createFromDraft("2030-05-15", "Работа");
+  const north = repo.createFromDraft("2030-05-15", "Север");
+  assert.ok(repo.moveNote(north, { position: "inside", targetId: work }));
+  const id = repo.createTask("Согласовать", {}, north);
+  const notes = () => new Map(repo.getSnapshot().notes.map(note => [note.id, note]));
+  const task = library(repo.getSnapshot().notes).tasks.find(row => row.noteId === id)!;
+  const find = () => taskSearchHit(task, ["работа", "север"], undefined, notes().get(id), notes());
+  assert.deepEqual(taskParents(task, notes()).map(n => n.id), [north, work]);
+  assert.equal(find(), task);
+  const cyclic = notes();
+  const top = cyclic.get(work)!;
+  cyclic.set(work, { ...top, content: { ...top.content, attrs: { ...top.content.attrs, parentId: north } } });
+  assert.deepEqual(taskParents(task, cyclic).map(n => n.id), [north, work]);
+  assert.ok(repo.moveNote(north, { position: "root" }));
+  assert.deepEqual(taskParents(task, notes()).map(n => n.id), [north]);
+  assert.equal(find(), undefined);
 });
 
 test("A board move persists on both the note and its checkbox, stale cards cannot overwrite it", async () => {

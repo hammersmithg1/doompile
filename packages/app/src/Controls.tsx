@@ -289,7 +289,7 @@ export function Choice({
       {icon && <Icon name={icon} color={colors.text} size={16} />}
       <Text
         numberOfLines={1}
-        style={{ color: colors.text, fontWeight: selected ? "600" : "400", fontSize: 14 }}
+        style={{ color: colors.text, fontWeight: selected ? "600" : "400", fontSize: 14, flexShrink: 1 }}
       >
         {label}
       </Text>
@@ -523,7 +523,7 @@ export function LibraryHeader({
   disabled?: boolean; create: () => void; children?: ReactNode;
 }) {
   return (
-    <View style={[controls.row, { paddingHorizontal: 21, paddingTop: 16, paddingBottom: 10 }]}>
+    <View style={[controls.row, controls.libraryHeader]}>
       <Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.8}
         style={[controls.pageTitle, { color: colors.text, flex: 1 }]}>
         {title}
@@ -539,6 +539,7 @@ export function LibraryHeader({
 export const controls = StyleSheet.create({
   wrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 7 },
   caption: { fontSize: 13, lineHeight: 18, fontWeight: "500" },
+  libraryHeader: { paddingHorizontal: 21, paddingTop: 16, paddingBottom: 10 },
   page: { width: "100%", flex: 1, alignSelf: "center", maxWidth: 850, minHeight: 0 },
   pageTitle: { fontSize: 28, fontWeight: "700", letterSpacing: -0.5 },
   subtitle: { fontSize: 15, lineHeight: 21 },
@@ -563,6 +564,7 @@ const styles = StyleSheet.create({
     paddingRight: 10,
   },
   choice: {
+    maxWidth: "100%",
     flexDirection: "row",
     alignItems: "center",
     borderRadius: 12,

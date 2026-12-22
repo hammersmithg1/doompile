@@ -28,7 +28,7 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update }: {
   const [limits, setLimits] = useState({ todo: 30, doing: 30, done: 30 });
   const narrow = width < 716;
   const reduce = useReducedMotion();
-  const column = narrow ? Math.min(324, Math.floor(width * .79)) : (width - 2 * inset - 2 * gap) / 3;
+  const column = narrow ? Math.floor(width * .79) : (width - 2 * inset - 2 * gap) / 3;
   const stride = column + gap;
   const groups = useMemo(() => {
     const result: Record<TaskStatus, Task[]> = { todo: [], doing: [], done: [] };
@@ -56,6 +56,7 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update }: {
   });
   const goTo = (index: number) => {
     if (!narrow) return;
+    setPage(index);
     surface.scroll.current?.scrollTo({ x: Math.min(index * stride, 2 * inset + 3 * column + 2 * gap - width), animated: !reduce });
   };
   function card(task: Task) {
@@ -133,14 +134,14 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update }: {
           <SwipeScrollView horizontal ref={surface.scroll} {...surface.scrollProps} testID="tasks-board"
             scrollEnabled={narrow} bounces={narrow} showsHorizontalScrollIndicator={false}
             decelerationRate="fast" snapToInterval={narrow ? stride : undefined}
-            style={[s.board, Platform.OS === "web" && narrow && ({ scrollSnapType: "x proximity" } as never)]}
+            style={[s.board, Platform.OS === "web" && narrow && ({ scrollSnapType: surface.active ? "none" : "x proximity" } as never)]}
             contentContainerStyle={s.columns}
             onScroll={event => {
               surface.scrollProps.onScroll?.(event);
               if (!narrow || surface.active) return;
               const offset = event.nativeEvent.contentOffset.x;
               const end = 2 * inset + 3 * column + 2 * gap - width;
-              setPage(offset >= end - 3 ? 2 : offset < Math.min(stride, end) / 2 ? 0 : 1);
+              setPage(offset >= (stride + end) / 2 ? 2 : offset < stride / 2 ? 0 : 1);
             }}>
             {statuses.map((status, index) => {
               const rows = groups[status];

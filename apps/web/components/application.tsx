@@ -64,9 +64,11 @@ function Notes({ userId, initialNoteId, onUnauthorized }: { userId: string; init
       style.top = Math.round(viewport.offsetTop) + "px";
     };
     resize();
+    window.addEventListener("resize", resize);
     viewport.addEventListener("resize", resize);
     viewport.addEventListener("scroll", resize);
     return () => {
+      window.removeEventListener("resize", resize);
       viewport.removeEventListener("resize", resize);
       viewport.removeEventListener("scroll", resize);
       restore();

@@ -254,6 +254,11 @@ export function MobileNavigation({
   const compact = barWidth < 174 + 41 + titleWidth + 34;
   const profileProgress = Animated.subtract(1, Animated.add(selection[0], Animated.add(selection[1], selection[2])));
   const profileWidth = Animated.add(pull, Animated.multiply(Animated.multiply(extra, profileProgress), Animated.divide(pull, 56)));
+  // Page selection finishes before the wider profile pill settles. Reserve
+  // room for the icon first, then reveal the text as the tab expands.
+  const profileTitle = Animated.multiply(profileProgress, pull.interpolate({
+    inputRange: [36, 56], outputRange: [0, 1], extrapolate: "clamp",
+  }));
   const titleInset = pull.interpolate({ inputRange: [0, 40], outputRange: [41, 9], extrapolate: "clamp" });
   const titleRight = pull.interpolate({ inputRange: [0, 40], outputRange: [34, 9], extrapolate: "clamp" });
   const compactTitle = pull.interpolate({
@@ -328,8 +333,8 @@ export function MobileNavigation({
             >
               <Icon name="user" color={colors.text} />
               {barWidth >= 260 + titleWidth && page === "profile" &&
-                <Animated.View style={{ opacity: Animated.multiply(profileProgress, labelOpacity), overflow: "hidden",
-                  width: Animated.multiply(profileProgress, titleWidth) }}>
+                <Animated.View style={{ opacity: Animated.multiply(profileTitle, labelOpacity), overflow: "hidden",
+                  width: Animated.multiply(profileTitle, titleWidth) }}>
                   <Text accessible={false} numberOfLines={1} style={[styles.labelText, {
                     color: colors.text, width: titleWidth, paddingLeft: 8,
                   }]}>Профиль</Text>
@@ -510,7 +515,7 @@ export function MobileNavigation({
               />
               {!searchQuery && (
                 <Pressable testID="open-preferences" accessibilityRole="button" accessibilityLabel="Настройки"
-                  disabled={!searchOpen} onPress={() => { Keyboard.dismiss(); onChange("profile"); }}
+                  disabled={!searchOpen} onPress={showProfile}
                   style={({ pressed }) => [styles.circle, { opacity: pressed ? .55 : 1 }]}>
                   <Icon name="settings" color={colors.muted} size={21} />
                 </Pressable>

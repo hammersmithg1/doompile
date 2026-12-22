@@ -274,7 +274,9 @@ export function SwipeActions({
     onContextMenu: (e: React.MouseEvent) => {
       if (disabled || !menu) return;
       e.preventDefault();
-      if (!drag || (!lifted.current && !e.buttons)) showMenu();
+      // Browsers can fire contextmenu on right button down or up. A true
+      // secondary click is distinct from the touch-and-hold used to lift.
+      if (!drag || (!lifted.current && (!e.buttons || e.button === 2))) showMenu();
     },
     onKeyDownCapture: (e: React.KeyboardEvent) => {
       if (disabled) return;

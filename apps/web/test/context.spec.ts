@@ -752,7 +752,9 @@ test("Inbox text, photo, draft recovery, promotion and tasks stay connected", as
   await expect(taskList).toContainText(message);
   await taskList.getByRole("button", { name: "Настроить задачу " + message }).click();
   await id("choose-tomorrow").click();
-  await page.getByRole("button", { name: "Важная", exact: true }).click();
+  await expect(id("task-important")).toHaveAccessibleName("Закрепить");
+  await id("task-important").click();
+  await expect(id("task-important")).toHaveAccessibleName("Открепить");
   await id("save-task").click();
   await id("task-filters").click();
   await id("tasks-upcoming").click();

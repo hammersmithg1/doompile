@@ -2974,35 +2974,38 @@ final class PreviewTests: XCTestCase {
         let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
                                                     "board-task-", text)).firstMatch
         require(card, "task on the board")
-        let board = control("tasks-board")
-        require(board, "board container")
         capture("preview-board-todo-light")
         let start = card.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.55))
 #if os(iOS)
         // The next column peeks out at the right. Hold at the edge until
         // the next column has scrolled into reach, then release the card.
-        let end = board.coordinate(withNormalizedOffset: CGVector(dx: 0.89, dy: 0.38))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.48))
         start.press(forDuration: 0.74, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.18)
 #else
-        let next = control("column-doing")
-        require(next, "the middle column")
-        let end = next.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.42))
+        // NSScrollView does not expose the React testID to XCTest. Locate
+        // the column by its accessible add control and drop inside its body.
+        let next = control("board-add-doing")
+        require(next, "add control for the middle column")
+        let end = next.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: -72, dy: 80))
         start.click(forDuration: 0.52, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.24)
 #endif
 #if os(iOS)
-        let count = ("jump-doing", "В работе, 1")
-#else
-        let count = ("board-count-doing", "1")
-#endif
-        let moved = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@",
-            count.0, count.1)).firstMatch
+        let moved = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+            "jump-doing", "В работе, 1")).firstMatch
         XCTAssertTrue(moved.waitForExistence(timeout: 8), "Drop persisted the in-progress status")
+#else
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            card.exists && card.frame.minX > self.control("board-add-todo").frame.maxX && card.frame.midX < next.frame.minX
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 8), .completed, "Drop moved card into the middle column")
+#endif
         XCTAssertFalse(control("save-task").exists)
         capture("preview-board-doing-light")
         app.terminate()
         launch(dark: true, awaitDailyEditor: false)
         tapControl("nav-tasks")
-        require(control("tasks-board"), "local board preference after relaunch")
+        require(control("board-add-todo"), "local board preference after relaunch")
 #if os(iOS)
         tapControl("jump-doing")
 #endif
@@ -3012,7 +3015,9 @@ final class PreviewTests: XCTestCase {
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
                                                     "open-task-", text)).firstMatch
         require(row, "the same task on the list")
-        require(app.staticTexts["В работе"].firstMatch, "the saved status on the list")
+        let status = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@",
+                                                      "edit-task-", text, "В работе")).firstMatch
+        require(status, "the saved status on the list")
         capture("preview-board-list-dark")
     }
 
@@ -3022,6 +3027,9 @@ final class PreviewTests: XCTestCase {
 #if os(iOS) && !targetEnvironment(simulator)
         return
 #else
+#if os(iOS)
+        executionTimeAllowance = 180
+#endif
         resetWorkspaceAfterTest = true
         launch(dark: false, reset: true, awaitDailyEditor: false, calendar: true)
         let day = dayKey()
@@ -3069,8 +3077,15 @@ final class PreviewTests: XCTestCase {
         capture("preview-calendar-connect-light")
         tapControl("calendar-connect")
 #if targetEnvironment(simulator)
+        // A fresh Simulator took over 8 seconds to display the populated
+        // EventKit prompt. Stop waiting early when access is already granted.
         let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
-        if alert.waitForExistence(timeout: 5) {
+        let target = control("calendar-target-0")
+        let deadline = Date().addingTimeInterval(24)
+        while Date() < deadline && !alert.exists && !target.exists {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        if alert.exists {
             let text = ([alert.label] + alert.staticTexts.allElementsBoundByIndex.map { $0.label }).joined(separator: " ")
             guard text.localizedCaseInsensitiveContains("Doompile"),
                   text.localizedCaseInsensitiveContains("calendar") || text.localizedCaseInsensitiveContains("календар") else {
@@ -3127,7 +3142,7 @@ final class PreviewTests: XCTestCase {
         settings()
         // The Simulator adapter verifies EventKit's saved description has
         // the precise note and meeting URL before acknowledging the write.
-        XCTAssertTrue(control("calendar-saved").waitForExistence(timeout: 12))
+        require(app.staticTexts["Встреча добавлена в календарь"].firstMatch, "confirmation after calendar write", timeout: 12)
         capture("preview-calendar-saved-light")
         reveal("calendar-disconnect")
         require(control("calendar-connect"), "the disconnected state")
@@ -3168,7 +3183,8 @@ final class PreviewTests: XCTestCase {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let index = control("contacts-index-ready")
         let consent = NSPredicate(format:
-            "label IN %@ OR label BEGINSWITH[c] 'Allow Access to All ' OR label BEGINSWITH[c] 'Разрешить доступ ко всем '",
+            "label IN %@ OR label BEGINSWITH[c] 'Allow Access to All ' OR label BEGINSWITH[c] 'Разрешить доступ ко всем ' " +
+            "OR label MATCHES[c] 'Share All [0-9]+ Contacts?' OR label MATCHES[c] 'Поделиться всеми [0-9]+ контактами'",
             ["Continue", "Продолжить", "Allow", "Разрешить", "Allow Full Access", "Разрешить полный доступ",
              "Allow Access to All Contacts", "Разрешить доступ ко всем контактам", "OK", "ОК"])
         let deadline = Date().addingTimeInterval(30)

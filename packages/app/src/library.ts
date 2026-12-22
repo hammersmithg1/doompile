@@ -25,6 +25,7 @@ export type Task = {
   status: TaskStatus;
   sourceUrl?: string;
   relation?: string;
+  parentId?: string;
   excerpt?: string;
   noteId: string;
   path: string;
@@ -280,11 +281,30 @@ export function library(notes: Note[]) {
   return { rows, tasks };
 }
 
+/** A checklist belongs to its source. A task page belongs to its parent.
+ * Include the whole chain for filtering and search, but only one group per task. */
+export function taskParents(task: Task, notes: ReadonlyMap<string, Note>) {
+  const result: Note[] = [];
+  const source = notes.get(task.noteId);
+  let parent = source && (task.path ? source.id : noteParentId(source));
+  const seen = new Set<string>();
+  if (!task.path) seen.add(task.noteId);
+  while (parent && !seen.has(parent)) {
+    const note = notes.get(parent);
+    if (!note || note.deletedAt || inTrash(note) || dailyNoteDate(note)) break;
+    seen.add(parent);
+    result.push(note);
+    parent = noteParentId(note);
+  }
+  return result;
+}
+
 /** Task search uses the same content in the library and on the Tasks tab.
  * A checklist hit points at just that item, not every task in its parent. */
 export function taskSearchHit(task: Task, terms: string[], folder?: string, page?: Note, notes?: ReadonlyMap<string, Note>): Task | undefined {
   if (!terms.length) return task;
   const fields = normalize([task.text, task.source, folder, task.sourceUrl, task.date, taskStates[task.status],
+    notes && taskParents(task, notes).map(sourceLabel).join(" "),
     page && page.id === task.pageId ? propertySearch(page, notes) : ""].join(" "));
   const missing = terms.filter((term) => !fields.includes(term));
   if (!missing.length) return task;

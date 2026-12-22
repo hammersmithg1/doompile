@@ -4,8 +4,8 @@ import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import { LinkChoices } from "./LinkChoices";
 import { PersonPicker } from "./People";
 import { allowedChoice, bindChoice, type PersonChoice, usePeople } from "./ContactViews";
-import { assignedField } from "./person-model";
-import { dayLabel, type OpenSource, type Task, type TaskPatch } from "./library";
+import { assignedField, isPerson } from "./person-model";
+import { dayLabel, sourceLabel, type OpenSource, type Task, type TaskPatch } from "./library";
 import { addDays, localDateKey } from "./daily";
 import { taskStates, type TaskStatus } from "./task-pages";
 import { haptic, Icon, webA11y } from "./Ui";
@@ -55,7 +55,7 @@ export function Segment<T extends string>({
             onPress={() => onChange(key)}
             style={({ pressed }) => [
               styles.segment,
-              compact && options.length > 3 && { flex: label.length + 2, paddingHorizontal: 2 },
+              compact && (options.length > 3 || prefix === "task-status") && { flex: label.length + 2, paddingHorizontal: 2 },
               compact && count !== undefined && { flex: label.length + 3, gap: 3 },
               stacked && { flexDirection: "column", gap: 0 },
               {
@@ -138,6 +138,7 @@ export function TaskCheck({
 export function TaskSheet({
   parentId,
   initialStatus = "todo",
+  initialAssignee,
   task,
   colors,
   repository,
@@ -149,11 +150,12 @@ export function TaskSheet({
   task?: Task;
   parentId?: string;
   initialStatus?: TaskStatus;
+  initialAssignee?: string;
   colors: AppColors;
   repository: NotesRepository;
   onOpen: OpenSource;
   close: () => void;
-  onSaved?: () => void;
+  onSaved?: (patch: TaskPatch) => void;
   inPage?: boolean;
 }) {
   const [text, setText] = useState(task?.text ?? "");
@@ -164,7 +166,10 @@ export function TaskSheet({
   const [linkField, setLinkField] = useState(!!task?.sourceUrl);
   const { directory, notes } = usePeople();
   const [before] = useState(() => assignedField(task?.pageId ? notes.get(task.pageId) : undefined));
-  const [assignee, setAssignee] = useState<PersonChoice | null>();
+  const [assignee, setAssignee] = useState<PersonChoice | null | undefined>(() => {
+    const person = !task && initialAssignee ? notes.get(initialAssignee) : undefined;
+    if (isPerson(person)) return { title: sourceLabel(person), target: { id: person.id } };
+  });
   const [picking, setPicking] = useState(false);
   const assignedId = before?.kind === "note" ? before.value : null;
   const who = assignee === undefined
@@ -209,7 +214,7 @@ export function TaskSheet({
       close();
     }
     bindChoice(directory, assignee);
-    onSaved?.();
+    onSaved?.(patch);
   };
   if (picking) return (
     <PersonPicker title="Исполнитель" colors={colors} exclude={task?.pageId}
@@ -256,6 +261,11 @@ export function TaskSheet({
         />
       }
     >
+      {parentId && !task && (
+        <Text testID="new-task-parent" numberOfLines={2} style={[controls.caption, { color: colors.muted }]}>
+          В заметке «{notes.get(parentId)?.title || "Без названия"}»
+        </Text>
+      )}
       {!inPage &&
         (canEdit ? (
           <Field
@@ -288,7 +298,7 @@ export function TaskSheet({
           onChange={setStatus}
           options={(Object.keys(taskStates) as TaskStatus[]).map((key) => ({
             key,
-            label: key === "todo" ? "Открыта" : taskStates[key],
+            label: taskStates[key],
           }))}
         />
       </View>
@@ -297,8 +307,8 @@ export function TaskSheet({
       <View style={controls.wrap}>
         <Choice
           colors={colors}
-          icon="pin"
-          label="Важная"
+          icon={pinned ? "pin-off" : "pin"}
+          label={pinned ? "Открепить" : "Закрепить"}
           testID="task-important"
           selected={pinned}
           onPress={() => setPinned(!pinned)}

@@ -576,7 +576,7 @@ test("A horizontal row drag keeps its axis through drift and cancellation across
   const link = page.locator(info.project.name === "iphone" ? '[data-testid^="note-"][role=button]' :
     '[data-testid^="result-"][role=button]').filter({ hasText: note }).last();
   await drag(link, [[47, 1]]);
-  await expect(button).toHaveAccessibleName("В избранное");
+  await expect(button).toHaveAccessibleName("Закрепить");
   await button.click();
   await drag(link, [[-28, 1], [-55, -60]]);
   await expect(button).toHaveAccessibleName("Удалить");

@@ -78,6 +78,12 @@ test("A held note can be reordered, nested, taken out and linked without opening
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(id("note-more")).toHaveCount(0);
   };
+  if (!mobile) {
+    await link(c).click({ button: "right" });
+    await expect(id("row-move")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(id("row-move")).toHaveCount(0);
+  }
   await drag(c, a, .12, "Выше");
   await expect.poll(async () => (await rows()).slice(0, 3)).toEqual([c, a, b]);
   await drag(b, a, .5, "Вложить");
@@ -117,6 +123,52 @@ test("A held note can be reordered, nested, taken out and linked without opening
   expect(url).toBe(new URL("/notes/" + b, page.url()).href);
   await page.goto(url!);
   await expect(noteEditor(page).locator("h1")).toHaveText("Север", { timeout: 45000 });
+});
+
+test("Finger movement chooses between a normal swipe, a cancelled lift and a drop into a note", async ({ page, browserName }, info) => {
+  test.skip(browserName !== "chromium", "This case sends touchscreen packets through Chromium.");
+  const id = (value: string) => page.getByTestId(value);
+  const project = await seed(page, "Разработка", {}, 1);
+  const source = await seed(page, "Спецификация", {}, 2);
+  await page.setViewportSize({ width: 375, height: 685 });
+  const session = await page.context().newCDPSession(page);
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", x = 0, y = 0) =>
+    session.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchStart" || type === "touchMove" ? [{ x, y }] : [] });
+  try {
+    await open(page);
+    await id("nav-notes").click();
+    await expectSettledMobilePage(page, "notes");
+    await expect(id("note-" + source)).toBeVisible();
+    const row = (await id("tree-all-" + source).boundingBox())!;
+    const destination = (await id("tree-all-" + project).boundingBox())!;
+    const x = Math.round(row.x + row.width / 3), y = Math.round(row.y + row.height / 2);
+    const target = Math.round(destination.y + destination.height / 2);
+    const parent = async () => (await records(page)).find(item => item.id === source)?.content.attrs?.parentId;
+    await touch("touchStart", x, y);
+    await touch("touchMove", x + 24, y);
+    await touch("touchMove", x + 71, y);
+    await touch("touchEnd");
+    await expect(id("swipe-right")).toHaveAccessibleName("Закрепить");
+    await id("note-" + source).press("Escape");
+    await expect(id("swipe-right")).toHaveCount(0);
+    for (const action of ["touchCancel", "touchEnd"] as const) {
+      await touch("touchStart", x, y);
+      await page.waitForTimeout(540);
+      await expect(id("row-move")).toHaveCount(0);
+      await touch("touchMove", x, y + 10);
+      await touch("touchMove", x, target);
+      await expect(id("drag-preview")).toContainText("Вложить");
+      if (action === "touchEnd") await shot(page, info, "finger-drop");
+      await touch(action);
+      await expect(id("drag-preview")).toHaveCount(0);
+      await expect(id("row-move")).toHaveCount(0);
+      if (action === "touchCancel") expect(await parent()).toBeFalsy();
+    }
+    await expect.poll(parent).toBe(project);
+  } finally {
+    await session.detach();
+  }
 });
 
 test("The board and list use one set of tasks, support lateral drag, create in status and restore the chosen view", async ({ page }, info) => {
@@ -179,6 +231,54 @@ test("The board and list use one set of tasks, support lateral drag, create in s
   await expect(id("tasks-list").getByRole("checkbox")).toHaveCount(5);
 });
 
+test("Creating in a filtered board keeps the nested project and person on the new card", async ({ page }, info) => {
+  const id = (value: string) => page.getByTestId(value);
+  const work = await seed(page, "Работа");
+  const project = await seed(page, "Север", { parentId: work });
+  const employee = await seed(page, "Анастасия Александрова", { person: true });
+  const properties = [{ id: randomUUID(), kind: "note", name: "Исполнитель", value: employee }];
+  await seed(page, "Показать макеты", { parentId: project, taskStatus: "todo", properties });
+  await seed(page, "Уточнить срок", { parentId: project, taskStatus: "todo" });
+  await seed(page, "Проверить протокол", { parentId: work, taskStatus: "todo", properties });
+  await open(page);
+  await id("nav-tasks").click();
+  if (info.project.name === "iphone") await expectSettledMobilePage(page, "tasks");
+  await id("tasks-view-board").click();
+  await expect(id("board-count-todo")).toHaveText("3");
+  await id("task-filters").click();
+  await id("filter-by-folder").click();
+  await id("facet-" + project).click();
+  await expect(id("board-count-todo")).toHaveText("2");
+  await id("task-filters").click();
+  await id("filter-by-person").click();
+  await id("facet-" + employee).click();
+  await expect(id("board-count-todo")).toHaveText("1");
+  await shot(page, info, "project-board");
+  await id("board-add-todo").click();
+  await expect(id("new-task-parent")).toContainText("Север");
+  await expect(id("task-assignee")).toContainText("Анастасия");
+  const title = "Передать в разработку";
+  await id("task-title").fill(title);
+  await shot(page, info, "new-project-card");
+  await id("save-task").click();
+  await expect(id("clear-task-folder")).toContainText("Север");
+  await expect(id("clear-task-person")).toContainText("Анастасия");
+  await expect(id("board-count-todo")).toHaveText("2");
+  await expect.poll(async () => {
+    const attrs = (await records(page)).find(item => item.title === title)?.content.attrs;
+    return [attrs?.parentId, attrs?.properties?.[0]?.value];
+  }).toEqual([project, employee]);
+  await id("tasks-view-list").click();
+  await expect(id("tasks-list").getByRole("checkbox")).toHaveCount(2);
+  await id("clear-task-folder").click();
+  await id("clear-task-person").click();
+  await id("search-tasks").click();
+  await id("task-query").fill("Север");
+  await expect(id("tasks-list").getByRole("checkbox")).toHaveCount(3);
+  await id("tasks-list").getByRole("button", { name: "Открыть источник Север" }).first().click();
+  await expect(noteEditor(page).locator("h1")).toHaveText("Север", { timeout: 45000 });
+});
+
 test("Inbox actions on phone keep controls out of the feed and distinguish a short swipe from a full one", async ({ page }, info) => {
   const mobile = info.project.name === "iphone";
   const id = (value: string) => page.getByTestId(value);
@@ -223,6 +323,12 @@ test("Inbox actions on phone keep controls out of the feed and distinguish a sho
     await expect(id("profile-save-status").or(id("trash")).first()).toBeAttached();
     await shot(page, info, "profile-motion");
     await expectSettledMobilePage(page, "profile");
+    await expect(id("search-overlay")).toHaveCount(0);
+    await expect.poll(async () => {
+      const tasks = (await id("nav-tasks").boundingBox())!;
+      return Math.abs(page.viewportSize()!.width - tasks.x - tasks.width - 16);
+    }).toBeLessThan(2);
+    await expect(id("nav-profile").locator("svg")).toBeInViewport({ ratio: 1 });
     await shot(page, info, "profile");
   }
 });

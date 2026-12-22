@@ -38,7 +38,7 @@ export function NoteActions({
 }) {
   const [menu, setMenu] = useState<{ note: NoteSummary; requestDelete: () => void }>();
   const favorite = note.favorite;
-  const label = favorite ? "Убрать из избранного" : "В избранное";
+  const label = favorite ? "Открепить" : "Закрепить";
   const toggle = () => commands.pin(note.id, !favorite);
   const run = (action: () => void) => {
     setMenu(undefined);
@@ -54,7 +54,7 @@ export function NoteActions({
         menuLabel={"Действия · " + (note.title || "Без названия")}
         open={open}
         drag={drag}
-        right={{ icon: favorite ? "pin-off" : "pin", quick: true, label, hint: favorite ? "Открепить" : "Закрепить", run: toggle }}
+        right={{ icon: favorite ? "pin-off" : "pin", quick: true, label, hint: label, run: toggle }}
         left={{
           icon: "trash2",
           label: "Удалить",

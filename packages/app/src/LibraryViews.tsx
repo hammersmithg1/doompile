@@ -15,6 +15,8 @@ import {
   searchNotes,
   taskOrder,
   taskFolders,
+  taskParents,
+  sourceLabel,
   termsFor,
   type IndexedNote,
   type OpenSource,
@@ -27,7 +29,7 @@ import { NoteActions, type NoteCommands } from "./NoteActions";
 import { eventForNote } from "./agenda";
 import { TaskBoard } from "./TaskBoard";
 import { assignedField } from "./person-model";
-import type { TaskStatus } from "./task-pages";
+import { taskStates, type TaskStatus } from "./task-pages";
 
 function More({ colors, onPress }: { colors: AppColors; onPress: () => void }) {
   return <Action colors={colors} label="Показать ещё" onPress={onPress} icon="plus" />;
@@ -256,12 +258,21 @@ const timeScopes = {
   upcoming: "Предстоящие",
   unscheduled: "Без срока",
 };
+function matchesTime(scope: TimeFilter, date: string | null, done: boolean, today: string) {
+  switch (scope) {
+    case "now": return date === today || (!done && !!date && date < today);
+    case "overdue": return !done && !!date && date < today;
+    case "upcoming": return !!date && date > today;
+    case "unscheduled": return !date;
+    case "any": return true;
+  }
+}
 type Filter = keyof typeof taskScopes;
 type TimeFilter = keyof typeof timeScopes;
 export function taskGroup(task: Task, today: string) {
   if (task.checked) return "Выполнены";
   if (task.date && task.date < today) return "Просрочены";
-  if (task.pinned) return "Важные";
+  if (task.pinned) return "Закреплённые";
   if (!task.date) return "Без срока";
   if (task.date === today) return "Сегодня";
   return task.date === addDays(today, 1) ? "Завтра" : dayLabel(task.date);
@@ -355,11 +366,15 @@ function TaskRow({
                 </Text>
               )}
             </Pressable>
-            {!!task.path ? (
+            {task.path || task.parentId ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={"Открыть источник " + task.source}
-                onPress={() => { if (canTap()) onOpen(task.noteId, { task }); }}
+                onPress={() => {
+                  if (!canTap()) return;
+                  if (task.parentId) onOpen(task.parentId);
+                  else onOpen(task.noteId, { task });
+                }}
                 style={styles.origin}
               >
                 <Icon name="arrow-up-right" size={14} color={colors.muted} />
@@ -374,7 +389,7 @@ function TaskRow({
           {task.pinned && <Icon name="pin" color={colors.accent} size={16} />}
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={"Настроить задачу " + task.text + ", " + deadline(task.date, today)}
+            accessibilityLabel={"Настроить задачу " + task.text + ", " + taskStates[task.status] + ", " + deadline(task.date, today)}
             onPress={() => { if (canTap()) setEditing(task); }}
             testID={"edit-task-" + task.key}
             style={({ pressed }) => [
@@ -421,7 +436,7 @@ export function TaskPanel({
   active: boolean;
 }) {
   const viewport = useWindowDimensions();
-  const compact = viewport.width < 380 * Math.max(viewport.fontScale, 1);
+  const compact = viewport.width < 400 * Math.max(viewport.fontScale, 1);
   const [filter, setFilter] = useState<Filter>("all");
   const [scope, setScope] = useState<TimeFilter>("any");
   const [filters, setFilters] = useState(false);
@@ -474,10 +489,12 @@ export function TaskPanel({
           ? standalone
           : folders.get(task.noteId) ?? standalone;
       projects.set(folder.id, folder.label);
+      const parents = taskParents(task, notesById);
+      for (const note of parents) projects.set(note.id, sourceLabel(note));
       const field = task.pageId ? assignedField(notesById.get(task.pageId)) : null;
       const assignee = field?.kind === "note" ? field.value : null;
       if (assignee && notesById.has(assignee)) people.set(assignee, notesById.get(assignee)!.title || "Без имени");
-      if (folderId && folderId !== folder.id) continue;
+      if (folderId && folderId !== folder.id && !parents.some(note => note.id === folderId)) continue;
       if (personId && (personId === "none" ? !!assignee : personId !== assignee)) continue;
       const hit = taskSearchHit(
         task,
@@ -487,19 +504,12 @@ export function TaskPanel({
         notesById,
       );
       if (!hit) continue;
-      if (
-        (scope === "now" && !(task.date === today || (!task.checked && task.date && task.date < today))) ||
-        (scope === "overdue" && (task.checked || !task.date || task.date >= today)) ||
-        (scope === "upcoming" && !(task.date && task.date > today)) ||
-        (scope === "unscheduled" && task.date)
-      )
-        continue;
+      if (!matchesTime(scope, task.date, task.checked, today)) continue;
       counts.all++;
       counts[task.checked ? "done" : "open"]++;
       if ((filter === "open" && task.checked) || (filter === "done" && !task.checked)) continue;
-      const parent = notesById.get(task.noteId)?.content.attrs?.parentId;
-      const owner = !task.path && parent ? notesById.get(parent) : undefined;
-      const row = owner && !hit.source ? { ...hit, source: owner.title.trim() || "Без названия" } : hit;
+      const owner = !task.path ? parents[0] : undefined;
+      const row = owner && !hit.source ? { ...hit, source: sourceLabel(owner), parentId: owner.id } : hit;
       const label = byNote ? folder.label : taskGroup(task, today);
       const key = byNote ? folder.id : label;
       const group = groups.get(key) ?? { label, tasks: [] };
@@ -550,7 +560,6 @@ export function TaskPanel({
     setPersonId("");
     setFolderId("");
     setFilter("all");
-    setByNote(false);
     setCollapsed(new Set());
   };
   const hasFilters = scope !== "any" || !!folderId || !!personId || filter !== "all";
@@ -572,8 +581,7 @@ export function TaskPanel({
   );
   return (
     <View style={[controls.page, { maxWidth: 1280 }]}>
-      <View style={[controls.row, { paddingHorizontal: compact ? 14 : 21, gap: compact ? 4 : 9,
-        paddingVertical: viewport.width >= 900 ? 18 : 10 }]}>
+      <View style={[controls.row, controls.libraryHeader, { gap: compact ? 4 : 9 }]}>
         {viewport.width >= 900 && <Text accessibilityRole="header"
           style={[controls.pageTitle, { color: colors.text, marginRight: 22 }]}>Задачи</Text>}
         <View style={[controls.row, { minHeight: 44, gap: compact ? 14 : 18, flexShrink: 1 }]}>
@@ -788,11 +796,23 @@ export function TaskPanel({
           repository={repository}
           task={editing ?? undefined}
           initialStatus={adding ?? undefined}
+          parentId={adding && notesById.has(folderId) ? folderId : undefined}
+          initialAssignee={adding && personId !== "none" ? personId : undefined}
           close={close}
           onOpen={onOpen}
-          onSaved={() => {
+          onSaved={patch => {
             setNotice("");
-            if (adding) reset();
+            if (!adding) return;
+            // Keep the board in context. Only clear constraints that hide the new task.
+            setCollapsed(new Set());
+            setSearch(false);
+            setQuery("");
+            if (folderId && !notesById.has(folderId) && folderId !== standalone.id) setFolderId("");
+            const who = patch.assignment?.target?.id ?? "none";
+            if (personId && who !== personId) setPersonId("");
+            const done = patch.status === "done";
+            if ((filter === "open" && done) || (filter === "done" && !done)) setFilter("all");
+            if (!matchesTime(scope, patch.date ?? null, done, today)) setScope("any");
           }}
         />
       )}

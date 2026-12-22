@@ -1,8 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Animated, Platform, Text, View, type ScrollView, type ScrollViewProps } from "react-native";
 import { haptic, Icon, useListAction } from "./Ui";
 import type { DragPoint, RowDrag } from "./horizontal";
 import type { AppColors } from "./theme";
+
+// The macOS Fabric touch handler reports pageY from the top of NSWindow,
+// including the title bar. View.measure() reports content coordinates.
+// Read the difference from the host, including after a fullscreen change.
+export const DragWindowInset = createContext(0);
 
 export type DropBox = DragPoint & { width: number; height: number };
 export type DropHit<T> = { key: string; caption: string; value: T };
@@ -36,6 +41,7 @@ export function useDragSurface<T>({
   hit: (source: string, point: DragPoint, boxes: ReadonlyMap<string, DropBox>) => DropHit<T> | undefined;
   commit: (source: string, target: T) => void;
 }) {
+  const top = useContext(DragWindowInset);
   const view = useRef<View>(null);
   const scroll = useRef<ScrollView>(null);
   const position = useRef(0);
@@ -108,7 +114,7 @@ export function useDragSurface<T>({
     move(point) {
       const session = current.current;
       if (!session) return;
-      session.point = point;
+      session.point = top ? { x: point.x, y: point.y - top } : point;
       update(session);
     },
     finish(save) {
@@ -138,7 +144,7 @@ export function useDragSurface<T>({
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <Text numberOfLines={1} style={{ color: colors.background, fontWeight: "600", fontSize: 14 }}>{active.title}</Text>
         <Text numberOfLines={1} style={{ color: colors.background, fontSize: 12, opacity: .8 }}>
-          {active.target?.caption ?? "Перетащи на новое место"}
+          {active.target?.caption ?? "Выбери место"}
         </Text>
       </View>
     </Animated.View>
