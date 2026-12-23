@@ -436,8 +436,10 @@ test("The desktop search opens the highlighted document and Escape dismisses onl
 test("A busy day keeps the plan visible and the draft reachable on each platform", async ({ page }, info) => {
   const desktop = info.project.name === "desktop";
   const id = (value: string) => page.getByTestId(value);
+  // The new daily task sorts behind both pinned rows, outside the folded plan.
   for (let i = 0; i < 5; i++)
-    await seed(page, i === 2 ? "Сверить смету" : "Шаг " + (i + 1), { taskOnly: true, taskStatus: "todo", taskDeadline: day }, i);
+    await seed(page, i === 2 ? "Сверить смету" : "Шаг " + (i + 1),
+      { taskOnly: true, taskStatus: "todo", taskPinned: i < 2, taskDeadline: day }, i);
   await open(page);
   const composer = id("daily-composer");
   const plan = id("daily-plan-" + day);
@@ -463,6 +465,16 @@ test("A busy day keeps the plan visible and the draft reachable on each platform
     await id("all-daily-tasks-" + day).click();
     await expect(checks).toHaveCount(5);
     await expect(composer).toBeInViewport({ ratio: 1 });
+    await id("all-daily-tasks-" + day).click();
+    await id("add-task-" + day).click();
+    await id("daily-task-input").fill("Проверить накладную");
+    await id("save-daily-task").click();
+    await expect(plan.getByRole("checkbox", { name: "Проверить накладную" })).toBeInViewport({ ratio: 1 });
+    await expect(checks).toHaveCount(3);
+    await id("all-daily-tasks-" + day).click();
+    await expect(checks).toHaveCount(6);
+    await id("all-daily-tasks-" + day).click();
+    await expect(checks).toHaveCount(2);
   }
   await shot(page, info, "visible-plan");
   await id("nav-tasks").click();
@@ -476,6 +488,28 @@ test("A busy day keeps the plan visible and the draft reachable on each platform
   await id(desktop ? "desktop-section-tab" : "back-to-notes").click();
   await expect(id("task-query")).toHaveValue("смету");
   await expect(id("board-count-todo")).toHaveText("1");
+});
+
+test("A narrow phone board leaves room for complete status names and double-digit counts", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone");
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (let i = 0; i < 10; i++) await seed(page, "Пункт " + (i + 1), { taskOnly: true, taskStatus: "todo" }, i);
+  const id = (value: string) => page.getByTestId(value);
+  await open(page);
+  await id("nav-tasks").click();
+  await expectSettledMobilePage(page, "tasks");
+  await id("tasks-view-board").click();
+  await expect(id("board-count-todo")).toHaveText("10");
+  const label = id("jump-todo").getByText("К выполнению", { exact: true });
+  await expect(label).toBeVisible();
+  await expect.poll(() => label.evaluate(el => {
+    const tab = el.parentElement!, count = el.nextElementSibling!;
+    return tab.clientWidth - el.scrollWidth - count.clientWidth - parseFloat(getComputedStyle(tab).columnGap);
+  })).toBeGreaterThan(2);
+  await shot(page, info, "board-phone-double-digits");
+  await id("jump-doing").click();
+  await expect(id("jump-doing")).toHaveAttribute("aria-pressed", "true");
+  await expect(id("column-doing")).toBeInViewport({ ratio: .99 });
 });
 
 test("A narrow desktop board keeps both drop targets and the last column after resizing", async ({ page }, info) => {

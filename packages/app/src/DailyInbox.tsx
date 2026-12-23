@@ -737,7 +737,7 @@ type DayPlanProps = {
   onTask: (value: string) => void;
   taskInput: boolean;
   onTaskInput: (value: boolean) => void;
-  onSaveTask: (text: string) => Promise<void>;
+  onSaveTask: (text: string) => Promise<string | undefined>;
 };
 
 function DayPlan({
@@ -756,13 +756,19 @@ function DayPlan({
     if (id) onOpen(id);
   };
   const [allVisible, setAllVisible] = useState(false);
-  const taskLimit = wide ? 6 : 2;
+  const [lastAdded, setLastAdded] = useState<string>();
+  // Don't hide one remaining row behind a disclosure on an otherwise quiet day.
+  const taskLimit = wide ? 6 : !events.length && tasks.length === 3 ? 3 : 2;
   const eventLimit = wide ? 3 : tasks.length ? 1 : 2;
   const unified = !desktop && !!(tasks.length || events.length || taskInput);
-  const collapsible = tasks.length > taskLimit || (unified && events.length > eventLimit);
+  // Keep the new row under the input without unfolding a long plan. Match
+  // the saved ID so two tasks with identical titles remain independent.
+  const preview = tasks.filter((item, index) => index < taskLimit ||
+    (lastAdded && item.taskId === lastAdded && !item.checked));
+  const collapsible = tasks.length > preview.length || (unified && events.length > eventLimit);
   const count = tasks.length + (unified ? events.length : 0);
   const { width, fontScale } = useWindowDimensions();
-  const visibleTasks = allVisible ? tasks : tasks.slice(0, taskLimit);
+  const visibleTasks = allVisible ? tasks : preview;
   const [showOverdue, setShowOverdue] = useState(false);
   const overdue = date === localDateKey()
     ? allTasks.filter(t => t.date && t.date < date && !t.checked).sort(taskOrder)
@@ -798,7 +804,8 @@ function DayPlan({
     if (interactionDisabled || !text.trim() || savingTask.current) return;
     savingTask.current = true;
     try {
-      await onSaveTask(text);
+      const saved = await onSaveTask(text);
+      if (saved) setLastAdded(saved);
     } finally {
       savingTask.current = false;
     }
@@ -872,7 +879,7 @@ function DayPlan({
                 : allVisible ? "Свернуть задачи" : "Все задачи · " + tasks.length}
               accessibilityState={{ expanded: allVisible }} {...webA11y({ expanded: allVisible })}
               style={({ pressed }) => [controls.row, { minHeight: desktop ? 36 : 44, flexShrink: 1, gap: 5, opacity: pressed ? .6 : 1 }]}
-              onPress={() => setAllVisible(value => !value)}>
+              onPress={() => { setLastAdded(undefined); setAllVisible(value => !value); }}>
               <Text style={[s.planTitle, { color: colors.text }]}>{unified ? "План" : "Задачи"}</Text>
               <Text style={{ color: colors.muted, fontSize: 13 }}>{count}</Text>
               <Icon name="chevron-right" color={colors.muted} size={15} rotate={allVisible ? -90 : 90} />
@@ -899,27 +906,6 @@ function DayPlan({
           </View>}
         </View>
       )}
-      {visibleTasks.map((task) => taskRow(task))}
-      {overdue.length > 0 && (
-        <View>
-          {!inlineOverdue && overdueButton}
-          {showOverdue && <View testID="overdue-list">
-            {overdue.slice(0, 3).map((task) => taskRow(task, true))}
-            <Choice colors={colors} label="Все просроченные" onPress={onTasks} />
-          </View>}
-        </View>
-      )}
-      {wide && !tasks.length && !taskInput && (
-        <Pressable
-          onPress={() => onTaskInput(true)}
-          disabled={interactionDisabled}
-          accessibilityRole="button"
-        >
-          <Text style={[s.emptyText, { color: colors.muted }]}>
-            {date === localDateKey() ? "Что важно сделать сегодня?" : "Что важно сделать в этот день?"}
-          </Text>
-        </Pressable>
-      )}
       {taskInput && (
         <View style={s.taskEntry}>
           <DraftInput
@@ -944,6 +930,27 @@ function DayPlan({
             onPress={() => void addTask()}
           />
         </View>
+      )}
+      {visibleTasks.map((task) => taskRow(task))}
+      {overdue.length > 0 && (
+        <View>
+          {!inlineOverdue && overdueButton}
+          {showOverdue && <View testID="overdue-list">
+            {overdue.slice(0, 3).map((task) => taskRow(task, true))}
+            <Choice colors={colors} label="Все просроченные" onPress={onTasks} />
+          </View>}
+        </View>
+      )}
+      {wide && !tasks.length && !taskInput && (
+        <Pressable
+          onPress={() => onTaskInput(true)}
+          disabled={interactionDisabled}
+          accessibilityRole="button"
+        >
+          <Text style={[s.emptyText, { color: colors.muted }]}>
+            {date === localDateKey() ? "Что важно сделать сегодня?" : "Что важно сделать в этот день?"}
+          </Text>
+        </Pressable>
       )}
       {wide && <View style={{ marginVertical: 8 }}><Rule colors={colors} /></View>}
       {(!inlineActions || (unified && events.length > 0)) && <DayAgenda
@@ -2182,13 +2189,14 @@ export function DailyInbox(props: DailyInboxProps) {
         onSaveTask: async text => {
           setError("");
           try {
-            await sendDraft(repository, photos,
+            const saved = await sendDraft(repository, photos,
               { date: day, text: text.trim(), photo: "", kind: "task", inline: true }, () => {});
             setSession(old => old.taskDrafts[day] !== text ? old : {
               ...old,
               taskDrafts: { ...old.taskDrafts, [day]: "" },
               taskInputs: { ...old.taskInputs, [day]: false },
             });
+            return saved;
           } catch (error) {
             if (!(error instanceof PendingWrite)) setError(draftMessage(error));
           }

@@ -211,9 +211,7 @@ export async function sendDraft(
       kind === "note"
         ? repository.createFromDraft(date, text, photoId, input.document)
         : kind === "task"
-          ? !photo && repository.addDailyTask(date, text)
-            ? "task"
-            : ""
+          ? photo ? "" : repository.addDailyTask(date, text)
           : repository.appendDailyCapture(date, text, photoId);
     if (!id) throw new RejectedDraft();
     pending = { ...input, id };

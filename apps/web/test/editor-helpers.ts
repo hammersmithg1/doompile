@@ -107,8 +107,17 @@ export async function restoreFromTrash(page: Page, title?: string) {
   await expect(id('undo-delete')).toHaveCount(0);
   if (await id('search-close').isVisible()) await id('search-close').click();
   if (await id('nav-search').isVisible()) {
-    await id('nav-search').click({ delay: 620 });
+    // Hold until the profile actually opens. A fixed delay can release the
+    // pointer before a busy WebKit page has even handled the down event.
+    await id('nav-search').hover();
+    await page.mouse.down();
+    try {
+      await expect(id('mobile-page-profile')).toBeVisible();
+    } finally {
+      await page.mouse.up();
+    }
     await expectSettledMobilePage(page, 'profile');
+    await expect(id('search-close')).toBeHidden();
   } else {
     if (!await id('nav-profile').isVisible() && await id('desktop-toggle-sidebar').isVisible())
       await id('desktop-toggle-sidebar').click();

@@ -1439,11 +1439,12 @@ export class NotesRepository {
     return this.changedDocument(note, { ...note.content, content });
   }
   addDailyTask(date: string, text: string, options?: { undated?: boolean; pinned?: boolean }) {
-    if (!text.trim() || !this.writable) return false;
+    if (!text.trim() || !this.writable) return "";
     const note = this.recordingDaily(date);
+    const taskId = uuid();
     return this.saveDraftNotes(
-      this.withTask(note, note.content.content ?? [], paragraph(text.trim()), options),
-    );
+      this.withTask(note, note.content.content ?? [], paragraph(text.trim()), { ...options, taskId }),
+    ) ? taskId : "";
   }
   toggleDailyTask(date: string, taskId: string | number) {
     const id = this.ensureDaily(date);

@@ -838,10 +838,12 @@ test("Removing a row from thirty visible messages animates its own slot and pres
   const list = id(mobile ? "note-list" : "notes-overview");
   // A note may appear in both Recents and the folder tree. Check each group
   // separately and verify that restoration preserves the original identifiers.
-  const section = (name: string) => list.getByRole("button", { name, exact: true }).locator("..");
+  // Sticky headings are separate scroll children. Match the actual row IDs
+  // to keep both copies under test independently of the sticky wrappers.
+  const section = (name: string) => list.getByTestId(new RegExp("^tree-" + name + "-"));
   const names = /^Отпуск /;
-  const listed = (mobile ? section("Мои заметки") : list).getByRole("button", { name: names });
-  const recent = section("Недавние").getByRole("button", { name: names });
+  const listed = (mobile ? section("all") : list).getByRole("button", { name: names });
+  const recent = section("recent").getByRole("button", { name: names });
   const expected = (omitted?: string) => [...documents].filter(([name]) => name !== omitted)
     .map(([name, uid]) => name + "/" + uid).sort();
   const actual = (rows: typeof listed) => rows.evaluateAll(items => items.map(item =>
@@ -870,7 +872,11 @@ test("Removing a row from thirty visible messages animates its own slot and pres
   await expect.poll(() => actual(listed)).toEqual(expected(removed!));
   if (mobile) await expect(recent).toHaveCount(3);
   await expect(list.getByRole("button", { name: removed!, exact: true })).toHaveCount(0);
-  if (mobile) await expect(id("create-note")).toBeInViewport({ ratio: 1 });
+  if (mobile) {
+    await expect(id("create-note")).toBeInViewport({ ratio: 1 });
+    await expect(list.getByRole("button", { name: "Мои заметки", exact: true })).toBeInViewport({ ratio: .99 });
+    await shot(page, info, "notes-long-list-toolbar");
+  }
   await restoreFromTrash(page);
   await id("nav-notes").click();
   const matches = id("search-results").getByRole("button", { name: names });

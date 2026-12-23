@@ -132,14 +132,19 @@ function Notes({
     (section) =>
       section.id === "all" || (section.notes.length > 0 && (section.id !== "recent" || ordinary.length > 5)),
   );
+  const empty = props.loading || ordinary.length === 0;
+  // Each pair is a sticky heading and a group of rows. The single create
+  // button stays in its own hit area as one heading pushes the next into place.
+  const headings = empty ? [] : sections.map((_, index) => 2 * index);
   return (
     <View style={s.notesPage}>
       {error}
-      <View style={{ flex: 1, minHeight: 0 }} ref={surface.view} collapsable={false}>
-      <SwipeScrollView ref={surface.scroll} {...surface.scrollProps} testID="note-list" contentContainerStyle={s.noteContent}>
-        {props.loading || ordinary.length === 0 ? (
+      <View style={{ flex: 1, minHeight: 0, marginTop: 8 }} ref={surface.view} collapsable={false}>
+      <SwipeScrollView ref={surface.scroll} {...surface.scrollProps} testID="note-list"
+        stickyHeaderIndices={headings} contentContainerStyle={s.noteContent}>
+        {empty ? (
           <View>
-            <Text accessibilityRole="header" style={{ lineHeight: 44, color: colors.text, fontSize: 17, fontWeight: "600" }}>
+            <Text accessibilityRole="header" style={{ lineHeight: 44, color: colors.text, fontSize: 17, fontWeight: "600", marginRight: 52 }}>
               Мои заметки
             </Text>
             {props.loading ? (
@@ -153,8 +158,8 @@ function Notes({
             )}
           </View>
         ) : (
-          sections.map((section, index) => (
-            <View key={section.id} style={!closed.has(section.id) && s.noteSection}>
+          sections.flatMap(section => [
+            <View key={section.id + "-heading"} style={{ backgroundColor: colors.background, paddingRight: 52 }}>
               <Pressable
                 {...(section.id === "all" ? root : {})}
                 accessibilityRole="button"
@@ -162,7 +167,7 @@ function Notes({
                 accessibilityState={{ expanded: !closed.has(section.id) }}
                 {...webA11y({ expanded: !closed.has(section.id) })}
                 onPress={() => toggle(section.id, setClosed)}
-                style={[s.sectionLabel, index === 0 && { marginRight: 52 }, section.id === "all" && root.style]}
+                style={[s.sectionLabel, section.id === "all" && root.style]}
               >
                 <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.85}
                   style={{ color: colors.text, fontSize: 17, fontWeight: "600", flexShrink: 1 }}>{section.label}</Text>
@@ -173,6 +178,8 @@ function Notes({
                   rotate={closed.has(section.id) ? 0 : 90}
                 />
               </Pressable>
+            </View>,
+            <View key={section.id} style={!closed.has(section.id) && s.noteSection}>
               {!closed.has(section.id) &&
                 (section.notes.length ? (
                   <>
@@ -190,16 +197,16 @@ function Notes({
                     Избранные заметки появятся здесь
                   </Text>
                 ))}
-            </View>
-          ))
+            </View>,
+          ])
         )}
-        <IconButton name="plus" label="Новая заметка" testID="create-note" colors={colors}
-          disabled={props.loading} onPress={() => props.onCreate()} iconColor={colors.onLime}
-          style={{ position: "absolute", right: inset, top: 8, backgroundColor: colors.lime }} />
         {props.saveStatus === "offline" && (
           <Text style={[s.offline, { color: colors.muted }]}>{statusText(props.saveStatus, props.statusLabel)}</Text>
         )}
       </SwipeScrollView>
+      <IconButton name="plus" label="Новая заметка" testID="create-note" colors={colors}
+        disabled={props.loading} onPress={() => props.onCreate()} iconColor={colors.onLime}
+        style={{ position: "absolute", right: inset, top: 0, backgroundColor: colors.lime }} />
       {surface.overlay}
       </View>
     </View>
@@ -909,7 +916,7 @@ const s = StyleSheet.create({
     maxWidth: 800,
     alignSelf: "center",
   },
-  noteContent: { paddingHorizontal: 18, paddingTop: 8, paddingBottom: 36 },
+  noteContent: { paddingHorizontal: 18, paddingBottom: 36 },
   noteSection: { marginBottom: 12 },
   sectionLabel: {
     flexDirection: "row",

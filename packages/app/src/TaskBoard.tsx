@@ -153,10 +153,10 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
               accessibilityLabel={taskStates[status] + ", " + groups[status].length}
               accessibilityState={{ selected: page === index }} {...webA11y({ pressed: page === index })}
               onPress={() => goTo(index)}
-              style={({ pressed }) => [s.tab, { flex: index === 0 ? 1.22 : 1, opacity: pressed ? .55 : 1 }]}>
+              style={({ pressed }) => [s.tab, { opacity: pressed ? .55 : 1 }]}>
               <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.85}
                 style={{ color: page === index ? colors.text : colors.muted, fontSize: width < 360 ? 12 : 13,
-                  fontWeight: page === index ? "600" : "400", flexShrink: 1 }}>
+                  fontWeight: "500", flexShrink: 1 }}>
                 {taskStates[status]}
               </Text>
               <Text testID={"board-count-" + status} style={{ color: colors.muted, fontSize: 12 }}>{groups[status].length}</Text>
@@ -249,7 +249,9 @@ const s = StyleSheet.create({
   board: { flex: 1, minHeight: 0, minWidth: 0 },
   arrow: { position: "absolute", width: 28, height: 42, borderRadius: 8, top: 0, alignItems: "center", justifyContent: "center" },
   tabs: { flexDirection: "row", marginHorizontal: inset, marginBottom: 10, gap: 5 },
-  tab: { minHeight: 44, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 4 },
+  // Measure each label and its count first, then share the remaining width.
+  // A fixed split clips “К выполнению” at 320 pt once the count reaches 10.
+  tab: { flexGrow: 1, flexShrink: 1, minHeight: 44, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 4 },
   underline: { height: 2, borderRadius: 2, position: "absolute", bottom: 1, left: 0, right: 0 },
   columns: { paddingHorizontal: inset, paddingBottom: 14, gap, alignItems: "stretch" },
   column: { borderWidth: 1, borderRadius: 17, overflow: "hidden" },
