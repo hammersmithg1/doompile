@@ -5040,6 +5040,68 @@ final class PreviewTests: XCTestCase {
                        "The existing navigation icon must repaint with contrasting ink after dark-to-light; frame=\(navigationIcon.frame), contrast=\(String(describing: contrast))")
     }
 
+    // The Mac field editor and WKWebView can consume keys before a React
+    // handler sees them. Drive the application through AppKit the whole way.
+    func testDesktopKeysPreview() {
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true)
+        require(control("desktop-new-tab"), "the desktop document tab bar")
+        func writeNote(_ title: String) -> String {
+            app.typeKey("t", modifierFlags: .command)
+            require(control("note-more"), "a new document opened with Command-T")
+            assertDocument("")
+            enter(title, in: document())
+            assertDocument(title)
+            let tab = desktopTab(titled: title)
+            require(tab, "the new document tab")
+            waitForSaved()
+            return String(tab.identifier.dropFirst("desktop-tab-".count))
+        }
+        let a = "Спринт мая", b = "Спринт июня"
+        let first = writeNote(a)
+        let second = writeNote(b)
+        XCTAssertNotEqual(first, second)
+        app.typeKey(.tab, modifierFlags: [.control, .shift])
+        assertDocument(a)
+        app.typeKey(.tab, modifierFlags: .control)
+        assertDocument(b)
+        app.typeKey("\\", modifierFlags: .command)
+        assertHidden("create-note")
+        app.typeKey("\\", modifierFlags: .command)
+        require(control("create-note"), "Command-backslash restores the tree")
+
+        app.typeKey("k", modifierFlags: .command)
+        require(control("desktop-close-search"), "search from a document")
+        let search = control("desktop-search-input")
+        enter("Спринт", in: search)
+        assertInput("desktop-search-input", equals: "Спринт")
+        let firstRow = control("result-\(first)"), secondRow = control("result-\(second)")
+        require(firstRow, "first document in search")
+        require(secondRow, "second document in search")
+        XCTAssertNotEqual(firstRow.frame.midY, secondRow.frame.midY)
+        let lowerIsSecond = firstRow.frame.midY < secondRow.frame.midY
+        app.typeKey(.downArrow, modifierFlags: [])
+        capture("preview-desktop-key-selection-light")
+        app.typeKey(.return, modifierFlags: [])
+        assertHidden("desktop-close-search")
+        assertDocument(lowerIsSecond ? b : a)
+        app.typeKey("w", modifierFlags: .command)
+        let closed = lowerIsSecond ? second : first
+        assertHidden("desktop-tab-\(closed)")
+        require(control("note-\(closed)"), "closing a tab keeps the saved note")
+        assertDocument(lowerIsSecond ? a : b)
+        app.typeKey("2", modifierFlags: .command)
+        require(control("new-task"), "Command-2 opens Tasks")
+        app.typeKey("3", modifierFlags: .command)
+        require(control("library-new-note"), "Command-3 opens the Library")
+        app.typeKey(",", modifierFlags: .command)
+        require(control("theme-toggle"), "Command-comma opens Settings")
+        app.typeKey("1", modifierFlags: .command)
+        require(control("daily-composer"), "Command-1 returns to the inbox")
+        require(control("desktop-tab-\(lowerIsSecond ? first : second)"), "the other tab remains open")
+        capture("preview-desktop-key-return-light")
+    }
+
     private func desktopTab(titled title: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@",
                                          "desktop-tab-", title)).firstMatch

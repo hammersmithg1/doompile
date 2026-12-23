@@ -34,7 +34,7 @@ CASES = {
     ('macos', 'daily'): ['testDailyPreview', 'testDailyComposerPreview'],
     ('macos', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('macos', 'editor'): ['testEditorPreview', 'testMessageBoundaryPreview'],
-    ('macos', 'navigation'): ['testNavigationPreview'],
+    ('macos', 'navigation'): ['testNavigationPreview', 'testDesktopKeysPreview'],
     ('macos', 'meeting'): ['testMeetingRecordingPreview'],
     ('macos', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
     ('macos', 'agenda'): ['testAgendaPreview', 'testPlanActionsPreview'],

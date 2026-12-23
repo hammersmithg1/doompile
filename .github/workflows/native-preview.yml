@@ -412,6 +412,9 @@ jobs:
           fi
           if [ "$PREVIEW_SCENARIO" = navigation ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testNavigationPreview")
+            if [ "$PREVIEW_PLATFORM" = macos ]; then
+              filters+=("-only-testing:DoompileUITests/PreviewTests/testDesktopKeysPreview")
+            fi
           fi
           if [ "$PREVIEW_SCENARIO" = meeting ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testMeetingRecordingPreview")
