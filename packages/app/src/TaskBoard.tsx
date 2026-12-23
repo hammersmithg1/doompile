@@ -36,7 +36,7 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
   // A small Mac window should still show the next drop target. A phone
   // leaves just enough of it visible to signal horizontal navigation.
   const column = narrow
-    ? desktop ? Math.max(212, Math.floor((width - 2 * gutter - gap) / 2)) : Math.floor(width * .79)
+    ? desktop ? Math.max(178, Math.floor((width - 2 * gutter - gap) / 2)) : Math.floor(width * .79)
     : (width - 2 * gutter - 2 * gap) / 3;
   const stride = column + gap;
   const groups = useMemo(() => {
@@ -63,23 +63,31 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
       }
     },
   });
-  const goTo = useListAction((index: number) => {
-    if (!narrow) return;
+  const currentColumn = useRef(0);
+  const mark = useListAction((index: number) => {
+    currentColumn.current = index;
     setPage(index);
     remember(statuses[index]);
-    surface.scroll.current?.scrollTo({ x: Math.min(index * stride, 2 * gutter + 3 * column + 2 * gap - width), animated: !reduce });
   });
-  // A new task can change status in the sheet, or be created while its
-  // column is offscreen. Wait for the scroll view to have a measured width.
+  const goTo = useListAction((index: number, animate: boolean = true) => {
+    mark(index);
+    if (!narrow) return;
+    const end = 2 * gutter + 3 * column + 2 * gap - width;
+    surface.scroll.current?.scrollTo({ x: Math.min(index * stride, end), animated: animate && !reduce });
+  });
+  // Recalculate the offset on resize. The selected column, not its old pixel
+  // offset, must survive widening the window and then narrowing it again.
   const shown = useRef<typeof showColumn>(undefined);
   useEffect(() => {
-    if (!width || !showColumn || shown.current === showColumn) return;
+    if (!width) return;
+    const requested = showColumn && shown.current !== showColumn;
+    const index = requested ? statuses.indexOf(showColumn.status) : currentColumn.current;
     const frame = requestAnimationFrame(() => {
       shown.current = showColumn;
-      goTo(statuses.indexOf(showColumn.status));
+      goTo(index, !!requested);
     });
     return () => cancelAnimationFrame(frame);
-  }, [width, showColumn, goTo]);
+  }, [width, desktop, showColumn, goTo]);
   function card(task: Task) {
     const late = !!task.date && task.date < today && !task.checked;
     const source = surface.active?.source === task.key;
@@ -136,7 +144,7 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
   }
   return (
     <View style={s.board} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
-      {narrow && width > 0 && (
+      {narrow && !desktop && width > 0 && (
         <View style={s.tabs}>
           {statuses.map((status, index) => (
             <Pressable key={status} accessibilityRole="button" testID={"jump-" + status}
@@ -165,10 +173,16 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
             onScroll={event => {
               surface.scrollProps.onScroll?.(event);
               if (!narrow || surface.active) return;
-              const offset = event.nativeEvent.contentOffset.x;
+              // A viewport change clamps the old scroll offset before onLayout
+              // reports the new width. Never mistake that event for a swipe.
+              const { layoutMeasurement, contentSize, contentOffset } = event.nativeEvent;
               const end = 2 * gutter + 3 * column + 2 * gap - width;
-              const next = offset >= (stride + end) / 2 ? 2 : offset < stride / 2 ? 0 : 1;
-              if (!desktop) { setPage(next); remember(statuses[next]); }
+              if (Math.abs(layoutMeasurement.width - width) > 1 ||
+                  Math.abs(contentSize.width - width - end) > 2) return;
+              const offset = contentOffset.x;
+              const next = desktop ? (offset >= end / 2 ? 2 : 0) :
+                offset >= (stride + end) / 2 ? 2 : offset < stride / 2 ? 0 : 1;
+              if (next !== currentColumn.current) mark(next);
             }}>
             {statuses.map((status, index) => {
               const rows = groups[status];
@@ -213,6 +227,15 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
             })}
           </SwipeScrollView>
         )}
+        {desktop && narrow && width > 0 && !surface.active && (
+          <Pressable accessibilityRole="button" testID={page === 0 ? "next-columns" : "previous-columns"}
+            accessibilityLabel={page === 0 ? "Показать готовые задачи" : "Показать задачи к выполнению"}
+            onPress={() => goTo(page === 0 ? 2 : 0)}
+            style={({ pressed }) => [s.arrow, page === 0 ? { right: 0 } : { left: 0 },
+              { backgroundColor: pressed ? colors.tool : "transparent" }]}>
+            <Icon name="chevron-right" size={18} rotate={page === 0 ? 0 : 180} color={colors.text} />
+          </Pressable>
+        )}
         {surface.overlay}
       </View>
     </View>
@@ -221,6 +244,7 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
 
 const s = StyleSheet.create({
   board: { flex: 1, minHeight: 0, minWidth: 0 },
+  arrow: { position: "absolute", width: 28, height: 42, borderRadius: 8, top: 0, alignItems: "center", justifyContent: "center" },
   tabs: { flexDirection: "row", marginHorizontal: inset, marginBottom: 10, gap: 5 },
   tab: { minHeight: 44, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 4 },
   underline: { height: 2, borderRadius: 2, position: "absolute", bottom: 1, left: 0, right: 0 },

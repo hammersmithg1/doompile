@@ -1789,7 +1789,7 @@ final class PreviewTests: XCTestCase {
 #if os(macOS)
         microphone.click()
         var granted = false
-        let live = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        let voiceStarted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             if !granted, let button = self.macMicrophoneButton() {
                 let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
                 screen.name = "preview-mac-microphone-system-screen"
@@ -1800,7 +1800,7 @@ final class PreviewTests: XCTestCase {
             }
             return self.control("cancel-voice").exists
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [live], timeout: 20), .completed, "Click starts a voice draft")
+        XCTAssertEqual(XCTWaiter.wait(for: [voiceStarted], timeout: 20), .completed, "Click starts a voice draft")
         XCTAssertEqual(captures.count, 0, "Mouse up cannot send the draft")
         capture("preview-mac-voice-draft-light")
         tapControl("cancel-voice")
@@ -2793,6 +2793,7 @@ final class PreviewTests: XCTestCase {
         require(row, "the same message after cancelling")
         XCTAssertEqual(row.identifier, original)
         XCTAssertFalse(control("undo-delete").exists)
+        row.hover()
         tapControl(actions)
         tapControl("remove-capture")
 #endif

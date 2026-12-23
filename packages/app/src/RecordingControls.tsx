@@ -358,6 +358,7 @@ function Transport({
 }) {
   const [confirm, setConfirm] = useState(false);
   const { width, fontScale } = useWindowDimensions();
+  const desktop = useDesktop();
   const narrow = width < 390 || fontScale > 1.1;
   const recording = state.active;
   const meeting = (recording?.kind ?? state.startingKind) === "meeting";
@@ -378,7 +379,7 @@ function Transport({
   );
   const pause = (
     <IconButton
-      name={paused ? "play" : "pause"}
+      compact={desktop} name={paused ? "play" : "pause"}
       colors={colors}
       label={paused ? "Продолжить запись" : "Приостановить запись"}
       testID={paused ? "resume-recording" : "pause-recording"}
@@ -388,10 +389,10 @@ function Transport({
   );
   const meter = <Meter controller={controller} state={state} colors={colors} />;
   return (
-    <View style={styles.transportWrap}>
+    <View style={[styles.transportWrap, desktop && styles.desktopTransport]}>
       <View
         testID={meeting ? "meeting-recording-bar" : "locked-voice"}
-        style={[styles.bar, { backgroundColor: colors.surface, borderColor: colors.line }]}
+        style={[styles.bar, desktop && styles.desktopBar, { backgroundColor: colors.surface, borderColor: colors.line }]}
       >
         {saving || !recording ? (
           <Text
@@ -409,9 +410,9 @@ function Transport({
                 {pause}
               </View>
             )}
-            <View style={styles.transportRow}>
+            <View style={[styles.transportRow, desktop && { gap: 7 }]}>
               <IconButton
-                name="trash2"
+                compact={desktop} name="trash2"
                 colors={colors}
                 iconColor={colors.danger}
                 label={meeting ? "Отменить запись встречи" : "Отменить голосовое сообщение"}
@@ -429,12 +430,12 @@ function Transport({
                   accessibilityRole="button"
                   accessibilityLabel={meeting ? "К заметкам встречи" : "Сделать встречей"}
                   disabled={busy}
-                  style={({ pressed }) => [styles.modeButton, { opacity: pressed || busy ? 0.65 : 1 }]}
+                  style={({ pressed }) => [styles.modeButton, desktop && { minHeight: 34 }, { opacity: pressed || busy ? 0.65 : 1 }]}
                   onPress={() => (meeting ? controller.openActiveMeeting() : void controller.lockMeeting())}
                 >
                   <View
                     style={[
-                      styles.modeChip,
+                      styles.modeChip, desktop && { borderRadius: 8, minHeight: 32, paddingHorizontal: 10 },
                       { backgroundColor: colors.tool },
                       { justifyContent: "center" },
                     ]}
@@ -452,14 +453,15 @@ function Transport({
                 accessibilityLabel={meeting ? "Остановить и сохранить встречу" : "Отправить голосовое сообщение"}
                 testID={meeting ? "stop-meeting" : "send-voice"}
                 disabled={busy}
-                style={({ pressed }) => [styles.finish, { backgroundColor: colors.lime, opacity: pressed || busy ? 0.6 : 1 }]}
+                style={({ pressed }) => [styles.finish, desktop && { minHeight: 34, minWidth: 34, borderRadius: 9 }, { backgroundColor: colors.lime, opacity: pressed || busy ? 0.6 : 1 }]}
                 onPress={() => {
                   haptic();
                   void controller.finish();
                 }}
               >
-                <Icon name={meeting ? "square" : "arrow-up"} size={meeting ? 15 : 21} color={colors.onLime} />
-                {meeting && <Text style={[styles.mode, { color: colors.onLime }]}>Сохранить</Text>}
+                <Icon name={meeting ? "square" : "arrow-up"} size={meeting ? 15 : desktop ? 17 : 21} color={colors.onLime} />
+                {(meeting || (desktop && width >= 840)) &&
+                  <Text style={[styles.mode, { color: colors.onLime }]}>{meeting ? "Сохранить" : "Отправить"}</Text>}
               </Pressable>
             </View>
           </>
@@ -645,6 +647,8 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     gap: 4,
   },
+  desktopTransport: { maxWidth: 620, paddingVertical: 6 },
+  desktopBar: { borderRadius: 12, minHeight: 48, paddingVertical: 4, paddingHorizontal: 7 },
   bar: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 28,

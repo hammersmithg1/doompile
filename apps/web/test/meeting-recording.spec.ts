@@ -106,8 +106,11 @@ for (const width of [390, 1440])
       if (width >= 900) {
         // A desktop click starts a draft. Releasing the mouse never publishes it.
         await mic.click();
-        await expect(page.getByTestId("locked-voice")).toBeVisible();
-        await expect(page.getByTestId("daily-composer")).toBeHidden();
+        const draft = page.getByTestId("locked-voice");
+        await expect(draft).toBeVisible();
+        const field = page.getByTestId("daily-composer");
+        await expect(field).toBeHidden();
+        expect((await draft.boundingBox())!.y).toBeLessThan(110);
         await capture(page, info, "voice-desktop-click-light");
         await page.getByTestId("cancel-voice").click();
       } else {
@@ -274,6 +277,17 @@ for (const width of [390, 1440])
       await expect(page.getByTestId("meeting-recording-bar")).toBeVisible();
       await page.waitForTimeout(1100);
       await capture(page, info, "meeting-recording-another-page");
+      if (width >= 900) {
+        const stop = page.getByTestId("stop-meeting");
+        const before = (await stop.boundingBox())!;
+        expect(before.y).toBeLessThan(110);
+        await page.keyboard.press("Control+k");
+        await expect(page.getByTestId("desktop-search-input")).toBeFocused();
+        await stop.click({ trial: true });
+        expect((await stop.boundingBox())!.y).toEqual(before.y);
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId("desktop-search-panel")).toBeHidden();
+      }
       await observeOpening(page);
       await page.getByTestId("open-live-meeting").click();
       const live = page.frameLocator('iframe[title="Редактор заметки"]:visible');

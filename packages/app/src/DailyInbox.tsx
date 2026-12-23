@@ -754,7 +754,7 @@ function DayPlan({
   };
   const [allVisible, setAllVisible] = useState(false);
   const taskLimit = wide ? 6 : 2;
-  const eventLimit = wide ? 4 : tasks.length ? 1 : 2;
+  const eventLimit = wide ? 3 : tasks.length ? 1 : 2;
   const unified = !desktop && !!(tasks.length || events.length || taskInput);
   const collapsible = tasks.length > taskLimit || (unified && events.length > eventLimit);
   const count = tasks.length + (unified ? events.length : 0);

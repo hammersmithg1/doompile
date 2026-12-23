@@ -647,30 +647,9 @@ export function DateChoice({
 }
 
 /** Keep creation and the short-lived Undo in reach even in a long list. */
-export function LibraryHeader({
-  title, createLabel, testID, colors, disabled, create, children,
-}: {
-  title: string; createLabel: string; testID: string; colors: AppColors;
-  disabled?: boolean; create: () => void; children?: ReactNode;
-}) {
-  return (
-    <View style={[controls.row, controls.libraryHeader]}>
-      <Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.8}
-        style={[controls.pageTitle, { color: colors.text, flex: 1 }]}>
-        {title}
-      </Text>
-      {children}
-      <IconButton name="plus" label={createLabel} testID={testID} colors={colors}
-        disabled={disabled} onPress={create} style={{ backgroundColor: colors.lime }}
-        iconColor={colors.onLime} />
-    </View>
-  );
-}
-
 export const controls = StyleSheet.create({
   wrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 7 },
   caption: { fontSize: 13, lineHeight: 18, fontWeight: "500" },
-  libraryHeader: { paddingHorizontal: 21, paddingTop: 16, paddingBottom: 10 },
   page: { width: "100%", flex: 1, alignSelf: "center", maxWidth: 850, minHeight: 0 },
   pageTitle: { fontSize: 28, fontWeight: "700", letterSpacing: -0.5 },
   subtitle: { fontSize: 15, lineHeight: 21 },

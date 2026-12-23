@@ -477,3 +477,33 @@ test("A busy day keeps the plan visible and the draft reachable on each platform
   await expect(id("task-query")).toHaveValue("смету");
   await expect(id("board-count-todo")).toHaveText("1");
 });
+
+test("A narrow desktop board keeps both drop targets and the last column after resizing", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  const id = (value: string) => page.getByTestId(value);
+  for (const [order, taskStatus] of ["todo", "doing", "done"].entries()) {
+    await seed(page, ["Предложить сроки", "Собрать вопросы", "Согласовать план"][order],
+      { taskOnly: true, taskStatus }, order);
+  }
+  await open(page);
+  await id("nav-tasks").click();
+  await id("tasks-view-board").click();
+  await page.setViewportSize({ width: 900, height: 660 });
+  await page.getByRole("separator").first().press("End");
+  const visible = (column: string) => expect(id("column-" + column)).toBeInViewport({ ratio: .99 });
+  await expect(id("next-columns")).toBeVisible();
+  await expect(id("board-count-doing")).toHaveCount(1);
+  await visible("todo");
+  await visible("doing");
+  await id("next-columns").click();
+  await visible("done");
+  await shot(page, info, "board-narrow-last-pair");
+  await page.setViewportSize({ width: 1360, height: 760 });
+  await visible("todo");
+  await visible("done");
+  await expect(id("next-columns")).toHaveCount(0);
+  await page.setViewportSize({ width: 900, height: 660 });
+  await visible("done");
+  await id("previous-columns").click();
+  await visible("todo");
+});

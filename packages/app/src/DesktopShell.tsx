@@ -45,6 +45,7 @@ export interface DesktopShellProps {
   loading?: boolean;
   children: ReactNode;
   headerActions?: ReactNode;
+  recording?: ReactNode;
   footerStatus?: ReactNode;
   searchOverlay?: ReactNode;
 }
@@ -208,6 +209,7 @@ export function DesktopShell({
   loading = false,
   children,
   headerActions,
+  recording,
   footerStatus,
   searchOverlay,
 }: DesktopShellProps) {
@@ -568,29 +570,32 @@ export function DesktopShell({
           </ScrollView>
           {!searchOpen && headerActions && <View style={styles.headerActions}>{headerActions}</View>}
         </View>}
-        <View
-          style={styles.content}
-          onLayout={Platform.OS !== "macos" ? undefined : ({ nativeEvent }) => {
-            const { width, height } = nativeEvent.layout;
-            if (width && height) setPane((prev) => prev?.width === width && prev.height === height ? prev : { width, height });
-          }}
-          pointerEvents={searchOpen ? "none" : "auto"}
-          accessibilityElementsHidden={searchOpen}
-          importantForAccessibility={searchOpen ? "no-hide-descendants" : "auto"}
-          {...webA11y({ hidden: searchOpen })}
-          {...(Platform.OS === "web" && { inert: searchOpen })}
-        >
-          <DocumentPaneSize.Provider value={pane}>{children}</DocumentPaneSize.Provider>
-        </View>
-        {searchOpen && (
+        {recording}
+        <View style={styles.workspace}>
           <View
-            testID="desktop-search-panel"
-            style={[styles.searchPanel, { backgroundColor: desktopCanvas(colors) }]}
+            style={styles.content}
+            onLayout={Platform.OS !== "macos" ? undefined : ({ nativeEvent }) => {
+              const { width, height } = nativeEvent.layout;
+              if (width && height) setPane((prev) => prev?.width === width && prev.height === height ? prev : { width, height });
+            }}
+            pointerEvents={searchOpen ? "none" : "auto"}
+            accessibilityElementsHidden={searchOpen}
+            importantForAccessibility={searchOpen ? "no-hide-descendants" : "auto"}
+            {...webA11y({ hidden: searchOpen })}
+            {...(Platform.OS === "web" && { inert: searchOpen })}
           >
-            {!shown && <View style={styles.searchRow}>{searchField}</View>}
-            <SearchCommands.Provider value={searchCommand}>{searchOverlay}</SearchCommands.Provider>
+            <DocumentPaneSize.Provider value={pane}>{children}</DocumentPaneSize.Provider>
           </View>
-        )}
+          {searchOpen && (
+            <View
+              testID="desktop-search-panel"
+              style={[styles.searchPanel, { backgroundColor: desktopCanvas(colors) }]}
+            >
+              {!shown && <View style={styles.searchRow}>{searchField}</View>}
+              <SearchCommands.Provider value={searchCommand}>{searchOverlay}</SearchCommands.Provider>
+            </View>
+          )}
+        </View>
       </View>
     </View>
   );
@@ -720,5 +725,5 @@ const styles = StyleSheet.create({
     paddingRight: 10,
   },
   content: { flex: 1, minWidth: 0, minHeight: 0 },
-  searchPanel: { position: "absolute", top: 44, bottom: 0, left: 0, right: 0 },
+  searchPanel: { ...StyleSheet.absoluteFillObject },
 });

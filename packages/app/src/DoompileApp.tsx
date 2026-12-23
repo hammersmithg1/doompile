@@ -31,7 +31,7 @@ import { dayLabel, type Task } from "./library";
 import { useNoteRows } from "./NoteRows";
 import { MoveNoteSheet, useCopyNoteLink } from "./NoteTools";
 import type { NoteDrop } from "./note-order";
-import { Choice, LibraryHeader, SheetHost } from "./Controls";
+import { Choice, SheetHost } from "./Controls";
 
 const title = (note: NoteSummary) => note.dailyDate ? dayLabel(note.dailyDate) : note.title.trim() || "Без названия";
 function statusText(status?: SaveStatus, label?: string) {
@@ -122,6 +122,8 @@ function Notes({
     toggle: (id, value) => setExpanded(old => new Map(old).set(id, value)),
   });
   const [limit, setLimit] = useState(60);
+  const viewport = useWindowDimensions();
+  const inset = viewport.width < 400 * Math.max(viewport.fontScale, 1) ? 12 : 17;
   const sections = [
     { id: "favorites", label: "Избранное", notes: favorites },
     { id: "recent", label: "Недавние", notes: ordinary.filter(note => !note.favorite).slice(0, 3) },
@@ -132,22 +134,26 @@ function Notes({
   );
   return (
     <View style={s.notesPage}>
-      <LibraryHeader
-        colors={colors} title="Заметки" createLabel="Новая заметка" testID="create-note"
-        disabled={props.loading} create={() => props.onCreate()} />
       {error}
       <View style={{ flex: 1, minHeight: 0 }} ref={surface.view} collapsable={false}>
       <SwipeScrollView ref={surface.scroll} {...surface.scrollProps} testID="note-list" contentContainerStyle={s.noteContent}>
-        {props.loading ? (
-          <Text style={{ color: colors.muted }}>Загружаем заметки…</Text>
-        ) : ordinary.length === 0 ? (
-          <View style={s.empty}>
-            <Icon name="file" size={36} color={colors.muted} />
-            <Text style={[s.emptyTitle, { color: colors.text }]}>Здесь будут твои заметки</Text>
-            <Text style={[s.emptyBody, { color: colors.muted }]}>Нажми «+» вверху, чтобы создать заметку.</Text>
+        {props.loading || ordinary.length === 0 ? (
+          <View>
+            <Text accessibilityRole="header" style={{ lineHeight: 44, color: colors.text, fontSize: 17, fontWeight: "600" }}>
+              Мои заметки
+            </Text>
+            {props.loading ? (
+              <Text style={{ color: colors.muted }}>Загружаем заметки…</Text>
+            ) : (
+              <View style={s.empty}>
+                <Icon name="file" size={36} color={colors.muted} />
+                <Text style={[s.emptyTitle, { color: colors.text }]}>Здесь будут твои заметки</Text>
+                <Text style={[s.emptyBody, { color: colors.muted }]}>Нажми «+» вверху, чтобы создать заметку.</Text>
+              </View>
+            )}
           </View>
         ) : (
-          sections.map((section) => (
+          sections.map((section, index) => (
             <View key={section.id} style={!closed.has(section.id) && s.noteSection}>
               <Pressable
                 {...(section.id === "all" ? root : {})}
@@ -156,9 +162,10 @@ function Notes({
                 accessibilityState={{ expanded: !closed.has(section.id) }}
                 {...webA11y({ expanded: !closed.has(section.id) })}
                 onPress={() => toggle(section.id, setClosed)}
-                style={[s.sectionLabel, section.id === "all" && root.style]}
+                style={[s.sectionLabel, index === 0 && { marginRight: 52 }, section.id === "all" && root.style]}
               >
-                <Text style={{ color: colors.muted, fontSize: 15 }}>{section.label}</Text>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.85}
+                  style={{ color: colors.text, fontSize: 17, fontWeight: "600", flexShrink: 1 }}>{section.label}</Text>
                 <Icon
                   name="chevron-right"
                   color={colors.muted}
@@ -186,6 +193,9 @@ function Notes({
             </View>
           ))
         )}
+        <IconButton name="plus" label="Новая заметка" testID="create-note" colors={colors}
+          disabled={props.loading} onPress={() => props.onCreate()} iconColor={colors.onLime}
+          style={{ position: "absolute", right: inset, top: 8, backgroundColor: colors.lime }} />
         {props.saveStatus === "offline" && (
           <Text style={[s.offline, { color: colors.muted }]}>{statusText(props.saveStatus, props.statusLabel)}</Text>
         )}
@@ -806,6 +816,7 @@ export function DoompileApp(props: DoompileAppProps) {
             onSearchClose={closeSearch}
             onSearchChange={setSearchQuery}
             headerActions={noteActions}
+            recording={desktop && props.renderRecording?.({ dark })}
             footerStatus={<Status colors={colors} status={props.saveStatus} label={props.statusLabel} />}
             searchOverlay={searchResults}
             loading={props.loading}
@@ -813,7 +824,7 @@ export function DoompileApp(props: DoompileAppProps) {
             {workspace}
           </DesktopShell>
         )}
-        {props.renderRecording?.({ dark })}
+        {!desktop && props.renderRecording?.({ dark })}
         {feedback}
         {noteMenu && (
           <Pressable
@@ -898,8 +909,8 @@ const s = StyleSheet.create({
     maxWidth: 800,
     alignSelf: "center",
   },
-  noteContent: { paddingHorizontal: 21, paddingBottom: 36 },
-  noteSection: { marginBottom: 18 },
+  noteContent: { paddingHorizontal: 18, paddingTop: 8, paddingBottom: 36 },
+  noteSection: { marginBottom: 12 },
   sectionLabel: {
     flexDirection: "row",
     gap: 9,

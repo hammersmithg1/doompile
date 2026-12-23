@@ -1389,7 +1389,8 @@ test("Review a private import, sync once, skip duplicates and export original me
     await page.setViewportSize({ width: 1024, height: 768 });
     await expect(week).toBeVisible();
     await capture(page, info, "daily-desktop-1024");
-    await page.setViewportSize({ width: 930, height: 768 });
+    const chrome = 1024 - Math.round((await id("daily-columns").boundingBox())!.width);
+    await page.setViewportSize({ width: chrome + 679, height: 768 });
     await expect(week).toBeHidden();
     await id("desktop-toggle-sidebar").click();
     await expect(week).toBeVisible();
