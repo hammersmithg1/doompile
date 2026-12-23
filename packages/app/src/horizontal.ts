@@ -315,6 +315,12 @@ export function useHorizontalDrag({
     // the release tap even if the menu has already been visible for seconds.
     return {
       ...pan.panHandlers,
+      // Fabric checks for onAuxClick on mouse-down before allowing AppKit
+      // to open a parent menu. The capture handler above has already opened
+      // the row menu at the pointer, so consume the release only once.
+      ...(Platform.OS === "macos" && onSecondary ? {
+        onAuxClick: (event: { stopPropagation(): void }) => event.stopPropagation(),
+      } : {}),
       onTouchEnd: () => {
         if (axis.current !== "drag" && axis.current !== "row") end(true);
       },
