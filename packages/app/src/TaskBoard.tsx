@@ -30,7 +30,8 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
   const [page, setPage] = useState(0);
   const [limits, setLimits] = useState({ todo: 30, doing: 30, done: 30 });
   const desktop = useDesktop();
-  const narrow = width < (desktop ? 646 : 716);
+  // Leave the full status, count and add button legible at the split.
+  const narrow = width < 716;
   const gutter = desktop ? 28 : inset;
   const reduce = useReducedMotion();
   // A small Mac window should still show the next drop target. A phone
@@ -38,6 +39,7 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
   const column = narrow
     ? desktop ? Math.max(178, Math.floor((width - 2 * gutter - gap) / 2)) : Math.floor(width * .79)
     : (width - 2 * gutter - 2 * gap) / 3;
+  const compactHeading = desktop && column < 214;
   const stride = column + gap;
   const groups = useMemo(() => {
     const result: Record<TaskStatus, Task[]> = { todo: [], doing: [], done: [] };
@@ -193,13 +195,14 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
                   style={[s.column, desktop && { borderRadius: 12 }, { width: column, backgroundColor: over ? colors.limeSoft : desktop ? desktopPanel(colors) : colors.sidebar,
                     borderColor: over ? colors.accent : "transparent" },
                     Platform.OS === "web" && narrow && ({ scrollSnapAlign: index === 2 ? "end" : "start", scrollMarginInline: inset } as never)]}>
-                  {(!narrow || desktop) && <View style={[s.heading, desktop && { minHeight: 42, paddingRight: 6 }]}>
-                    {status === "done" ? <Icon name="circle-check" color={colors.accent} size={16} /> :
+                  {(!narrow || desktop) && <View style={[s.heading, desktop && { minHeight: 42, paddingRight: 6 },
+                    compactHeading && { paddingLeft: 9, paddingRight: 4, gap: 3 }]}>
+                    {!compactHeading && (status === "done" ? <Icon name="circle-check" color={colors.accent} size={16} /> :
                       <View style={{ borderColor: status === "doing" ? colors.link : colors.muted,
                         borderRadius: 7, borderWidth: 1.5, width: 14, height: 14, alignItems: "center", justifyContent: "center" }}>
                         {status === "doing" && <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.link }} />}
-                      </View>}
-                    <Text numberOfLines={1} style={{ color: colors.text, marginRight: 1, fontSize: desktop ? 14 : 15,
+                      </View>)}
+                    <Text numberOfLines={1} style={{ color: colors.text, marginRight: 1, fontSize: compactHeading ? 13 : desktop ? 14 : 15,
                       letterSpacing: -.2, fontWeight: "600", flexShrink: 1 }}>{taskStates[status]}</Text>
                     <Text testID={"board-count-" + status} style={{ color: colors.muted, fontSize: 13 }}>{rows.length}</Text>
                     <View style={{ flex: 1 }} />

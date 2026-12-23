@@ -999,6 +999,9 @@ function Day({
   const [showBody, setShowBody] = useState(false);
   const previewBody = longBody && !showBody;
   const wide = !plan;
+  // The placeholder is an editor creation option. Keep the same instance and
+  // selection when resizing a desktop window through the split or phone layout.
+  const bodyPlaceholder = useRef(desktop ? "Мысли и итоги дня…" : "Заметка дня…").current;
   const emptyPlan = plan && !plan.taskInput && !plan.tasks.length && !plan.agenda.on(date).length;
   const trash = repository.getSnapshot().trash;
   const captures = useMemo(() => {
@@ -1120,8 +1123,7 @@ function Day({
                 if (caret.focused) setShowBody(true);
                 if (bodyAnchor.current) onCaret(date, bodyAnchor.current, caret);
               },
-              // Keep the frame, focus and selection alive across the split layout.
-              placeholder: "Заметка дня…",
+              placeholder: bodyPlaceholder,
               onChange: (content) => repository.updateDailyBody(date, content),
             })}
           </View>

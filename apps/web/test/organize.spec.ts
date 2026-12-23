@@ -489,9 +489,13 @@ test("A narrow desktop board keeps both drop targets and the last column after r
   await id("nav-tasks").click();
   await id("tasks-view-board").click();
   await page.setViewportSize({ width: 900, height: 660 });
-  await page.getByRole("separator").first().press("End");
   const visible = (column: string) => expect(id("column-" + column)).toBeInViewport({ ratio: .99 });
+  const heading = id("column-todo").getByText("К выполнению", { exact: true });
   await expect(id("next-columns")).toBeVisible();
+  await expect.poll(() => heading.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole("separator").first().press("End");
+  await expect(id("next-columns")).toBeVisible();
+  await expect.poll(() => heading.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await expect(id("board-count-doing")).toHaveCount(1);
   await visible("todo");
   await visible("doing");
