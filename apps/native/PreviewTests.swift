@@ -5057,11 +5057,17 @@ final class PreviewTests: XCTestCase {
             waitForSaved()
             return String(tab.identifier.dropFirst("desktop-tab-".count))
         }
-        let a = "Спринт мая", b = "Спринт июня"
+        var a = "Спринт 2"
+        let b = "Спринт 13"
         let first = writeNote(a)
+        app.typeKey(.leftArrow, modifierFlags: [])
         let second = writeNote(b)
         XCTAssertNotEqual(first, second)
         app.typeKey(.tab, modifierFlags: [.control, .shift])
+        assertDocument(a)
+        // Resume at the exact caret in the first note without clicking.
+        enter("1", in: document())
+        a = "Спринт 12"
         assertDocument(a)
         app.typeKey(.tab, modifierFlags: .control)
         assertDocument(b)
@@ -5117,7 +5123,13 @@ final class PreviewTests: XCTestCase {
 
     func testNavigationPreview() {
         resetWorkspaceAfterTest = true
+#if os(iOS)
+        // 172 s with cleanup on 51319633755. A cold keyboard AX snapshot
+        // alone took another 14.3 s on 51402707723 after the theme switch.
+        executionTimeAllowance = 210
+#else
         executionTimeAllowance = 180
+#endif
         launch(dark: false, reset: true)
 #if os(macOS)
         require(control("create-note"), "the sidebar Create note button")
@@ -5369,8 +5381,8 @@ final class PreviewTests: XCTestCase {
         require(control("create-note"), "Notes after closing the profile tab")
         assertHidden("nav-profile")
         control("nav-search").tap()
-        let search = control("search-input")
-        require(search, "the expanded navigation search input")
+        let search = app.textFields.matching(identifier: "search-input").firstMatch
+        require(search, "the expanded navigation search input", timeout: 25)
         XCTAssertFalse(control("open-preferences").exists)
         capture("preview-navigation-empty-search-dark")
         enter("заметка", in: search)

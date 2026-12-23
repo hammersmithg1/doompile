@@ -156,13 +156,13 @@ test('desktop tabs keep independent documents, undo and durable content when clo
   await page.getByTestId(`desktop-tab-${documents[0].id}`).click();
   await expect(noteEditor(page).locator('p').first()).toHaveText('Первое независимое изменение');
   await expect(firstFrame).toHaveAttribute('srcdoc', originalHTML!);
-  await noteEditor(page).focus();
-  await noteEditor(page).press('ControlOrMeta+z');
+  await expect(noteEditor(page)).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+z');
   await expect(noteEditor(page).locator('p').first()).toHaveText(documents[0].body);
   await savedBody(page, documents[0], documents[0].body);
   await page.getByTestId(`desktop-tab-${documents[1].id}`).click();
-  await noteEditor(page).focus();
-  await noteEditor(page).press('ControlOrMeta+z');
+  await expect(noteEditor(page)).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+z');
   await expect(noteEditor(page).locator('p').first()).toHaveText(documents[1].body);
   await savedBody(page, documents[1], documents[1].body);
   await page.screenshot({ path: info.outputPath('desktop-independent-tabs.png') });

@@ -7,7 +7,7 @@ import { TaskActions, taskCheckInset } from "./PlanActions";
 import { CollapsingRows } from "./CollapsingRows";
 import { deadline, Segment, TaskCheck, TaskSheet } from "./TaskProperties";
 import { Action, Choice, controls, Field, Sheet } from "./Controls";
-import { CreateButton, haptic, Icon, IconButton, useDesktop, webA11y } from "./Ui";
+import { CreateButton, haptic, Icon, IconButton, useDesktop, useListAction, webA11y } from "./Ui";
 import { desktopCanvas, type AppColors } from "./theme";
 import {
   dayLabel,
@@ -92,11 +92,14 @@ export function SearchResults({
       .sort(taskOrder);
   }, [scope, tasks, deferred, rows]);
   const total = items.length + matchingTasks.length;
+  // A recent row can already be the requested hit while the mobile list
+  // is catching up. Navigate with the live query, even on an immediate tap.
+  const openResult = useListAction((id: string) => onOpen(id, { query }));
   // Reset position on input, not on the later mobile results render. If
   // recent rows already match, the user can be scrolling them by then.
   const cursor = useSearchCursor(query, scope, Math.min(total, limit), index => {
     if (scope === "tasks") actions.open(matchingTasks[index]);
-    else onOpen(items[index].note.id, { query: deferred });
+    else openResult(items[index].note.id);
   });
   useEffect(() => {
     setLimit(40);
@@ -172,7 +175,7 @@ export function SearchResults({
                   : types.has("voice")
                     ? "mic"
                     : "file";
-          const open = () => onOpen(note.id, { query: deferred });
+          const open = () => openResult(note.id);
           const stamp = day ? "Заметка дня" : plan ? dayLabel(plan.date) + " · " + plan.time
             : dayLabel(localDateKey(new Date(note.updatedAt)));
           const render = (control: React.ComponentProps<typeof Pressable>) => (

@@ -1216,6 +1216,11 @@ test("Task, search and filed messages open their own blocks inside a long docume
   if (mobile) {
     await id("back-to-notes").click();
     await id("nav-search").click();
+  } else {
+    // A hit in a previously focused tab must reveal the match without
+    // resuming the old caret, which may be many screens away.
+    await editor.focus();
+    await expect(editor).toBeFocused();
   }
   const input = id(mobile ? "search-input" : "desktop-search-input");
   await input.click();

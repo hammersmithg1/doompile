@@ -80,14 +80,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.center()
         self.window = window
         createMenu()
-        // Menus and popovers can be open while the first responder still
-        // belongs to a WKWebView. Preserve Escape for native text input too.
+        // A focused web editor may handle backtab before the menu sees it.
+        // Own only Control-Tab and Control-Shift-Tab in the document window.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let window = self?.window, event.window === window,
-                  !event.isARepeat, event.keyCode == 53,
-                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
-            else { return event }
-            InboxRoutes.shared.onOpen?("escape")
+            guard let window = self?.window, event.window === window else { return event }
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 48, modifiers == .control || modifiers == [.control, .shift] {
+                InboxRoutes.shared.open(modifiers.contains(.shift) ? "previous-tab" : "next-tab")
+                return nil
+            }
+            // Menus can be open while the first responder still belongs
+            // to a WKWebView. Let native controls process Escape too.
+            if event.keyCode == 53, modifiers.isEmpty, !event.isARepeat {
+                InboxRoutes.shared.onOpen?("escape")
+            }
             return event
         }
         if !arguments.contains("--doompile-review"), !isUITesting, Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {

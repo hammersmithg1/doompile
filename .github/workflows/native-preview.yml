@@ -343,6 +343,7 @@ jobs:
             # Run 51313979761 completed the board at 161 s and was still
             # cleaning its fixture at 187 s. Respect its 240 s XCTest budget.
             ios/daily|ios/both|ios/context|ios/integrations|ios/library|ios/organize) maximum=240 ;;
+            ios/navigation) maximum=210 ;;
             *) maximum=180 ;;
           esac
           filters=()

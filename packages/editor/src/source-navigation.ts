@@ -4,7 +4,7 @@ import './bridge';
 /** Scroll the editor's viewport without touching its content, undo history,
  * text selection or the on-screen keyboard. Media updates can arrive before
  * the native view has an active viewport, and often arrive more than once. */
-export function installSourceNavigation(editor: Editor, active: () => boolean) {
+export function installSourceNavigation(editor: Editor, active: () => boolean, onReveal: () => void) {
   const scroller = document.querySelector<HTMLElement>('.editor-scroll')!;
   let last: string | undefined;
   let frame = 0;
@@ -29,6 +29,7 @@ export function installSourceNavigation(editor: Editor, active: () => boolean) {
     const rect = element.getBoundingClientRect();
     if (!rect.height) return;
     last = target.key;
+    onReveal();
     // Leave context above the match and room for the bottom toolbar.
     const top = rect.top - scroller.getBoundingClientRect().top;
     scroller.scrollTop += top - scroller.clientHeight * 0.32;

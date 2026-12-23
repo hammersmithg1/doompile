@@ -219,7 +219,17 @@ function applyDocumentPatch(payload: DocumentMediaPatch | undefined) {
   if (tr.docChanged) editor.view.dispatch(tr.setMeta('addToHistory', false));
   else reportChange(editor); // A removed target stays removed, but still ACKs.
 }
+// A tab can become inert (and lose focus) before its activity message.
+// Keep track of the last control used inside each full document. Returning
+// to text restores ProseMirror's selection without another click.
+let editingText = false;
+if (!readOnly && !options.embedded && !options.collapseDraft) {
+  document.addEventListener('focusin', event => {
+    if (active && event.target !== document.body) editingText = event.target === editor.view.dom;
+  });
+}
 function setActive(next: boolean) {
+  const resume = !active && next && editingText && document.documentElement.dataset.desktop === 'true';
   active = next;
   window.__DOOMPILE_ACTIVE__ = active;
   document.documentElement.dataset.active = String(active);
@@ -232,6 +242,7 @@ function setActive(next: boolean) {
   }
   // Changing interaction leaves the document, selection and undo history intact.
   editor.setEditable(!readOnly && active, false);
+  if (resume && document.activeElement === document.body) editor.view.focus();
 }
 window.addEventListener('message', event => {
   if (event.source !== window.parent) return;
@@ -258,7 +269,13 @@ setActive(active);
 const resumeDraft = Boolean(window.__DOOMPILE_AUTOFOCUS__ && editor.state.doc.attrs.inboxOriginId);
 if (!readOnly && !options.embedded) {
   installEndTap(editor, resumeDraft);
-  installSourceNavigation(editor, () => active);
+  installSourceNavigation(editor, () => active, () => {
+    // Following an explicit search hit or task takes priority over a tab's
+    // old caret. Typing there could edit text far outside the viewport.
+    if (!editingText || document.documentElement.dataset.desktop !== 'true') return;
+    editingText = false;
+    if (editor.view.hasFocus()) editor.view.dom.blur();
+  });
 }
 const dismissMention = !readOnly && !options.embedded
   ? installMentions(editor, action => { if (active) send({ type: 'note-action', documentToken, ...action }); })
