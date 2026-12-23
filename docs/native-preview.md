@@ -160,7 +160,8 @@ xcresult. Холодный запуск симулятора может заня
 один сценарий и найди задержку по журналу. Сохрани общий лимит и пригодный кэш.
 
 - По умолчанию XCTest отводит тесту 120 с. Верхний предел обычно 180 с. На iOS
-  для `daily`, `context`, `integrations`, `library` и `both` он равен 240 с, для `history`, `meeting` и `photo` — 300 с.
+  для `daily`, `context`, `integrations`, `library`, `organize` и `both` он равен 240 с,
+  для `navigation` — 210 с, для `history`, `meeting` и `photo` — 300 с.
   В [проверке фото](https://github.com/hammersmithg1/doompile/actions/runs/50976574522)
   отправка с перезапуском и очисткой заняла 198 с при холодном запуске.
   В [сценарии с двумя отменами](https://github.com/hammersmithg1/doompile/actions/runs/50980486217)
@@ -173,6 +174,17 @@ xcresult. Холодный запуск симулятора может заня
   календарь с системным запросом доступа и очисткой занял 178,5 с. Поиск по
   псевдониму после перезапуска с очисткой занял 168,8 с ещё до проверки перехода.
   Индивидуальные бюджеты заданы в Swift. Очистка данных входит в бюджет.
+  Для [доски](https://github.com/hammersmithg1/doompile/actions/runs/51313979761) и
+  [переходов из черновика](https://github.com/hammersmithg1/doompile/actions/runs/51334933545)
+  лимит в 180 с прерывал очистку. С лимитом в 240 с повторные проверки
+  [доски и дерева](https://github.com/hammersmithg1/doompile/actions/runs/51344171419)
+  заняли 125 и 146 с, а [двух сценариев Daily](https://github.com/hammersmithg1/doompile/actions/runs/51341998854)
+  — 157 и 210 с. Общий лимит шага остался прежним.
+  Навигация на iOS с тремя возвратами в профиль и очисткой заняла
+  [172 с](https://github.com/hammersmithg1/doompile/actions/runs/51319633755).
+  В [проверке после смены темы](https://github.com/hammersmithg1/doompile/actions/runs/51402707723)
+  один запрос к дереву доступности занял 14,3 с. В этом сценарии тест ждёт
+  именно текстовое поле и оставляет время на ввод и очистку. [Повторная проверка](https://github.com/hammersmithg1/doompile/actions/runs/51431310138) заняла 155 с.
   В [первом прогоне Daily](https://github.com/hammersmithg1/doompile/actions/runs/49110660313)
   последний кадр был готов через 162 с, очистка завершилась через 193 с.
   В [повторном](https://github.com/hammersmithg1/doompile/actions/runs/49114016492) замеры составили 173 и 205 с.
