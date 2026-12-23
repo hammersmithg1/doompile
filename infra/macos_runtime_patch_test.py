@@ -43,6 +43,14 @@ class MacOSRuntimePatchTests(unittest.TestCase):
         self.source = runtime / patcher.SOURCE_PATH
         self.original = self.originals[self.source]
 
+    def test_fabric_single_line_fields_keep_the_caret_on_one_line(self):
+        self.assertTrue(patcher.patch_macos_runtime(self.root))
+        field = self.root / "node_modules/react-native-macos" / patcher.SINGLE_LINE_FIELD
+        body = field.read_bytes().split(b"- (instancetype)initWithFrame:", 1)[1].split(b"return self;", 1)[0]
+        self.assertIn(b"self.cell.scrollable = YES;", body)
+        self.assertIn(b"self.cell.usesSingleLineMode = YES;", body)
+        self.assertNotIn(b"usesSingleLineMode", self.source.read_bytes())
+
     def test_pinned_source_patch_preserves_line_endings_and_is_idempotent(self):
         self.assertTrue(patcher.patch_macos_runtime(self.root))
         result = self.source.read_bytes()

@@ -3,16 +3,17 @@ import { randomUUID } from 'node:crypto';
 import { editorFrame, noteAction, noteEditor, restoreFromTrash } from './editor-helpers';
 
 type DocumentFixture = { id: string; title: string; body: string };
-const test = base.extend<{ documents: DocumentFixture[] }>({
-  documents: async ({ page }, use, info) => {
+const test = base.extend<{ documents: DocumentFixture[]; documentCount: number }>({
+  documentCount: [2, { option: true }],
+  documents: async ({ page, documentCount }, use, info) => {
     const runtimeErrors: string[] = [];
     page.on('pageerror', error => runtimeErrors.push(error.message));
     await page.request.post('/api/auth/development?fixture=' + randomUUID());
     expect((await (await page.request.get('/api/v2/notes')).json()).notes).toEqual([]);
-    const documents = [1, 2].map(index => ({
+    const documents = Array.from({ length: documentCount }, (_, index) => ({
       id: randomUUID(),
-      title: `Вкладка ${index} ${info.project.name} ${randomUUID().slice(0, 6)}`,
-      body: `Исходный текст документа ${index}`,
+      title: `Вкладка ${index + 1} ${info.project.name} ${randomUUID().slice(0, 6)}`,
+      body: `Исходный текст документа ${index + 1}`,
     }));
     const now = new Date().toISOString();
     for (const document of documents) {
@@ -60,6 +61,58 @@ async function openDocument(page: Page, document: DocumentFixture) {
   await expect(page.getByTestId(`desktop-tab-${document.id}`)).toHaveAttribute('aria-selected', 'true');
   await expect(noteEditor(page).locator('h1')).toHaveText(document.title);
 }
+
+test.describe('many desktop documents', () => {
+  test.use({ documentCount: 6 });
+
+  test('the section, current document and create stay reachable when tabs overflow', async ({ page, documents }, info) => {
+    await page.setViewportSize({ width: 1024, height: 720 });
+    await page.goto('/doompile');
+    for (const document of documents) await openDocument(page, document);
+    const allTabs = page.getByTestId('desktop-all-tabs');
+    const active = page.locator('[data-testid^="desktop-tab-"][aria-selected="true"]');
+    const first = documents[0];
+    const last = documents.at(-1)!;
+    const expectStrip = async (id: string) => {
+      await expect(active).toHaveAttribute('data-testid', `desktop-tab-${id}`);
+      for (const control of ['desktop-section-tab', `desktop-tab-${id}`, `desktop-close-tab-${id}`, 'desktop-new-tab']) {
+        await expect(page.getByTestId(control)).toBeInViewport({ ratio: 1 });
+      }
+    };
+    await expectStrip(last.id);
+    await expect(allTabs).toBeVisible();
+    await allTabs.click();
+    await expect(page.locator('[data-testid^="desktop-switch-"]')).toHaveCount(documents.length);
+    const button = (await allTabs.boundingBox())!;
+    const menu = page.getByRole('dialog', { name: /Все вкладки/ });
+    await expect(menu.locator('..')).toHaveCSS('opacity', '1');
+    // The trigger can sit on a half-pixel while the popover snaps to the CSS pixel grid.
+    await expect.poll(async () => Math.abs((await menu.boundingBox())!.y - button.y - button.height - 4))
+      .toBeLessThanOrEqual(1);
+    await expect.poll(async () => {
+      const box = (await menu.boundingBox())!;
+      return Math.abs(box.x + box.width - button.x - button.width);
+    }).toBeLessThan(2);
+    await page.screenshot({ path: info.outputPath('desktop-all-tabs.png') });
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId(`desktop-switch-${first.id}`)).toBeHidden();
+    await expectStrip(last.id);
+    await allTabs.click();
+    await page.getByTestId(`desktop-switch-${first.id}`).click();
+    await expectStrip(first.id);
+    await expect(noteEditor(page).locator('p').first()).toHaveText(first.body);
+    await page.setViewportSize({ width: 900, height: 660 });
+    await expectStrip(first.id);
+    await page.getByTestId(`desktop-close-tab-${first.id}`).click();
+    await expectStrip(documents[1].id);
+    await page.setViewportSize({ width: 1560, height: 900 });
+    await expect(allTabs).toBeHidden();
+    await expect(page.locator('[data-testid^="desktop-tab-"]')).toHaveCount(documents.length - 1);
+    await expectStrip(documents[1].id);
+    await page.getByTestId('desktop-section-tab').click();
+    await expect(page.getByTestId('daily-composer')).toBeVisible();
+  });
+});
 
 async function replaceBody(page: Page, text: string) {
   const editor = noteEditor(page);

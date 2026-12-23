@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import designTokens from '../../../packages/design/tokens.json';
-import { noteAction, openNotes, editFirstLine, editorFrame, noteEditor, selectText, requestNoteDeletion, restoreFromTrash } from './editor-helpers';
+import { noteAction, openNotes, expectSettledMobilePage, editFirstLine, editorFrame, noteEditor, selectText, requestNoteDeletion, restoreFromTrash } from './editor-helpers';
 import { isolated } from './isolated';
 
 async function setTheme(page: Page, theme: 'light' | 'dark', selectedEditor = false) {
@@ -17,6 +17,7 @@ isolated('one document: selection formatting, persistence, long first line, conf
   await page.goto('/doompile'); await openNotes(page);
   await expect(page.getByTestId('doompile-app')).toBeVisible();
   const capture = async (name: string) => { const path = info.outputPath(`${name}.png`); await page.screenshot({ path, fullPage: true }); await info.attach(name, { path, contentType: 'image/png' }); };
+  if (info.project.name === 'iphone') await expectSettledMobilePage(page, 'notes');
   await capture('list-light');
   await page.getByTestId('create-note').click();
   const createdNoteId = await page.locator('iframe[title="Редактор заметки"]:visible').getAttribute('data-note-id');

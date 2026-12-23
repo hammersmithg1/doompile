@@ -1,4 +1,8 @@
-"""Repair the pinned macOS multiline input and image rendering.
+"""Repair the pinned macOS text inputs and image rendering.
+
+Fabric constructs RCTUITextField directly, bypassing RCTSinglelineTextInputView.
+Apply the same two single-line settings at construction so long search queries
+scroll with the caret instead of wrapping in a fixed-height field.
 
 React Native macOS 0.83.0 initializes RCTWrappedTextView with a legacy vertical
 scroller. Fabric does not expose its hideVerticalScrollIndicator property, so
@@ -338,6 +342,12 @@ ACCESSIBLE_INPUT_REPLACEMENTS = (
     (RESPONDER_ENABLED, RESPONDER_ACCESSIBILITY),
 )
 
+SINGLE_LINE_FIELD = Path("Libraries/Text/TextInput/Singleline/RCTUITextField.mm")
+FIELD_BORDER = b"    [self setBordered:NO];"
+SINGLE_LINE_SETUP = b"""
+    self.cell.scrollable = YES;
+    self.cell.usesSingleLineMode = YES;"""
+
 PATCHES = (
     {
         "path": SOURCE_PATH,
@@ -406,6 +416,12 @@ PATCHES = (
         "upstream": "e6ee2fdef9b65ece5b9d31f7f617f24650673b1fe1a6079c0ab6259dec2e4cec",
         "patched": "daabc12323c59b3080fccdb6a72a17300a207308fd92d30b6981c9e8827eb840",
         "replacements": ((RECYCLE_IMAGE, RECYCLE_ICON),),
+    },
+    {
+        "path": SINGLE_LINE_FIELD,
+        "upstream": "13f53b25f22939897caf3138f763ee860aecd54094f3a3cef5406127c9b37622",
+        "patched": "d501ce03c7aabb26750ac14096735f91055179be05311518d257e84508b823ac",
+        "replacements": ((FIELD_BORDER, FIELD_BORDER + SINGLE_LINE_SETUP),),
     },
 )
 

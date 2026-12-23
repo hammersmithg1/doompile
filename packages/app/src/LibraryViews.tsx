@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent, ScrollView } from "react-native";
+import { Keyboard, Pressable, StyleSheet, Text, View, useWindowDimensions, ScrollView } from "react-native";
 import { addDays, dailyNoteDate, localDateKey } from "./daily";
 import { useSearchCursor } from "./SearchCursor";
 import { SwipeScrollView } from "./SwipeActions";
@@ -461,7 +461,9 @@ export function TaskPanel({
   const viewport = useWindowDimensions();
   const desktop = useDesktop();
   const [panelWidth, setPanelWidth] = useState(0);
-  const [anchor, setAnchor] = useState<{ x: number; y: number }>();
+  const filterButton = useRef<View>(null);
+  const groupingButton = useRef<View>(null);
+  const [anchor, setAnchor] = useState(filterButton);
   const firstView = useRef(memory.filters).current;
   const restoredQuery = useRef(!!firstView?.query);
   const scroll = useRef<ScrollView>(null);
@@ -616,10 +618,9 @@ export function TaskPanel({
     </View>
   );
   const filtered = filters || hasFilters || (!board && byNote);
-  const openFilters = (event: GestureResponderEvent) => {
+  const openFilters = (button: typeof filterButton) => {
     Keyboard.dismiss();
-    const { pageX, pageY } = event.nativeEvent;
-    setAnchor(desktop && pageX && pageY ? { x: pageX, y: pageY } : undefined);
+    setAnchor(button);
     setFilters(true);
   };
   const views = (
@@ -681,9 +682,9 @@ export function TaskPanel({
           onPress={() => { restoredQuery.current = false; setSearch(!search); setQuery(""); }}
         />
         {desktop ? (
-          <Pressable testID="task-filters" accessibilityRole="button" accessibilityLabel="Фильтры и группировка"
+          <Pressable ref={filterButton} testID="task-filters" accessibilityRole="button" accessibilityLabel="Фильтры и группировка"
             accessibilityState={{ expanded: filters }} {...webA11y({ expanded: filters })}
-            onPress={openFilters}
+            onPress={() => openFilters(filterButton)}
             style={({ pressed }) => [controls.row, { borderRadius: 8, paddingHorizontal: 10, gap: 6, minHeight: 34,
               backgroundColor: filtered ? colors.limeSoft : pressed ? colors.tool : "transparent",
               borderColor: filtered ? colors.limeSoft : colors.line, borderWidth: 1 }]}>
@@ -693,7 +694,7 @@ export function TaskPanel({
         ) : (
           <>
             <IconButton name="list-filter" label="Фильтры и группировка" testID="task-filters"
-              colors={colors} active={filtered} onPress={openFilters} />
+              colors={colors} active={filtered} onPress={() => openFilters(filterButton)} />
             <IconButton name="plus" label="Новая задача" testID="new-task" colors={colors}
               disabled={!repository.getSnapshot().ready} onPress={() => add("todo")}
               style={{ backgroundColor: colors.lime }} iconColor={colors.onLime} />
@@ -704,8 +705,8 @@ export function TaskPanel({
         {search && !inlineQuery && <View style={{ marginBottom: 6 }}>{queryField}</View>}
         {!board && <View style={[desktop && { flexDirection: "row", alignItems: "center", gap: 10 }]}>
           {statuses}
-          {byNote && <Pressable accessibilityRole="button" testID="grouping-summary"
-            accessibilityLabel="Группировка по заметке" onPress={openFilters}
+          {byNote && <Pressable ref={groupingButton} accessibilityRole="button" testID="grouping-summary"
+            accessibilityLabel="Группировка по заметке" onPress={() => openFilters(groupingButton)}
             style={[controls.row, { minHeight: desktop ? 34 : 44, flexShrink: 1, gap: 4 }]}>
             <Icon name="folder" size={16} color={colors.muted} />
             <Text numberOfLines={1} style={{ fontSize: 13, flexShrink: 1, color: colors.muted }}>По заметке</Text>
@@ -827,7 +828,7 @@ export function TaskPanel({
           }} />
       )}
       {active && filters && !pick && (
-        <Sheet colors={colors} title={board ? "Фильтры" : "Настройки списка"} anchor={anchor} close={closeFilters}>
+        <Sheet colors={colors} title={board ? "Фильтры" : "Настройки списка"} anchor={desktop ? anchor : undefined} close={closeFilters}>
           {board ? statuses : (
             <>
               <Text style={[controls.caption, { color: colors.muted }]}>Группировка</Text>

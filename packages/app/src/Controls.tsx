@@ -10,6 +10,7 @@ import {
   useState,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   Animated,
@@ -109,7 +110,7 @@ function Panel({
   close: () => void;
   footer?: ReactNode;
   menu?: RowMenu;
-  anchor?: RowMenu["point"];
+  anchor?: RefObject<View | null>;
   desktopWidth?: number;
 }) {
   const { width } = useWindowDimensions();
@@ -122,23 +123,30 @@ function Panel({
   const plane = useRef<View>(null);
   const [frame, setFrame] = useState<DropBox>();
   const [size, setSize] = useState<{ width: number; height: number }>();
-  const point = menu?.point ?? (desktop ? anchor : undefined);
+  const [button, setButton] = useState<DropBox>();
+  const trigger = desktop && anchor;
+  // Keyboard activation has no pointer coordinates. Open from the edge
+  // of the control and measure it again if the containing window resizes.
+  const point = menu?.point ?? (trigger && button ?
+    { x: button.x + button.width, y: button.y + button.height } : undefined);
   const anchored = point && frame && size;
   let position;
   if (point && frame && size) {
-    const y = point.y - frame.y - inset;
+    const y = point.y - frame.y - (trigger ? 0 : inset);
+    const above = y - (trigger && button ? button.height : 0);
     const below = frame.height - y;
     const gap = desktop ? 4 : 26;
-    const top = below >= size.height + gap + 12 || below >= y ? y + gap : y - size.height - gap;
+    const top = below >= size.height + gap + 12 || below >= above ? y + gap : above - size.height - gap;
     position = {
       position: "absolute" as const,
+      ...(trigger && { maxHeight: Math.max(140, Math.max(above, below) - gap - 12) }),
       top: Math.max(10, Math.min(top, frame.height - size.height - 10)),
-      left: Math.max(10, Math.min(point.x - frame.x - (anchor ? size.width - 24 : desktop ? 4 : size.width / 2), frame.width - size.width - 10)),
+      left: Math.max(10, Math.min(point.x - frame.x - (trigger ? size.width : desktop ? 4 : size.width / 2), frame.width - size.width - 10)),
     };
   }
   const reduce = useReducedMotion();
   const [appear] = useState(() => new Animated.Value(menu && !reduce ? 0 : 1));
-  const ready = !point || !!anchored;
+  const ready = (!point && !trigger) || !!anchored;
   useLayoutEffect(() => {
     if (!ready || !menu) return;
     if (reduce) return appear.setValue(1);
@@ -260,9 +268,13 @@ function Panel({
     <Animated.View
       ref={plane}
       pointerEvents={held ? "none" : "auto"}
-      onLayout={point ? () => plane.current?.measure((_x, _y, width, height, x, y) => {
-        setFrame({ x, y, width, height });
-      }) : undefined}
+      onLayout={point || trigger ? () => {
+        plane.current?.measure((_x, _y, width, height, x, y) => setFrame({ x, y, width, height }));
+        if (trigger) {
+          if (!trigger.current) return close();
+          trigger.current.measure((_x, _y, width, height, x, y) => setButton({ x, y, width, height }));
+        }
+      } : undefined}
       style={[
         StyleSheet.absoluteFill,
         { zIndex: 50, alignItems: "center", justifyContent: menu || wide ? "center" : "flex-end" },
@@ -282,7 +294,7 @@ function Panel({
       <View
         ref={dialog}
         testID={menu ? "row-menu" : undefined}
-        onLayout={point ? e => {
+        onLayout={point || trigger ? e => {
           const { width, height } = e.nativeEvent.layout;
           setSize(old => old?.width === width && old.height === height ? old : { width, height });
         } : undefined}

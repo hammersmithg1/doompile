@@ -258,6 +258,13 @@ test("The board and list use one set of tasks, support lateral drag, create in s
   await id("save-task").click();
   await expect(id("board-count-doing")).toHaveText("3");
   await id("task-filters").click();
+  if (!mobile) {
+    const trigger = (await id("task-filters").boundingBox())!;
+    const dialog = page.getByRole("dialog", { name: "Фильтры" });
+    await expect(dialog.locator("..")).toHaveCSS("opacity", "1");
+    await expect.poll(async () => (await dialog.boundingBox())?.y ?? 0).toBeCloseTo(trigger.y + trigger.height + 4, 0);
+    await shot(page, info, "board-filters");
+  }
   await id("filter-by-folder").click();
   await id("facet-" + project).click();
   await expect(id("board-count-doing")).toHaveText("2");

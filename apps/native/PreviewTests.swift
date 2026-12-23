@@ -3918,7 +3918,9 @@ final class PreviewTests: XCTestCase {
     /// real, so the gap, the caret and the command rows can be reviewed together.
     func testDailyComposerPreview() {
 #if os(iOS)
-        executionTimeAllowance = 180
+        // The cold path reached the final empty-tree assertion at 181.5s
+        // on a hosted simulator. Include the same-owner reset in this case.
+        executionTimeAllowance = 240
 #endif
         resetWorkspaceAfterTest = true
         launch(dark: false, reset: true)

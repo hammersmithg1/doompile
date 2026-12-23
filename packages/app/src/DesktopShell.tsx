@@ -4,7 +4,6 @@ import {
   PanResponder,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -15,12 +14,12 @@ import {
 } from "react-native";
 import { desktopCanvas, type AppColors } from "./theme";
 import type { NoteSummary } from "./types";
-import type { AppPage, OpenDocumentTab } from "./navigation";
+import { tabLayout, type AppPage, type OpenDocumentTab } from "./navigation";
 import { useNoteRows } from "./NoteRows";
 import { SwipeScrollView } from "./SwipeActions";
 import { SearchCommands, type SearchCommand } from "./SearchCursor";
 import { type NoteCommands } from "./NoteActions";
-import { Choice } from "./Controls";
+import { Action, Choice, Sheet } from "./Controls";
 import { DocumentPaneSize } from "./OpeningText";
 import { commandKey, hint, Icon, IconButton, useHover, useListAction, webA11y } from "./Ui";
 
@@ -188,6 +187,102 @@ const NoteTree = memo(
         }))),
 );
 
+function DocumentTabs({
+  documents, activePage, selectedNoteId, searchOpen, colors, loading, onSelectNote, onCloseNote, onSection, createNote,
+}: Pick<DesktopShellProps, "documents" | "activePage" | "selectedNoteId" | "searchOpen" | "colors" |
+  "loading" | "onSelectNote" | "onCloseNote"> & { onSection: () => void; createNote: () => void }) {
+  const [width, setWidth] = useState(0);
+  const [start, setStart] = useState(0);
+  const [menu, setMenu] = useState(false);
+  const menuButton = useRef<View>(null);
+  const [sectionIcon, sectionTitle] = sectionTabs[searchOpen ? "search" : activePage];
+  const selected = documents.findIndex(doc => doc.noteId === selectedNoteId);
+  const { compact, first, capacity, tabWidth, overflow } =
+    tabLayout(width, documents.length, selected, start);
+  // Keep the visible range stable when activating a neighbour. All documents
+  // stay mounted in their own panes, including the ones in the overflow menu.
+  useLayoutEffect(() => { setStart(first); }, [first]);
+  useEffect(() => { if (!overflow) setMenu(false); }, [overflow]);
+  return (
+    <View
+      onLayout={e => setWidth(e.nativeEvent.layout.width)}
+      accessibilityRole={Platform.OS === "web" ? "tablist" : undefined}
+      accessibilityLabel="Открытые страницы"
+      style={styles.tabs}
+    >
+      <Pressable
+        {...hint(sectionTitle)}
+        accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
+        accessibilityLabel={sectionTitle}
+        accessibilityState={{ selected: searchOpen || !selectedNoteId }}
+        {...webA11y({ selected: searchOpen || !selectedNoteId })}
+        testID="desktop-section-tab"
+        onPress={onSection}
+        style={({ pressed }) => [styles.documentTab, { maxWidth: compact ? 38 : 130,
+          backgroundColor: searchOpen || !selectedNoteId || pressed ? colors.tool : "transparent",
+        }]}>
+        <Icon name={sectionIcon} color={colors.muted} size={16} />
+        {!compact && <Text testID="desktop-section-title" numberOfLines={1}
+          style={[styles.tabTitle, { color: colors.text, fontWeight: !selectedNoteId ? "600" : "400" }]}>
+          {sectionTitle}
+        </Text>}
+      </Pressable>
+      {documents.slice(first, first + capacity).map(document => {
+        const active = !searchOpen && selectedNoteId === document.noteId;
+        const title = document.title.trim() || "Без названия";
+        return (
+          <View key={document.noteId}
+            style={[styles.documentTab, styles.openTab, {
+              maxWidth: tabWidth, backgroundColor: active ? colors.tool : "transparent",
+            }]}>
+            <Pressable
+              accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
+              {...hint(title)}
+              accessibilityLabel={title}
+              accessibilityState={{ selected: active }}
+              {...webA11y({ selected: active })}
+              testID={`desktop-tab-${document.noteId}`}
+              onPress={() => onSelectNote(document.noteId)}
+              style={styles.tabSelect}
+            >
+              {tabWidth >= 148 && <Icon name={document.daily ? "calendar" : "file"}
+                size={16} color={active ? colors.text : colors.muted} />}
+              <Text numberOfLines={1} style={[styles.tabTitle, { color: colors.text, fontWeight: active ? "600" : "400" }]}>
+                {title}
+              </Text>
+            </Pressable>
+            <IconButton
+              colors={colors} name="x" size={14} label={`Закрыть вкладку ${title}`}
+              testID={`desktop-close-tab-${document.noteId}`}
+              onPress={() => onCloseNote(document.noteId)}
+              style={styles.tabClose}
+            />
+          </View>
+        );
+      })}
+      <IconButton
+        colors={colors} name="plus" label="Новая заметка"
+        size={17} testID="desktop-new-tab" disabled={loading}
+        onPress={createNote} style={styles.chromeButton}
+      />
+      {overflow && <View ref={menuButton} collapsable={false}>
+        <IconButton colors={colors} compact name="list" label="Все вкладки" testID="desktop-all-tabs"
+          active={menu} onPress={() => setMenu(true)} />
+      </View>}
+      {overflow && menu && <Sheet colors={colors} title={`Все вкладки · ${documents.length}`}
+        anchor={menuButton} close={() => setMenu(false)}>
+        {documents.map(doc =>
+          <Action key={doc.noteId} colors={colors}
+            testID={`desktop-switch-${doc.noteId}`}
+            icon={!searchOpen && doc.noteId === selectedNoteId ? "check" : doc.daily ? "calendar" : "file"}
+            label={doc.title.trim() || "Без названия"}
+            onPress={() => { setMenu(false); onSelectNote(doc.noteId); }} />
+        )}
+      </Sheet>}
+    </View>
+  );
+}
+
 export function DesktopShell({
   commands,
   colors,
@@ -226,12 +321,9 @@ export function DesktopShell({
   const pointerResize = useRef<{ id: number; x: number; width: number } | null>(null);
   const search = useRef<TextInput>(null);
   const searchCommand = useRef<SearchCommand | null>(null);
-  const tabScroll = useRef<ScrollView>(null);
-  const tabPositions = useRef<Record<string, number>>({});
   // A small Mac window keeps persistent navigation. Search moves into the
   // content pane instead of covering the active page with a navigation drawer.
   const shown = enabled && !compact && !collapsed;
-  const [sectionIcon, sectionTitle] = sectionTabs[searchOpen ? "search" : activePage];
   useEffect(() => {
     if (!shown || compact) pointerResize.current = null;
   }, [shown, compact]);
@@ -239,10 +331,6 @@ export function DesktopShell({
     if (!searchOpen) return;
     search.current?.focus();
   }, [searchOpen, shown, compact]);
-  useEffect(() => {
-    const x = !searchOpen && selectedNoteId ? tabPositions.current[selectedNoteId] : 0;
-    if (x !== undefined) tabScroll.current?.scrollTo({ x: Math.max(0, x - 36), animated: false });
-  }, [selectedNoteId, searchOpen]);
   const resizing = useMemo(
     () =>
       PanResponder.create({
@@ -484,91 +572,15 @@ export function DesktopShell({
             },
           ]}
         >
-          <ScrollView
-            ref={tabScroll}
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            accessibilityRole={Platform.OS === "web" ? "tablist" : undefined}
-            accessibilityLabel="Открытые страницы"
-            contentContainerStyle={styles.tabs}
-            style={styles.tabScroll}
-            keyboardShouldPersistTaps="handled"
-          >
-            <Pressable
-              accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
-              accessibilityLabel={sectionTitle}
-              accessibilityState={{ selected: searchOpen || !selectedNoteId }}
-              {...webA11y({ selected: searchOpen || !selectedNoteId })}
-              testID="desktop-section-tab"
-              onPress={() => searchOpen ? search.current?.focus() : selectPage(activePage)}
-              style={({ pressed }) => [styles.documentTab, {
-                backgroundColor: searchOpen || !selectedNoteId || pressed ? colors.tool : "transparent",
-              }]}>
-              <Icon name={sectionIcon} color={colors.muted} size={16} />
-              <Text testID="desktop-section-title" numberOfLines={1}
-                style={[styles.tabTitle, { color: colors.text, fontWeight: !selectedNoteId ? "600" : "400" }]}>
-                {sectionTitle}
-              </Text>
-            </Pressable>
-            {documents.map((document) => {
-              const active = !searchOpen && selectedNoteId === document.noteId;
-              const title = document.title.trim() || "Без названия";
-              return (
-                <View
-                  key={document.noteId}
-                  onLayout={(event) => {
-                    tabPositions.current[document.noteId] = event.nativeEvent.layout.x;
-                    if (active)
-                      tabScroll.current?.scrollTo({
-                        x: Math.max(0, event.nativeEvent.layout.x - 36),
-                        animated: false,
-                      });
-                  }}
-                  style={[
-                    styles.documentTab,
-                    styles.openTab,
-                    {
-                      backgroundColor: active ? colors.tool : "transparent",
-                    },
-                  ]}
-                >
-                  <Pressable
-                    accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
-                    {...hint(title)}
-                    accessibilityLabel={title}
-                    accessibilityState={{ selected: active }}
-                    {...webA11y({ selected: active })}
-                    testID={`desktop-tab-${document.noteId}`}
-                    onPress={() => selectNote(document.noteId)}
-                    style={styles.tabSelect}
-                  >
-                    <Icon name={document.daily ? "calendar" : "file"} size={16} color={active ? colors.text : colors.muted} />
-                    <Text numberOfLines={1} style={[styles.tabTitle, { color: colors.text, fontWeight: active ? "600" : "400" }]}>
-                      {title}
-                    </Text>
-                  </Pressable>
-                  <IconButton
-                    colors={colors}
-                    name="x" size={14}
-                    label={`Закрыть вкладку ${title}`}
-                    testID={`desktop-close-tab-${document.noteId}`}
-                    onPress={() => onCloseNote(document.noteId)}
-                    style={styles.tabClose}
-                  />
-                </View>
-              );
-            })}
-            <IconButton
-              colors={colors}
-              name="plus"
-              label="Новая заметка"
-              size={17} testID="desktop-new-tab"
-              disabled={loading}
-              onPress={createNote}
-              style={styles.chromeButton}
-            />
-          </ScrollView>
-          {!searchOpen && headerActions && <View style={styles.headerActions}>{headerActions}</View>}
+          <DocumentTabs
+            documents={documents} activePage={activePage} selectedNoteId={selectedNoteId}
+            searchOpen={searchOpen} colors={colors} loading={loading}
+            onSelectNote={selectNote} onCloseNote={onCloseNote}
+            onSection={() => searchOpen ? search.current?.focus() : selectPage(activePage)}
+            createNote={createNote}
+          />
+          {!searchOpen && headerActions &&
+            <View style={[styles.headerActions, { borderLeftColor: colors.line }]}>{headerActions}</View>}
         </View>}
         {recording}
         <View style={styles.workspace}>
@@ -695,8 +707,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   chromeButton: { width: 36, height: 36, borderRadius: 7 },
-  tabScroll: { flex: 1, minWidth: 0 },
-  tabs: { minHeight: 43, alignItems: "center", flexDirection: "row", gap: 4 },
+  tabs: { flex: 1, minWidth: 0, minHeight: 43, alignItems: "center", flexDirection: "row", gap: 4 },
   documentTab: {
     minHeight: 31,
     paddingHorizontal: 11,
@@ -708,8 +719,8 @@ const styles = StyleSheet.create({
   },
   openTab: { paddingLeft: 0, paddingRight: 5, gap: 1 },
   tabSelect: {
-    minWidth: 90,
-    maxWidth: 196,
+    flexShrink: 1,
+    minWidth: 0,
     minHeight: 31,
     paddingLeft: 10,
     paddingRight: 5,
@@ -720,6 +731,8 @@ const styles = StyleSheet.create({
   tabTitle: { flexShrink: 1, fontSize: 13, lineHeight: 19 },
   tabClose: { width: 24, height: 24, borderRadius: 5 },
   headerActions: {
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    paddingLeft: 5,
     flexDirection: "row",
     alignItems: "center",
     paddingRight: 10,
