@@ -130,6 +130,8 @@ test("Settings group real controls in both themes and keep the system preference
   await expect(profile.getByTestId("people-button")).toBeVisible();
   await expect(profile.getByTestId("trash")).toBeVisible();
   await expect(id("settings-sync")).toHaveAttribute("aria-expanded", "false");
+  await expect(id("profile-save-status")).toHaveText("Синхронизировано");
+  await expect(id("settings-sync")).toHaveAccessibleName("Заметки и файлы · Синхронизировано");
   await expect(dark).not.toBeChecked();
   await expect(automatic).toBeChecked();
   for (const state of ["light", "dark"]) {

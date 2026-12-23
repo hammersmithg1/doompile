@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import tokens from "../../design/tokens.json";
 import { Icon, useDesktop, useHover, webA11y } from "./Ui";
 import { desktopPanel, type AppColors } from "./theme";
@@ -22,7 +22,7 @@ export function SettingsGroup({ children, colors, title }: { children: ReactNode
 }
 
 export function SettingsRow({
-  colors, icon, tile, label, value, valueID, detail, alert, action, testID, expanded, onPress,
+  colors, icon, tile, label, value, valueID, detail, detailID, alert, action, testID, expanded, onPress,
 }: {
   colors: AppColors;
   icon: ComponentProps<typeof Icon>["name"];
@@ -30,7 +30,8 @@ export function SettingsRow({
   label: string;
   value?: string;
   valueID?: string;
-  detail?: ReactNode;
+  detail?: string;
+  detailID?: string;
   alert?: boolean;
   action?: ReactNode;
   testID?: string;
@@ -40,15 +41,24 @@ export function SettingsRow({
   const desktop = useDesktop();
   const { hovered, ...hover } = useHover();
   const row = [s.row, desktop && s.desktopRow];
+  const spoken = [label, value, detail].filter(Boolean).join(" · ");
+  // AppKit doesn't expose a nested RN Text on its own. Give a read-only
+  // status one named node. Interactive rows announce it on the button.
+  const readStatus = Platform.OS === "macos" && !onPress && !!detail;
   const body = (
     <>
       <View style={[s.line, { backgroundColor: colors.line }, desktop && { left: 47 }]} />
       <View style={[s.tile, { backgroundColor: tiles[tile] }, desktop && s.desktopTile]}>
         <Icon name={icon} color={tiles.glyph} size={desktop ? 15 : 19} />
       </View>
-      <View style={s.name}>
+      <View style={s.name} {...(readStatus ? {
+        accessible: true, accessibilityLabel: spoken, accessibilityLiveRegion: "polite" as const, testID: detailID,
+      } : {})}>
         <Text style={{ color: colors.text, fontSize: desktop ? 15 : 17, letterSpacing: -.2 }}>{label}</Text>
-        {detail}
+        {!!detail && (
+          <Text testID={readStatus ? undefined : detailID} accessibilityLiveRegion="polite"
+            style={{ color: alert ? colors.danger : colors.muted, fontSize: 13, lineHeight: 18 }}>{detail}</Text>
+        )}
       </View>
       {!!value && (
         <Text numberOfLines={1} testID={valueID} style={[s.value, { color: alert ? colors.danger : colors.muted }, desktop && { fontSize: 14 }]}>
@@ -63,7 +73,7 @@ export function SettingsRow({
       testID={testID}
       {...(desktop ? hover : {})}
       accessibilityRole="button"
-      accessibilityLabel={value ? label + " · " + value : detail ? undefined : label}
+      accessibilityLabel={spoken}
       accessibilityState={{ expanded }}
       {...webA11y({ expanded })}
       onPress={onPress}

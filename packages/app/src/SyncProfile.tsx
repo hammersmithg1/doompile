@@ -246,15 +246,12 @@ export function SyncProfile({ repository, context, colors, onRetry, retrying, on
   useEffect(() => {
     if (failed) setExpanded(true);
   }, [failed]);
-  const detail = (
-    <Text testID="profile-save-status" accessibilityLiveRegion="polite"
-      style={[styles.info, { color: failed ? colors.danger : colors.muted }]}>{heading}</Text>
-  );
   const hasQueue = !!context || status === "error" || !!retained?.length;
   return (
     <>
       <SettingsRow colors={colors} label={context ? "Заметки и файлы" : "Хранение заметок"}
-        tile="sync" icon={context ? "cloud" : "folder"} testID="settings-sync" detail={detail}
+        tile="sync" icon={context ? "cloud" : "folder"} testID="settings-sync"
+        detail={heading} detailID="profile-save-status" alert={failed}
         expanded={hasQueue ? expanded : undefined}
         onPress={hasQueue ? () => setExpanded(value => !value) : undefined} />
       {expanded && hasQueue && (
