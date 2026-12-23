@@ -173,6 +173,27 @@ test("A two-line Inbox keeps every photo and expand target outside the text colu
   expect(await notes(page)).toEqual([]);
 });
 
+test("Desktop capture and search shortcuts fold the local draft without sending it", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  await open(page, 1180, 780);
+  const id = (value: string) => page.getByTestId(value);
+  const value = "Местный черновик\nС подробностями";
+  await id("daily-composer").fill(value);
+  for (const key of ["Control+Shift+Enter", "Control+k"]) {
+    await id("expand-draft").click();
+    const editor = noteEditor(page);
+    await expect(editor).toContainText("С подробностями");
+    await editor.press(key);
+    if (key === "Control+k") {
+      await expect(id("desktop-search-input")).toBeFocused();
+      await id("desktop-close-search").click();
+    } else await expect(id("daily-composer")).toBeFocused();
+    await expect(id("expanded-draft")).toHaveCount(0);
+    await expect(id("daily-composer")).toHaveValue(value);
+    expect(await notes(page)).toEqual([]);
+  }
+});
+
 test("An expanded local draft and search on the active document survive both layout transitions", async ({ page }, info) => {
   await open(page, 900, 560);
   const id = (value: string) => page.getByTestId(value);
@@ -500,9 +521,11 @@ test("The inline day note stays centred and keeps its caret when the feed gains 
   await expect(first).toBeVisible();
   await expect.poll(centre).toBeLessThanOrEqual(2);
   await shot(page, info, "inline-empty");
+  const top = (await first.boundingBox())!.y;
   await body.click();
   await page.keyboard.insertText("Маршрут");
   await expect(body).toBeFocused();
+  await expect.poll(async () => Math.abs((await first.boundingBox())!.y - top)).toBeLessThanOrEqual(1);
   await expect.poll(centre).toBeLessThanOrEqual(2);
   await page.keyboard.press("ArrowLeft");
   for (const width of [split, split - 1, 900, 899, 768, 320, 900, split + 200]) {
@@ -511,8 +534,13 @@ test("The inline day note stays centred and keeps its caret when the feed gains 
     await expect(body).toHaveText("Маршрут");
     await expect.poll(() => body.evaluate(() => getSelection()?.focusOffset)).toBe(6);
     await expect(check).toBeVisible();
-    await expect(id("focus-composer")).toBeVisible();
-    await expect(id("composer-shell")).toBeHidden();
+    if (width >= 900) {
+      await expect(id("focus-composer")).toHaveCount(0);
+      await expect(id("composer-shell")).toBeInViewport({ ratio: 1 });
+    } else {
+      await expect(id("focus-composer")).toBeVisible();
+      await expect(id("composer-shell")).toBeHidden();
+    }
     if (width < split) {
       await expect.poll(centre).toBeLessThanOrEqual(2);
       await expect.poll(async () => (await first.boundingBox())!.y > (await check.boundingBox())!.y).toBe(true);
@@ -536,7 +564,7 @@ test("The inline day note stays centred and keeps its caret when the feed gains 
   }
   await page.keyboard.insertText("!");
   await expect(body).toHaveText("Маршру!т");
-  await id("focus-composer").click();
+  await id("daily-composer").click();
   await expect(id("daily-composer")).toBeFocused();
   await expect(id("focus-composer")).toBeHidden();
 });

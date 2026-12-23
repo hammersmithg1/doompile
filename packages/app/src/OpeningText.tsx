@@ -286,6 +286,32 @@ function openingLines(props: OpeningProps, width: number, height: number, follow
 // for the first frame and keep measuring this editor as its bounds change.
 export const DocumentPaneSize = createContext<{ width: number; height: number } | undefined>(undefined);
 
+// A date switch creates a fresh embedded WebKit view. Fill its first 44 points
+// from this day's own paragraph while the editor measures its content.
+export function OpeningDailyLine({ content, dark, placeholder }: {
+  content: JSONContent;
+  dark: boolean;
+  placeholder?: string;
+}) {
+  const first = content.content?.[0];
+  if (first?.type !== "paragraph" || first.attrs?.indent) return null;
+  const parts = first.content?.slice(0, 16) ?? [];
+  if (parts.some(part => part.type !== "text" && part.type !== "hardBreak")) return null;
+  if (!parts.length && (content.content?.length !== 1 || !placeholder)) return null;
+  const colors = appColors(dark);
+  const mac = Platform.OS === "macos";
+  return (
+    <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={{ position: "absolute", left: 28, right: 4, top: mac ? 10 : 8 }}>
+      <Text allowFontScaling={false} numberOfLines={1} style={{
+        color: parts.length ? colors.text : colors.muted, fontSize: mac ? 15 : 17, lineHeight: mac ? 23 : 27,
+      }}>
+        {parts.length ? parts.map((part, i) => renderInline({ ...part, text: part.text?.slice(0, 180) }, i, colors)) : placeholder}
+      </Text>
+    </View>
+  );
+}
+
 // The host is transparent until WebKit paints. Draw the opening portion of the
 // actual document behind it. The editor owns hit testing and accessibility
 // throughout, even if its first ready event is delayed.

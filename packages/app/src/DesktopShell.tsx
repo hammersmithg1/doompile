@@ -320,6 +320,7 @@ export function DesktopShell({
   const dragStart = useRef(246);
   const pointerResize = useRef<{ id: number; x: number; width: number } | null>(null);
   const search = useRef<TextInput>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
   const searchCommand = useRef<SearchCommand | null>(null);
   // A small Mac window keeps persistent navigation. Search moves into the
   // content pane instead of covering the active page with a navigation drawer.
@@ -410,9 +411,9 @@ export function DesktopShell({
   const searchField = (
     <View style={[styles.searchBox, {
       backgroundColor: searchOpen ? colors.surface : colors.tool,
-      borderColor: searchOpen ? colors.muted : "transparent",
+      borderColor: searchFocused ? colors.link : searchOpen ? colors.muted : "transparent",
     }]}>
-      <Icon name="search" size={16} color={colors.muted} />
+      {!searchOpen && <Icon name="search" size={16} color={colors.muted} />}
       <TextInput
         ref={search}
         testID="desktop-search-input"
@@ -420,11 +421,14 @@ export function DesktopShell({
         placeholder="Поиск"
         placeholderTextColor={colors.muted}
         value={searchOpen ? searchQuery : ""}
-        onFocus={onSearchOpen}
+        onFocus={() => { setSearchFocused(true); onSearchOpen(); }}
+        onBlur={() => setSearchFocused(false)}
         onChangeText={onSearchChange}
         blurOnSubmit={false}
         onSubmitEditing={() => searchCommand.current?.("Enter")}
         {...(Platform.OS === "macos" ? {
+          // Draw focus around the entire search field, including the clear button.
+          enableFocusRing: false,
           keyDownEvents: [{ key: "ArrowUp" }, { key: "ArrowDown" }],
           onKeyDown: ({ nativeEvent: { key } }: { nativeEvent: { key: string } }) => {
             if (key === "ArrowUp" || key === "ArrowDown") searchCommand.current?.(key);
@@ -634,7 +638,7 @@ const styles = StyleSheet.create({
     height: 32,
     paddingLeft: 10,
     paddingRight: 5,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
     borderRadius: 9,
     flexDirection: "row",
     alignItems: "center",
@@ -643,7 +647,7 @@ const styles = StyleSheet.create({
   searchInput: {
     flex: 1,
     minWidth: 0,
-    height: 30,
+    height: Platform.OS === "macos" ? 20 : 30,
     paddingVertical: 0,
     paddingHorizontal: 0,
     fontSize: 14,

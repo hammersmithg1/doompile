@@ -3962,9 +3962,20 @@ final class PreviewTests: XCTestCase {
 #endif
         capture("preview-daily-composer-single-light")
         let body = requireDocument("the empty inline note")
+#if os(macOS)
+        let draftFrame = field.frame
+        let bodyOrigin = body.frame.minY
+#endif
         body.tap()
+#if os(iOS)
         require(control("focus-composer"), "return from the inline editor")
         assertHidden("daily-composer")
+#else
+        require(field, "desktop capture above the active day note")
+        assertInput("daily-composer", equals: draft)
+        XCTAssertEqual(field.frame.minY, draftFrame.minY, accuracy: 1)
+        XCTAssertEqual(body.frame.minY, bodyOrigin, accuracy: 1, "The clicked line should remain under the cursor")
+#endif
         capture("preview-daily-inline-focused-light")
         enter("/", in: body)
         let first = command("Текст")
@@ -3983,7 +3994,11 @@ final class PreviewTests: XCTestCase {
         enter(text, in: body)
         assertDocumentValue(text, in: body)
         capture("preview-daily-inline-text-light")
+#if os(macOS)
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+#else
         tapControl("focus-composer")
+#endif
         assertInput("daily-composer", equals: draft)
         require(field, "the same Inbox draft")
 #if os(iOS)
@@ -4040,6 +4055,8 @@ final class PreviewTests: XCTestCase {
         XCTAssertNotEqual(control("daily-composer").value as? String, draft)
         tapControl("calendar-today")
         assertInput("daily-composer", equals: draft)
+        capture("preview-calendar-returning-light")
+        assertDocumentValue(text, in: requireDocument("the same inline note after returning to today"))
         capture("preview-calendar-selected-light")
 #if os(macOS)
         // The system Notes menu must remain usable while all app navigation
@@ -4083,10 +4100,10 @@ final class PreviewTests: XCTestCase {
         assertInput("daily-composer", equals: expanded)
         let darkBody = requireDocument("the inline editor after switching themes")
         darkBody.tap()
-        require(control("focus-composer"), "return to the hidden dark draft")
-        assertHidden("daily-composer")
+        require(field, "the dark draft while editing the note")
+        assertInput("daily-composer", equals: expanded)
         capture("preview-daily-inline-focused-dark")
-        tapControl("focus-composer")
+        app.typeKey("n", modifierFlags: .command)
         assertInput("daily-composer", equals: expanded)
         enter("!", in: field)
         let completeText = expanded + "!"
@@ -4208,7 +4225,11 @@ final class PreviewTests: XCTestCase {
         assertDocumentValue(bodyText, in: body)
 #endif
         capture("preview-daily-task-wrapped-caret-light")
+#if os(macOS)
+        tapControl("daily-composer")
+#else
         tapControl("focus-composer")
+#endif
         let composer = control("daily-composer")
         require(composer, "the quick capture input")
         composer.tap()
@@ -4294,7 +4315,26 @@ final class PreviewTests: XCTestCase {
         capture("preview-daily-document-light")
 
         app.terminate()
+#if os(macOS)
+        // A folded text view's AX centre is below its three visible lines.
+        // Check the visible toggle first, then the actual hit target and value.
+        launch(dark: true, awaitDailyEditor: false)
+        let fold = "daily-body-toggle-" + day
+        require(control(fold), "the folded daily note after the dark relaunch", timeout: 45)
+        let foldedEditor = self.document()
+        XCTAssertTrue(foldedEditor.waitForExistence(timeout: 10))
+        let visibleLines = control(fold).frame.minY - foldedEditor.frame.minY
+        XCTAssertGreaterThan(visibleLines, 60, "Show the opening lines of the saved text")
+        capture("preview-daily-folded-dark")
+        tapControl(fold)
+        let restoredBody = requireDocument("the reopened daily editor")
+        assertDocumentValue(bodyText, in: restoredBody)
+        XCTAssertLessThan(visibleLines, restoredBody.frame.height, "Expanding must reveal more of the restored note")
+        capture("preview-daily-unfolded-dark")
+        tapControl(fold)
+#else
         launch(dark: true)
+#endif
         reveal(captureRow, in: feed)
         XCTAssertEqual(captureRow.label, thought, "The exact quick capture must survive app restart")
         capture("preview-daily-dark")

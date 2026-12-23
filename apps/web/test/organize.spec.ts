@@ -28,6 +28,12 @@ async function shot(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path, scale: "css" });
   await info.attach(name, { path, contentType: "image/png" });
 }
+async function visibleMenu(page: Page) {
+  // A mounted menu can still be transparent while its anchor is measured.
+  const menu = page.getByTestId("row-menu");
+  await expect(menu.locator("..")).toHaveCSS("opacity", "1");
+  await expect(menu).toBeInViewport({ ratio: 1 });
+}
 async function hold(page: Page, row: Locator) {
   await row.scrollIntoViewIfNeeded();
   await row.click({ trial: true });
@@ -110,6 +116,7 @@ test("A held note can be reordered, nested, taken out and linked without opening
   expect(await x(link(b))).toBeGreaterThan(await x(link(a)));
   await hold(page, link(b));
   await expect(id("row-move")).toBeVisible();
+  await visibleMenu(page);
   await shot(page, info, "held-note-menu");
   await page.mouse.up();
   await expect(id("note-more")).toHaveCount(0);
@@ -232,6 +239,7 @@ test("The board and list use one set of tasks, support lateral drag, create in s
   const card = id("board-task-" + task);
   await hold(page, card);
   await expect(id("row-task-edit")).toBeVisible();
+  await visibleMenu(page);
   await shot(page, info, "held-board-menu");
   const box = (await board.boundingBox())!;
   const target = (await id("column-doing").boundingBox())!;
@@ -462,6 +470,7 @@ test("A busy day keeps the plan visible and the draft reachable on each platform
     expect(planBox.x).toBeGreaterThanOrEqual(feed.x + feed.width - 1);
     await checks.first().click({ button: "right" });
     await expect(id("row-delete")).toBeVisible();
+    await visibleMenu(page);
     await shot(page, info, "plan-context");
     await page.keyboard.press("Escape");
     await expect(id("row-delete")).toHaveCount(0);

@@ -267,10 +267,12 @@ const dismissLink = installLinks(() => active, href => send({ type: 'url-open', 
   dismissMention ? id => send({ type: 'note-action', documentToken, action: 'open', id }) : undefined);
 if (!window.ReactNativeWebView && window.parent !== window) {
   document.addEventListener('keydown', event => {
-    if (!active || !documentToken || options.collapseDraft || editor.view.composing ||
+    if (!active || !documentToken || editor.view.composing ||
         document.documentElement.dataset.desktop !== 'true') return;
     const action = webShortcut(event, true);
-    if (!action) return;
+    // Only the two commands which preserve and fold a private draft should
+    // intercept key presses while the rest of the workspace is hidden.
+    if (!action || (options.collapseDraft && action !== 'capture' && action !== 'search')) return;
     event.preventDefault();
     event.stopPropagation();
     send({ type: 'workspace-shortcut', documentToken, action });

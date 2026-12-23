@@ -123,9 +123,10 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   }, { timeout: 30000 }).toBe(true);
   await expect(embeddedFrame).toHaveAttribute('data-test-instance', 'same-editor');
   await expect(bodyEditor).toBeFocused();
-  await expect(composer).toBeHidden();
+  if (mobile) await expect(composer).toBeHidden();
+  else await expect(composer).toBeInViewport({ ratio: 1 });
   await capture(page, info, 'daily-body-editing');
-  await page.getByTestId('focus-composer').click();
+  await (mobile ? page.getByTestId('focus-composer') : composer).click();
   await expect(composer).toBeFocused();
   await page.getByRole('checkbox', { name: 'Собрать идеи для главного экрана' }).check();
   const multilineDraft = Array.from({ length: 8 }, (_, index) => `Строка ${index + 1}: сохранить мысль`).join('\n');

@@ -1,6 +1,6 @@
 import { createContext, useEffect, useRef, useState } from "react";
 import { AppState, Linking, NativeEventEmitter, NativeModules, Platform, Pressable, Text, View } from "react-native";
-import { Action, controls, Sheet } from "./Controls";
+import { Action, DialogActions, controls, Sheet } from "./Controls";
 import { Icon } from "./Ui";
 import { SettingsRow } from "./SettingsRow";
 import { captureLink, meetingAlerts, type AlertTime, type MeetingAlert } from "./reminders";
@@ -74,16 +74,18 @@ export function useDeviceActions(ready: boolean, open: (action: string, text?: s
         colors={colors}
         close={() => setIncoming("")}
         footer={
-          <Action
-            label="Вставить в черновик"
-            icon="plus"
-            primary
-            colors={colors}
-            onPress={() => {
-              navigate.current("capture", incoming);
-              setIncoming("");
-            }}
-          />
+          <DialogActions colors={colors} cancel={() => setIncoming("")} mobileCancel={false}>
+            <Action
+              label="Вставить в черновик"
+              icon="plus"
+              primary
+              colors={colors}
+              onPress={() => {
+                navigate.current("capture", incoming);
+                setIncoming("");
+              }}
+            />
+          </DialogActions>
         }
       >
         <Text selectable style={{ color: colors.text, fontSize: 16, lineHeight: 22 }}>

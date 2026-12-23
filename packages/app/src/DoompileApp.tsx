@@ -411,7 +411,9 @@ export function DoompileApp(props: DoompileAppProps) {
   const deviceAction = useListAction((action: string, text?: string) => {
     if (desktop && !action.includes(":")) {
       if (action === "escape") return escape();
-      if (dismissSheet.current || deletion || expandedDraft) return;
+      if (dismissSheet.current || deletion) return;
+      // Capture and Find both fold a local draft without filing or sending it.
+      if (expandedDraft && action !== "capture" && action !== "search") return;
       if (action === "sidebar") return toggleSidebar.current?.();
       if (action === "daily" || action === "notes" || action === "tasks" || action === "profile")
         return changePage(action);

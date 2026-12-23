@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Keyboard, Pressable, Text, View } from "react-native";
-import { Action, Choice, controls, Field, Sheet } from "./Controls";
+import { Action, DialogActions, Choice, controls, Field, Sheet } from "./Controls";
 import { canReadContacts, type PhoneContact } from "./contacts";
 import {
   allowedChoice, bindChoice, ContactResults, ContactSettings, type PersonChoice, useContacts, useDirectory, usePeople,
@@ -158,20 +158,23 @@ export function PersonSheet({ note, colors, close, edit }: {
     <Sheet title="Добавить в люди" colors={colors} close={close}>
       <Text style={caption}>Заметку «{title}» можно будет найти в списке людей, указать в задаче и упомянуть через @.</Text>
       {warning}
-      <Action primary label="Добавить в люди" colors={colors} testID="person-mark"
-        onPress={() => { if (!repository.savePerson({ id: note.id })) setError("Не удалось сохранить заметку."); }} />
+      <DialogActions colors={colors} cancel={close} mobileCancel={false}>
+        <Action primary label="Добавить в люди" colors={colors} testID="person-mark"
+          onPress={() => { if (!repository.savePerson({ id: note.id })) setError("Не удалось сохранить заметку."); }} />
+      </DialogActions>
     </Sheet>
   );
   if (mode === "remove") return (
     <Sheet title="Убрать из людей?" colors={colors} close={reset}>
       <Text style={caption}>Заметка «{title}», её свойства и поручения останутся. Связи с контактами на этом устройстве будут удалены.</Text>
       {warning}
-      <Action colors={colors} danger icon="minus" label="Убрать из людей" testID="person-confirm-remove" onPress={() => {
-        if (!repository.unmarkPerson(note.id)) return setError("Не удалось сохранить заметку.");
-        directory.unlink(note.id);
-        close();
-      }} />
-      <Action colors={colors} label="Отмена" onPress={reset} />
+      <DialogActions colors={colors} cancel={reset}>
+        <Action colors={colors} danger icon="minus" label="Убрать из людей" testID="person-confirm-remove" onPress={() => {
+          if (!repository.unmarkPerson(note.id)) return setError("Не удалось сохранить заметку.");
+          directory.unlink(note.id);
+          close();
+        }} />
+      </DialogActions>
     </Sheet>
   );
   if (mode === "link" && move?.contact) {
@@ -217,8 +220,10 @@ export function PersonSheet({ note, colors, close, edit }: {
   }
   if (mode === "alias") return (
     <Sheet title="Добавить контактные данные" colors={colors} close={reset} footer={
-      <Action colors={colors} primary testID="person-save-alias" label="Добавить в заметку"
-        disabled={!value.trim() || duplicate} onPress={() => add(label.trim() || "Другое имя", value)} />
+      <DialogActions colors={colors} cancel={reset} mobileCancel={false}>
+        <Action colors={colors} primary testID="person-save-alias" label="Добавить в заметку"
+          disabled={!value.trim() || duplicate} onPress={() => add(label.trim() || "Другое имя", value)} />
+      </DialogActions>
     }>
       <Text style={caption}>По этим данным можно найти «{title}» на всех устройствах.</Text>
       <Field draft value={label} onChangeText={setLabel} colors={colors} testID="person-alias-label" autoFocus maxLength={propertyNameLimit}

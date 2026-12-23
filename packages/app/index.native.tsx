@@ -13,7 +13,7 @@ import { draftPrefix } from './src/drafts';
 import type { Storage } from './src/model';
 import { apiRemote } from './src/remote';
 import { AuthScreen } from './src/AuthScreen';
-import { OpeningText } from './src/OpeningText';
+import { OpeningDailyLine, OpeningText } from './src/OpeningText';
 import { useEditorDocument } from './src/useEditorDocument';
 import { noteAction } from '../editor/src/note-context';
 import { appColors } from './src/theme';
@@ -60,7 +60,7 @@ function RichEditor({
   onNoteAction,
   getCurrentDocument,
 }: EditorProps) {
-  const [height, setHeight] = useState(44);
+  const [height, setHeight] = useState<number>();
   const document = useEditorDocument(
     note,
     dark,
@@ -97,8 +97,11 @@ function RichEditor({
   return (
     <>
       {backdrop}
+      {embedded && active && height === undefined && firstToken === document.documentToken && (
+        <OpeningDailyLine content={note.content} dark={dark} placeholder={placeholder} />
+      )}
       <EditorView
-        style={embedded ? { height, minHeight: 44 } : { flex: 1, minHeight: 0 }}
+        style={embedded ? { height: height ?? 44, minHeight: 44 } : { flex: 1, minHeight: 0 }}
         html={document.html}
         dark={dark}
         embedded={embedded}

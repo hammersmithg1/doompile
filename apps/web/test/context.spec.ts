@@ -171,9 +171,14 @@ test("A Daily with a checklist opens with the task and its message visible toget
   const bodyEditor = id("daily-day-" + day).frameLocator('iframe[title="Заметка дня"]').locator(".tiptap");
   await bodyEditor.locator(":scope > p").first().click();
   await expect(bodyEditor).toBeFocused();
-  await expect(id("daily-composer")).toBeHidden();
-  await expect(id("focus-composer")).toHaveAccessibleName("К вводу в Инбоксе");
-  await id("focus-composer").click();
+  if (info.project.name === "desktop") {
+    await expect(id("focus-composer")).toHaveCount(0);
+    await id("daily-composer").click();
+  } else {
+    await expect(id("daily-composer")).toBeHidden();
+    await expect(id("focus-composer")).toHaveAccessibleName("К вводу в Инбоксе");
+    await id("focus-composer").click();
+  }
   await expect(id("daily-composer")).toBeFocused();
   await expect(id("focus-composer")).toHaveCount(0);
   await observeOpening(page);

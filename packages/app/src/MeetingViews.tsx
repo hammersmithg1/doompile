@@ -459,9 +459,10 @@ export function OccurrenceSheet({
         <Text style={{ color: colors.muted, fontSize: 16, lineHeight: 23 }}>
           Эта встреча задаёт расписание серии. Уже открытые встречи сохранят свои даты и заметки.
         </Text>
-        <Action colors={colors} icon="calendar" label="Изменить расписание серии"
-          testID="edit-series" onPress={() => setSeries(true)} />
-        <Action colors={colors} label="Отмена" onPress={close} />
+        <DialogActions colors={colors} cancel={close}>
+          <Action colors={colors} icon="calendar" label="Изменить расписание серии"
+            testID="edit-series" onPress={() => setSeries(true)} />
+        </DialogActions>
       </Sheet>
     );
   }

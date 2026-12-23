@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Keyboard, Pressable, Text, View } from "react-native";
-import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
+import { Action, DialogActions, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import { dailyNoteDate, noteParentId } from "./daily";
 import { normalize, sourceLabel } from "./library";
 import { uuid, type Note } from "./model";
@@ -96,18 +96,21 @@ export function NotePropertySheet({
       <Text style={{ color: colors.text, fontSize: 16, lineHeight: 23 }}>
         Удалить «{field.name}» из этой заметки?{field.kind === "note" ? " Связанная заметка останется." : ""}
       </Text>
-      <Action label="Удалить свойство" danger icon="trash2" colors={colors} testID="property-confirm-delete" onPress={() => {
-        if (repository.changeProperty(note.id, field, null)) close();
-        else { setConfirm(false); setError("Свойство изменилось. Открой его заново."); }
-      }} />
-      <Action label="Отмена" colors={colors} onPress={() => setConfirm(false)} />
+      <DialogActions colors={colors} cancel={() => setConfirm(false)}>
+        <Action label="Удалить свойство" danger icon="trash2" colors={colors} testID="property-confirm-delete" onPress={() => {
+          if (repository.changeProperty(note.id, field, null)) close();
+          else { setConfirm(false); setError("Свойство изменилось. Открой его заново."); }
+        }} />
+      </DialogActions>
     </Sheet>
   );
   const targetNote = target && "id" in target ? notes.get(target.id) : undefined;
   return (
     <Sheet title={field ? "Свойство" : "Новое свойство"} colors={colors} close={close} footer={
-      <Action label={field ? "Сохранить" : "Добавить"} testID="property-save" colors={colors}
-        disabled={!match || !!invalid || pendingSearch} primary onPress={save} />
+      <DialogActions colors={colors} cancel={close} mobileCancel={false}>
+        <Action label={field ? "Сохранить" : "Добавить"} testID="property-save" colors={colors}
+          disabled={!match || !!invalid || pendingSearch} primary onPress={save} />
+      </DialogActions>
     }>
       <Field colors={colors} testID="property-name" placeholder="Название свойства" accessibilityLabel="Название свойства"
         maxLength={propertyNameLimit} autoFocus={!field} value={name} onChangeText={setName} />

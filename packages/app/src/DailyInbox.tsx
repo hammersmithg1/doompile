@@ -298,7 +298,7 @@ function DateHeader({
   const composerButton = focusComposer && (
     <IconButton
       colors={colors}
-      compact={desktop} name={desktop ? "square-pen" : "keyboard"}
+      name="keyboard"
       label="К вводу в Инбоксе"
       testID="focus-composer"
       keepTextFocus
@@ -434,7 +434,6 @@ function DateHeader({
             />
           </View>
           <View style={s.desktopDayControls}>
-            {composerButton}
             {scheduleButton}
             <IconButton
               colors={colors}
@@ -1400,7 +1399,7 @@ export function DailyInbox(props: DailyInboxProps) {
     : Math.max(132, Math.min(242, Math.round(availableHeight * .35)));
   const hintStore = compactCalendar || holding || transport ? undefined : store;
   useLayoutEffect(() => {
-    if (Platform.OS !== "web" || !active || bodyFocused) return;
+    if (Platform.OS !== "web" || !active || (bodyFocused && !desktop)) return;
     const input = composerRef.current as unknown as HTMLTextAreaElement | null;
     if (!input) return;
     // A one-line draft already fits. Switching to auto and back would force
@@ -1419,7 +1418,7 @@ export function DailyInbox(props: DailyInboxProps) {
     input.style.height = `${height}px`;
     if (naturalHeight > height) input.scrollTop = caretAtEnd ? naturalHeight : previousScroll;
     setInputHeight(height);
-  }, [draft, viewportWidth, composerWidth, composerLimit, active, transport, photo, expandedDay, structured, bodyFocused]);
+  }, [draft, viewportWidth, composerWidth, composerLimit, active, transport, photo, expandedDay, structured, bodyFocused, desktop]);
   const setDate = (value: string) => setSession((old) => ({ ...old, date: value }));
   const setDraft = (value: string) => {
     if (!value) setInputHeight(composerMinHeight);
@@ -2226,7 +2225,7 @@ export function DailyInbox(props: DailyInboxProps) {
           showWeek={() => setWeek(true)}
           agenda={agenda}
           typing={compactCalendar}
-          focusComposer={bodyFocused && !transport ? focusComposer : undefined}
+          focusComposer={!desktop && bodyFocused && !transport ? focusComposer : undefined}
           desktop={desktop}
         />
       ),
@@ -2491,10 +2490,9 @@ export function DailyInbox(props: DailyInboxProps) {
           <IconButton name="x" colors={colors} label="Закрыть" onPress={() => setError("")} />
         </View>
       )}
-      {/* On macOS Fabric recycles a hidden NSTextView and clears its mutable
-          text storage. Remount DraftInput with this day's latest draft on
-          return from WKWebView. */}
-      {!transport && (Platform.OS !== "macos" || !bodyFocused) && (
+      {/* Keep the desktop draft mounted so a click into the note never moves
+          the text under the pointer. Phones swap inputs above the keyboard. */}
+      {!transport && (
         <View
           // Keep the focused UITextView attached to the same parent when
           // opacity and pointer events change. Fabric can otherwise flatten it.
@@ -2502,7 +2500,7 @@ export function DailyInbox(props: DailyInboxProps) {
           pointerEvents={transferringFocus ? "none" : "auto"}
           accessibilityElementsHidden={transferringFocus}
           style={[s.composer, desktop && s.desktopComposer, { backgroundColor: desktop ? desktopCanvas(colors) : colors.background },
-            bodyFocused && !transferringFocus && { display: "none" },
+            !desktop && bodyFocused && !transferringFocus && { display: "none" },
             transferringFocus && { position: "absolute", bottom: 0, left: 0, right: 0, opacity: 0 }]}
         >
           <View

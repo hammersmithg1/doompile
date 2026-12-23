@@ -60,6 +60,8 @@ test("Expand, collapse and discard belong to one local draft until confirmation"
   await expect(noteEditor(page).locator("strong")).toHaveText("время");
   expect(await notes(page)).toEqual([]);
   await id("discard-draft").click();
+  await expect(id("confirm-discard-draft")).toBeInViewport({ ratio: 1 });
+  await shot(page, info, "discard-draft");
   await page.getByRole("button", { name: "Отмена", exact: true }).click();
   await expect(noteEditor(page).locator("strong")).toHaveText("время");
   await id("discard-draft").click();

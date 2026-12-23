@@ -770,7 +770,12 @@ final class NotesTests: XCTestCase {
 #if os(iOS)
         capture("daily-body-caret-keyboard-light")
 #endif
+        #if os(macOS)
+        // The desktop input stays above the feed while editing the day.
+        let focusComposer = control("daily-composer")
+        #else
         let focusComposer = control("focus-composer")
+        #endif
         waitForInteraction(focusComposer)
         focusComposer.tap()
         let composer = app.descendants(matching: .any).matching(identifier: "daily-composer").firstMatch

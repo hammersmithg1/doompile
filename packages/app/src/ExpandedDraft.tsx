@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Image, Platform, Pressable, Text, View } from "react-native";
-import { Action, Sheet } from "./Controls";
+import { Action, DialogActions, Sheet } from "./Controls";
 import { draftDocument, updateDraft, type DailySessionStore } from "./drafts";
 import { newNote } from "./model";
 import type { EditorMediaAction } from "./recording-types";
@@ -39,6 +39,8 @@ export function ExpandedDraft({
   const close = useRef(collapse);
   close.current = collapse;
   const canCollapse = active && !sending && !confirm;
+  const detail = confirm === "discard" ? "В инбоксе и заметках ничего не появится"
+    : "В инбоксе останется ссылка на заметку со встречей";
   const available = useRef(canCollapse);
   available.current = canCollapse;
   useEffect(() => {
@@ -78,17 +80,17 @@ export function ExpandedDraft({
     <View testID="expanded-draft" onAccessibilityEscape={canCollapse ? collapse : undefined}
       style={{ flex: 1, minHeight: 0, backgroundColor: colors.background }}>
       <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingVertical: 4 }}>
-        <IconButton testID="collapse-draft" name="minimize2" label="Свернуть черновик" colors={colors}
+        <IconButton testID="collapse-draft" name="minimize2" label="Свернуть черновик" compact={desktop} colors={colors}
           onPress={collapse} disabled={sending} />
         <Text accessibilityRole="header" numberOfLines={1}
           style={{ color: colors.muted, fontSize: 15, flex: 1, marginLeft: 4 }}>Черновик</Text>
         {!!photo && <Image accessibilityLabel="Выбранное фото" testID="expanded-draft-photo"
           source={{ uri: photo }} style={{ width: 36, height: 36, borderRadius: 9 }} />}
-        <IconButton testID="discard-draft" name="trash2" label="Убрать черновик" colors={colors}
+        <IconButton testID="discard-draft" name="trash2" label="Убрать черновик" compact={desktop} colors={colors}
           disabled={sending} onPress={() => empty ? discard() : setConfirm("discard")} />
         <Pressable testID="create-draft-note" accessibilityRole="button" disabled={empty || sending}
           onPress={() => create()} style={({ pressed }) => ({
-            borderRadius: 22, minHeight: 44, paddingHorizontal: 14, maxWidth: "48%",
+            borderRadius: desktop ? 8 : 22, minHeight: desktop ? 34 : 44, paddingHorizontal: 14, maxWidth: "48%",
             justifyContent: "center", backgroundColor: colors.lime,
             opacity: empty || sending || pressed ? 0.55 : 1,
           })}>
@@ -121,15 +123,16 @@ export function ExpandedDraft({
       {confirm && (
         <Sheet colors={colors} title={confirm === "discard" ? "Убрать черновик?" : "Создать заметку для записи?"}
           close={() => setConfirm(null)}>
-          {confirm === "discard" ? (
-            <Action colors={colors} label="Убрать черновик" testID="confirm-discard-draft"
-              detail="В инбоксе и заметках ничего не появится" icon="trash2" onPress={discard} />
-          ) : (
-            <Action colors={colors} label="Создать и начать запись" icon="mic"
-              detail="В инбоксе останется ссылка на заметку со встречей"
-              onPress={() => { setConfirm(null); create(confirm); }} />
-          )}
-          <Action colors={colors} label="Отмена" icon="x" onPress={() => setConfirm(null)} />
+          {desktop && <Text style={{ color: colors.muted, fontSize: 15 }}>{detail}</Text>}
+          <DialogActions colors={colors} cancel={() => setConfirm(null)}>
+            {confirm === "discard" ? (
+              <Action colors={colors} label="Убрать черновик" testID="confirm-discard-draft" danger
+                detail={desktop ? undefined : detail} icon="trash2" onPress={discard} />
+            ) : (
+              <Action colors={colors} label="Создать и начать запись" icon="mic" primary={desktop}
+                detail={desktop ? undefined : detail} onPress={() => { setConfirm(null); create(confirm); }} />
+            )}
+          </DialogActions>
         </Sheet>
       )}
     </View>
