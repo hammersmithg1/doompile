@@ -241,7 +241,7 @@ function DesktopDateButton({ date, expanded, toggle, colors, slim }: {
         testID="calendar-toggle"
         onLayout={({ nativeEvent: { layout } }) => setAvailable(layout.width - titleGap - titleChevron)}
         onPress={toggle}
-        style={[s.desktopDateTitleButton, !slim && { maxWidth: 250, justifyContent: "flex-end", flexBasis: 242, flexGrow: 0, flexShrink: 1 }]}
+        style={[s.desktopDateTitleButton, !slim && { maxWidth: 242, justifyContent: "flex-end" }]}
       >
         <Text numberOfLines={1} style={[s.desktopDateTitle, { color: colors.text }]}>
           {caption}
@@ -423,14 +423,16 @@ function DateHeader({
       >
         <View style={s.desktopDateHeading} onLayout={e => setHeaderWidth(e.nativeEvent.layout.width)}>
           {headerWidth >= 548 && <Text style={{ color: colors.text, fontSize: 28, fontWeight: "700",
-            letterSpacing: -.85, flexGrow: 1 }} accessibilityRole="header">Daily Inbox</Text>}
-          <DesktopDateButton
-            slim={headerWidth < 548}
-            date={date}
-            expanded={expanded}
-            toggle={() => setExpanded(value => !value)}
-            colors={colors}
-          />
+            letterSpacing: -.85 }} accessibilityRole="header">Daily Inbox</Text>}
+          <View style={{ flex: 1, minWidth: 0, alignItems: "flex-end" }}>
+            <DesktopDateButton
+              slim={headerWidth < 548}
+              date={date}
+              expanded={expanded}
+              toggle={() => setExpanded(value => !value)}
+              colors={colors}
+            />
+          </View>
           <View style={s.desktopDayControls}>
             {composerButton}
             {scheduleButton}
@@ -2902,7 +2904,7 @@ const s = StyleSheet.create({
     paddingBottom: 3,
   },
   desktopDateTitleButton: {
-    flex: 1,
+    width: "100%",
     minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
