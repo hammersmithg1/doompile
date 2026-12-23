@@ -97,8 +97,8 @@ function RichEditor({
   return (
     <>
       {backdrop}
-      {embedded && active && height === undefined && firstToken === document.documentToken && (
-        <OpeningDailyLine content={note.content} dark={dark} placeholder={placeholder} />
+      {active && document.openingLine && firstToken === document.documentToken && (
+        <OpeningDailyLine content={document.openingLine} dark={dark} placeholder={placeholder} />
       )}
       <EditorView
         style={embedded ? { height: height ?? 44, minHeight: 44 } : { flex: 1, minHeight: 0 }}

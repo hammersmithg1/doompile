@@ -286,8 +286,8 @@ function openingLines(props: OpeningProps, width: number, height: number, follow
 // for the first frame and keep measuring this editor as its bounds change.
 export const DocumentPaneSize = createContext<{ width: number; height: number } | undefined>(undefined);
 
-// A date switch creates a fresh embedded WebKit view. Fill its first 44 points
-// from this day's own paragraph while the editor measures its content.
+// On a date switch the opaque WebKit document covers this first line when
+// it paints. The backdrop never owns a tap, selection or accessibility focus.
 export function OpeningDailyLine({ content, dark, placeholder }: {
   content: JSONContent;
   dark: boolean;

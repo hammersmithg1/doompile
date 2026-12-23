@@ -66,6 +66,9 @@ export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean,
   }
   return {
     openingContent: !opened && !options.embedded && !readOnly ? document : undefined,
+    // The inline host measures the document before WebKit has composited
+    // its first frame. Keep the backdrop until the first accepted edit.
+    openingLine: options.embedded && !state.current.lastSequence ? document : undefined,
     ready: () => setOpened(true),
     html: state.current.html,
     documentToken: state.current.documentToken,
