@@ -4124,6 +4124,10 @@ final class PreviewTests: XCTestCase {
         // The dark relaunch took up to 173s. The same-account reset and its
         // empty-state checks in tearDown continued through 205s on a cold host.
         executionTimeAllowance = 240
+#elseif os(macOS)
+        // 95s for a single pass in 51370448104. Exercise the transition
+        // repeatedly with a live caret within the existing Mac test limit.
+        executionTimeAllowance = 180
 #endif
         let thought = "Идея для следующего шага"
         launch(dark: false, reset: true)
@@ -4223,6 +4227,13 @@ final class PreviewTests: XCTestCase {
         capture("preview-daily-task-text-compact-light")
         Self.resizeWindow(dailyWindow, to: wide.width, height: wide.height)
         assertDocumentValue(bodyText, in: body)
+        // The text view is still focused. Cross the sidebar and day-plan
+        // boundaries in both directions, including the last painted width
+        // of a resize that stopped responding in 51380120437.
+        for width in [CGFloat(676), wide.width, 480, wide.width] {
+            Self.resizeWindow(dailyWindow, to: width)
+            assertDocumentValue(bodyText, in: body)
+        }
 #endif
         capture("preview-daily-task-wrapped-caret-light")
 #if os(macOS)

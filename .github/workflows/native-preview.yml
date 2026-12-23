@@ -552,6 +552,9 @@ jobs:
               /usr/bin/log show --last 15m --style compact \
                 --predicate 'process == "Doompile" AND eventMessage CONTAINS "[DPEditor]"' \
                 > "$PREVIEW_OUTPUT/webview.log" 2>&1 || true
+              # XCTest can lose the app before the OS finishes writing its
+              # report. Keep only the faulting stack in full diagnostics.
+              python3 scripts/preview-mac-crash.py "$PREVIEW_OUTPUT" || echo 'Mac stack unavailable'
             fi
             if [ -d "$PREVIEW_OUTPUT/Preview.xcresult" ]; then
               xcrun xcresulttool export diagnostics --path "$PREVIEW_OUTPUT/Preview.xcresult" \

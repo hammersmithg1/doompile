@@ -256,6 +256,40 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         self.assertLess(self.guard_position, self.source.index('- name: Normalize generated native inputs'))
         self.assertLess(self.guard_position, self.source.index('- name: Identify native inputs'))
 
+    def test_mac_crash_keeps_only_the_preview_stack_in_full_diagnostics(self):
+        helper = 'scripts/preview-mac-crash.py'
+        self.assertIn(f'python3 {helper} "$PREVIEW_OUTPUT"', self.source)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / 'test.log').touch()
+            reports = out / 'Library/Logs/DiagnosticReports'
+            reports.mkdir(parents=True)
+            env = dict(os.environ, HOME=tmp)
+
+            def write(name, bundle):
+                body = {
+                    'bundleInfo': {'CFBundleIdentifier': bundle},
+                    'exception': {'type': 'EXC_BAD_ACCESS', 'signal': 'SIGSEGV', 'message': 'sensitive'},
+                    'usedImages': [{'name': 'Doompile', 'path': '/sensitive'}],
+                    'threads': [{'frames': [{'imageIndex': 0, 'symbol': 'unrelated'}]},
+                                {'triggered': True, 'frames': [{'imageIndex': 0, 'imageOffset': 45, 'symbol': 'resize'}]}],
+                }
+                path = reports / f'Doompile-{name}.ips'
+                path.write_text('{"metadata":"sensitive"}\n' + json.dumps(body))
+                return path
+
+            run = ['python3', str(WORKFLOW.parents[2] / helper), tmp]
+            old = write('old', 'app.doompile.macos')
+            os.utime(old, (10, 10))
+            write('other', 'another.app')
+            (reports / 'Doompile-partial.ips').write_text('{}\n{')
+            subprocess.run(run, check=True, env=env)
+            output = out / 'mac-crash.log'
+            self.assertFalse(output.exists())
+            write('current', 'app.doompile.macos')
+            subprocess.run(run, check=True, env=env)
+            self.assertEqual(output.read_text(), 'EXC_BAD_ACCESS SIGSEGV (1 frames)\n0 Doompile +45 resize\n')
+
     def test_light_evidence_keeps_capture_layout_and_full_diagnostics_remain_available(self):
         uploads = re.findall(r'- uses: actions/upload-artifact@[^\n]+\n(.*?)(?=\n      - |\Z)', self.source, re.S)
         light = next(step for step in uploads if 'name: native-preview-evidence-${{ matrix.platform }}' in step)
