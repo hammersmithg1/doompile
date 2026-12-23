@@ -181,6 +181,12 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(page.getByTestId('calendar-month')).not.toHaveText(month);
   await page.getByTestId('calendar-today').click();
   await expect(page.getByTestId('calendar-month')).toHaveText(month);
+  if (!mobile) {
+    await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', '0px');
+    await expect(composer).toHaveValue('Черновик сегодняшней мысли');
+    await page.getByTestId('calendar-toggle').click();
+    await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', '342px');
+  }
   await page.getByTestId(`date-${day}`).click();
   if (mobile) await page.getByTestId('calendar-toggle').click();
   await expect(page.getByTestId('calendar-panel')).toHaveCSS('height', mobile ? '48px' : '0px');
