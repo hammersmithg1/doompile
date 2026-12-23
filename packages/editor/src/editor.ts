@@ -12,6 +12,7 @@ import { installEndTap } from './end-tap';
 import { installSourceNavigation } from './source-navigation';
 import { noteView } from './note-view';
 import { EditorControls } from './controls';
+import { webShortcut } from './workspace-shortcuts';
 import { Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard } from './media';
 import './bridge';
 import type { DocumentMediaPatch } from './media-patches';
@@ -29,7 +30,9 @@ function reportChange(current: Editor) {
 
 function applyAppearance() {
   const dark = window.__DOOMPILE_MEDIA_STATE__?.dark ?? window.__DOOMPILE_DARK__;
+  const desktop = window.__DOOMPILE_MEDIA_STATE__?.desktop ?? window.__DOOMPILE_OPTIONS__?.initialDesktop;
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.documentElement.dataset.desktop = String(Boolean(desktop));
 }
 applyAppearance();
 window.addEventListener('doompile-media-state', applyAppearance);
@@ -235,6 +238,7 @@ window.addEventListener('message', event => {
     if (viewport !== null && !(Number.isFinite(viewport?.top) && viewport.top >= 0 && viewport.top < 100000 &&
         Number.isFinite(viewport.height) && viewport.height > 0 && viewport.height < 100000)) return;
     window.__DOOMPILE_VISIBLE_VIEWPORT__ = viewport;
+    reportHeight();
     window.dispatchEvent(new Event('doompile-viewport'));
     return;
   }
@@ -258,6 +262,17 @@ const dismissMention = !readOnly && !options.embedded
   : undefined;
 const dismissLink = installLinks(() => active, href => send({ type: 'url-open', documentToken, href }),
   dismissMention ? id => send({ type: 'note-action', documentToken, action: 'open', id }) : undefined);
+if (!window.ReactNativeWebView && window.parent !== window) {
+  document.addEventListener('keydown', event => {
+    if (!active || !documentToken || options.collapseDraft || editor.view.composing ||
+        document.documentElement.dataset.desktop !== 'true') return;
+    const action = webShortcut(event, true);
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    send({ type: 'workspace-shortcut', documentToken, action });
+  }, true);
+}
 // ProseMirror consumes every Escape before a key can bubble. Handle it in
 // the view, and also at document level for standalone controls and menus.
 function handleEscape(event: KeyboardEvent) {
@@ -336,6 +351,13 @@ if (options.embedded) {
     if (event.ctrlKey || !document.getElementById('block-menu')!.hidden || !document.getElementById('selection-tools')!.hidden) return;
     send({ type: 'scrollAttempt', deltaY: event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1) });
   }, { passive: true });
+  // A sandboxed frame on WebKit can defer its first animation frame
+  // (and ResizeObserver) until the first tap. Size the note on first paint,
+  // then again on host resizes and when an initially hidden frame becomes live.
+  reportHeight();
+  window.addEventListener('resize', reportHeight);
+  window.addEventListener('pageshow', reportHeight);
+  window.addEventListener('doompile-active', reportHeight);
   new ResizeObserver(reportHeight).observe(document.querySelector('.editor-stage')!);
   // A host WebView clips its DOM. Reserve enough space for the active menu,
   // then return to document height when the user completes the command.

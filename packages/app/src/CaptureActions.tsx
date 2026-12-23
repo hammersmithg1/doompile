@@ -3,7 +3,7 @@ import { useState } from "react";
 import { LinkChoices } from "./LinkChoices";
 import { documentLinks } from "../../editor/src/external-links";
 import { Keyboard, Text } from "react-native";
-import { Action, Field, Sheet } from "./Controls";
+import { Action, DialogActions, Field, Sheet } from "./Controls";
 import { PhotoPreview } from "./PhotoViews";
 import { dailyNoteDate, noteIsFavorite, type DailyCapture } from "./daily";
 import { assets, deliveryLabels, messageDelivery, type DeliveryContext } from "./delivery";
@@ -12,10 +12,12 @@ import type { Photos } from "./photos";
 import type { NotesRepository } from "./repository";
 import type { Note } from "./model";
 import { equal } from "./merge";
+import type { DragPoint } from "./horizontal";
 import type { AppColors } from "./theme";
 
 export function CaptureActions({
   item,
+  point,
   deleting,
   target,
   recording,
@@ -30,6 +32,7 @@ export function CaptureActions({
   onRetry,
 }: {
   item: DailyCapture;
+  point?: DragPoint;
   deleting?: boolean;
   target?: Note;
   recording?: boolean;
@@ -152,6 +155,7 @@ export function CaptureActions({
     <Sheet
       colors={colors}
       close={close}
+      menu={point && mode === "read" && !image ? { point, held: false } : undefined}
       title={
         confirming
           ? remove.title
@@ -284,35 +288,24 @@ export function CaptureActions({
           />
         </>
       )}
-      {mode === "edit" && (
-        <Action
-          primary
-          label="Сохранить"
-          colors={colors}
-          disabled={!text.trim()}
-          testID="capture-save"
-          onPress={() => done(repository.changeCapture(day, item.id, text, item.node))}
-        />
-      )}
       {confirming && (
-        <>
-          <Text style={{ color: colors.muted }}>
-            {recording && !unlink ? "Сначала заверши запись встречи." : remove.detail}
-          </Text>
-          <Action
-            label={unlink ? "Убрать" : "В корзину"}
-            danger={!unlink}
-            disabled={!!error || (!!recording && !unlink)}
-            colors={colors}
-            icon={unlink ? "inbox" : "trash2"}
-            testID="confirm-remove-capture"
-            onPress={erase}
-          />
-        </>
+        <Text style={{ color: colors.muted }}>
+          {recording && !unlink ? "Сначала заверши запись встречи." : remove.detail}
+        </Text>
       )}
       {mode !== "read" && (
-        <Action label="Отмена" colors={colors} testID="cancel-remove-capture"
-          onPress={() => (deleting || confirming ? close() : setMode("read"))} />
+        <DialogActions colors={colors} cancelID="cancel-remove-capture"
+          cancel={() => (deleting || confirming ? close() : setMode("read"))}>
+          {mode === "edit" && (
+            <Action primary label="Сохранить" colors={colors} disabled={!text.trim()}
+              testID="capture-save" onPress={() => done(repository.changeCapture(day, item.id, text, item.node))} />
+          )}
+          {confirming && (
+            <Action label={unlink ? "Убрать" : "В корзину"} danger={!unlink}
+              disabled={!!error || (!!recording && !unlink)} colors={colors}
+              icon={unlink ? "inbox" : "trash2"} testID="confirm-remove-capture" onPress={erase} />
+          )}
+        </DialogActions>
       )}
     </Sheet>
   );

@@ -29,6 +29,15 @@ export function appColors(dark: boolean): AppColors {
   return dark ? darkColors : lightColors;
 }
 
+// A paper-coloured working surface in light mode. On dark desktops the
+// darker shade stays behind the content and the elevated panes stay lighter.
+export function desktopCanvas(colors: AppColors) {
+  return colors === darkColors ? colors.background : colors.surface;
+}
+export function desktopPanel(colors: AppColors) {
+  return colors === darkColors ? colors.surface : colors.background;
+}
+
 export const appLayout = {
   splitAt: 800,
   sidebarWidth: 320,

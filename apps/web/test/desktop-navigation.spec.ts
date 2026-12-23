@@ -172,7 +172,9 @@ test('desktop sidebar, search and settings preserve the document; history and de
   await expect(page.getByTestId('desktop-search-panel')).toHaveCount(0);
   await expect(noteEditor(page).locator('p').first()).toHaveText('Сохранённый текст для истории');
   await expect(resizer).toHaveCount(0);
-  await expect(page.getByTestId('nav-profile')).toHaveCount(0);
+  await expect(page.getByTestId('nav-profile')).toBeInViewport();
+  await expect(page.getByTestId('nav-tasks')).toBeInViewport();
+  await expect(page.getByTestId('desktop-note-tree')).toHaveCount(0);
   await expect(page.getByTestId('desktop-open-search')).toBeVisible();
   await page.getByTestId('desktop-toggle-sidebar').click();
   await expect(resizer).toHaveAttribute('aria-valuenow', '360');

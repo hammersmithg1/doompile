@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
+import { Action, DialogActions, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import { LinkChoices } from "./LinkChoices";
 import { PersonPicker } from "./People";
 import { allowedChoice, bindChoice, type PersonChoice, usePeople } from "./ContactViews";
@@ -8,7 +8,7 @@ import { assignedField, isPerson } from "./person-model";
 import { dayLabel, sourceLabel, type OpenSource, type Task, type TaskPatch } from "./library";
 import { addDays, localDateKey } from "./daily";
 import { taskStates, type TaskStatus } from "./task-pages";
-import { haptic, Icon, webA11y } from "./Ui";
+import { haptic, Icon, useDesktop, useHover, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import type { NotesRepository } from "./repository";
 import { webLink } from "../../editor/src/external-links";
@@ -36,12 +36,13 @@ export function Segment<T extends string>({
   onChange: (value: T) => void;
   prefix: string;
 }) {
+  const desktop = useDesktop();
   const { width, fontScale } = useWindowDimensions();
   const compact = width < 400 * fontScale;
   const stacked =
     compact && options.some(({ count }) => count !== undefined && (count >= 100 || fontScale > 1.15));
   return (
-    <View style={[styles.track, { backgroundColor: colors.tool }]}>
+    <View style={[styles.track, { backgroundColor: colors.tool }, desktop && { minHeight: 34, borderRadius: 9 }]}>
       {options.map(({ key, label, count }) => {
         const selected = value === key;
         return (
@@ -55,6 +56,7 @@ export function Segment<T extends string>({
             onPress={() => onChange(key)}
             style={({ pressed }) => [
               styles.segment,
+              desktop && { borderRadius: 6 },
               compact && (options.length > 3 || prefix === "task-status") && { flex: label.length + 2, paddingHorizontal: 2 },
               compact && count !== undefined && { flex: label.length + 3, gap: 3 },
               stacked && { flexDirection: "column", gap: 0 },
@@ -98,8 +100,11 @@ export function TaskCheck({
   testID?: string;
   disabled?: boolean;
 }) {
+  const desktop = useDesktop();
+  const { hovered, ...hover } = useHover();
   return (
     <Pressable
+      {...(desktop ? hover : {})}
       accessibilityRole={Platform.OS === "macos" ? "button" : "checkbox"}
       testID={testID}
       accessibilityLabel={task.text}
@@ -123,13 +128,14 @@ export function TaskCheck({
       <View
         style={[
           styles.box,
+          desktop && { width: 17, height: 17, borderRadius: 5, borderWidth: 1.25 },
           {
-            backgroundColor: task.checked ? colors.lime : "transparent",
-            borderColor: task.checked ? colors.lime : colors.muted,
+            backgroundColor: task.checked ? colors.lime : hovered ? colors.limeSoft : "transparent",
+            borderColor: task.checked ? colors.lime : hovered ? colors.accent : colors.muted,
           },
         ]}
       >
-        {task.checked && <Icon name="check" color={colors.onLime} size={16} />}
+        {task.checked && <Icon name="check" color={colors.onLime} size={desktop ? 13 : 16} />}
       </View>
     </Pressable>
   );
@@ -228,20 +234,21 @@ export function TaskSheet({
         <Text style={{ color: colors.muted, fontSize: 16, lineHeight: 23 }}>
           Текст и вложения останутся в заметке. Статус, срок и ссылка на источник будут удалены.
         </Text>
-        <Action
-          colors={colors}
-          icon="file-text"
-          label="Оставить заметку"
-          testID="confirm-note-only"
-          onPress={() => {
-            if (repository.removeTaskProperties(task.noteId, task)) close();
-            else {
-              setConfirm(false);
-              setError("Не удалось изменить свойства. Открой задачу заново.");
-            }
-          }}
-        />
-        <Action colors={colors} label="Отмена" onPress={() => setConfirm(false)} />
+        <DialogActions colors={colors} cancel={() => setConfirm(false)}>
+          <Action
+            colors={colors}
+            icon="file-text"
+            label="Оставить заметку"
+            testID="confirm-note-only"
+            onPress={() => {
+              if (repository.removeTaskProperties(task.noteId, task)) close();
+              else {
+                setConfirm(false);
+                setError("Не удалось изменить свойства. Открой задачу заново.");
+              }
+            }}
+          />
+        </DialogActions>
       </Sheet>
     );
   }
@@ -251,14 +258,16 @@ export function TaskSheet({
       title={task ? "Свойства задачи" : "Новая задача"}
       close={close}
       footer={
-        <Action
-          colors={colors}
-          label={task ? "Сохранить" : "Добавить"}
-          testID="save-task"
-          disabled={canEdit && !text.trim()}
-          primary
-          onPress={() => save()}
-        />
+        <DialogActions colors={colors} cancel={close} mobileCancel={false}>
+          <Action
+            colors={colors}
+            label={task ? "Сохранить" : "Добавить"}
+            testID="save-task"
+            disabled={canEdit && !text.trim()}
+            primary
+            onPress={() => save()}
+          />
+        </DialogActions>
       }
     >
       {parentId && !task && (

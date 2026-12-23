@@ -3,7 +3,7 @@ import type { JSONContent } from "@tiptap/core";
 import { Appearance, AppState, Platform, type ImageSourcePropType } from "react-native";
 import { dayLabel, library, sourcePath, type OpenSource } from "./library";
 import { agendaIndex, eventForNote, type Event } from "./agenda";
-import { SearchResults, TaskPanel } from "./LibraryViews";
+import { SearchResults, TaskPanel, type TaskPanelMemory } from "./LibraryViews";
 import { MeetingContext, MeetingSheet } from "./MeetingViews";
 import { CalendarSettings, useCalendar } from "./CalendarSettings";
 import { Photos } from "./photos";
@@ -135,6 +135,7 @@ export function Workspace({
   }, [repository, themeKey, synced]);
   const [command, setCommand] = useState<InboxCommand | null>(null);
   const [openDue, setOpenDue] = useState(false);
+  const taskView = useMemo<TaskPanelMemory>(() => ({}), [repository]);
   const dailySession = useMemo(() => new DailySessionStore(), [repository]);
   const setDailySession = dailySession.update;
   useEffect(() => {
@@ -515,6 +516,7 @@ export function Workspace({
       )}
       renderTasks={({ dark, ...rest }) => (
         <TaskPanel
+          memory={taskView}
           openDue={openDue}
           clearOpenDue={() => setOpenDue(false)}
           colors={appColors(dark)}

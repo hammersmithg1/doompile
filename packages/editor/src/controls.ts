@@ -64,10 +64,28 @@ export class EditorControls {
   private gesture: { pointerId: number; x: number; y: number; dx: number; dy: number; pos: number; handle: HTMLButtonElement;
     doc: DocumentNode; initialScroll: number; axis?: 'horizontal' | 'vertical'; destination?: number } | null = null;
 
+  private handlesByBlock = new WeakMap<HTMLElement, HTMLButtonElement>();
+  private hoveredHandle?: HTMLButtonElement;
+
   constructor(private editor: Editor) {
     this.drop.className = 'block-drop';
     this.drop.hidden = true;
     this.stage.append(this.drop);
+    const hover = (handle?: HTMLButtonElement) => {
+      if (this.hoveredHandle === handle) return;
+      if (this.hoveredHandle) delete this.hoveredHandle.dataset.over;
+      if (handle) handle.dataset.over = 'true';
+      this.hoveredHandle = handle;
+    };
+    this.stage.addEventListener('pointerover', event => {
+      if (document.documentElement.dataset.desktop !== 'true' || event.pointerType !== 'mouse') return;
+      for (let node = event.target as HTMLElement | null; node && node !== this.stage; node = node.parentElement) {
+        const handle = this.handlesByBlock.get(node);
+        if (handle?.isConnected) return hover(handle);
+      }
+      hover();
+    });
+    this.stage.addEventListener('pointerleave', () => hover());
     this.toolbar.addEventListener('click', event => {
       if (event.detail !== 0) return;
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-editor-action]');
@@ -205,8 +223,12 @@ export class EditorControls {
     const bounds = { top: viewport?.offsetTop ?? 0, left: viewport?.offsetLeft ?? 0, width: viewport?.width ?? window.innerWidth, height: viewport?.height ?? window.innerHeight };
     const visible = window.__DOOMPILE_VISIBLE_VIEWPORT__;
     if (!window.__DOOMPILE_OPTIONS__?.embedded && !this.toolbar.hidden) {
-      const top = this.toolbar.getBoundingClientRect().top;
-      if (top > bounds.top) bounds.height = Math.min(bounds.height, top - bounds.top);
+      const bar = this.toolbar.getBoundingClientRect();
+      if (document.documentElement.dataset.desktop === 'true') {
+        const height = clamp(bar.bottom - bounds.top, 0, bounds.height);
+        bounds.top += height;
+        bounds.height -= height;
+      } else if (bar.top > bounds.top) bounds.height = Math.min(bounds.height, bar.top - bounds.top);
     }
     if (window.__DOOMPILE_OPTIONS__?.embedded && visible && Number.isFinite(visible.top) && Number.isFinite(visible.height) && visible.height > 0) {
       const top = Math.max(bounds.top, visible.top);
@@ -227,7 +249,7 @@ export class EditorControls {
     const above = rect.top - viewport.top - margin;
     // The usable side can be short even on a wide window or when the
     // entire host viewport is tall. Leave a full target before adding hints.
-    const mobileMenu = popover === this.menu && viewport.width <= 600;
+    const mobileMenu = popover === this.menu && document.documentElement.dataset.desktop !== 'true' && viewport.width <= 600;
     const compact = popover === this.menu && Math.min(maxHeight, Math.max(above, below) - margin) < (mobileMenu ? 220 : 280);
     if (popover === this.menu) this.menu.dataset.compact = String(compact);
     popover.style.maxHeight = `${maxHeight}px`;
@@ -238,6 +260,12 @@ export class EditorControls {
     const height = Math.min(size.height, available, maxHeight);
     popover.style.left = `${clamp(preferAbove ? (rect.left + rect.right - size.width) / 2 : rect.left, viewport.left + margin, viewport.left + viewport.width - size.width - margin)}px`;
     popover.style.top = `${clamp(useAbove ? rect.top - height - margin : rect.bottom + margin, viewport.top + margin, viewport.top + viewport.height - height - margin)}px`;
+  }
+
+  private placeToolbarMenu(popover: HTMLElement, action: 'format' | 'insert') {
+    const desktop = document.documentElement.dataset.desktop === 'true';
+    const target = desktop ? this.toolbar.querySelector(`[data-editor-action=${action}]`)! : this.toolbar;
+    this.place(popover, target.getBoundingClientRect(), !desktop);
   }
 
   private renderSelection() {
@@ -252,7 +280,7 @@ export class EditorControls {
       button.setAttribute('aria-pressed', String(this.editor.isActive(button.dataset.command!)));
     }
     if (this.formatOpen) {
-      this.place(this.tools, this.toolbar.getBoundingClientRect(), true);
+      this.placeToolbarMenu(this.tools, 'format');
       return;
     }
     const start = this.editor.view.coordsAtPos(selection.from);
@@ -431,7 +459,7 @@ export class EditorControls {
     this.editor.view.dom.setAttribute('aria-controls', 'block-menu');
     const previousHeight = this.options.clientHeight;
     const previousTop = this.options.scrollTop;
-    if (this.mode === 'insert') this.place(this.menu, this.toolbar.getBoundingClientRect(), true);
+    if (this.mode === 'insert') this.placeToolbarMenu(this.menu, 'insert');
     else {
       const pos = this.mode === 'slash' ? this.slash!.to : Math.min(this.blockPos + 1, this.editor.state.doc.content.size);
       this.place(this.menu, this.editor.view.coordsAtPos(pos));
@@ -636,6 +664,7 @@ export class EditorControls {
       handle.style.top = `${center - stageRect.top - half}px`;
       grips.push({ handle, center, half });
       handle.dataset.active = String(pos === selected);
+      this.handlesByBlock.set(dom, handle);
       return false;
     });
     // On compact lines two 44 px hit targets can overlap by 10 px or

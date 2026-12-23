@@ -69,6 +69,7 @@ function RichEditor({
     readOnly,
     {
       embedded,
+      initialDesktop: Platform.OS === "macos",
       placeholder,
       mediaEnabled: Boolean(onMediaAction),
       initialReveal: active ? mediaState?.reveal : undefined,

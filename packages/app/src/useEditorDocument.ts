@@ -33,7 +33,7 @@ export function useEditorDocument(note: Note, dark: boolean, autoFocus: boolean,
   const content = documentKey(document);
   // A new HTML document needs its link target before the first paint.
   // Subsequent links use the live bridge, keeping the caret and undo stack.
-  const optionsKey = JSON.stringify({ ...options, initialReveal: undefined, initialContext: undefined });
+  const optionsKey = JSON.stringify({ ...options, initialReveal: undefined, initialContext: undefined, initialDesktop: undefined });
   const replace = () => {
     const renderRevision = state.current.renderRevision + 1;
     const documentToken = uuid();

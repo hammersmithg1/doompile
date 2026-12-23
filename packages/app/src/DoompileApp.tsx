@@ -13,14 +13,14 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { appColors, useAppColorScheme, type AppColors } from "./theme";
-import { useDeviceActions } from "./useDeviceActions";
+import { useDeviceActions, WorkspaceShortcut } from "./useDeviceActions";
 import { localDateKey, validDateKey } from "./daily";
 import { SettingsPage } from "./SettingsPage";
 import { ConfirmNoteDeletion, type NoteCommands } from "./NoteActions";
 import { PrepareTaskDeletion } from "./PlanActions";
 import { SwipeGroup, SwipeScrollView } from "./SwipeActions";
 import { CollapsingRows, RemovedRows } from "./CollapsingRows";
-import { Icon, IconButton, useListAction, webA11y } from "./Ui";
+import { DesktopMode, DismissPopover, dismissArea, Icon, IconButton, useDesktop, useHover, useListAction, webA11y } from "./Ui";
 import type { DoompileAppProps, NoteSummary, SaveStatus } from "./types";
 import type { AppPage } from "./navigation";
 import { DesktopShell } from "./DesktopShell";
@@ -124,11 +124,11 @@ function Notes({
   const [limit, setLimit] = useState(60);
   const sections = [
     { id: "favorites", label: "Избранное", notes: favorites },
-    { id: "recent", label: "Недавние", notes: ordinary.slice(0, 3) },
+    { id: "recent", label: "Недавние", notes: ordinary.filter(note => !note.favorite).slice(0, 3) },
     { id: "all", label: "Мои заметки", notes: entries.map((entry) => entry.note) },
   ].filter(
     (section) =>
-      section.id === "all" || (section.id === "recent" ? ordinary.length > 5 : section.notes.length > 0),
+      section.id === "all" || (section.notes.length > 0 && (section.id !== "recent" || ordinary.length > 5)),
   );
   return (
     <View style={s.notesPage}>
@@ -214,6 +214,12 @@ export function DoompileApp(props: DoompileAppProps) {
   const [expandedDraft, setExpandedDraft] = useState(false);
   const { searchOpen, setSearchOpen } = props;
   const [searchQuery, setSearchQuery] = useState("");
+  useEffect(() => {
+    if (desktop && !searchOpen) setSearchQuery("");
+  }, [desktop, searchOpen]);
+  const dismissPopover = useRef<(() => void) | undefined>(undefined);
+  const dismissSheet = useRef<(() => void) | undefined>(undefined);
+  const toggleSidebar = useRef<(() => void) | undefined>(undefined);
   const [openIds, setOpenIds] = useState<string[]>([]);
   const [closedSections, setClosedSections] = useState<Set<string>>(new Set());
   const [expandedNotes, setExpandedNotes] = useState<Map<string, boolean>>(new Map());
@@ -319,7 +325,7 @@ export function DoompileApp(props: DoompileAppProps) {
     if (selected?.id === id) {
       const next = remaining[Math.min(Math.max(0, index), remaining.length - 1)];
       if (next) select(next);
-      else changePage("daily");
+      else changePage(page);
     }
   };
   const prepareDelete = useListAction((id: string) => {
@@ -358,7 +364,7 @@ export function DoompileApp(props: DoompileAppProps) {
     if (desktop && !searchOpen && selected?.id === id) {
       const next = remaining[Math.min(Math.max(0, index), remaining.length - 1)];
       if (next) select(next);
-      else changePage("daily");
+      else changePage(page);
     }
     return true;
   };
@@ -370,7 +376,44 @@ export function DoompileApp(props: DoompileAppProps) {
     Keyboard.dismiss();
     setSearchOpen(false);
   };
-  const capturePrompt = useDeviceActions(Boolean(props.shortcutsReady), (action, text) => {
+  const escape = useListAction(() => {
+    if (dismissSheet.current) dismissSheet.current();
+    else if (menu) setMenu(false);
+    else if (move) setMove(false);
+    else if (searchOpen) closeSearch();
+    else dismissPopover.current?.();
+  });
+  useEffect(() => {
+    if (!desktop || Platform.OS !== "web") return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && !dismissSheet.current) escape();
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [desktop, escape]);
+  const deviceAction = useListAction((action: string, text?: string) => {
+    if (desktop && !action.includes(":")) {
+      if (action === "escape") return escape();
+      if (dismissSheet.current || deletion || expandedDraft) return;
+      if (action === "sidebar") return toggleSidebar.current?.();
+      if (action === "daily" || action === "notes" || action === "tasks" || action === "profile")
+        return changePage(action);
+      if (action === "new-note") {
+        if (!props.loading) create();
+        return;
+      }
+      if (action === "close-tab") {
+        if (searchOpen) closeSearch();
+        else if (selected) closeDocument(selected.id);
+        return;
+      }
+      if (action === "previous-tab" || action === "next-tab") {
+        const tabs = [null, ...openNotes.map(note => note.id)];
+        const at = Math.max(0, tabs.indexOf(selected?.id ?? null));
+        const id = tabs[(at + tabs.length + (action === "next-tab" ? 1 : -1)) % tabs.length];
+        return id ? select(id) : changePage(page);
+      }
+    }
     if (action === "search") {
       openSearch();
       return;
@@ -391,6 +434,7 @@ export function DoompileApp(props: DoompileAppProps) {
       props.onShortcut?.({ kind: action, date, text });
     }
   });
+  const capturePrompt = useDeviceActions(Boolean(props.shortcutsReady), deviceAction);
   const pinRow = useListAction((id: string, favorite: boolean) => props.onMetadata?.(id, { favorite }));
   const child = useListAction((id: string) => create(id));
   const makeTask = useListAction((id: string) => props.onMakeTask?.(id));
@@ -476,10 +520,10 @@ export function DoompileApp(props: DoompileAppProps) {
       {!selected.dailyDate && (
         <IconButton name="pin" label={selected.favorite ? "Открепить" : "Закрепить"} colors={colors}
           active={selected.favorite} iconColor={selected.favorite ? colors.accent : colors.muted}
-          testID="pin-document" onPress={() => pinRow(selected.id, !selected.favorite)} />
+          compact={desktop} testID="pin-document" onPress={() => pinRow(selected.id, !selected.favorite)} />
       )}
       {!selected.dailyDate && props.onAddToNote && (
-        <IconButton name="plus" label="Добавить в заметку" colors={colors} testID="note-add"
+        <IconButton name="plus" label="Добавить в заметку" colors={colors} compact={desktop} testID="note-add"
           active={!!menu && !!menu.add} onPress={() => {
             Keyboard.dismiss();
             setMove(false);
@@ -490,7 +534,7 @@ export function DoompileApp(props: DoompileAppProps) {
         colors={colors}
         name="settings2"
         label="Действия с заметкой"
-        testID="note-more"
+        compact={desktop} testID="note-more"
         active={!!menu && !menu.add}
         onPress={() => {
           Keyboard.dismiss();
@@ -504,7 +548,7 @@ export function DoompileApp(props: DoompileAppProps) {
       <View
         style={[
           s.menu,
-          desktop && { top: 52 },
+          desktop && { top: 43, right: 9, padding: 7, borderRadius: 13, width: 252 },
           // On iOS a percentage maxHeight can retain the keyboard-sized
           // viewport after WKWebView resigns. Use the actual backdrop bounds.
           menuViewport != null && { maxHeight: Math.max(0, menuViewport - s.menu.top - 12) },
@@ -524,13 +568,15 @@ export function DoompileApp(props: DoompileAppProps) {
             </>
           ) : (
             <>
+              <View style={desktop && { paddingHorizontal: 10, paddingVertical: 6 }}>
               <Status
                 colors={colors}
                 status={props.saveStatus}
                 label={props.statusLabel}
                 testID="menu-save-status"
               />
-              <View style={{ height: 10 }} />
+              </View>
+              <View style={desktop ? { height: StyleSheet.hairlineWidth, marginBottom: 4, backgroundColor: colors.line } : { height: 10 }} />
               {selected.dailyDate && props.onAddToNote && (
                 <MenuItem colors={colors} icon="tag" label="Добавить свойство" testID="note-add-property"
                   onPress={() => { setMenu(false); props.onAddToNote?.(selected.id, "property"); }} />
@@ -734,17 +780,20 @@ export function DoompileApp(props: DoompileAppProps) {
   return (
     <View testID="doompile-app" style={[s.root, { backgroundColor: colors.background }]}>
       <RemovedRows.Provider value={props.removedRows}>
+      <DesktopMode.Provider value={desktop}>
       <SwipeGroup route={searchOpen ? "search" : selected?.id ?? page}>
       <PrepareTaskDeletion.Provider value={prepareTaskDelete}>
-      <SheetHost>
+      <WorkspaceShortcut.Provider value={desktop && props.shortcutsReady ? deviceAction : null}>
+      <DismissPopover.Provider value={dismissPopover}>
+      <SheetHost dismiss={dismissSheet}>
         {Platform.OS === "ios" ? workspace : (
           <DesktopShell
             enabled={desktop && !immersive}
             commands={commands}
             colors={colors}
-            dark={dark}
             notes={props.notes}
-            activePage={selected ? (selected.dailyDate ? "daily" : selected.task ? "tasks" : "notes") : page}
+            activePage={page}
+            sidebarCommand={toggleSidebar}
             selectedNoteId={selected?.id ?? null}
             documents={openNotes.map((note) => ({ noteId: note.id, title: title(note), daily: !!note.dailyDate }))}
             onSelectPage={changePage}
@@ -769,7 +818,7 @@ export function DoompileApp(props: DoompileAppProps) {
         {noteMenu && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Закрыть меню"
+            {...dismissArea} accessibilityLabel="Закрыть меню"
             onLayout={Platform.OS === "ios" ? event => setMenuViewport(event.nativeEvent.layout.height) : undefined}
             onPress={() => {
               setMove(false);
@@ -789,8 +838,11 @@ export function DoompileApp(props: DoompileAppProps) {
         {props.renderOverlay?.({ dark })}
         {capturePrompt(colors)}
       </SheetHost>
+      </DismissPopover.Provider>
+      </WorkspaceShortcut.Provider>
       </PrepareTaskDeletion.Provider>
       </SwipeGroup>
+      </DesktopMode.Provider>
       </RemovedRows.Provider>
     </View>
   );
@@ -810,19 +862,23 @@ function MenuItem({
   onPress: () => void;
   danger?: boolean;
 }) {
+  const desktop = useDesktop();
+  const { hovered, ...hover } = useHover();
   return (
     <Pressable
+      {...(desktop && hover)}
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
-      style={({ pressed }) => [s.menuItem, { opacity: pressed ? 0.5 : 1 }]}
+      style={({ pressed }) => [s.menuItem, desktop && { paddingHorizontal: 9, minHeight: 34, gap: 9, borderRadius: 7 },
+        { backgroundColor: hovered || pressed ? colors.tool : "transparent", opacity: pressed ? .6 : 1 }]}
     >
-      <Icon name={icon} color={danger ? colors.danger : colors.text} size={20} />
+      <Icon name={icon} color={danger ? colors.danger : colors.text} size={desktop ? 17 : 20} />
       <Text
         style={{
           color: danger ? colors.danger : colors.text,
-          fontSize: 15,
+          fontSize: desktop ? 14 : 15,
           flex: 1,
         }}
       >

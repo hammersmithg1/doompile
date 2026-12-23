@@ -16,6 +16,7 @@ export type EditorMediaState = {
   mention?: import('./note-context').MentionResult;
   noteContext?: import('./note-context').NoteContext;
   dark?: boolean;
+  desktop?: boolean;
   recordingStartFailed?: boolean;
   reveal?: { key: string; path: number[] };
   photos?: Record<string, string | null>;

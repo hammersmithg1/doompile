@@ -1,13 +1,14 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Keyboard, Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent, ScrollView } from "react-native";
 import { addDays, dailyNoteDate, localDateKey } from "./daily";
+import { useSearchCursor } from "./SearchCursor";
 import { SwipeScrollView } from "./SwipeActions";
 import { TaskActions, taskCheckInset } from "./PlanActions";
 import { CollapsingRows } from "./CollapsingRows";
 import { deadline, Segment, TaskCheck, TaskSheet } from "./TaskProperties";
 import { Action, Choice, controls, Field, Sheet } from "./Controls";
-import { haptic, Icon, IconButton, webA11y } from "./Ui";
-import type { AppColors } from "./theme";
+import { CreateButton, haptic, Icon, IconButton, useDesktop, webA11y } from "./Ui";
+import { desktopCanvas, type AppColors } from "./theme";
 import {
   dayLabel,
   taskSearchHit,
@@ -62,7 +63,9 @@ export function SearchResults({
 }) {
   const [scope, setScope] = useState<Scope>(browse ? "notes" : "all");
   const [limit, setLimit] = useState(40);
-  const deferred = useDeferredValue(query);
+  const desktop = useDesktop();
+  const delayed = useDeferredValue(query);
+  const deferred = desktop ? query : delayed;
   const actions = useTaskActions(repository, onOpen);
   const items = useMemo(
     () => (scope === "tasks" ? [] : searchNotes(rows, deferred, scope)),
@@ -89,48 +92,52 @@ export function SearchResults({
       .sort(taskOrder);
   }, [scope, tasks, deferred, rows]);
   const total = items.length + matchingTasks.length;
+  const cursor = useSearchCursor(deferred, scope, Math.min(total, limit), index => {
+    if (scope === "tasks") actions.open(matchingTasks[index]);
+    else onOpen(items[index].note.id, { query: deferred });
+  });
   useEffect(() => {
     setLimit(40);
   }, [scope, deferred]);
   const keys = (Object.keys(scopes) as Scope[]).filter((key) =>
     browse ? !["all", "days"].includes(key) : true,
   );
+  const choices = keys.map(key => (
+    <Choice key={key} colors={colors} testID={"scope-" + key} selected={scope === key}
+      label={scopes[key]} onPress={() => setScope(key)} />
+  ));
   return (
-    <View style={controls.page}>
-      <View style={[controls.row, { justifyContent: "space-between", minHeight: 44, paddingHorizontal: 21, paddingTop: 16, paddingBottom: 10 }]}>
-        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.8} style={[controls.pageTitle, { color: colors.text, flexShrink: 1 }]}>
-          {scope === "tasks" ? "Задачи" : browse ? "Заметки" : query.trim() ? "Результаты" : "Недавние"}
+    <View style={[controls.page, desktop && { maxWidth: 1050, paddingHorizontal: 7 }]}>
+      <View style={[controls.row, { paddingHorizontal: 21, paddingTop: desktop ? 24 : 4, paddingBottom: desktop ? 16 : 8 }]}>
+        <Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.8}
+          style={[controls.pageTitle, { color: colors.text, flexShrink: 1 }, !desktop && { fontSize: 22 }]}>
+          {browse ? scopes[scope] : query.trim() ? "Результаты" : "Недавние"}
         </Text>
-        {browse && onCreate && scope !== "tasks" ? (
-          <View style={controls.row}>
+        <Text accessibilityLiveRegion="polite" style={{ color: colors.muted, fontSize: 15 }}>{total}</Text>
+        {browse && onCreate && scope !== "tasks" && (
+          <View style={[controls.row, { marginLeft: "auto" }]}>
             {trash}
-            <Choice colors={colors} icon="square-pen" label="Создать" onPress={onCreate} />
+            <CreateButton colors={colors} label="Заметка" accessibleLabel="Создать заметку"
+              testID="library-new-note" onPress={onCreate} />
           </View>
-        ) : (
-          <Text accessibilityLiveRegion="polite" style={{ color: colors.muted, fontSize: 15 }}>
-            {total}
-          </Text>
         )}
       </View>
       <SwipeScrollView
+        ref={cursor.scroll} scrollEventThrottle={32}
+        onScroll={desktop && !browse ? event => { cursor.y.current = event.nativeEvent.contentOffset.y; } : undefined}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         directionalLockEnabled
         testID={browse ? "notes-overview" : "search-results"}
         contentContainerStyle={styles.content}
       >
-        <View style={[controls.wrap, { marginBottom: 17 }]}>
-          {keys.map((key) => (
-            <Choice
-              key={key}
-              colors={colors}
-              testID={"scope-" + key}
-              selected={scope === key}
-              label={scopes[key]}
-              onPress={() => setScope(key)}
-            />
-          ))}
-        </View>
+        {desktop ? <View style={[controls.wrap, { marginBottom: 16 }]}>{choices}</View> : (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+            style={{ marginHorizontal: -21, marginBottom: 8, flexGrow: 0 }}
+            contentContainerStyle={{ paddingHorizontal: 21, alignItems: "center", gap: 7 }}>
+            {choices}
+          </ScrollView>
+        )}
         {!total && (
           <View style={styles.empty}>
             <Icon name={query.trim() ? "search" : "file"} color={colors.muted} size={29} />
@@ -143,12 +150,12 @@ export function SearchResults({
                 : scope === "tasks"
                   ? "Добавь задачу в разделе задач или чекбокс в любой заметке."
                   : scope === "favorites"
-                    ? "Смахни заметку вправо или нажми на булавку в редакторе."
+                    ? desktop ? "Закрепи заметку через контекстное меню или кнопкой в редакторе." : "Смахни заметку вправо или нажми на булавку в редакторе."
                     : "Сохрани первую мысль в инбоксе или создай заметку."}
             </Text>
           </View>
         )}
-        <CollapsingRows>{items.slice(0, limit).map((item) => {
+        <CollapsingRows>{items.slice(0, limit).map((item, index) => {
           const { note, title, excerpt, types } = item;
           const day = dailyNoteDate(note);
           const plan = eventForNote(note);
@@ -164,6 +171,8 @@ export function SearchResults({
                     ? "mic"
                     : "file";
           const open = () => onOpen(note.id, { query: deferred });
+          const stamp = day ? "Заметка дня" : plan ? dayLabel(plan.date) + " · " + plan.time
+            : dayLabel(localDateKey(new Date(note.updatedAt)));
           const render = (control: React.ComponentProps<typeof Pressable>) => (
             <Pressable
               key={note.id}
@@ -173,34 +182,30 @@ export function SearchResults({
               {...control}
               style={({ pressed }) => [
                 styles.result,
+                desktop && { paddingHorizontal: 10, paddingVertical: 11, minHeight: 52, gap: 11 },
                 { borderColor: colors.line, backgroundColor: pressed ? colors.tool : "transparent" },
               ]}
             >
-              <Icon name={icon} color={colors.muted} size={20} />
-              <View style={{ flex: 1, gap: 5 }}>
+              <Icon name={icon} color={colors.muted} size={desktop ? 18 : 20} />
+              <View style={{ flex: 1, minWidth: 0, gap: desktop ? 2 : 5 }}>
                 <View style={controls.row}>
-                  <Text numberOfLines={2} style={[styles.resultTitle, { color: colors.text }]}>
+                  <Text numberOfLines={desktop ? 1 : 2} style={[styles.resultTitle, desktop && { fontSize: 15 }, { color: colors.text }]}>
                     {title}
                   </Text>
                   {types.has("favorites") && <Icon name="pin" color={colors.accent} size={17} />}
                 </View>
                 {Boolean(excerpt) && (
-                  <Text numberOfLines={2} style={{ color: colors.muted, fontSize: 15, lineHeight: 21 }}>
+                  <Text numberOfLines={desktop ? 1 : 2} style={{ color: colors.muted, fontSize: desktop ? 14 : 15, lineHeight: 20 }}>
                     {excerpt}
                   </Text>
                 )}
-                <Text style={{ color: colors.muted, fontSize: 12 }}>
-                  {day
-                    ? "Заметка дня"
-                    : plan
-                      ? dayLabel(plan.date) + " · " + plan.time
-                      : dayLabel(localDateKey(new Date(note.updatedAt)))}
-                </Text>
+                {!desktop && <Text style={{ color: colors.muted, fontSize: 12 }}>{stamp}</Text>}
               </View>
+              {desktop && <Text style={{ color: colors.muted, fontSize: 13 }}>{stamp}</Text>}
               {!commands && <Icon name="chevron-right" color={colors.muted} size={16} />}
             </Pressable>
           );
-          return commands ? (
+          return cursor.row(index, commands ? (
             <NoteActions
               key={note.id}
               colors={colors}
@@ -212,14 +217,14 @@ export function SearchResults({
             </NoteActions>
           ) : (
             render({ onPress: open })
-          );
+          ), colors.tool);
         })}</CollapsingRows>
         {scope === "tasks" && Boolean(actions.notice) && (
           <Text accessibilityRole="alert" style={{ color: colors.danger }}>
             {actions.notice}
           </Text>
         )}
-        {matchingTasks.slice(0, limit).map((task) => (
+        {matchingTasks.slice(0, limit).map((task, index) => cursor.row(index,
           <TaskRow
             key={task.key}
             task={task}
@@ -228,7 +233,7 @@ export function SearchResults({
             onOpen={onOpen}
             fullDate
             actions={actions}
-          />
+          />, colors.tool
         ))}
         {total > limit && <More colors={colors} onPress={() => setLimit((n) => n + 60)} />}
       </SwipeScrollView>
@@ -309,14 +314,33 @@ function TaskRow({
   actions: ReturnType<typeof useTaskActions>;
 }) {
   const { update, open, setEditing } = actions;
+  const desktop = useDesktop();
   const late = !!task.date && task.date < today && !task.checked;
-  const showDate = !!task.date && (fullDate || late || task.checked || task.pinned);
+  const showDate = !!task.date && (desktop || fullDate || late || task.checked || task.pinned);
+  const origin = (canTap: () => boolean) => task.path || task.parentId ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={"Открыть источник " + task.source}
+      onPress={() => {
+        if (!canTap()) return;
+        if (task.parentId) onOpen(task.parentId);
+        else onOpen(task.noteId, { task });
+      }}
+      style={({ pressed }) => [styles.origin, desktop && { minHeight: 34 }, pressed && { opacity: .6 }]}
+    >
+      <Icon name="arrow-up-right" size={14} color={colors.muted} />
+      <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 13, flexShrink: 1 }}>
+        {task.source}
+      </Text>
+    </Pressable>
+  ) : task.source ? (
+    <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 13 }}>{task.source}</Text>
+  ) : null;
   const toggle = () => update(task, { checked: !task.checked });
   return (
     <TaskActions
       task={task}
       colors={colors}
-      menuButton={false}
       open={() => open(task)}
       edit={() => setEditing(task)}
       update={patch => update(task, patch)}
@@ -324,7 +348,7 @@ function TaskRow({
       {(control, canTap) => (
         <View
           testID={"task-" + task.key}
-          style={[styles.task, { backgroundColor: colors.background }]}
+          style={[styles.task, !desktop && { backgroundColor: colors.background }]}
         >
           <TaskCheck colors={colors} task={task} onPress={() => { if (canTap()) toggle(); }} />
           <View style={{ flex: 1, minWidth: 0, paddingVertical: 5 }}>
@@ -335,7 +359,7 @@ function TaskRow({
               testID={"open-task-" + task.key}
               style={({ pressed }) => [
                 {
-                  minHeight: task.source ? 31 : 44,
+                  minHeight: desktop ? 36 : task.source ? 31 : 44,
                   justifyContent: "center",
                   opacity: pressed ? 0.55 : 1,
                 },
@@ -346,8 +370,8 @@ function TaskRow({
                 style={{
                   color: task.checked ? colors.muted : colors.text,
                   textDecorationLine: task.checked ? "line-through" : "none",
-                  fontSize: 16,
-                  lineHeight: 22,
+                  fontSize: desktop ? 15 : 16,
+                  lineHeight: desktop ? 20 : 22,
                 }}
               >
                 {task.text}
@@ -359,33 +383,16 @@ function TaskRow({
               )}
               {!!task.excerpt && (
                 <Text
-                  numberOfLines={2}
+                  numberOfLines={desktop ? 1 : 2}
                   style={{ color: colors.muted, fontSize: 14, lineHeight: 19, marginVertical: 3 }}
                 >
                   {task.excerpt}
                 </Text>
               )}
             </Pressable>
-            {task.path || task.parentId ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={"Открыть источник " + task.source}
-                onPress={() => {
-                  if (!canTap()) return;
-                  if (task.parentId) onOpen(task.parentId);
-                  else onOpen(task.noteId, { task });
-                }}
-                style={styles.origin}
-              >
-                <Icon name="arrow-up-right" size={14} color={colors.muted} />
-                <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 13, flexShrink: 1 }}>
-                  {task.source}
-                </Text>
-              </Pressable>
-            ) : task.source ? (
-              <Text style={{ color: colors.muted, fontSize: 13 }}>{task.source}</Text>
-            ) : null}
+            {!desktop && origin(canTap)}
           </View>
+          {desktop && <View style={{ width: "23%", maxWidth: 216, minWidth: 0 }}>{origin(canTap)}</View>}
           {task.pinned && <Icon name="pin" color={colors.accent} size={16} />}
           <Pressable
             accessibilityRole="button"
@@ -394,6 +401,7 @@ function TaskRow({
             testID={"edit-task-" + task.key}
             style={({ pressed }) => [
               styles.properties,
+              desktop && { minWidth: 96, minHeight: 38, gap: 2, borderRadius: 7 },
               { backgroundColor: pressed ? colors.tool : "transparent" },
             ]}
           >
@@ -402,7 +410,7 @@ function TaskRow({
             )}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
               <Icon name="calendar" size={15} color={late ? colors.danger : colors.muted} />
-              {showDate && (
+              {(showDate || desktop) && (
                 <Text style={{ color: late ? colors.danger : colors.muted, fontSize: 13 }}>
                   {deadline(task.date, today)}
                 </Text>
@@ -416,7 +424,19 @@ function TaskRow({
   );
 }
 
+// Only navigation state survives a detour into a document. Drafts and
+// dialogs retain their own lifecycle. Workspace scopes this to one account.
+export type TaskPanelMemory = {
+  filters?: {
+    filter: Filter; scope: TimeFilter; query: string; byNote: boolean; folderId: string; personId: string;
+    collapsed: Set<string>; mode: "list" | "board";
+  };
+  scrollY?: number;
+  column?: TaskStatus;
+};
+
 export function TaskPanel({
+  memory,
   tasks,
   repository,
   colors,
@@ -426,6 +446,7 @@ export function TaskPanel({
   openDue,
   clearOpenDue,
 }: {
+  memory: TaskPanelMemory;
   openDue: boolean;
   clearOpenDue: () => void;
   tasks: Task[];
@@ -436,23 +457,30 @@ export function TaskPanel({
   active: boolean;
 }) {
   const viewport = useWindowDimensions();
+  const desktop = useDesktop();
+  const [panelWidth, setPanelWidth] = useState(0);
+  const [anchor, setAnchor] = useState<{ x: number; y: number }>();
+  const firstView = useRef(memory.filters).current;
+  const restoredQuery = useRef(!!firstView?.query);
+  const scroll = useRef<ScrollView>(null);
+  const restoreY = useRef(openDue ? 0 : memory.scrollY ?? 0);
   const compact = viewport.width < 400 * Math.max(viewport.fontScale, 1);
-  const [filter, setFilter] = useState<Filter>("all");
-  const [scope, setScope] = useState<TimeFilter>("any");
+  const [filter, setFilter] = useState<Filter>(firstView?.filter ?? "all");
+  const [scope, setScope] = useState<TimeFilter>(firstView?.scope ?? "any");
   const [filters, setFilters] = useState(false);
-  const [search, setSearch] = useState(false);
-  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState(!!firstView?.query);
+  const [query, setQuery] = useState(firstView?.query ?? "");
   const [limit, setLimit] = useState(60);
   const actions = useTaskActions(repository, onOpen);
   const { editing, setEditing, notice, setNotice } = actions;
   const [adding, setAdding] = useState<TaskStatus | null>(null);
-  const [mode, setMode] = useState<"board" | "list">("list");
-  const [showColumn, setShowColumn] = useState<{ status: TaskStatus }>();
-  const [folderId, setFolderId] = useState("");
-  const [personId, setPersonId] = useState("");
+  const [mode, setMode] = useState<"board" | "list">(firstView?.mode ?? "list");
+  const [showColumn, setShowColumn] = useState<{ status: TaskStatus } | undefined>(memory.column ? { status: memory.column } : undefined);
+  const [folderId, setFolderId] = useState(firstView?.folderId ?? "");
+  const [personId, setPersonId] = useState(firstView?.personId ?? "");
   const [pick, setPick] = useState<"folder" | "person">();
   const preference = "doompile:prefs:tasks:" + repository.key;
-  const picked = useRef(false);
+  const picked = useRef(!!firstView);
   useEffect(() => {
     let alive = true;
     void repository.storage.getItem(preference).then(value => {
@@ -471,8 +499,11 @@ export function TaskPanel({
   const board = mode === "board";
   const add = (status: TaskStatus) => { setNotice(""); setAdding(status); };
 
-  const [byNote, setByNote] = useState(false);
-  const [collapsed, setCollapsed] = useState(new Set<string>());
+  const [byNote, setByNote] = useState(firstView?.byNote ?? false);
+  const [collapsed, setCollapsed] = useState(() => firstView?.collapsed ?? new Set<string>());
+  useLayoutEffect(() => {
+    memory.filters = { filter, scope, query, byNote, folderId, personId, collapsed, mode };
+  }, [memory, filter, scope, query, byNote, folderId, personId, collapsed, mode]);
   const deferred = useDeferredValue(query);
   const notes = repository.getSnapshot().notes;
   const folders = useMemo(() => taskFolders(notes), [notes]);
@@ -569,7 +600,8 @@ export function TaskPanel({
   const currentPerson = personId === "none" ? "Без исполнителя" : list.people.get(personId) ?? "Исполнитель";
   const currentFolder = list.projects.get(folderId) ?? "Заметка";
   const statuses = (
-    <View style={[controls.row, { minHeight: 44, maxWidth: 470 }]} testID="tasks-count">
+    <View style={[controls.row, { minHeight: desktop ? 34 : 44, maxWidth: desktop ? 346 : 470 },
+      desktop && !board && { flex: 1 }]} testID="tasks-count">
       <Segment colors={colors} prefix="tasks" value={filter}
         options={(Object.keys(taskScopes) as Filter[]).map(key => ({
           key, label: taskScopes[key], count: counts[key],
@@ -581,71 +613,102 @@ export function TaskPanel({
         }} />
     </View>
   );
+  const filtered = filters || hasFilters || (!board && byNote);
+  const openFilters = (event: GestureResponderEvent) => {
+    Keyboard.dismiss();
+    const { pageX, pageY } = event.nativeEvent;
+    setAnchor(desktop && pageX && pageY ? { x: pageX, y: pageY } : undefined);
+    setFilters(true);
+  };
+  const views = (
+    <View testID="tasks-views"
+      style={[controls.row, { borderRadius: desktop ? 9 : 12, backgroundColor: colors.tool, gap: 1, padding: 3 }]}>
+      {(["board", "list"] as const).map(value => {
+        const selected = mode === value;
+        const label = value === "list" ? "Список" : "Доска";
+        const color = selected ? colors.text : colors.muted;
+        return (
+          <Pressable key={value} accessibilityRole="button" accessibilityLabel={label}
+            accessibilityState={{ selected }} {...webA11y({ pressed: selected })}
+            testID={"tasks-view-" + value} onPress={() => switchView(value)}
+            style={({ pressed }) => [controls.row, {
+              minHeight: desktop ? 28 : 38, gap: 5, paddingHorizontal: desktop ? 11 : compact ? 9 : 10,
+              borderRadius: desktop ? 6 : 9, backgroundColor: selected ? colors.surface : "transparent",
+              opacity: pressed ? .6 : 1,
+            }]}>
+            {(desktop || !compact) && <Icon name={value === "list" ? "list" : "kanban"} size={16} color={color} />}
+            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.85}
+              style={{ fontWeight: selected ? "600" : "500", fontSize: desktop ? 13 : 14, color }}>{label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+  const queryField = (
+    <Field
+      colors={colors} autoFocus={!restoredQuery.current}
+      accessibilityLabel="Найти задачу"
+      value={query} onChangeText={setQuery}
+      placeholder="Задача или источник"
+      autoCorrect={false} testID="task-query"
+      onKeyPress={event => {
+        if (event.nativeEvent.key === "Escape") { setSearch(false); setQuery(""); }
+      }}
+    />
+  );
+  const inlineQuery = desktop && panelWidth >= 668;
   return (
-    <View style={[controls.page, { maxWidth: 1280 }]}>
-      <View style={[controls.row, controls.libraryHeader, { gap: compact ? 4 : 9 }]}>
-        {viewport.width >= 900 && <Text accessibilityRole="header"
-          style={[controls.pageTitle, { color: colors.text, marginRight: 22 }]}>Задачи</Text>}
-        <View style={[controls.row, { minHeight: 44, gap: compact ? 14 : 18, flexShrink: 1 }]}>
-          {(["list", "board"] as const).map(value => {
-            const selected = mode === value;
-            const label = value === "list" ? "Список" : "Доска";
-            const color = selected ? colors.text : colors.muted;
-            return (
-              <Pressable key={value} accessibilityRole="button" accessibilityLabel={label}
-                accessibilityState={{ selected }} {...webA11y({ pressed: selected })}
-                testID={"tasks-view-" + value} onPress={() => switchView(value)}
-                style={({ pressed }) => [controls.row, { minHeight: 44, flexShrink: 1, gap: 6, opacity: pressed ? .6 : 1 }]}>
-                {!compact && <Icon name={value === "list" ? "list" : "kanban"} size={18} color={color} />}
-                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.8}
-                  style={{ fontWeight: selected ? "600" : "500", fontSize: 16, flexShrink: 1, color }}>{label}</Text>
-                {selected && <View style={{ position: "absolute", bottom: 1, left: 0, right: 0, height: 3,
-                  borderRadius: 2, backgroundColor: colors.accent }} />}
-              </Pressable>
-            );
-          })}
+    <View style={[controls.page, { maxWidth: 1280 }]} onLayout={e => setPanelWidth(e.nativeEvent.layout.width)}>
+      {desktop && (
+        <View style={[controls.row, { paddingHorizontal: 28, paddingTop: 23, paddingBottom: 16, gap: 10 }]}>
+          <Text accessibilityRole="header" style={[controls.pageTitle, { color: colors.text }]}>Задачи</Text>
+          <Text style={{ color: colors.muted, fontSize: 16 }}>{total}</Text>
+          <View style={{ flex: 1 }} />
+          <CreateButton label="Задача" accessibleLabel="Новая задача" testID="new-task" colors={colors}
+            disabled={!repository.getSnapshot().ready} onPress={() => add("todo")} />
         </View>
+      )}
+      <View style={[controls.row, { gap: desktop ? 9 : compact ? 2 : 5, paddingHorizontal: desktop ? 28 : compact ? 12 : 17,
+        paddingTop: desktop ? 2 : 8, paddingBottom: desktop ? 14 : 9 }]}>
+        {views}
         <View style={{ flex: 1 }} />
-          <IconButton
-            name="search"
-            label="Поиск по задачам"
-            testID="search-tasks"
-            colors={colors}
-            active={search}
-            onPress={() => {
-              setSearch(!search);
-              setQuery("");
-            }}
-          />
-          <IconButton name="list-filter" label="Фильтры и группировка" testID="task-filters"
-            colors={colors} active={filters || hasFilters || (!board && byNote)}
-            onPress={() => { Keyboard.dismiss(); setFilters(true); }} />
-          <IconButton name="plus" label="Новая задача" testID="new-task" colors={colors}
-            disabled={!repository.getSnapshot().ready} onPress={() => add("todo")}
-            style={{ backgroundColor: colors.lime }} iconColor={colors.onLime} />
-      </View>
-      <View style={{ paddingHorizontal: 21, gap: 6, paddingBottom: 5 }}>
-        {search && (
-          <View style={{ marginBottom: 12 }}>
-            <Field
-              colors={colors}
-              autoFocus
-              accessibilityLabel="Найти задачу"
-              value={query}
-              onChangeText={setQuery}
-              placeholder="Задача или источник"
-              autoCorrect={false}
-              testID="task-query"
-            />
-          </View>
+        {search && inlineQuery && <View style={{ width: Math.min(290, panelWidth - 428) }}>{queryField}</View>}
+        <IconButton
+          name={search ? "x" : "search"} label={search ? "Закрыть поиск по задачам" : "Поиск по задачам"}
+          testID="search-tasks" colors={colors} compact={desktop} size={desktop ? 18 : 21}
+          onPress={() => { restoredQuery.current = false; setSearch(!search); setQuery(""); }}
+        />
+        {desktop ? (
+          <Pressable testID="task-filters" accessibilityRole="button" accessibilityLabel="Фильтры и группировка"
+            accessibilityState={{ expanded: filters }} {...webA11y({ expanded: filters })}
+            onPress={openFilters}
+            style={({ pressed }) => [controls.row, { borderRadius: 8, paddingHorizontal: 10, gap: 6, minHeight: 34,
+              backgroundColor: filtered ? colors.limeSoft : pressed ? colors.tool : "transparent",
+              borderColor: filtered ? colors.limeSoft : colors.line, borderWidth: 1 }]}>
+            <Icon name="list-filter" size={16} color={colors.text} />
+            <Text style={{ fontSize: 14, color: colors.text }}>Фильтры</Text>
+          </Pressable>
+        ) : (
+          <>
+            <IconButton name="list-filter" label="Фильтры и группировка" testID="task-filters"
+              colors={colors} active={filtered} onPress={openFilters} />
+            <IconButton name="plus" label="Новая задача" testID="new-task" colors={colors}
+              disabled={!repository.getSnapshot().ready} onPress={() => add("todo")}
+              style={{ backgroundColor: colors.lime }} iconColor={colors.onLime} />
+          </>
         )}
-          {!board && byNote && <Pressable accessibilityRole="button" testID="grouping-summary"
-            accessibilityLabel="Группировка по заметке" onPress={() => setFilters(true)}
-            style={[controls.row, { minHeight: 44, flexShrink: 1, gap: 4 }]}>
+      </View>
+      <View style={{ paddingHorizontal: desktop ? 28 : 16, gap: 6, paddingBottom: 5 }}>
+        {search && !inlineQuery && <View style={{ marginBottom: 6 }}>{queryField}</View>}
+        {!board && <View style={[desktop && { flexDirection: "row", alignItems: "center", gap: 10 }]}>
+          {statuses}
+          {byNote && <Pressable accessibilityRole="button" testID="grouping-summary"
+            accessibilityLabel="Группировка по заметке" onPress={openFilters}
+            style={[controls.row, { minHeight: desktop ? 34 : 44, flexShrink: 1, gap: 4 }]}>
             <Icon name="folder" size={16} color={colors.muted} />
             <Text numberOfLines={1} style={{ fontSize: 13, flexShrink: 1, color: colors.muted }}>По заметке</Text>
           </Pressable>}
-        {!board && statuses}
+        </View>}
         {(scope !== "any" || folderId || personId || (board && filter !== "all")) ? (
           <View style={controls.wrap}>
             {scope !== "any" && <Choice colors={colors} label={timeScopes[scope]} icon="x" selected
@@ -665,7 +728,7 @@ export function TaskPanel({
         )}
       </View>
       {board && (total > 0 || (!hasFilters && !query.trim())) ? (
-        <TaskBoard tasks={list.columns} colors={colors} today={today} add={add} showColumn={showColumn}
+        <TaskBoard tasks={list.columns} remember={status => { memory.column = status; }} colors={colors} today={today} add={add} showColumn={showColumn}
           edit={setEditing} open={actions.open} update={actions.update} />
       ) : (
       <SwipeScrollView
@@ -673,7 +736,16 @@ export function TaskPanel({
         keyboardDismissMode="on-drag"
         directionalLockEnabled
         testID="tasks-list"
-        contentContainerStyle={styles.content}
+        ref={scroll}
+        scrollEventThrottle={64}
+        onContentSizeChange={(_, height) => {
+          if (restoreY.current > 0 && height > 0) {
+            scroll.current?.scrollTo({ y: restoreY.current, animated: false });
+            restoreY.current = 0;
+          }
+        }}
+        onScroll={e => { memory.scrollY = Math.max(0, e.nativeEvent.contentOffset.y); }}
+        contentContainerStyle={[styles.content, desktop && { paddingHorizontal: 28 }]}
       >
         {visible.map(({ key, label, count, items, folded }) => (
           <View key={key}>
@@ -753,7 +825,7 @@ export function TaskPanel({
           }} />
       )}
       {active && filters && !pick && (
-        <Sheet colors={colors} title={board ? "Фильтры" : "Настройки списка"} close={closeFilters}>
+        <Sheet colors={colors} title={board ? "Фильтры" : "Настройки списка"} anchor={anchor} close={closeFilters}>
           {board ? statuses : (
             <>
               <Text style={[controls.caption, { color: colors.muted }]}>Группировка</Text>

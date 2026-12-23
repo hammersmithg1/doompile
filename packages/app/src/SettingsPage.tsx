@@ -4,6 +4,7 @@ import { brandCopy } from "../../design/copy";
 import tokens from "../../design/tokens.json";
 import { agenticSearchProviderLabel } from "./agentic-search";
 import { defaultBrandSource } from "./branding";
+import { useDesktop } from "./Ui";
 import { SettingsGroup, SettingsRow } from "./SettingsRow";
 import type { AppColors } from "./theme";
 import type { DoompileAppProps } from "./types";
@@ -17,6 +18,7 @@ export function SettingsPage({ app, colors, dark, automatic, changeTheme, openSe
   openSearchSettings: () => void;
   select: (id: string) => void;
 }) {
+  const desktop = useDesktop();
   const [transfer, setTransfer] = useState(false);
   const track = { false: colors.line, true: colors.accent };
   const thumb = tokens.settings.glyph;
@@ -26,19 +28,28 @@ export function SettingsPage({ app, colors, dark, automatic, changeTheme, openSe
       {...(Platform.OS === "web" ? { activeThumbColor: thumb, style: { height: 24, width: 48 } } : {})} />
   );
   return (
-    <ScrollView testID="settings-page" contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
-      <View style={s.identity}>
-        <Image accessible={false} source={app.brandImageSource ?? defaultBrandSource()} style={s.mark} />
-        <Text accessibilityRole="header" style={[s.title, { color: colors.text }]}>Doompile</Text>
-        <Text style={{ color: colors.muted, fontSize: 16 }}>{brandCopy.motto}</Text>
-      </View>
-      <SettingsGroup colors={colors}>
+    <ScrollView testID="settings-page" contentContainerStyle={[s.page, desktop && s.desktopPage]} keyboardShouldPersistTaps="handled">
+      {desktop ? (
+        <View style={s.desktopTitle}>
+          <Text accessibilityRole="header" style={[s.title, { color: colors.text }]}>Настройки</Text>
+          <View style={{ flex: 1 }} />
+          <Image accessible={false} source={app.brandImageSource ?? defaultBrandSource()} style={s.smallMark} />
+          <Text accessibilityRole="header" style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>Doompile</Text>
+        </View>
+      ) : (
+        <View style={s.identity}>
+          <Image accessible={false} source={app.brandImageSource ?? defaultBrandSource()} style={s.mark} />
+          <Text accessibilityRole="header" style={[s.title, { color: colors.text }]}>Doompile</Text>
+          <Text style={{ color: colors.muted, fontSize: 16 }}>{brandCopy.motto}</Text>
+        </View>
+      )}
+      <SettingsGroup colors={colors} title={app.renderCalendarSettings || app.renderReminders ? "Люди и встречи" : "Люди"}>
         {app.renderPeople?.({ dark, onOpen: select })}
         {Platform.OS === "ios" && app.renderContactSettings?.({ dark })}
         {app.renderCalendarSettings?.({ dark })}
         {app.renderReminders?.({ dark })}
       </SettingsGroup>
-      <SettingsGroup colors={colors}>
+      <SettingsGroup colors={colors} title="Интерфейс">
         <SettingsRow colors={colors} label="Тёмная тема" tile="theme" icon="moon"
           action={toggle("theme-toggle", "Тёмная тема", dark, changeTheme)} />
         <SettingsRow colors={colors} label="Как в системе" tile="system"
@@ -50,7 +61,7 @@ export function SettingsPage({ app, colors, dark, automatic, changeTheme, openSe
             testID="agentic-search-open" valueID="agentic-search-current-provider" onPress={openSearchSettings} />
         )}
       </SettingsGroup>
-      <SettingsGroup colors={colors}>
+      <SettingsGroup colors={colors} title="Хранение и синхронизация">
         {app.renderSync?.({ dark, onOpen: select })}
         {app.renderTrash?.({ dark })}
         {app.renderTransfers && (
@@ -70,6 +81,9 @@ const s = StyleSheet.create({
     width: "100%", maxWidth: 620, alignSelf: "center",
     paddingHorizontal: 16, paddingTop: 16, paddingBottom: 36, gap: 24,
   },
+  desktopPage: { maxWidth: 790, paddingHorizontal: 28, paddingTop: 24, gap: 20 },
+  desktopTitle: { flexDirection: "row", alignItems: "center", gap: 9, paddingBottom: 8 },
+  smallMark: { width: 30, height: 30, borderRadius: 15 },
   identity: { alignItems: "center", gap: 4, paddingBottom: 5 },
   mark: { width: 90, height: 90, borderRadius: 45, marginBottom: 7 },
   title: { fontSize: 26, letterSpacing: -.65, fontWeight: "600" },

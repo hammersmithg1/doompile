@@ -73,7 +73,7 @@ function guardDragSelection(doc: Document, previous?: Range) {
 }
 
 export function useHorizontalDrag({
-  canStart, move, finish, begin, moved, lift, onHold, enabled = true,
+  canStart, move, finish, begin, moved, lift, onHold, onSecondary, enabled = true,
 }: {
   canStart: (dx: number) => boolean;
   move: (dx: number) => void;
@@ -82,8 +82,10 @@ export function useHorizontalDrag({
   moved?: (active: boolean) => void;
   lift?: RowDrag;
   onHold?: RowHold;
+  onSecondary?: (point: DragPoint) => void;
   enabled?: boolean;
 }): ComponentProps<typeof View> {
+  const secondary = useListAction((point: DragPoint) => onSecondary?.(point));
   const axis = useRef<Axis>(undefined);
   const release = useRef<(() => void) | null>(null);
   const lock = useContext(HorizontalScrollLock);
@@ -140,7 +142,7 @@ export function useHorizontalDrag({
     drift.current = { x: 0, y: 0 };
     mouse.current = pointerMouse;
     begin?.(localX);
-    if (lift || onHold) {
+    if ((lift || onHold) && Platform.OS !== 'macos') {
       if (active && active.current !== cancelDrag) {
         active.current?.();
         active.current = cancelDrag;
@@ -150,7 +152,10 @@ export function useHorizontalDrag({
   });
   const choose = useListAction((dx: number, dy: number) => {
     if (!axis.current) {
-      const intent = horizontalIntent(dx, dy);
+      // AppKit sends mouse events, including trackpad clicks. Begin the
+      // drag on deliberate movement and leave scrolling to the scroll view.
+      const intent = Platform.OS === "macos" && lift && Math.hypot(dx, dy) >= 5
+        ? "list" : horizontalIntent(dx, dy);
       if (!intent) {
         drift.current = { x: dx, y: dy };
         return false;
@@ -265,23 +270,33 @@ export function useHorizontalDrag({
     if (Platform.OS !== "ios" && Platform.OS !== "macos") return {};
     // PanResponder zeroes dx on grant, even when the row claimed an
     // in-progress movement. Keep the distance that resolved the direction.
-    let claimed = 0;
+    let claimed = 0, contextClick = false;
     const pan = PanResponder.create({
       onStartShouldSetPanResponderCapture: (e, g) => {
+        contextClick = false;
         if (g.numberActiveTouches === 1) {
           const { locationX, pageX, pageY } = e.nativeEvent;
+          if (Platform.OS === "macos" && onSecondary) {
+            const click = e.nativeEvent as { button?: number; ctrlKey?: boolean };
+            if (click.button === 2 || click.ctrlKey) {
+              // Capture ⌃-click too, before a nested checkbox gets a press.
+              contextClick = true;
+              secondary({ x: pageX, y: pageY });
+              return true;
+            }
+          }
           start(locationX, pageX, pageY, Platform.OS === "macos");
         }
         else end(false);
         return false;
       },
       onMoveShouldSetPanResponderCapture: (_, g) => {
-        if (g.numberActiveTouches !== 1 || !choose(g.dx, g.dy)) return false;
+        if (contextClick || g.numberActiveTouches !== 1 || !choose(g.dx, g.dy)) return false;
         claimed = g.dx;
         return true;
       },
       onPanResponderGrant: e => {
-        drag(claimed, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
+        if (!contextClick) drag(claimed, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
       },
       // A second finger can land and lift without a move after the first
       // already won the responder. Cancel before that release can commit.
@@ -291,7 +306,7 @@ export function useHorizontalDrag({
       onPanResponderTerminationRequest: () => axis.current !== "row" && axis.current !== "drag" && axis.current !== "held",
       onPanResponderMove: (e, g) => {
         if (g.numberActiveTouches > 1) end(false);
-        else drag(claimed + g.dx, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
+        else if (!contextClick) drag(claimed + g.dx, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
       },
       onPanResponderRelease: (_, g) => end(true, g.vx),
       onPanResponderTerminate: () => end(false),
@@ -305,5 +320,5 @@ export function useHorizontalDrag({
       },
       onTouchCancel: () => end(false),
     };
-  }, [choose, drag, enabled, end, lock, start]);
+  }, [choose, drag, enabled, end, lock, start, secondary, !!onSecondary]);
 }

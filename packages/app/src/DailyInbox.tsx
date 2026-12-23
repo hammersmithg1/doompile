@@ -55,7 +55,7 @@ import { CaptureActions } from "./CaptureActions";
 import { clearLocalDraft, draftMessage, PendingWrite, sendDraft, type DailySession, type DailySessionStore } from "./drafts";
 import { ExpandedDraft } from "./ExpandedDraft";
 import { DateStrip } from "./DateStrip";
-import { horizontalIntent, useHorizontalDrag } from "./horizontal";
+import { horizontalIntent, useHorizontalDrag, type DragPoint } from "./horizontal";
 import type { EditorMediaAction } from "./recording-types";
 import { type AgendaIndex, type Event } from "./agenda";
 import { TaskCheck, TaskSheet } from "./TaskProperties";
@@ -64,8 +64,8 @@ import { browserPhoto, type Photos } from "./photos";
 import type { InboxCommand } from "./reminders";
 import { cancelPhotoChoice, choosePhoto, pastedMacPhoto } from "./PhotoViews";
 import type { NotesRepository } from "./repository";
-import type { AppColors } from "./theme";
-import { haptic, Icon, IconButton, Rule, useListAction, webA11y } from "./Ui";
+import { desktopCanvas, desktopPanel, type AppColors } from "./theme";
+import { commandKey, DismissPopover, dismissArea, haptic, Icon, IconButton, Rule, useListAction, webA11y } from "./Ui";
 import { hasTransport, RecordingMicrophone, VoiceRecordingHint } from "./RecordingControls";
 import type { RecordingController, RecordingSnapshot } from "./recordings";
 import { InboxMessage, type MessageAction } from "./InboxMessage";
@@ -217,7 +217,8 @@ const titleGap = 10;
 const shortDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
 const weekdayName = new Intl.DateTimeFormat("ru", { weekday: "long" });
 
-function DesktopDateButton({ date, expanded, toggle, colors }: {
+function DesktopDateButton({ date, expanded, toggle, colors, slim }: {
+  slim: boolean;
   date: string;
   expanded: boolean;
   toggle: () => void;
@@ -229,7 +230,7 @@ function DesktopDateButton({ date, expanded, toggle, colors }: {
   const [available, setAvailable] = useState(Infinity);
   const [fullWidth, setFullWidth] = useState(0);
   const [dayWidth, setDayWidth] = useState(0);
-  const caption = fullWidth <= available ? full : dayWidth <= available ? day : shortDate.format(selected);
+  const caption = !slim && fullWidth <= available ? full : dayWidth <= available ? day : shortDate.format(selected);
   return (
     <>
       <Pressable
@@ -240,7 +241,7 @@ function DesktopDateButton({ date, expanded, toggle, colors }: {
         testID="calendar-toggle"
         onLayout={({ nativeEvent: { layout } }) => setAvailable(layout.width - titleGap - titleChevron)}
         onPress={toggle}
-        style={s.desktopDateTitleButton}
+        style={[s.desktopDateTitleButton, !slim && { maxWidth: 250, justifyContent: "flex-end", flexBasis: 242, flexGrow: 0, flexShrink: 1 }]}
       >
         <Text numberOfLines={1} style={[s.desktopDateTitle, { color: colors.text }]}>
           {caption}
@@ -264,6 +265,7 @@ function DesktopDateButton({ date, expanded, toggle, colors }: {
 }
 
 function DateHeader({
+  expanded, setExpanded,
   date,
   active,
   onSelect,
@@ -275,6 +277,8 @@ function DateHeader({
   typing = false,
   desktop = false,
 }: {
+  expanded: boolean;
+  setExpanded: React.Dispatch<React.SetStateAction<boolean>>;
   date: string;
   active: boolean;
   onSelect: (day: string) => void;
@@ -286,15 +290,15 @@ function DateHeader({
   typing?: boolean;
   desktop?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const { width, fontScale } = useWindowDimensions();
   const slim = width < 360 * fontScale;
+  const [headerWidth, setHeaderWidth] = useState(0);
   const stripHeight = Math.round(48 * Math.max(1, Math.min(1.2, fontScale)));
   const compact = typing && !expanded;
   const composerButton = focusComposer && (
     <IconButton
       colors={colors}
-      name="keyboard"
+      compact={desktop} name={desktop ? "square-pen" : "keyboard"}
       label="К вводу в Инбоксе"
       testID="focus-composer"
       keepTextFocus
@@ -306,7 +310,7 @@ function DateHeader({
       colors={colors}
       name="list"
       label="Расписание на неделю"
-      testID="open-week"
+      compact={desktop} testID="open-week"
       onPress={() => {
         setExpanded(false);
         Keyboard.dismiss();
@@ -411,13 +415,16 @@ function DateHeader({
         style={[
           s.desktopCalendar,
           {
-            backgroundColor: colors.background,
+            backgroundColor: desktopCanvas(colors),
             borderBottomColor: colors.line,
           },
         ]}
       >
-        <View style={s.desktopDateHeading}>
+        <View style={s.desktopDateHeading} onLayout={e => setHeaderWidth(e.nativeEvent.layout.width)}>
+          {headerWidth >= 548 && <Text style={{ color: colors.text, fontSize: 28, fontWeight: "700",
+            letterSpacing: -.85, flexGrow: 1 }} accessibilityRole="header">Daily Inbox</Text>}
           <DesktopDateButton
+            slim={headerWidth < 548}
             date={date}
             expanded={expanded}
             toggle={() => setExpanded(value => !value)}
@@ -429,9 +436,9 @@ function DateHeader({
             <IconButton
               colors={colors}
               name="chevron-right"
-              label="Предыдущий день"
+              compact label="Предыдущий день"
               testID="calendar-previous-day"
-              onPress={() => onSelect(addDays(date, -1))}
+              onPress={() => { setExpanded(false); onSelect(addDays(date, -1)); }}
               style={{
                 ...s.desktopCalendarArrow,
                 transform: [{ rotate: "180deg" }],
@@ -443,6 +450,7 @@ function DateHeader({
               onPress={() => {
                 const today = localDateKey();
                 browse(today);
+                setExpanded(false);
                 onSelect(today);
               }}
               style={[s.desktopToday, { backgroundColor: colors.surface, borderColor: colors.line }]}
@@ -452,9 +460,9 @@ function DateHeader({
             <IconButton
               colors={colors}
               name="chevron-right"
-              label="Следующий день"
+              compact label="Следующий день"
               testID="calendar-next-day"
-              onPress={() => onSelect(addDays(date, 1))}
+              onPress={() => { setExpanded(false); onSelect(addDays(date, 1)); }}
               style={s.desktopCalendarArrow}
             />
           </View>
@@ -704,52 +712,266 @@ function InboxHint({ store, colors }: { store: DailySessionStore; colors: AppCol
   );
 }
 
-function Day({
-  date,
-  note,
-  colors,
-  dark,
-  repository,
-  renderEditor,
-  onOpen,
-  task,
-  onTask,
-  taskInput,
-  onTaskInput,
-  onSaveTask,
-  onScrollAttempt,
-  onCaret,
-  visibleViewport,
-  disabled,
-  desktop = false,
-  active = true,
-  previous = false,
-  delivery,
-  hintStore,
-  recordings,
-  recordingState,
-  allNotes = [],
-  allTasks,
-  agenda,
-  photos,
-  onTasks,
-  onMeeting,
-  onEditEvent,
-  onCapture,
-  onDay,
-  wide,
-  reveal,
-}: {
+type DayPlanProps = {
+  date: string;
+  note?: Note;
+  colors: AppColors;
+  repository: NotesRepository;
+  onOpen: OpenSource;
+  desktop: boolean;
+  active: boolean;
+  disabled: boolean;
+  wide: boolean;
+  tasks: Task[];
+  onEditTask: (item: Task) => void;
   allTasks: Task[];
-  reveal: (id: string, view: View | null) => void;
   agenda: AgendaIndex;
-  photos: Photos;
   onTasks: () => void;
   onMeeting: (date: string) => void;
   onEditEvent: (event: Event) => void;
-  onCapture: (day: string, capture: DailyCapture, deleting: boolean, target?: Note) => void;
   onDay: (date: string) => void;
-  wide: boolean;
+  task: string;
+  onTask: (value: string) => void;
+  taskInput: boolean;
+  onTaskInput: (value: boolean) => void;
+  onSaveTask: (text: string) => Promise<void>;
+};
+
+function DayPlan({
+  date, note, colors, repository, onOpen, task, onTask, taskInput, onTaskInput, onSaveTask, onEditTask,
+  disabled, desktop, active, tasks, allTasks, agenda, onTasks, onMeeting, onEditEvent, onDay, wide,
+}: DayPlanProps) {
+  const taskField = useRef<TextInput>(null);
+  useEffect(() => {
+    if (!active) taskField.current?.blur();
+  }, [active]);
+  const interactionDisabled = disabled || !active;
+  const events = agenda.on(date);
+  const openEvent = (event: Event) => {
+    if (event.calendar) return onEditEvent(event);
+    const id = repository.openOccurrence(event);
+    if (id) onOpen(id);
+  };
+  const [allVisible, setAllVisible] = useState(false);
+  const taskLimit = wide ? 6 : 2;
+  const eventLimit = wide ? 4 : tasks.length ? 1 : 2;
+  const unified = !desktop && !!(tasks.length || events.length || taskInput);
+  const collapsible = tasks.length > taskLimit || (unified && events.length > eventLimit);
+  const count = tasks.length + (unified ? events.length : 0);
+  const { width, fontScale } = useWindowDimensions();
+  const visibleTasks = allVisible ? tasks : tasks.slice(0, taskLimit);
+  const [showOverdue, setShowOverdue] = useState(false);
+  const overdue = date === localDateKey()
+    ? allTasks.filter(t => t.date && t.date < date && !t.checked).sort(taskOrder)
+    : [];
+  const compactPlan = !wide && !unified && !tasks.length && !taskInput;
+  const inlineActions = unified || (!wide && !events.length) ? (
+    <DayActions colors={colors} date={date} disabled={interactionDisabled}
+      quickTask={() => onTaskInput(!taskInput)} onCreate={() => onMeeting(date)} />
+  ) : null;
+  const inlineOverdue = unified && width >= 355 * fontScale && overdue.length > 0;
+  const overdueButton = overdue.length > 0 && (
+    <Pressable onPress={() => setShowOverdue(value => !value)} accessibilityRole="button"
+      accessibilityLabel={"Просрочено · " + overdue.length}
+      accessibilityState={{ expanded: showOverdue }} {...webA11y({ expanded: showOverdue })}
+      disabled={interactionDisabled} testID="overdue-tasks"
+      style={[controls.row, { minHeight: desktop ? 34 : 44, gap: 4, flexShrink: 1 },
+        inlineOverdue && { minWidth: 44, justifyContent: "center" }]}>
+      {inlineOverdue ? (
+        <View style={[controls.row, { borderRadius: 12, paddingVertical: 3, paddingHorizontal: 6, backgroundColor: colors.urgent, gap: 4 }]}>
+          <Icon name="circle-alert" color={colors.danger} size={15} />
+          <Text style={{ color: colors.danger, fontSize: 13 }}>{overdue.length}</Text>
+        </View>
+      ) : (
+        <>
+          <Text numberOfLines={1} style={{ color: colors.danger, fontSize: 13, flexShrink: 1 }}>Просрочено · {overdue.length}</Text>
+          <Icon name="chevron-right" color={colors.danger} size={14} rotate={showOverdue ? 90 : 0} />
+        </>
+      )}
+    </Pressable>
+  );
+  const savingTask = useRef(false);
+  async function addTask(text = task) {
+    if (interactionDisabled || !text.trim() || savingTask.current) return;
+    savingTask.current = true;
+    try {
+      await onSaveTask(text);
+    } finally {
+      savingTask.current = false;
+    }
+  }
+  const taskRow = (item: Task, late = false) => (
+    <TaskActions
+      key={item.key}
+      task={item}
+      colors={colors}
+      disabled={interactionDisabled}
+      open={() => {
+        const id = repository.openTask(item);
+        if (id) onOpen(id);
+      }}
+      edit={() => onEditTask(item)}
+      update={(patch) => repository.patchTask(item, patch)}
+    >
+      {(control, canTap) => (
+        <View style={[s.taskRow, wide && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line }]}>
+          <TaskCheck
+            task={item}
+            colors={colors}
+            disabled={interactionDisabled}
+            onPress={() => {
+              if (canTap()) repository.patchTask(item, { checked: !item.checked });
+            }}
+          />
+          <Pressable
+            {...control}
+            accessibilityRole="button"
+            disabled={interactionDisabled}
+            accessibilityLabel={"Открыть задачу " + item.text}
+            testID={"daily-task-" + item.key}
+            style={({ pressed }) => [s.taskLink, { opacity: pressed ? 0.65 : 1 }]}
+          >
+            <Text
+              numberOfLines={wide ? 3 : 2}
+              style={[
+                s.taskText,
+                desktop && { fontSize: 14, lineHeight: 19 },
+                {
+                  color: item.checked ? colors.muted : colors.text,
+                  textDecorationLine: item.checked ? "line-through" : "none",
+                },
+              ]}
+            >
+              {item.text}
+              {late ? (
+                <Text style={{ color: colors.muted, fontSize: 13 }}>
+                  {" " + compactDate.format(dateFromKey(item.date!))}
+                </Text>
+              ) : !!item.source && (wide || allVisible || !item.date) && (!item.date || item.noteId !== note?.id) && (
+                <Text style={{ color: colors.muted, fontSize: 13 }}>
+                  {"\n" + (!item.date ? "Без даты · " : "") + item.source}
+                </Text>
+              )}
+            </Text>
+            {item.pinned && <Icon name="pin" color={colors.accent} size={16} />}
+          </Pressable>
+        </View>
+      )}
+    </TaskActions>
+  );
+  return (
+    <View testID={"daily-plan-" + date}>
+      {!compactPlan && (
+        <View style={[s.sectionHeading, desktop && { minHeight: 38 }]}>
+          {collapsible ? (
+            <Pressable testID={(tasks.length ? "all-daily-tasks-" : "all-meetings-") + date} accessibilityRole="button"
+              accessibilityLabel={unified ? (allVisible ? "Свернуть план" : "Весь план · " + count)
+                : allVisible ? "Свернуть задачи" : "Все задачи · " + tasks.length}
+              accessibilityState={{ expanded: allVisible }} {...webA11y({ expanded: allVisible })}
+              style={({ pressed }) => [controls.row, { minHeight: desktop ? 36 : 44, flexShrink: 1, gap: 5, opacity: pressed ? .6 : 1 }]}
+              onPress={() => setAllVisible(value => !value)}>
+              <Text style={[s.planTitle, { color: colors.text }]}>{unified ? "План" : "Задачи"}</Text>
+              <Text style={{ color: colors.muted, fontSize: 13 }}>{count}</Text>
+              <Icon name="chevron-right" color={colors.muted} size={15} rotate={allVisible ? -90 : 90} />
+            </Pressable>
+          ) : (
+            <Text style={[s.planTitle, { color: colors.text }]}>
+              {unified ? "План" : wide && date === localDateKey() ? "Мне на сегодня" : "Задачи"}
+            </Text>
+          )}
+          {inlineOverdue && overdueButton}
+          {inlineActions || <View style={s.taskTools}>
+            {tasks.length > 0 && tasks.length <= taskLimit && (
+              <Text style={{ color: colors.muted, fontSize: 13 }}>
+                {tasks.filter(t => t.checked).length} из {tasks.length}
+              </Text>
+            )}
+            <IconButton
+              colors={colors} compact={desktop} name={taskInput ? "x" : "plus"}
+              label={taskInput ? "Свернуть ввод задачи" : "Добавить задачу"}
+              testID={`add-task-${date}`}
+              disabled={interactionDisabled}
+              onPress={() => onTaskInput(!taskInput)}
+            />
+          </View>}
+        </View>
+      )}
+      {visibleTasks.map((task) => taskRow(task))}
+      {overdue.length > 0 && (
+        <View>
+          {!inlineOverdue && overdueButton}
+          {showOverdue && <View testID="overdue-list">
+            {overdue.slice(0, 3).map((task) => taskRow(task, true))}
+            <Choice colors={colors} label="Все просроченные" onPress={onTasks} />
+          </View>}
+        </View>
+      )}
+      {wide && !tasks.length && !taskInput && (
+        <Pressable
+          onPress={() => onTaskInput(true)}
+          disabled={interactionDisabled}
+          accessibilityRole="button"
+        >
+          <Text style={[s.emptyText, { color: colors.muted }]}>
+            {date === localDateKey() ? "Что важно сделать сегодня?" : "Что важно сделать в этот день?"}
+          </Text>
+        </Pressable>
+      )}
+      {taskInput && (
+        <View style={s.taskEntry}>
+          <DraftInput
+            ref={taskField}
+            autoFocus={active}
+            testID="daily-task-input"
+            editable={!interactionDisabled}
+            accessibilityLabel="Новая задача"
+            placeholder="Что нужно сделать?"
+            placeholderTextColor={colors.muted}
+            value={task}
+            onChangeText={onTask}
+            onSubmitEditing={(e) => void addTask(e.nativeEvent.text)}
+            style={[s.taskField, { color: colors.text, borderColor: colors.line }]}
+          />
+          <IconButton
+            name="check"
+            label="Сохранить задачу"
+            testID="save-daily-task"
+            disabled={interactionDisabled}
+            colors={colors}
+            onPress={() => void addTask()}
+          />
+        </View>
+      )}
+      {wide && <View style={{ marginVertical: 8 }}><Rule colors={colors} /></View>}
+      {(!inlineActions || (unified && events.length > 0)) && <DayAgenda
+        date={date}
+        inPlan={unified}
+        quickTask={compactPlan ? () => onTaskInput(true) : undefined}
+        colors={colors}
+        events={events}
+        disabled={interactionDisabled}
+        onOpen={openEvent}
+        onEdit={onEditEvent}
+        onCreate={() => onMeeting(date)}
+        showEmpty={wide}
+        limit={unified && allVisible ? events.length : eventLimit}
+      />}
+      {wide && (
+        <Upcoming index={agenda} date={date} colors={colors} onOpen={openEvent} onEdit={onEditEvent} onDay={onDay} />
+      )}
+    </View>
+  );
+}
+
+function Day({
+  date, note, colors, dark, repository, renderEditor, onOpen, onScrollAttempt, onCaret, visibleViewport,
+  disabled, desktop = false, active = true, previous = false, delivery, hintStore, recordings, recordingState,
+  allNotes = [], photos, onCapture, plan, reveal,
+}: {
+  plan?: DayPlanProps;
+  reveal: (id: string, view: View | null) => void;
+  photos: Photos;
+  onCapture: (day: string, capture: DailyCapture, deleting: boolean, target?: Note, point?: DragPoint) => void;
   date: string;
   note?: Note;
   colors: AppColors;
@@ -757,11 +979,6 @@ function Day({
   repository: NotesRepository;
   renderEditor: (props: EditorProps) => ReactNode;
   onOpen: OpenSource;
-  task: string;
-  onTask: (value: string) => void;
-  taskInput: boolean;
-  onTaskInput: (value: boolean) => void;
-  onSaveTask: (text: string) => Promise<void>;
   onScrollAttempt: (deltaY: number) => void;
   onCaret: (date: string, anchor: View, caret: EditorCaret) => void;
   visibleViewport?: EditorViewport;
@@ -776,38 +993,13 @@ function Day({
   allNotes?: Note[];
 }) {
   const bodyAnchor = useRef<View>(null);
-  const taskField = useRef<TextInput>(null);
-  useEffect(() => {
-    if (!active) taskField.current?.blur();
-  }, [active]);
   const interactionDisabled = disabled || !active;
-  const events = agenda.on(date);
-  const openEvent = (event: Event) => {
-    if (event.calendar) return onEditEvent(event);
-    const id = repository.openOccurrence(event);
-    if (id) onOpen(id);
-  };
-  const [allVisible, setAllVisible] = useState(false);
   const [messageLimit, setMessageLimit] = useState(30);
-  const tasks = allTasks
-    .filter(
-      (task) =>
-        (task.date === date && (task.daily || task.noteId !== note?.id)) ||
-        (date === localDateKey() && task.pinned && !task.date && !task.checked),
-    )
-    .sort(taskOrder);
-  const [editingTask, setEditingTask] = useState<Task>();
-  const taskLimit = wide ? 5 : 3;
-  const visibleTasks = allVisible ? tasks : tasks.slice(0, taskLimit);
-  const [showOverdue, setShowOverdue] = useState(false);
-  const overdue = date === localDateKey()
-    ? allTasks.filter(t => t.date && t.date < date && !t.checked).sort(taskOrder)
-    : [];
-  const compactPlan = !wide && !tasks.length && !taskInput;
-  const inlineActions = !desktop && !events.length ? (
-    <DayActions colors={colors} date={date} disabled={interactionDisabled}
-      quickTask={() => onTaskInput(!taskInput)} onCreate={() => onMeeting(date)} />
-  ) : null;
+  const [longBody, setLongBody] = useState(false);
+  const [showBody, setShowBody] = useState(false);
+  const previewBody = longBody && !showBody;
+  const wide = !plan;
+  const emptyPlan = plan && !plan.taskInput && !plan.tasks.length && !plan.agenda.on(date).length;
   const trash = repository.getSnapshot().trash;
   const captures = useMemo(() => {
     const hidden = new Set(trash.map((note) => note.id));
@@ -843,7 +1035,7 @@ function Day({
   const seek = useListAction((id: string, milliseconds: number) => {
     if (!interactionDisabled) void recordings?.seek(id, milliseconds);
   });
-  const openCapture = useListAction((id: string, action: MessageAction, revision: string) => {
+  const openCapture = useListAction((id: string, action: MessageAction, revision: string, point?: DragPoint) => {
     const capture = captures.find((item) => item.id === id);
     const row = visibleMessages.find((message) => message.id === id);
     if (!capture || !row || row.revision !== revision || interactionDisabled) return;
@@ -865,7 +1057,7 @@ function Day({
       if (target) return onOpen(target, { captureId: id });
     }
     Keyboard.dismiss();
-    onCapture(date, capture, action === "delete", row.target);
+    onCapture(date, capture, action === "delete", row.target, point);
   });
   const bodyNote: Note = {
     id: note?.id ?? dailyNoteId(date),
@@ -877,77 +1069,10 @@ function Day({
     revision: note?.revision ?? 0,
     deletedAt: null,
   };
-  const savingTask = useRef(false);
-  async function addTask(text = task) {
-    if (interactionDisabled || !text.trim() || savingTask.current) return;
-    savingTask.current = true;
-    try {
-      await onSaveTask(text);
-    } finally {
-      savingTask.current = false;
-    }
-  }
-  const taskRow = (item: Task, late = false) => (
-    <TaskActions
-      key={item.key}
-      task={item}
-      colors={colors}
-      disabled={interactionDisabled}
-      open={() => {
-        const id = repository.openTask(item);
-        if (id) onOpen(id);
-      }}
-      edit={() => setEditingTask(item)}
-      update={(patch) => repository.patchTask(item, patch)}
-    >
-      {(control, canTap) => (
-        <View style={s.taskRow}>
-          <TaskCheck
-            task={item}
-            colors={colors}
-            disabled={interactionDisabled}
-            onPress={() => {
-              if (canTap()) repository.patchTask(item, { checked: !item.checked });
-            }}
-          />
-          <Pressable
-            {...control}
-            accessibilityRole="button"
-            disabled={interactionDisabled}
-            accessibilityLabel={"Открыть задачу " + item.text}
-            testID={"daily-task-" + item.key}
-            style={({ pressed }) => [s.taskLink, { opacity: pressed ? 0.65 : 1 }]}
-          >
-            <Text
-              numberOfLines={3}
-              style={[
-                s.taskText,
-                {
-                  color: item.checked ? colors.muted : colors.text,
-                  textDecorationLine: item.checked ? "line-through" : "none",
-                },
-              ]}
-            >
-              {item.text}
-              {late ? (
-                <Text style={{ color: colors.muted, fontSize: 13 }}>
-                  {" " + compactDate.format(dateFromKey(item.date!))}
-                </Text>
-              ) : !!item.source && (!item.date || item.noteId !== note?.id) && (
-                <Text style={{ color: colors.muted, fontSize: 13 }}>
-                  {"\n" + (!item.date ? "Без даты · " : "") + item.source}
-                </Text>
-              )}
-            </Text>
-            {item.pinned && <Icon name="pin" color={colors.accent} size={16} />}
-          </Pressable>
-        </View>
-      )}
-    </TaskActions>
-  );
   const openNoteAction = (
     <IconButton
       colors={colors}
+      compact={desktop}
       name="arrow-up-right"
       label="Открыть заметку дня"
       testID={`daily-open-note-${date}`}
@@ -966,200 +1091,96 @@ function Day({
           <View style={[s.dayRule, { backgroundColor: colors.line }]} />
         </View>
       )}
-      <View style={wide && { flexDirection: "row", gap: 32, alignItems: "flex-start" }}>
-        <View style={wide && { width: "39%", minWidth: 276 }}>
-          {!compactPlan && (
-            <View style={s.sectionHeading}>
-              <Text style={[s.sectionTitle, { color: colors.text }]}>Задачи</Text>
-              {inlineActions || <View style={s.taskTools}>
-                {tasks.length > 0 && (
-                  <Text style={{ color: colors.muted, fontSize: 13 }}>
-                    {tasks.filter((t) => t.checked).length} из {tasks.length}
-                  </Text>
-                )}
-                <IconButton
-                  colors={colors}
-                  name="plus"
-                  label="Добавить задачу"
-                  testID={`add-task-${date}`}
-                  disabled={interactionDisabled}
-                  onPress={() => onTaskInput(!taskInput)}
-                />
-              </View>}
-            </View>
-          )}
-          {visibleTasks.map((task) => taskRow(task))}
-          {editingTask && (
-            <TaskSheet
-              task={editingTask}
-              colors={colors}
-              repository={repository}
-              onOpen={onOpen}
-              close={() => setEditingTask(undefined)}
-            />
-          )}
-          {tasks.length > taskLimit && (
-            <View style={controls.wrap}>
-              <Choice
-                colors={colors}
-                testID={"all-daily-tasks-" + date}
-                label={allVisible ? "Свернуть" : "Все задачи · " + tasks.length}
-                onPress={() => setAllVisible((v) => !v)}
-              />
-            </View>
-          )}
-          {overdue.length > 0 && (
-            <View>
-              <Pressable onPress={() => setShowOverdue(value => !value)} accessibilityRole="button"
-                accessibilityState={{ expanded: showOverdue }} {...webA11y({ expanded: showOverdue })}
-                disabled={interactionDisabled} testID="overdue-tasks" style={[controls.row, { minHeight: 44 }]}>
-                <Text style={{ color: colors.muted, fontSize: 14 }}>Просрочено · {overdue.length}</Text>
-                <Icon name="chevron-right" color={colors.muted} size={15} rotate={showOverdue ? 90 : 0} />
-              </Pressable>
-              {showOverdue && <View testID="overdue-list">
-                {overdue.slice(0, 3).map((task) => taskRow(task, true))}
-                <Choice colors={colors} label="Все просроченные" onPress={onTasks} />
-              </View>}
-            </View>
-          )}
-          {wide && !previous && !tasks.length && !taskInput && (
-            <Pressable
-              onPress={() => onTaskInput(true)}
-              disabled={interactionDisabled}
-              accessibilityRole="button"
-            >
-              <Text style={[s.emptyText, { color: colors.muted }]}>
-                {date === localDateKey() ? "Что важно сделать сегодня?" : "Что важно сделать в этот день?"}
+      {plan && <DayPlan {...plan} />}
+      <View>
+        {plan && !emptyPlan && (
+          <View style={{ marginTop: desktop ? 6 : 3 }}><Rule colors={colors} /></View>
+        )}
+        {wide && (
+          <View style={[s.sectionHeading, { minHeight: 32 }]}>
+            <Text style={[s.sectionTitle, s.planTitle, { color: colors.text }]}>Заметка дня</Text>
+            {openNoteAction}
+          </View>
+        )}
+        <View style={!wide && s.inlineNote}>
+          {!wide && openNoteAction}
+          <View style={[!wide && { flex: 1, minWidth: 0 }, previewBody && { maxHeight: desktop ? 100 : 90, overflow: "hidden" }]}>
+          <View ref={bodyAnchor} collapsable={false} style={{ flexShrink: 0 }}
+            onLayout={e => setLongBody(e.nativeEvent.layout.height > (desktop ? 165 : 128))}>
+            {renderEditor({
+              note: bodyNote,
+              dark,
+              autoFocus: false,
+              active,
+              embedded: true,
+              readOnly: disabled,
+              onScrollAttempt,
+              visibleViewport,
+              onCaretChange: (caret) => {
+                if (caret.focused) setShowBody(true);
+                if (bodyAnchor.current) onCaret(date, bodyAnchor.current, caret);
+              },
+              // Keep the frame, focus and selection alive across the split layout.
+              placeholder: "Заметка дня…",
+              onChange: (content) => repository.updateDailyBody(date, content),
+            })}
+          </View>
+          </View>
+        </View>
+        {longBody && (
+          <Pressable accessibilityRole="button" testID={"daily-body-toggle-" + date}
+            accessibilityState={{ expanded: showBody }} {...webA11y({ expanded: showBody })}
+            onPress={() => { Keyboard.dismiss(); setShowBody(value => !value); }}
+            style={({ pressed }) => [controls.row, { minHeight: desktop ? 30 : 44, gap: 5, opacity: pressed ? .6 : 1 }]}>
+            <Icon name="chevron-right" color={colors.accent} size={14} rotate={showBody ? -90 : 90} />
+            <Text style={{ color: colors.accent, fontSize: 14 }}>{showBody ? "Свернуть" : "Заметка целиком"}</Text>
+          </Pressable>
+        )}
+        <View style={wide && s.sectionRule}>
+          <Rule colors={colors} />
+        </View>
+        {(captures.length > 0 || !previous || emptyPlan) && (
+          <View style={[s.sectionHeading, !emptyPlan && { minHeight: desktop ? 44 : 33 }]}>
+            <View style={[controls.row, { gap: 7 }]}>
+              <Text accessibilityRole="header" style={[s.planTitle, { color: colors.text }]}>
+                {desktop ? (date === localDateKey() ? "Сегодня" : "Записи") : "Инбокс"}
               </Text>
-            </Pressable>
-          )}
-          {taskInput && (
-            <View style={s.taskEntry}>
-              <DraftInput
-                ref={taskField}
-                autoFocus={active}
-                testID="daily-task-input"
-                editable={!interactionDisabled}
-                accessibilityLabel="Новая задача"
-                placeholder="Что нужно сделать?"
-                placeholderTextColor={colors.muted}
-                value={task}
-                onChangeText={onTask}
-                onSubmitEditing={(e) => void addTask(e.nativeEvent.text)}
-                style={[s.taskField, { color: colors.text, borderColor: colors.line }]}
-              />
-              <IconButton
-                name="check"
-                label="Сохранить задачу"
-                testID="save-daily-task"
-                disabled={interactionDisabled}
-                colors={colors}
-                onPress={() => void addTask()}
-              />
+              {captures.length > 0 && <InboxCount count={captures.length} colors={colors} />}
             </View>
-          )}
-          {!inlineActions && <DayAgenda
-            date={date}
-            quickTask={compactPlan ? () => onTaskInput(true) : undefined}
-            colors={colors}
-            events={events}
-            disabled={interactionDisabled}
-            onOpen={openEvent}
-            onEdit={onEditEvent}
-            onCreate={() => onMeeting(date)}
-            showEmpty={wide && !previous}
-            limit={wide ? 3 : 2}
-          />}
-          {wide && !previous && (
-            <Upcoming index={agenda} date={date} colors={colors} onOpen={openEvent} onEdit={onEditEvent} onDay={onDay} />
-          )}
-        </View>
-        <View
-          style={
-            wide && {
-              flex: 1,
-              // Yoga must also shrink the document pane when the stacked
-              // editor returns to the remaining space beside the plan.
-              flexShrink: 1,
-              minWidth: 0,
-              paddingLeft: 28,
-              borderLeftColor: colors.line,
-              borderLeftWidth: StyleSheet.hairlineWidth,
-            }
-          }
-        >
-          {!wide && (events.length > 0 || !compactPlan) && (
-            <View style={{ marginTop: 12 }}>
-              <Rule colors={colors} />
-            </View>
-          )}
-          {wide && (
-            <View style={[s.sectionHeading, { minHeight: 44 }]}>
-              <Text style={[s.sectionTitle, { color: colors.text }]}>Заметка дня</Text>
-              {openNoteAction}
-            </View>
-          )}
-          <View style={!wide && s.inlineNote}>
-            {!wide && openNoteAction}
-            <View ref={bodyAnchor} collapsable={false} style={!wide && { flex: 1, minWidth: 0 }}>
-              {renderEditor({
-                note: bodyNote,
-                dark,
-                autoFocus: false,
-                active,
-                embedded: true,
-                readOnly: disabled,
-                onScrollAttempt,
-                visibleViewport,
-                onCaretChange: (caret) => {
-                  if (bodyAnchor.current) onCaret(date, bodyAnchor.current, caret);
-                },
-                // Keep the frame, focus and selection alive across the split layout.
-                placeholder: "Заметка дня…",
-                onChange: (content) => repository.updateDailyBody(date, content),
-              })}
-            </View>
+            {emptyPlan && (
+              <DayActions colors={colors} date={date} disabled={interactionDisabled}
+                quickTask={() => plan?.onTaskInput(true)} onCreate={() => plan?.onMeeting(date)} />
+            )}
           </View>
-          <View style={wide && s.sectionRule}>
-            <Rule colors={colors} />
-          </View>
-          {(captures.length > 0 || !previous || (compactPlan && inlineActions)) && (
-            <View style={s.sectionHeading}>
-              <View style={[controls.row, { gap: 7 }]}>
-                <Text accessibilityRole="header" style={[s.sectionTitle, { color: colors.text }]}>Инбокс</Text>
-                {captures.length > 0 && <InboxCount count={captures.length} colors={colors} />}
-              </View>
-              {compactPlan && inlineActions}
-            </View>
-          )}
-          {!captures.length && !previous && hintStore && (
-            <InboxHint store={hintStore} colors={colors} />
-          )}
-          <CollapsingRows>{visibleMessages.map(({ target, files, ...item }) => {
-            const playback =
-              item.audioId && item.audioId === recordingState?.playback?.id
-                ? recordingState.playback
-                : null;
-            return (
-              <InboxMessage
-                key={item.id}
-                {...item}
-                delivery={item.missing || !note ? "failed" :
-                  messageDelivery(repository, note, item.id, delivery, files, target, item.fragment !== undefined)}
-                deviceIcon={delivery ? undefined : desktop ? "monitor" : "smartphone"}
-                act={openCapture}
-                seek={seek}
-                {...{ reveal, colors, active, photos, interactionDisabled }}
-                playing={playback?.status === "playing"}
-                position={playback?.status !== "stopped" ? playback?.positionMs : undefined}
-                recording={item.kind === "audio" && Boolean(recordingState?.active)}
-              />
-            );
-          })}</CollapsingRows>
-          {captures.length > messageLimit && (
-            <Choice colors={colors} label="Показать ещё" onPress={() => setMessageLimit((n) => n + 30)} />
-          )}
-        </View>
+        )}
+        {!captures.length && !previous && hintStore && (
+          <InboxHint store={hintStore} colors={colors} />
+        )}
+        <CollapsingRows>{visibleMessages.map(({ target, files, ...item }) => {
+          const playback =
+            item.audioId && item.audioId === recordingState?.playback?.id
+              ? recordingState.playback
+              : null;
+          return (
+            <InboxMessage
+              key={item.id}
+              {...item}
+              detail={target?.preview}
+              delivery={item.missing || !note ? "failed" :
+                messageDelivery(repository, note, item.id, delivery, files, target, item.fragment !== undefined)}
+              deviceIcon={delivery ? undefined : desktop ? "monitor" : "smartphone"}
+              act={openCapture}
+              seek={seek}
+              {...{ reveal, colors, active, photos, interactionDisabled }}
+              playing={playback?.status === "playing"}
+              position={playback?.status !== "stopped" ? playback?.positionMs : undefined}
+              recording={item.kind === "audio" && Boolean(recordingState?.active)}
+            />
+          );
+        })}</CollapsingRows>
+        {captures.length > messageLimit && (
+          <Choice colors={colors} label="Показать ещё" onPress={() => setMessageLimit((n) => n + 30)} />
+        )}
       </View>
     </View>
   );
@@ -1221,6 +1242,14 @@ export function DailyInbox(props: DailyInboxProps) {
   const photo = session.photoDrafts[date] || "";
   const [expandedDay, setExpandedDay] = useState<string>();
   const [calendarRequest, setCalendarRequest] = useState(0);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const dismiss = useContext(DismissPopover);
+  useLayoutEffect(() => {
+    if (!active && desktop) setCalendarOpen(false);
+    if (!dismiss || !active || !desktop || !calendarOpen) return;
+    dismiss.current = () => setCalendarOpen(false);
+    return () => { dismiss.current = undefined; };
+  }, [active, desktop, calendarOpen, dismiss]);
   const expanded = active && expandedDay === date;
   const { onExpandedChange } = props;
   useLayoutEffect(() => {
@@ -1246,8 +1275,9 @@ export function DailyInbox(props: DailyInboxProps) {
   const [options, setOptions] = useState(false);
   const [week, setWeek] = useState(false);
   const [meetingDay, setMeetingDay] = useState<string | null>(null);
+  const [editingTask, setEditingTask] = useState<Task>();
   const [editingEvent, setEditingEvent] = useState<Event>();
-  const [capture, setCapture] = useState<{ day: string; item: DailyCapture; deleting: boolean; target?: Note } | null>(
+  const [capture, setCapture] = useState<{ day: string; item: DailyCapture; deleting: boolean; target?: Note; point?: DragPoint } | null>(
     null,
   );
   const [sending, setSending] = useState(false);
@@ -1859,6 +1889,7 @@ export function DailyInbox(props: DailyInboxProps) {
       setEditingEvent(undefined);
       requestedComposer.current = null;
       if (command.kind === "day") {
+        setCalendarOpen(false);
         setCalendarRequest(value => value + 1);
         select(command.date);
       } else if (command.kind === "photo") {
@@ -2109,7 +2140,7 @@ export function DailyInbox(props: DailyInboxProps) {
           backgroundColor: colors.lime,
           width: 44,
           height: 44,
-          borderRadius: 22,
+          borderRadius: desktop ? 10 : 22,
         }}
       />
     ) : (
@@ -2125,11 +2156,53 @@ export function DailyInbox(props: DailyInboxProps) {
   // Do not recreate the calendar, every capture, and the WK editors on a
   // keystroke. Parent changes (including theme, editor callbacks and data)
   // invalidate the view. Scroll and caret callbacks use refs for live values.
-  const feed = useMemo(
-    () => (
-      <>
+  const { header, feed, rail } = useMemo(() => {
+    const wide = desktop && feedWidth >= 680;
+    const planFor = (day: string): DayPlanProps => {
+      const note = notes.find(n => dailyNoteDate(n) === day);
+      const dayTasks = tasks.filter(task =>
+        (task.date === day && (task.daily || task.noteId !== note?.id)) ||
+        (day === localDateKey() && task.pinned && !task.date && !task.checked),
+      ).sort(taskOrder);
+      return {
+        date: day, note, colors, repository, onOpen, desktop, active, disabled: !!loading, wide,
+        task: session.taskDrafts[day] ?? "", taskInput: session.taskInputs[day] ?? false,
+        tasks: dayTasks, allTasks: tasks, agenda, onTasks, onEditTask: setEditingTask,
+        onEditEvent: setEditingEvent, onDay: select,
+        onMeeting: day => { Keyboard.dismiss(); setMeetingDay(day); },
+        onTask: value => setSession(old => ({ ...old, taskDrafts: { ...old.taskDrafts, [day]: value } })),
+        onTaskInput: value => setSession(old => ({ ...old, taskInputs: { ...old.taskInputs, [day]: value } })),
+        onSaveTask: async text => {
+          setError("");
+          try {
+            await sendDraft(repository, photos,
+              { date: day, text: text.trim(), photo: "", kind: "task", inline: true }, () => {});
+            setSession(old => old.taskDrafts[day] !== text ? old : {
+              ...old,
+              taskDrafts: { ...old.taskDrafts, [day]: "" },
+              taskInputs: { ...old.taskInputs, [day]: false },
+            });
+          } catch (error) {
+            if (!(error instanceof PendingWrite)) setError(draftMessage(error));
+          }
+        },
+      };
+    };
+    return {
+      rail: wide && (
+        <SwipeScrollView key={date} testID="daily-plan-scroll" keyboardShouldPersistTaps="handled"
+          style={{ flexGrow: 0, flexShrink: 0, width: Math.min(360, Math.max(284, Math.round(feedWidth * .33))) }}
+          contentContainerStyle={{ paddingRight: 26, paddingBottom: 20 }}>
+          <View style={[s.planCard, { backgroundColor: desktopPanel(colors), borderColor: colors.line }]}>
+            <DayPlan {...planFor(date)} />
+          </View>
+        </SwipeScrollView>
+      ),
+      header: (
         <DateHeader
           key={calendarRequest}
+          expanded={calendarOpen}
+          setExpanded={setCalendarOpen}
           date={date}
           active={active}
           onSelect={select}
@@ -2141,13 +2214,14 @@ export function DailyInbox(props: DailyInboxProps) {
           focusComposer={bodyFocused && !transport ? focusComposer : undefined}
           desktop={desktop}
         />
+      ),
+      feed: (
         <SwipeScrollView
           ref={scroll}
           directionalLockEnabled
           testID="daily-scroll"
           onLayout={(e) => {
             if (!isActive.current) return;
-            if (desktop) setFeedWidth(e.nativeEvent.layout.width);
             // A keyboard or growing composer changes available space. Do
             // not reflow all the preceding empty days below the cursor.
             const measured = e.nativeEvent.layout.height;
@@ -2266,58 +2340,13 @@ export function DailyInbox(props: DailyInboxProps) {
                 recordings={recordings}
                 recordingState={recordingState}
                 allNotes={notes}
-                allTasks={tasks}
+                plan={wide ? undefined : planFor(day)}
                 reveal={reveal}
-                agenda={agenda}
                 photos={photos}
-                onTasks={onTasks}
-                onEditEvent={setEditingEvent}
-                onMeeting={(day) => {
-                  Keyboard.dismiss();
-                  setMeetingDay(day);
-                }}
-                onDay={select}
-                onCapture={(day, item, deleting, target) => setCapture({ day, item, deleting, target })}
-                wide={desktop && feedWidth >= 720}
+                onCapture={(day, item, deleting, target, point) => setCapture({ day, item, deleting, target, point })}
                 previous={day !== days[0]}
                 delivery={props.delivery}
                 hintStore={hintStore}
-                task={session.taskDrafts[day] ?? ""}
-                taskInput={session.taskInputs[day] ?? false}
-                onTask={(value) =>
-                  setSession((old) => ({
-                    ...old,
-                    taskDrafts: { ...old.taskDrafts, [day]: value },
-                  }))
-                }
-                onSaveTask={async (text) => {
-                  setError("");
-                  try {
-                    await sendDraft(
-                      repository,
-                      photos,
-                      { date: day, text: text.trim(), photo: "", kind: "task", inline: true },
-                      () => {},
-                    );
-                    setSession((old) =>
-                      old.taskDrafts[day] !== text
-                        ? old
-                        : {
-                            ...old,
-                            taskDrafts: { ...old.taskDrafts, [day]: "" },
-                            taskInputs: { ...old.taskInputs, [day]: false },
-                          },
-                    );
-                  } catch (error) {
-                    if (!(error instanceof PendingWrite)) setError(draftMessage(error));
-                  }
-                }}
-                onTaskInput={(value) =>
-                  setSession((old) => ({
-                    ...old,
-                    taskInputs: { ...old.taskInputs, [day]: value },
-                  }))
-                }
               />
             </View>
           ))}
@@ -2354,12 +2383,13 @@ export function DailyInbox(props: DailyInboxProps) {
             </Animated.View>
           </View>
         </SwipeScrollView>
-      </>
-    ),
-    [
+      ),
+    };
+  }, [
       props,
       date,
       calendarRequest,
+      calendarOpen,
       days,
       session.taskDrafts,
       session.taskInputs,
@@ -2395,7 +2425,7 @@ export function DailyInbox(props: DailyInboxProps) {
     <View
       ref={inboxFrame}
       {...(Platform.OS === "web" && !desktop ? { dataSet: { mobileInbox: "true" } } : {})}
-      style={[s.root, desktop && s.desktopRoot]}
+      style={[s.root, desktop && s.desktopRoot, desktop && { backgroundColor: desktopCanvas(colors) }]}
       onLayout={Platform.OS === "web" ? undefined : (event) => {
         const height = event.nativeEvent.layout.height;
         if (height > 0) setAvailableHeight(Math.round(height));
@@ -2405,7 +2435,12 @@ export function DailyInbox(props: DailyInboxProps) {
       importantForAccessibility={active ? "auto" : "no-hide-descendants"}
       {...webA11y({ hidden: !active })}
     >
-      {feed}
+      {header}
+      <View testID="daily-columns" style={s.columns}
+        onLayout={desktop ? event => setFeedWidth(event.nativeEvent.layout.width) : undefined}>
+        <View style={[s.stream, desktop && { flexDirection: "column-reverse" }]}>
+          {feed}
+          <View>
       {picking && (
         <View testID="picking-photo" style={[controls.row, { paddingHorizontal: 16 }]}>
           <Text accessibilityLiveRegion="polite" style={{ color: colors.muted, flex: 1 }}>Открываем фото…</Text>
@@ -2451,7 +2486,7 @@ export function DailyInbox(props: DailyInboxProps) {
           collapsable={Platform.OS !== "ios"}
           pointerEvents={transferringFocus ? "none" : "auto"}
           accessibilityElementsHidden={transferringFocus}
-          style={[s.composer, desktop && s.desktopComposer, { backgroundColor: colors.background },
+          style={[s.composer, desktop && s.desktopComposer, { backgroundColor: desktop ? desktopCanvas(colors) : colors.background },
             bodyFocused && !transferringFocus && { display: "none" },
             transferringFocus && { position: "absolute", bottom: 0, left: 0, right: 0, opacity: 0 }]}
         >
@@ -2661,10 +2696,22 @@ export function DailyInbox(props: DailyInboxProps) {
                 onPress={() => void pick()}
               />
             )}
+            {desktop && composerWidth >= 415 && !photo && !longDraft && !holding && (
+              <Text pointerEvents="none" style={{ fontSize: 12, color: colors.muted, marginHorizontal: 6, lineHeight: 44 }}>
+                {commandKey} ↵
+              </Text>
+            )}
             {sendButton}
           </View>
         </View>
       )}
+          </View>
+        </View>
+        {rail}
+        {desktop && calendarOpen && <Pressable {...dismissArea} testID="dismiss-calendar" accessibilityRole="button"
+          accessibilityLabel="Закрыть календарь" onPress={() => setCalendarOpen(false)}
+          style={StyleSheet.absoluteFill} />}
+      </View>
       {Boolean(receipt) && !error && !draft && !photo && (
         <View
           pointerEvents="none"
@@ -2777,6 +2824,10 @@ export function DailyInbox(props: DailyInboxProps) {
           }}
         />
       )}
+      {editingTask && (
+        <TaskSheet task={editingTask} colors={colors} repository={repository}
+          onOpen={onOpen} close={() => setEditingTask(undefined)} />
+      )}
       {editingEvent && (
         <OccurrenceSheet event={editingEvent} colors={colors} index={agenda} repository={repository}
           onOpen={(id, source) => {
@@ -2828,19 +2879,22 @@ const s = StyleSheet.create({
     maxWidth: 800,
     alignSelf: "center",
   },
-  desktopRoot: { maxWidth: 1140, paddingTop: 16 },
+  desktopRoot: { maxWidth: 1170, paddingTop: 6 },
+  columns: { flexDirection: "row", flex: 1, minHeight: 0 },
+  stream: { flex: 1, minHeight: 0, minWidth: 0 },
+  planCard: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 15, paddingVertical: 11 },
+  planTitle: { fontSize: 15, fontWeight: "600", letterSpacing: -.2 },
   desktopCalendar: {
     zIndex: 20,
     position: "relative",
     marginHorizontal: 28,
-    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   desktopDateHeading: {
     minHeight: 72,
     flexDirection: "row",
     alignItems: "center",
-    gap: 16,
-    paddingBottom: 12,
+    gap: 12,
+    paddingBottom: 3,
   },
   desktopDateTitleButton: {
     flex: 1,
@@ -2853,11 +2907,11 @@ const s = StyleSheet.create({
   desktopDateMeasure: { position: "absolute", left: 0, right: 0, top: 0, alignItems: "flex-start", opacity: 0 },
   desktopDateTitle: {
     flexShrink: 1,
-    fontSize: 27,
-    fontWeight: "700",
-    letterSpacing: -0.55,
+    fontSize: 15,
+    fontWeight: "500",
+    letterSpacing: -.2,
   },
-  desktopDayControls: { flexDirection: "row", alignItems: "center", gap: 7 },
+  desktopDayControls: { flexDirection: "row", alignItems: "center", gap: 4 },
   desktopCalendarArrow: { width: 32, height: 34, borderRadius: 7 },
   desktopToday: {
     minHeight: 34,
@@ -2889,13 +2943,13 @@ const s = StyleSheet.create({
   desktopDay: { paddingBottom: 30 },
   desktopComposer: {
     paddingHorizontal: 28,
-    paddingTop: 8,
+    paddingTop: 0,
     paddingBottom: 12,
     width: "100%",
     maxWidth: 836,
     alignSelf: "center",
   },
-  desktopComposerShell: { borderRadius: 19, paddingHorizontal: 6 },
+  desktopComposerShell: { borderRadius: 13, paddingHorizontal: 6, boxShadow: "0px 2px 6px rgba(0,0,0,0.05)" },
   calendar: { paddingHorizontal: 20 },
   calendarTitle: {
     flexDirection: "row",
@@ -2948,8 +3002,8 @@ const s = StyleSheet.create({
     minHeight: 46,
   },
   sectionTitle: { fontSize: 18, fontWeight: "600", letterSpacing: -0.35 },
-  taskTools: { flexDirection: "row", alignItems: "center", gap: 3 },
-  inlineNote: { flexDirection: "row-reverse", alignItems: "flex-start", paddingVertical: 6 },
+  taskTools: { flexDirection: "row", alignItems: "center", flexShrink: 1, gap: 3 },
+  inlineNote: { flexDirection: "row-reverse", alignItems: "flex-start", paddingVertical: 3 },
   taskRow: { flexDirection: "row", alignItems: "flex-start" },
   taskLink: {
     flex: 1,

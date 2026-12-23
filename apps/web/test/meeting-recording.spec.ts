@@ -103,35 +103,52 @@ for (const width of [390, 1440])
       const mic = page.getByTestId("record-microphone");
       await expect(mic).toBeEnabled({ timeout: 15000 });
       await expect(mic).toHaveAccessibleDescription("Готов к записи");
-      // An accidental tap must finish the asynchronous permission/start path too.
-      // Dispatch both edges in one page turn: CDP round trips on a busy
-      // runner can stretch mouse.click into a real >650ms hold.
-      await mic.evaluate((element) => {
-        const rect = element.getBoundingClientRect();
-        const position = {
-          bubbles: true,
-          clientX: rect.x + rect.width / 2,
-          clientY: rect.y + rect.height / 2,
-          button: 0,
-        };
-        element.dispatchEvent(
-          new MouseEvent("mousedown", { ...position, buttons: 1 }),
-        );
-        element.dispatchEvent(new MouseEvent("mouseup", position));
-      });
+      if (width >= 900) {
+        // A desktop click starts a draft. Releasing the mouse never publishes it.
+        await mic.click();
+        await expect(page.getByTestId("locked-voice")).toBeVisible();
+        await expect(page.getByTestId("daily-composer")).toBeHidden();
+        await capture(page, info, "voice-desktop-click-light");
+        await page.getByTestId("cancel-voice").click();
+      } else {
+        // An accidental tap must finish the asynchronous permission/start path too.
+        // Dispatch both edges in one page turn: CDP round trips on a busy
+        // runner can stretch mouse.click into a real >650ms hold.
+        await mic.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          const position = {
+            bubbles: true,
+            clientX: rect.x + rect.width / 2,
+            clientY: rect.y + rect.height / 2,
+            button: 0,
+          };
+          element.dispatchEvent(
+            new MouseEvent("mousedown", { ...position, buttons: 1 }),
+          );
+          element.dispatchEvent(new MouseEvent("mouseup", position));
+        });
+      }
       await expect(mic).toBeEnabled({ timeout: 15000 });
       await expect(mic).toHaveAccessibleDescription("Готов к записи");
       await expect(page.locator('[data-testid^="daily-capture-"]')).toHaveCount(
         0,
       );
       await expect(page.getByTestId("recording-result")).toHaveCount(0);
-      await holdMicrophone(page);
-      await expect(page.getByTestId("voice-recording-state")).toBeVisible();
-      await expect(mic).toHaveAccessibleDescription("Идёт запись");
+      if (width >= 900) {
+        await mic.click();
+        await expect(page.getByTestId("send-voice")).toBeVisible();
+      } else {
+        await holdMicrophone(page);
+        await expect(page.getByTestId("voice-recording-state")).toBeVisible();
+        await expect(mic).toHaveAccessibleDescription("Идёт запись");
+      }
       // Keep playback alive across measured CDP/actionability latency on the devbox.
       await page.waitForTimeout(8000);
       await capture(page, info, "voice-holding-light");
-      await page.mouse.up();
+      if (width >= 900) {
+        await expect(page.locator('[data-testid^="daily-capture-"]')).toHaveCount(0);
+        await page.getByTestId("send-voice").click();
+      } else await page.mouse.up();
       const voiceRow = page.getByRole("button", {
         name: /^Воспроизвести голосовое сообщение,/,
       });
@@ -204,24 +221,28 @@ for (const width of [390, 1440])
       expect(range.status()).toBe(206);
       expect((await range.body()).length).toBe(16);
 
-      const meeting = await holdMicrophone(page);
-      await expect(mic).toHaveAccessibleDescription("Идёт запись");
-      await page.mouse.move(meeting.x, meeting.y - 40, { steps: 4 });
-      await expect
-        .poll(() =>
-          mic.evaluate((element) => {
-            const rect = element.getBoundingClientRect();
-            return element.contains(
-              document.elementFromPoint(
-                rect.x + rect.width / 2,
-                rect.y + rect.height / 2,
-              ),
-            );
-          }),
-        )
-        .toBe(true);
-      await capture(page, info, "meeting-lock-intermediate");
-      await page.mouse.move(meeting.x, meeting.y - 110, { steps: 8 });
+      if (width >= 900) {
+        await mic.click();
+      } else {
+        const meeting = await holdMicrophone(page);
+        await expect(mic).toHaveAccessibleDescription("Идёт запись");
+        await page.mouse.move(meeting.x, meeting.y - 40, { steps: 4 });
+        await expect
+          .poll(() =>
+            mic.evaluate((element) => {
+              const rect = element.getBoundingClientRect();
+              return element.contains(
+                document.elementFromPoint(
+                  rect.x + rect.width / 2,
+                  rect.y + rect.height / 2,
+                ),
+              );
+            }),
+          )
+          .toBe(true);
+        await capture(page, info, "meeting-lock-intermediate");
+        await page.mouse.move(meeting.x, meeting.y - 110, { steps: 8 });
+      }
       await expect(page.getByTestId("locked-voice")).toBeVisible();
       await expect(page.getByTestId("recording-mode")).toHaveText("Голосовое");
       await expect(page.getByTestId("voice-to-meeting")).toHaveText("Сделать встречей");

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useEffect, useRef, useState } from "react";
 import { AppState, Linking, NativeEventEmitter, NativeModules, Platform, Pressable, Text, View } from "react-native";
 import { Action, controls, Sheet } from "./Controls";
 import { Icon } from "./Ui";
@@ -7,6 +7,9 @@ import { captureLink, meetingAlerts, type AlertTime, type MeetingAlert } from ".
 import type { Storage } from "./model";
 import type { AgendaIndex } from "./agenda";
 import type { AppColors } from "./theme";
+import { webShortcut, type WebShortcut } from "../../editor/src/workspace-shortcuts";
+
+export const WorkspaceShortcut = createContext<((action: WebShortcut) => void) | null>(null);
 
 const inbox = Platform.OS === "web" ? undefined : NativeModules.DPInbox;
 const options: AlertTime[] = [0, 5, 10, 15, 30];
@@ -31,24 +34,11 @@ export function useDeviceActions(ready: boolean, open: (action: string, text?: s
     if (!ready) return;
     if (Platform.OS === "web") {
       const shortcut = (event: KeyboardEvent) => {
-        if (
-          !(event.metaKey || event.ctrlKey) ||
-          event.altKey ||
-          event.repeat ||
-          event.defaultPrevented ||
-          document.querySelector('[aria-modal="true"]')
-        )
-          return;
-        const key = event.code;
-        if (!event.shiftKey && key === "KeyK") {
-          event.preventDefault();
-          navigate.current("search");
-        }
-        if (event.shiftKey && key === "Enter") {
-          event.preventDefault();
-          event.stopPropagation();
-          navigate.current("capture");
-        }
+        const action = webShortcut(event, window.innerWidth >= 900);
+        if (!action || document.querySelector('[aria-modal="true"]')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        navigate.current(action);
       };
       document.addEventListener("keydown", shortcut, true);
       return () => document.removeEventListener("keydown", shortcut, true);

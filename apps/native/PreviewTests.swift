@@ -1621,8 +1621,13 @@ final class PreviewTests: XCTestCase {
         require(fixtureNote, "the persisted interrupted-state fixture in the real Notes tree")
         fixtureNote.tap()
         requireDocument("the saved interrupted-state fixture editor")
+#if os(iOS)
         require(command("Скрыть клавиатуру"), "the editor keyboard-dismiss control")
         command("Скрыть клавиатуру").tap()
+#else
+        require(command("Добавить блок"), "the Mac editor toolbar")
+        XCTAssertFalse(command("Скрыть клавиатуру").exists)
+#endif
         let meetingTitle = app.webViews.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ AND value == %@", "Название встречи", fixtureTitle)).firstMatch
         require(meetingTitle, "the saved fixture's real Meeting title")
@@ -1781,32 +1786,42 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(captures.count, 0, "The recording case must start with its own empty review dataset")
         capture("preview-meeting-empty-light")
 
-        let tapPoint = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
 #if os(macOS)
-        tapPoint.click()
+        microphone.click()
+        var granted = false
+        let live = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            if !granted, let button = self.macMicrophoneButton() {
+                let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                screen.name = "preview-mac-microphone-system-screen"
+                screen.lifetime = .keepAlways
+                self.add(screen)
+                granted = true
+                button.click()
+            }
+            return self.control("cancel-voice").exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [live], timeout: 20), .completed, "Click starts a voice draft")
+        XCTAssertEqual(captures.count, 0, "Mouse up cannot send the draft")
+        capture("preview-mac-voice-draft-light")
+        tapControl("cancel-voice")
+        waitForRecordingIdle()
+        XCTAssertEqual(captures.count, 0, "Cancellation must leave the Inbox empty")
+        capture("preview-mac-voice-cancelled-light")
+        microphone.click()
+        require(control("send-voice"), "explicit desktop Send")
+        Thread.sleep(forTimeInterval: 6.2)
+        XCTAssertEqual(captures.count, 0, "The voice draft remains private until Send")
+        tapControl("send-voice")
 #else
+        let tapPoint = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         tapPoint.tap()
-#endif
         waitForRecordingIdle(acceptMicrophonePrompt: true)
         XCTAssertEqual(captures.count, 0, "An accidental tap must not create a voice capture")
         capture("preview-meeting-short-tap-discarded-light")
-
         let voiceStart = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-#if os(macOS)
-        // XCTest's press/tap coordinate APIs target Touch Bar on Mac. Use a
-        // real mouse hold and harmless 1px jitter inside the same microphone.
-        voiceStart.click(forDuration: 6.2, thenDragTo: voiceStart.withOffset(CGVector(dx: 1, dy: 0)))
-        // Depending on scheduling, macOS requests access on the short tap
-        // or consumes the first hold. Repeat only a hold consumed by TCC.
-        let approved = waitForRecordingIdle(acceptMicrophonePrompt: true)
-        if approved && captures.count == 0 {
-            voiceStart.click(forDuration: 6.2, thenDragTo: voiceStart.withOffset(CGVector(dx: 1, dy: 0)))
-            waitForRecordingIdle()
-        }
-#else
         voiceStart.press(forDuration: 6.2)
-        waitForRecordingIdle()
 #endif
+        waitForRecordingIdle()
         let voice = app.buttons.matching(NSPredicate(format:
             "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "daily-capture-", "Воспроизвести голосовое сообщение")).firstMatch
 #if os(macOS)
@@ -1815,7 +1830,7 @@ final class PreviewTests: XCTestCase {
         let feed = control("daily-scroll")
 #endif
         reveal(voice, in: feed)
-        XCTAssertEqual(captures.count, 1, "Releasing one hold must append exactly one real voice recording")
+        XCTAssertEqual(captures.count, 1, "One send must append exactly one real voice recording")
         capture("preview-meeting-voice-saved-light")
         voice.tap()
         let playing = app.buttons.matching(NSPredicate(format:
@@ -1856,8 +1871,7 @@ final class PreviewTests: XCTestCase {
         require(microphone, "the microphone before locking a voice message")
         let start = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
 #if os(macOS)
-        start.click(forDuration: 1.0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -110)),
-                    withVelocity: .slow, thenHoldForDuration: 0.7)
+        start.click()
 #else
         start.press(forDuration: 1.0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -110)),
                     withVelocity: .slow, thenHoldForDuration: 0.7)
@@ -2440,6 +2454,7 @@ final class PreviewTests: XCTestCase {
         edit.tap()
 #else
         let edit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "actions-event-")).firstMatch
+        event.hover()
         require(edit, "meeting properties without a drag")
         edit.tap()
 #endif
@@ -2452,6 +2467,7 @@ final class PreviewTests: XCTestCase {
         XCTAssertFalse(properties.exists)
         row.press(forDuration: 1.24)
 #else
+        row.hover()
         require(properties, "task properties without a drag")
         properties.tap()
 #endif
@@ -3053,10 +3069,17 @@ final class PreviewTests: XCTestCase {
         capture("preview-board-restored-dark")
 #if os(iOS)
         card.press(forDuration: 1.2)
-        require(control("row-delete"), "a stationary hold on the card leaves its menu up")
+#else
+        card.rightClick()
+#endif
+        require(control("row-delete"), "actions on the card without opening it")
         XCTAssertFalse(control("save-task").exists)
         capture("preview-board-card-actions-dark")
+#if os(iOS)
         app.buttons["Закрыть"].firstMatch.tap()
+#else
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        assertHidden("row-delete")
 #endif
         tapControl("tasks-view-list")
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
@@ -3083,8 +3106,7 @@ final class PreviewTests: XCTestCase {
         capture("preview-list-task-delete-dark")
         remove.tap()
 #else
-        let held = row.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
-        held.click(forDuration: 1.1, thenDragTo: held.withOffset(CGVector(dx: 1, dy: 0)))
+        row.rightClick()
         require(control("row-delete"), "the same actions on the task row")
         capture("preview-list-task-actions-dark")
         tapControl("row-delete")
@@ -5111,7 +5133,8 @@ final class PreviewTests: XCTestCase {
 
         let search = control("desktop-search-input")
         require(search, "the sidebar search input")
-        search.tap()
+        app.typeKey("k", modifierFlags: .command)
+        require(control("desktop-close-search"), "Command-K opens the desktop search")
         let query = "Поиск для проверки"
         enter(query, in: search)
         assertInput("desktop-search-input", equals: query)
@@ -5126,6 +5149,8 @@ final class PreviewTests: XCTestCase {
         control("desktop-toggle-sidebar").tap()
         assertHidden("create-note")
         assertDocument(firstText + firstEdit)
+        require(control("nav-tasks"), "a narrow rail still has the task shortcut")
+        require(control("nav-profile"), "settings stay reachable when the tree is hidden")
         capture("preview-desktop-sidebar-collapsed-light")
         control("desktop-toggle-sidebar").tap()
         require(control("create-note"), "the restored sidebar")

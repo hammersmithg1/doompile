@@ -256,9 +256,9 @@ export function MobileNavigation({
   const profileWidth = Animated.add(pull, Animated.multiply(Animated.multiply(extra, profileProgress), Animated.divide(pull, 56)));
   // Page selection finishes before the wider profile pill settles. Reserve
   // room for the icon first, then reveal the text as the tab expands.
-  const profileTitle = Animated.multiply(profileProgress, pull.interpolate({
-    inputRange: [36, 56], outputRange: [0, 1], extrapolate: "clamp",
-  }));
+  const profileTitle = profileWidth.interpolate({
+    inputRange: [titleWidth + 24, titleWidth + 38], outputRange: [0, 1], extrapolate: "clamp",
+  });
   const titleInset = pull.interpolate({ inputRange: [0, 40], outputRange: [41, 9], extrapolate: "clamp" });
   const titleRight = pull.interpolate({ inputRange: [0, 40], outputRange: [34, 9], extrapolate: "clamp" });
   const compactTitle = pull.interpolate({
@@ -331,10 +331,14 @@ export function MobileNavigation({
                 },
               ]}
             >
-              <Icon name="user" color={colors.text} />
+              <Animated.View style={barWidth >= 260 + titleWidth && page === "profile" ? {
+                transform: [{ translateX: Animated.multiply(profileTitle, -titleWidth / 2) }],
+              } : undefined}>
+                <Icon name="user" color={colors.text} />
+              </Animated.View>
               {barWidth >= 260 + titleWidth && page === "profile" &&
-                <Animated.View style={{ opacity: Animated.multiply(profileTitle, labelOpacity), overflow: "hidden",
-                  width: Animated.multiply(profileTitle, titleWidth) }}>
+                <Animated.View style={{ position: "absolute", opacity: Animated.multiply(profileTitle, labelOpacity),
+                  width: titleWidth, transform: [{ translateX: 12 }] }}>
                   <Text accessible={false} numberOfLines={1} style={[styles.labelText, {
                     color: colors.text, width: titleWidth, paddingLeft: 8,
                   }]}>Профиль</Text>

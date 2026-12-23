@@ -5,7 +5,7 @@ import { openingBlocks, opensAtEnd } from "./opening-content";
 import { NaturalPhoto } from "./PhotoViews";
 import { audioTime, type EditorMediaState } from "./recording-types";
 import { appColors, type AppColors } from "./theme";
-import { Icon, webA11y } from "./Ui";
+import { Icon, useDesktop, webA11y } from "./Ui";
 
 const face = Platform.OS === "web" ? { fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif' } : {};
 
@@ -292,6 +292,7 @@ export const DocumentPaneSize = createContext<{ width: number; height: number } 
 export function OpeningText(props: OpeningProps) {
   const { content, continuing, revealPath, dark, recordingId, photos, noteLinks } = props;
   const viewport = useWindowDimensions();
+  const desktop = useDesktop();
   const pane = useContext(DocumentPaneSize);
   const [{ width, height }, setArea] = useState(pane ?? { width: viewport.width, height: viewport.height });
   const phone = width <= 600;
@@ -303,7 +304,7 @@ export function OpeningText(props: OpeningProps) {
     [content, continuing, dark, recordingId, photos, noteLinks, width, height, followEnd],
   );
   if (!lines) return null;
-  const tools = width >= 800 ? 74 : 64;
+  const tools = desktop ? 40 : width >= 800 ? 74 : 64;
   return (
     <View
       pointerEvents="none"
@@ -316,7 +317,7 @@ export function OpeningText(props: OpeningProps) {
         setArea((prev) => prev.width === area.width && prev.height === height ? prev : { width: area.width, height });
       }}
       style={[StyleSheet.absoluteFillObject, {
-        bottom: tools, overflow: "hidden", alignItems: "center",
+        top: desktop ? tools : 0, bottom: desktop ? 0 : tools, overflow: "hidden", alignItems: "center",
         justifyContent: followEnd ? "flex-end" : "flex-start",
       }]}
     >

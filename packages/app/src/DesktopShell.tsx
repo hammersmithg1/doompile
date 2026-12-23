@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
   Keyboard,
   PanResponder,
@@ -13,21 +13,22 @@ import {
   type ViewProps,
   type ViewStyle,
 } from "react-native";
-import type { AppColors } from "./theme";
+import { desktopCanvas, type AppColors } from "./theme";
 import type { NoteSummary } from "./types";
 import type { AppPage, OpenDocumentTab } from "./navigation";
 import { useNoteRows } from "./NoteRows";
 import { SwipeScrollView } from "./SwipeActions";
+import { SearchCommands, type SearchCommand } from "./SearchCursor";
 import { type NoteCommands } from "./NoteActions";
 import { Choice } from "./Controls";
 import { DocumentPaneSize } from "./OpeningText";
-import { Icon, IconButton, useListAction, webA11y } from "./Ui";
+import { commandKey, hint, Icon, IconButton, useHover, useListAction, webA11y } from "./Ui";
 
 export interface DesktopShellProps {
   enabled: boolean;
+  sidebarCommand: { current: (() => void) | undefined };
   commands: NoteCommands;
   colors: AppColors;
-  dark: boolean;
   notes: NoteSummary[];
   activePage: AppPage;
   selectedNoteId: string | null;
@@ -49,14 +50,39 @@ export interface DesktopShellProps {
 }
 
 const sectionTabs = {
-  daily: ["calendar", "День"],
+  daily: ["inbox", "Daily Inbox"],
   profile: ["settings", "Настройки"],
   notes: ["file", "Библиотека"],
-  tasks: ["list-checks", "Все задачи"],
+  tasks: ["circle-check", "Задачи"],
   search: ["search", "Поиск"],
 } as const;
 
-const label = (note: NoteSummary) => note.title.trim() || "Без названия";
+const sections = [
+  ["daily", "Daily Inbox", "inbox"],
+  ["tasks", "Задачи", "circle-check"],
+  ["notes", "Библиотека", "layers"],
+] as const;
+
+function Destination({ page, label, icon, colors, select, current, rail }: {
+  page: AppPage; label: string; icon: Parameters<typeof Icon>[0]["name"];
+  colors: AppColors; select: (page: AppPage) => void; current: boolean; rail: boolean;
+}) {
+  const { hovered, ...hover } = useHover();
+  return (
+    <Pressable {...hover} {...hint(label)}
+      accessibilityRole="button" accessibilityLabel={label}
+      accessibilityState={{ selected: current }} {...webA11y({ selected: current })}
+      testID={`nav-${page}`} onPress={() => select(page)}
+      style={({ pressed }) => [styles.sectionButton, rail && { justifyContent: "center", paddingHorizontal: 0 },
+        { backgroundColor: pressed || hovered && !current ? colors.tool : current ? colors.surface : "transparent",
+          borderColor: current ? colors.line : "transparent" }]}>
+      <Icon name={icon} size={18} color={current ? colors.text : colors.muted} />
+      {!rail && <Text style={{ color: colors.text, fontSize: 14, fontWeight: current ? "600" : "500" }}>{label}</Text>}
+    </Pressable>
+  );
+}
+
+
 const clampWidth = (width: number) => Math.min(360, Math.max(224, width));
 
 const NoteTree = memo(
@@ -108,7 +134,7 @@ const NoteTree = memo(
             <Text style={[styles.sectionLabel, { flex: 1, paddingHorizontal: 0, color: colors.muted, marginBottom: 0 }]}>Мои заметки</Text>
             <IconButton
               colors={colors}
-              name="square-pen"
+              compact name="square-pen"
               label="Новая заметка"
               testID="create-note"
               disabled={loading}
@@ -164,7 +190,7 @@ const NoteTree = memo(
 export function DesktopShell({
   commands,
   colors,
-  dark,
+  sidebarCommand,
   notes,
   activePage,
   selectedNoteId,
@@ -186,31 +212,30 @@ export function DesktopShell({
   searchOverlay,
 }: DesktopShellProps) {
   const { width } = useWindowDimensions();
-  const compact = width < 900;
+  const compact = width < 710;
   const [collapsed, setCollapsed] = useState(false);
-  const [overlayOpen, setOverlayOpen] = useState(false);
-  const [sidebarWidth, setSidebarWidth] = useState(272);
+  const [sidebarWidth, setSidebarWidth] = useState(246);
+  const visibleWidth = Math.min(width - 480, sidebarWidth);
   const [pane, setPane] = useState<{ width: number; height: number }>();
   const [expansion, setExpansion] = useState<Map<string, boolean>>(new Map());
   const widthRef = useRef(sidebarWidth);
-  widthRef.current = sidebarWidth;
-  const dragStart = useRef(272);
+  widthRef.current = visibleWidth;
+  const dragStart = useRef(246);
   const pointerResize = useRef<{ id: number; x: number; width: number } | null>(null);
   const search = useRef<TextInput>(null);
+  const searchCommand = useRef<SearchCommand | null>(null);
   const tabScroll = useRef<ScrollView>(null);
   const tabPositions = useRef<Record<string, number>>({});
-  // Search temporarily reveals a hidden sidebar without overwriting the preference.
-  const shown = enabled && (searchOpen || (compact ? overlayOpen : !collapsed));
+  // A small Mac window keeps persistent navigation. Search moves into the
+  // content pane instead of covering the active page with a navigation drawer.
+  const shown = enabled && !compact && !collapsed;
   const [sectionIcon, sectionTitle] = sectionTabs[searchOpen ? "search" : activePage];
-  useEffect(() => {
-    if (!compact || selectedNoteId) setOverlayOpen(false);
-  }, [compact, selectedNoteId]);
   useEffect(() => {
     if (!shown || compact) pointerResize.current = null;
   }, [shown, compact]);
   useEffect(() => {
     if (!searchOpen) return;
-    if (shown) search.current?.focus();
+    search.current?.focus();
   }, [searchOpen, shown, compact]);
   useEffect(() => {
     const x = !searchOpen && selectedNoteId ? tabPositions.current[selectedNoteId] : 0;
@@ -262,19 +287,16 @@ export function DesktopShell({
     Keyboard.dismiss();
     onSearchClose();
     onSelectPage(page);
-    if (compact) setOverlayOpen(false);
   };
   const selectNote = (id: string) => {
     search.current?.blur();
     onSearchClose();
     onSelectNote(id);
-    if (compact) setOverlayOpen(false);
   };
   const createNote = () => {
     search.current?.blur();
     onSearchClose();
     onCreateNote();
-    if (compact) setOverlayOpen(false);
   };
   const treeSelect = useListAction(selectNote);
   const treeCreate = useListAction(createNote);
@@ -287,141 +309,105 @@ export function DesktopShell({
     Keyboard.dismiss();
     onSearchClose();
   };
-  const toggleSidebar = () => {
-    if (shown && searchOpen) closeSearch();
-    if (compact) setOverlayOpen(!shown);
-    else setCollapsed(shown);
-  };
-  const openSearch = onSearchOpen;
-  const sidebar = (
-    <View
-      style={[
-        styles.sidebar,
-        {
-          width: Math.min(sidebarWidth, width - 48),
-          backgroundColor: colors.surface,
-          borderRightColor: colors.line,
-        },
-      ]}
-    >
-      <View style={styles.searchRow}>
-        <View
-          style={[
-            styles.searchBox,
-            {
-              backgroundColor: colors.tool,
-              borderColor: searchOpen ? colors.muted : colors.line,
-            },
-          ]}
-        >
-          <Icon name="search" size={17} color={colors.muted} />
-          <TextInput
-            ref={search}
-            testID="desktop-search-input"
-            accessibilityLabel="Поиск заметок"
-            placeholder="Найти…"
-            placeholderTextColor={colors.muted}
-            value={searchQuery}
-            onFocus={onSearchOpen}
-            onChangeText={onSearchChange}
-            onKeyPress={(event) => {
-              if (event.nativeEvent.key === "Escape") closeSearch();
-            }}
-            style={[
-              styles.searchInput,
-              { color: colors.text },
-              Platform.OS === "web" ? ({ outlineStyle: "none" } as unknown as ViewStyle) : {},
-            ]}
-          />
-          {searchOpen && (
-            <IconButton
-              colors={colors}
-              name="x"
-              label="Закрыть поиск"
-              testID="desktop-close-search"
-              onPress={closeSearch}
-              style={styles.searchClose}
-            />
-          )}
-        </View>
-        {compact && (
-          <IconButton
-            colors={colors}
-            name="panel-left"
-            label="Скрыть боковую панель"
-            onPress={toggleSidebar}
-            style={styles.smallButton}
-          />
-        )}
-      </View>
-      {compact && searchOpen ? (
-        <View style={{ flex: 1, minHeight: 0 }}>{searchOverlay}</View>
+  const toggleSidebar = useListAction(() => {
+    if (searchOpen) closeSearch();
+    if (!compact) setCollapsed(!collapsed);
+  });
+  useLayoutEffect(() => {
+    sidebarCommand.current = enabled ? toggleSidebar : undefined;
+    return () => { sidebarCommand.current = undefined; };
+  }, [enabled, sidebarCommand, toggleSidebar]);
+  const searchField = (
+    <View style={[styles.searchBox, {
+      backgroundColor: searchOpen ? colors.surface : colors.tool,
+      borderColor: searchOpen ? colors.muted : "transparent",
+    }]}>
+      <Icon name="search" size={16} color={colors.muted} />
+      <TextInput
+        ref={search}
+        testID="desktop-search-input"
+        accessibilityLabel="Поиск заметок"
+        placeholder="Поиск"
+        placeholderTextColor={colors.muted}
+        value={searchOpen ? searchQuery : ""}
+        onFocus={onSearchOpen}
+        onChangeText={onSearchChange}
+        blurOnSubmit={false}
+        onSubmitEditing={() => searchCommand.current?.("Enter")}
+        {...(Platform.OS === "macos" ? {
+          keyDownEvents: [{ key: "ArrowUp" }, { key: "ArrowDown" }],
+          onKeyDown: ({ nativeEvent: { key } }: { nativeEvent: { key: string } }) => {
+            if (key === "ArrowUp" || key === "ArrowDown") searchCommand.current?.(key);
+          },
+        } : {
+          onKeyPress: event => {
+            const { key, isComposing } = event.nativeEvent as unknown as KeyboardEvent;
+            if (isComposing) return;
+            if (key === "Escape") closeSearch();
+            if (key === "ArrowUp" || key === "ArrowDown") {
+              event.preventDefault();
+              searchCommand.current?.(key);
+            }
+          },
+        })}
+        style={[
+          styles.searchInput,
+          { color: colors.text },
+          Platform.OS === "web" ? ({ outlineStyle: "none" } as unknown as ViewStyle) : {},
+        ]}
+      />
+      {searchOpen ? (
+        <IconButton colors={colors} name="x" label="Закрыть поиск" compact testID="desktop-close-search"
+          onPress={closeSearch} />
       ) : (
-        <>
-          <View style={styles.sections}>
-            {(
-              [
-                ["daily", "Daily Inbox", "inbox"],
-                ["tasks", "Задачи", "circle-check"],
-                ["notes", "Заметки", "layers"],
-              ] as const
-            ).map(([page, text, icon]) => (
-              <Pressable
-                key={page}
-                accessibilityRole="button"
-                accessibilityLabel={text}
-                accessibilityState={{
-                  selected: !searchOpen && activePage === page,
-                }}
-                {...webA11y({ selected: !searchOpen && activePage === page })}
-                testID={`nav-${page}`}
-                onPress={() => selectPage(page)}
-                style={({ pressed }) => [
-                  styles.sectionButton,
-                  {
-                    backgroundColor: !searchOpen && activePage === page ? colors.tool : "transparent",
-                    opacity: pressed ? 0.6 : 1,
-                  },
-                ]}
-              >
-                <Icon name={icon} size={19} color={colors.text} />
-                <Text style={[styles.sectionText, { color: colors.text }]}>{text}</Text>
-              </Pressable>
-            ))}
-          </View>
-          <NoteTree
-            commands={commands}
-            notes={ordinaryNotes}
-            colors={colors}
-            selectedId={searchOpen ? null : selectedNoteId}
-            onSelect={treeSelect}
-            loading={loading}
-            onCreate={treeCreate}
-            expansion={expansion}
-            onToggle={treeToggle}
-          />
-        </>
+        <Text pointerEvents="none" style={{ fontSize: 11, paddingRight: 4, color: colors.muted }}>
+          {commandKey} K
+        </Text>
       )}
-      <View style={[styles.sidebarFooter, { borderTopColor: colors.line }]}>
-        <Pressable
-          testID="nav-profile"
-          accessibilityRole="button"
-          accessibilityLabel="Настройки"
-          accessibilityState={{ selected: !searchOpen && activePage === "profile" }}
-          {...webA11y({ selected: !searchOpen && activePage === "profile" })}
-          onPress={() => selectPage("profile")}
-          style={({ pressed }) => [
-            styles.footerLink,
-            {
-              opacity: pressed ? 0.6 : 1,
-              backgroundColor: activePage === "profile" ? colors.tool : "transparent",
-            },
-          ]}
-        >
-          <Icon name="settings" size={19} color={colors.text} />
-          <Text style={[styles.treeText, { color: colors.text }]}>Настройки</Text>
-        </Pressable>
-        {footerStatus && <View style={styles.footerStatus}>{footerStatus}</View>}
+    </View>
+  );
+  const railToggle = !compact && (
+    <IconButton name="panel-left" label={shown ? "Скрыть боковую панель" : "Показать боковую панель"}
+      colors={colors} testID="desktop-toggle-sidebar" onPress={toggleSidebar} size={18} style={styles.chromeButton} />
+  );
+  const sidebar = enabled && (
+    <View style={[styles.sidebar, { width: shown ? visibleWidth : 48,
+      backgroundColor: colors.sidebar, borderRightColor: colors.line }]}>
+      {shown ? (
+        <View style={styles.searchRow}>
+          {searchField}
+          {railToggle}
+        </View>
+      ) : (
+        <View style={{ alignItems: "center", paddingVertical: 6, gap: 4 }}>
+          {railToggle}
+          <IconButton colors={colors} name="search" label="Поиск" testID="desktop-open-search"
+            onPress={onSearchOpen} style={styles.chromeButton} size={18} active={searchOpen} />
+        </View>
+      )}
+      <View style={[styles.sections, !shown && { paddingHorizontal: 5 }]}>
+        {sections.map(([key, text, icon]) => (
+          <Destination key={key} page={key} label={text} icon={icon} colors={colors} select={selectPage}
+            current={!searchOpen && !selectedNoteId && activePage === key} rail={!shown} />
+        ))}
+      </View>
+      {shown ? (
+        <NoteTree
+          commands={commands}
+          notes={ordinaryNotes}
+          colors={colors}
+          selectedId={searchOpen ? null : selectedNoteId}
+          onSelect={treeSelect}
+          loading={loading}
+          onCreate={treeCreate}
+          expansion={expansion}
+          onToggle={treeToggle}
+        />
+      ) : <View style={{ flex: 1 }} />}
+      <View style={[styles.sidebarFooter, { borderTopColor: colors.line }, !shown && { paddingHorizontal: 5 }]}>
+        <Destination page="profile" label="Настройки" icon="settings" colors={colors} select={selectPage}
+          current={!searchOpen && !selectedNoteId && activePage === "profile"} rail={!shown} />
+        {shown && footerStatus && <View style={styles.footerStatus}>{footerStatus}</View>}
       </View>
     </View>
   );
@@ -448,9 +434,9 @@ export function DesktopShell({
         }
       : {};
   return (
-    <View testID={enabled ? "desktop-shell" : undefined} style={[styles.root, { backgroundColor: colors.background }]}>
-      {!compact && shown && sidebar}
-      {!compact && shown && (
+    <View testID={enabled ? "desktop-shell" : undefined} style={[styles.root, enabled && { backgroundColor: desktopCanvas(colors) }]}>
+      {sidebar}
+      {shown && (
         <View
           testID="desktop-sidebar-resizer"
           accessible
@@ -459,8 +445,8 @@ export function DesktopShell({
           accessibilityValue={{
             min: 224,
             max: 360,
-            now: sidebarWidth,
-            ...(Platform.OS === "macos" ? { text: String(Math.round(sidebarWidth)) } : {}),
+            now: visibleWidth,
+            ...(Platform.OS === "macos" ? { text: String(Math.round(visibleWidth)) } : {}),
           }}
           accessibilityActions={[
             { name: "increment", label: "Шире" },
@@ -486,52 +472,16 @@ export function DesktopShell({
           <View style={[styles.resizeLine, { backgroundColor: colors.line }]} />
         </View>
       )}
-      <View
-        style={styles.workspace}
-        pointerEvents={compact && shown ? "none" : "auto"}
-        accessibilityElementsHidden={compact && shown}
-        importantForAccessibility={compact && shown ? "no-hide-descendants" : "auto"}
-        {...webA11y({ hidden: compact && shown })}
-      >
+      <View style={styles.workspace}>
         {enabled && <View
           style={[
             styles.tabBar,
             {
               borderBottomColor: colors.line,
-              backgroundColor: colors.background,
+              backgroundColor: desktopCanvas(colors),
             },
           ]}
         >
-          <IconButton
-            colors={colors}
-            name="panel-left"
-            label={shown ? "Скрыть боковую панель" : "Показать боковую панель"}
-            testID="desktop-toggle-sidebar"
-            onPress={toggleSidebar}
-            active={shown}
-            style={styles.chromeButton}
-          />
-          {!shown && (
-            <IconButton
-              colors={colors}
-              name="search"
-              label="Поиск"
-              testID="desktop-open-search"
-              onPress={openSearch}
-              style={styles.chromeButton}
-            />
-          )}
-          {(!shown || compact) && (
-            <IconButton
-              name="inbox"
-              label="Daily Inbox"
-              testID={!shown ? "nav-daily" : undefined}
-              colors={colors}
-              onPress={() => selectPage("daily")}
-              style={styles.chromeButton}
-              active={!searchOpen && !selectedNoteId && activePage === "daily"}
-            />
-          )}
           <ScrollView
             ref={tabScroll}
             horizontal
@@ -542,14 +492,22 @@ export function DesktopShell({
             style={styles.tabScroll}
             keyboardShouldPersistTaps="handled"
           >
-            {(searchOpen || !selectedNoteId) && (
-              <View style={[styles.documentTab, { borderBottomColor: colors.accent }]}>
-                <Icon name={sectionIcon} color={colors.muted} size={18} />
-                <Text testID="desktop-section-title" style={[styles.tabTitle, { color: colors.text }]}>
-                  {sectionTitle}
-                </Text>
-              </View>
-            )}
+            <Pressable
+              accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
+              accessibilityLabel={sectionTitle}
+              accessibilityState={{ selected: searchOpen || !selectedNoteId }}
+              {...webA11y({ selected: searchOpen || !selectedNoteId })}
+              testID="desktop-section-tab"
+              onPress={() => searchOpen ? search.current?.focus() : selectPage(activePage)}
+              style={({ pressed }) => [styles.documentTab, {
+                backgroundColor: searchOpen || !selectedNoteId || pressed ? colors.tool : "transparent",
+              }]}>
+              <Icon name={sectionIcon} color={colors.muted} size={16} />
+              <Text testID="desktop-section-title" numberOfLines={1}
+                style={[styles.tabTitle, { color: colors.text, fontWeight: !selectedNoteId ? "600" : "400" }]}>
+                {sectionTitle}
+              </Text>
+            </Pressable>
             {documents.map((document) => {
               const active = !searchOpen && selectedNoteId === document.noteId;
               const title = document.title.trim() || "Без названия";
@@ -568,13 +526,13 @@ export function DesktopShell({
                     styles.documentTab,
                     styles.openTab,
                     {
-                      borderBottomColor: active ? colors.text : "transparent",
                       backgroundColor: active ? colors.tool : "transparent",
                     },
                   ]}
                 >
                   <Pressable
                     accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
+                    {...hint(title)}
                     accessibilityLabel={title}
                     accessibilityState={{ selected: active }}
                     {...webA11y({ selected: active })}
@@ -582,14 +540,14 @@ export function DesktopShell({
                     onPress={() => selectNote(document.noteId)}
                     style={styles.tabSelect}
                   >
-                    <Icon name={document.daily ? "calendar" : "file"} size={18} color={colors.text} />
-                    <Text numberOfLines={1} style={[styles.tabTitle, { color: colors.text }]}>
+                    <Icon name={document.daily ? "calendar" : "file"} size={16} color={active ? colors.text : colors.muted} />
+                    <Text numberOfLines={1} style={[styles.tabTitle, { color: colors.text, fontWeight: active ? "600" : "400" }]}>
                       {title}
                     </Text>
                   </Pressable>
                   <IconButton
                     colors={colors}
-                    name="x"
+                    name="x" size={14}
                     label={`Закрыть вкладку ${title}`}
                     testID={`desktop-close-tab-${document.noteId}`}
                     onPress={() => onCloseNote(document.noteId)}
@@ -602,7 +560,7 @@ export function DesktopShell({
               colors={colors}
               name="plus"
               label="Новая заметка"
-              testID="desktop-new-tab"
+              size={17} testID="desktop-new-tab"
               disabled={loading}
               onPress={createNote}
               style={styles.chromeButton}
@@ -624,29 +582,16 @@ export function DesktopShell({
         >
           <DocumentPaneSize.Provider value={pane}>{children}</DocumentPaneSize.Provider>
         </View>
-        {searchOpen && !compact && (
+        {searchOpen && (
           <View
             testID="desktop-search-panel"
-            style={[styles.searchPanel, { backgroundColor: colors.background }]}
+            style={[styles.searchPanel, { backgroundColor: desktopCanvas(colors) }]}
           >
-            {searchOverlay}
+            {!shown && <View style={styles.searchRow}>{searchField}</View>}
+            <SearchCommands.Provider value={searchCommand}>{searchOverlay}</SearchCommands.Provider>
           </View>
         )}
       </View>
-      {compact && shown && (
-        <View style={styles.overlay}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Закрыть боковую панель"
-            onPress={() => {
-              if (searchOpen) closeSearch();
-              setOverlayOpen(false);
-            }}
-            style={[StyleSheet.absoluteFill, { backgroundColor: dark ? "#0008" : "#0003" }]}
-          />
-          {sidebar}
-        </View>
-      )}
     </View>
   );
 }
@@ -659,10 +604,9 @@ const styles = StyleSheet.create({
     borderRightWidth: StyleSheet.hairlineWidth,
   },
   searchRow: {
-    minHeight: 68,
-    paddingHorizontal: 14,
-    paddingTop: 14,
-    paddingBottom: 12,
+    minHeight: 54,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
@@ -670,7 +614,7 @@ const styles = StyleSheet.create({
   searchBox: {
     flex: 1,
     minWidth: 0,
-    height: 38,
+    height: 32,
     paddingLeft: 10,
     paddingRight: 5,
     borderWidth: StyleSheet.hairlineWidth,
@@ -682,31 +626,30 @@ const styles = StyleSheet.create({
   searchInput: {
     flex: 1,
     minWidth: 0,
-    height: 36,
+    height: 30,
     paddingVertical: 0,
     paddingHorizontal: 0,
     fontSize: 14,
     borderWidth: 0,
     backgroundColor: "transparent",
   },
-  searchClose: { height: 30, width: 30, borderRadius: 6 },
   sections: {
     gap: 3,
-    paddingHorizontal: 12,
-    paddingBottom: 20,
+    paddingHorizontal: 10,
+    paddingBottom: 16,
   },
   sectionButton: {
-    paddingHorizontal: 13,
-    minHeight: 38,
-    borderRadius: 9,
+    paddingHorizontal: 11,
+    minHeight: 35,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "flex-start",
     gap: 11,
   },
-  sectionText: { fontSize: 14, fontWeight: "500" },
   treeContent: { paddingHorizontal: 10, paddingBottom: 20 },
-  treeSection: { marginBottom: 23 },
+  treeSection: { marginBottom: 16 },
   sectionHeading: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -721,7 +664,6 @@ const styles = StyleSheet.create({
     marginBottom: 9,
     paddingHorizontal: 10,
   },
-  treeText: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20 },
   emptyTree: {
     fontSize: 13,
     lineHeight: 20,
@@ -734,22 +676,14 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  footerLink: {
-    flexDirection: "row",
-    gap: 10,
-    alignItems: "center",
-    minHeight: 38,
-    borderRadius: 7,
-    paddingHorizontal: 9,
-  },
   footerStatus: { paddingHorizontal: 9, paddingTop: 8, paddingBottom: 3 },
-  resizer: { width: 6, flexShrink: 0, alignItems: "center" },
+  resizer: { width: 8, marginLeft: -4, marginRight: -4, zIndex: 2, flexShrink: 0, alignItems: "center" },
   resizeLine: { width: StyleSheet.hairlineWidth, height: "100%" },
   workspace: { flex: 1, minWidth: 0, minHeight: 0 },
   tabBar: {
     flexDirection: "row",
     alignItems: "center",
-    height: 53,
+    height: 44,
     flexShrink: 0,
     borderBottomWidth: StyleSheet.hairlineWidth,
     paddingLeft: 6,
@@ -757,39 +691,34 @@ const styles = StyleSheet.create({
   },
   chromeButton: { width: 36, height: 36, borderRadius: 7 },
   tabScroll: { flex: 1, minWidth: 0 },
-  tabs: { minHeight: 52, alignItems: "center", flexDirection: "row" },
+  tabs: { minHeight: 43, alignItems: "center", flexDirection: "row", gap: 4 },
   documentTab: {
-    minHeight: 52,
-    paddingHorizontal: 14,
+    minHeight: 31,
+    paddingHorizontal: 11,
     maxWidth: 235,
     flexDirection: "row",
     alignItems: "center",
     gap: 9,
-    borderBottomWidth: 2,
+    borderRadius: 8,
   },
   openTab: { paddingLeft: 0, paddingRight: 5, gap: 1 },
   tabSelect: {
     minWidth: 90,
     maxWidth: 196,
-    minHeight: 50,
-    paddingLeft: 14,
+    minHeight: 31,
+    paddingLeft: 10,
     paddingRight: 5,
     flexDirection: "row",
     alignItems: "center",
     gap: 9,
   },
-  tabTitle: { flexShrink: 1, fontSize: 14, lineHeight: 20 },
-  tabClose: { width: 27, height: 29, borderRadius: 5 },
+  tabTitle: { flexShrink: 1, fontSize: 13, lineHeight: 19 },
+  tabClose: { width: 24, height: 24, borderRadius: 5 },
   headerActions: {
     flexDirection: "row",
     alignItems: "center",
     paddingRight: 10,
   },
   content: { flex: 1, minWidth: 0, minHeight: 0 },
-  searchPanel: { position: "absolute", top: 53, bottom: 0, left: 0, right: 0 },
-  overlay: {
-    ...StyleSheet.absoluteFillObject,
-    zIndex: 30,
-    flexDirection: "row",
-  },
+  searchPanel: { position: "absolute", top: 44, bottom: 0, left: 0, right: 0 },
 });

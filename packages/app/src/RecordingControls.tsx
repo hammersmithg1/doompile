@@ -10,7 +10,7 @@ import {
   View,
 } from "react-native";
 import type { AppColors } from "./theme";
-import { haptic, Icon, IconButton, webA11y } from "./Ui";
+import { haptic, hint, Icon, IconButton, useDesktop, webA11y } from "./Ui";
 import { audioTime } from "./recording-types";
 import { minimumVoiceDuration, type RecordingController, type RecordingSnapshot } from "./recordings";
 import { Action, Sheet } from "./Controls";
@@ -50,6 +50,7 @@ export function RecordingMicrophone({
         : state.active?.paused
           ? "Запись на паузе"
           : state.active ? "Идёт запись" : "Готов к записи";
+  const desktop = useDesktop();
   const reduced = useReducedMotion();
   const current = useRef({ controller, state, date, disabled });
   current.current = { controller, state, date, disabled };
@@ -115,6 +116,31 @@ export function RecordingMicrophone({
   const accessibleStart = () => {
     if (!busy) void controller?.start({ kind: "voice", dailyDate: date });
   };
+  if (desktop) {
+    // A mouse click starts a hands-free draft. Only the explicit send
+    // command publishes it, even if the pointer leaves the window.
+    const unavailable = busy || state.phase === "starting" || !!state.active;
+    return (
+      <View>
+        {Platform.OS === "web" && <Text nativeID={statusId} {...webA11y({ hidden: true })}
+          style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", opacity: 0 }}>{phaseText}</Text>}
+        <Pressable {...hint("Записать голосовое сообщение")} testID="record-microphone"
+          accessibilityRole="button" accessibilityLabel="Записать голосовое сообщение"
+          accessibilityHint="Запись начнётся по щелчку. Отправьте или отмените её, когда закончите."
+          accessibilityValue={{ text: phaseText }} disabled={unavailable}
+          accessibilityState={{ disabled: !!unavailable }} {...webA11y({ disabled: !!unavailable })}
+          {...(Platform.OS === "web" ? { "aria-describedby": statusId } : {})}
+          onPress={accessibleStart}
+          style={({ pressed }) => ({ width: 44, height: 44, alignItems: "center", justifyContent: "center",
+            opacity: unavailable ? .45 : pressed ? .65 : 1 })}>
+          <View style={{ width: 35, height: 35, borderRadius: 9, backgroundColor: colors.tool,
+            alignItems: "center", justifyContent: "center" }}>
+            <Icon name="mic" size={19} color={colors.text} />
+          </View>
+        </Pressable>
+      </View>
+    );
+  }
   const keyboard =
     Platform.OS === "web"
       ? {

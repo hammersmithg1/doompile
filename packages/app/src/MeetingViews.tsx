@@ -5,7 +5,7 @@ import { LinkChoices } from "./LinkChoices";
 import { documentLinks, webLink } from "../../editor/src/external-links";
 import { calendarNote } from "./calendar-events";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { Action, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
+import { Action, DialogActions, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import {
   allDay,
   dailyAgenda,
@@ -29,7 +29,7 @@ import { dayLabel, type OpenSource } from "./library";
 import type { Note } from "./model";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
-import { Icon, IconButton, webA11y } from "./Ui";
+import { Icon, IconButton, useDesktop, webA11y } from "./Ui";
 
 function formattedTime(raw: string) {
   const digits = raw.trim().replace(/[.,]/g, ":");
@@ -110,15 +110,17 @@ export function MeetingSheet({
                 : "Не удалось сохранить встречу. Проверь, не изменились ли заметка или параметры повтора."}
             </Text>
           )}
-          <Action
-            colors={colors}
-            icon={event ? "check" : "calendar"}
-            primary
-            disabled={!valid || startConflict}
-            testID="meeting-save"
-            label={event ? "Сохранить" : "Создать встречу"}
-            onPress={() => valid && !startConflict && submit(() => save(draft))}
-          />
+          <DialogActions colors={colors} cancel={close} mobileCancel={false}>
+            <Action
+              colors={colors}
+              icon={event ? "check" : "calendar"}
+              primary
+              disabled={!valid || startConflict}
+              testID="meeting-save"
+              label={event ? "Сохранить" : "Создать встречу"}
+              onPress={() => valid && !startConflict && submit(() => save(draft))}
+            />
+          </DialogActions>
         </>
       }
     >
@@ -486,8 +488,13 @@ export function DayActions({ colors, disabled, date, onCreate, quickTask }: {
   onCreate: () => void;
   quickTask?: () => void;
 }) {
+  const desktop = useDesktop();
+  if (!quickTask) return (
+    <IconButton name="plus" compact={desktop} label="Добавить встречу" testID={"add-meeting-" + date}
+      colors={colors} disabled={disabled} onPress={onCreate} />
+  );
   return (
-    <View style={[controls.row, { flexShrink: 1, flexWrap: "wrap", justifyContent: "flex-end" }]}>
+    <View style={[controls.row, { flexShrink: 1, flexWrap: "wrap", justifyContent: "flex-end", gap: 5 }]}>
       {quickTask && (
         <Pressable accessibilityRole="button" accessibilityLabel="Добавить задачу" testID={"add-task-" + date}
           disabled={disabled} onPress={quickTask}
@@ -501,7 +508,7 @@ export function DayActions({ colors, disabled, date, onCreate, quickTask }: {
         style={({ pressed }) => [styles.add, { opacity: pressed ? 0.6 : 1 }]}>
         <Icon name="plus" size={17} color={colors.accent} />
         <Text style={{ color: colors.accent, fontSize: 14, fontWeight: "600" }}>
-          {quickTask ? "Встреча" : "Добавить"}
+          Встреча
         </Text>
       </Pressable>
     </View>
@@ -519,6 +526,7 @@ export function DayAgenda({
   quickTask,
   showEmpty = false,
   limit = 2,
+  inPlan = false,
 }: {
   events: Event[];
   colors: AppColors;
@@ -530,6 +538,7 @@ export function DayAgenda({
   quickTask?: () => void;
   showEmpty?: boolean;
   limit?: number;
+  inPlan?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(() => localTime());
@@ -542,15 +551,29 @@ export function DayAgenda({
     const timer = setInterval(update, 15000);
     return () => clearInterval(timer);
   }, [live]);
+  const desktop = useDesktop();
   const shown = expanded ? events : dailyAgenda(events, limit, today, now);
+  const title = (
+    <Text numberOfLines={1} style={{ color: colors.text, fontSize: desktop ? 15 : 18, fontWeight: "600", flexShrink: 1 }}>
+      {quickTask && !events.length ? "План" : "Встречи"}
+    </Text>
+  );
   return (
     <View style={{ gap: 3 }}>
-      <View style={[controls.row, { minHeight: 44 }]}>
-        <Text style={{ color: colors.text, fontSize: 18, fontWeight: "700", flex: 1 }}>
-          {quickTask && !events.length ? "План" : "Встречи"}
-        </Text>
+      {!inPlan && <View style={[controls.row, { minHeight: desktop ? 35 : 44, justifyContent: "space-between" }]}>
+        {events.length > limit ? (
+          <Pressable testID={"all-meetings-" + date} accessibilityRole="button"
+            accessibilityLabel={expanded ? "Свернуть встречи" : "Все встречи · " + events.length}
+            accessibilityState={{ expanded }} {...webA11y({ expanded })}
+            disabled={disabled} onPress={() => setExpanded(value => !value)}
+            style={({ pressed }) => [controls.row, { minHeight: desktop ? 34 : 44, gap: 5, flexShrink: 1, opacity: pressed ? .6 : 1 }]}>
+            {title}
+            <Text style={{ color: colors.muted, fontSize: 13 }}>{events.length}</Text>
+            <Icon name="chevron-right" color={colors.muted} size={15} rotate={expanded ? -90 : 90} />
+          </Pressable>
+        ) : title}
         <DayActions {...{ colors, disabled, date, onCreate, quickTask }} />
-      </View>
+      </View>}
       {showEmpty && !events.length && (
         <Text style={{ color: colors.muted, fontSize: 15, paddingVertical: 4 }}>День свободен</Text>
       )}
@@ -574,12 +597,13 @@ export function DayAgenda({
                 accessibilityRole="button"
                 style={({ pressed }) => [
                   styles.event,
-                  { backgroundColor: current ? colors.limeSoft : colors.surface, opacity: pressed ? 0.65 : 1 },
+                  { backgroundColor: current ? colors.limeSoft : desktop ? "transparent" : colors.surface, opacity: pressed ? 0.65 : 1 },
+                  desktop && { paddingHorizontal: 0, gap: 8, minHeight: 47, paddingVertical: 5, marginBottom: 0 },
                 ]}
               >
-                <View style={{ gap: 3, width: 61 }}>
+                <View style={{ gap: 1, width: desktop ? 44 : 52 }}>
                   <Text
-                    style={{ color: colors.text, fontVariant: ["tabular-nums"], fontSize: 16, fontWeight: "600" }}
+                    style={{ color: colors.text, fontVariant: ["tabular-nums"], fontSize: desktop ? 14 : 16, fontWeight: "600" }}
                   >
                     {allDay(item) ? "Весь" : item.time}
                   </Text>
@@ -598,7 +622,7 @@ export function DayAgenda({
                 <View style={{ flex: 1, gap: 3 }}>
                   <Text
                     numberOfLines={2}
-                    style={{ color: colors.text, fontSize: 16, fontWeight: "600", lineHeight: 21 }}
+                    style={{ color: colors.text, fontSize: desktop ? 14 : 16, fontWeight: "500", lineHeight: desktop ? 19 : 21 }}
                   >
                     {item.title}
                   </Text>
@@ -609,23 +633,12 @@ export function DayAgenda({
                     </Text>
                   )}
                 </View>
-                <Icon name="chevron-right" size={18} color={colors.muted} />
+                {!desktop && <Icon name="chevron-right" size={18} color={colors.muted} />}
               </Pressable>
             )}
           </EventActions>
         );
       })}
-      {events.length > limit && (
-        <View style={controls.wrap}>
-          <Choice
-            colors={colors}
-            testID={"all-meetings-" + date}
-            label={expanded ? "Свернуть" : "Все встречи · " + events.length}
-            disabled={disabled}
-            onPress={() => setExpanded((value) => !value)}
-          />
-        </View>
-      )}
     </View>
   );
 }
@@ -866,16 +879,16 @@ export function Upcoming({
 }
 
 const styles = StyleSheet.create({
-  add: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 44, paddingHorizontal: 5 },
+  add: { flexDirection: "row", alignItems: "center", gap: 3, minHeight: 44, paddingHorizontal: 2 },
   event: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    minHeight: 58,
+    minHeight: 50,
     borderRadius: 12,
     paddingHorizontal: 12,
-    paddingVertical: 9,
-    marginBottom: 4,
+    paddingVertical: 6,
+    marginBottom: 3,
   },
   context: {
     width: "100%",
@@ -910,6 +923,9 @@ export function WeekAgenda({
   close: () => void;
 }) {
   const [start, setStart] = useState(day);
+  const { width } = useWindowDimensions();
+  const desktop = useDesktop();
+  const timetable = desktop && width >= 720;
   useDismissSwipe(start);
   const month = start.slice(0, 7);
   useEffect(() => {
@@ -926,20 +942,21 @@ export function WeekAgenda({
       colors={colors}
       close={close}
       title="Расписание"
+      desktopWidth={timetable ? 980 : undefined}
       footer={
         <View style={[controls.row, { justifyContent: "space-between" }]}>
           <IconButton
             name="chevron-right"
             style={{ transform: [{ rotate: "180deg" }] }}
             colors={colors}
-            label="На неделю назад"
+            compact={desktop} label="На неделю назад"
             testID="week-back"
             onPress={() => setStart(addDays(start, -7))}
           />
           <Choice label="С сегодняшнего дня" colors={colors} onPress={() => setStart(today)} />
           <IconButton
             name="chevron-right"
-            label="На неделю вперёд"
+            compact={desktop} label="На неделю вперёд"
             colors={colors}
             testID="week-forward"
             onPress={() => setStart(addDays(start, 7))}
@@ -950,79 +967,52 @@ export function WeekAgenda({
       {Array.from({ length: 7 }, (_, i) => addDays(start, i)).map((date) => {
         const events = index.on(date);
         const tasks = counts.get(date);
+        const plus = (
+          <IconButton label={"Назначить встречу · " + label(date)} colors={colors} name="plus"
+            compact={desktop} testID={"week-add-" + date} onPress={() => add(date)} />
+        );
         return (
-          <View
-            key={date}
-            style={{
-              gap: 4,
-              paddingBottom: 8,
-              borderBottomWidth: StyleSheet.hairlineWidth,
-              borderColor: colors.line,
-            }}
-          >
-            <View style={controls.row}>
-              <Pressable
-                testID={"week-day-" + date}
-                onPress={() => onDay(date)}
+          <View key={date} style={[{ gap: 4, paddingBottom: 8, borderBottomWidth: StyleSheet.hairlineWidth,
+            borderColor: colors.line }, timetable && { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 60 }]}>
+            <View style={[controls.row, timetable && { width: 185 }]}>
+              <Pressable testID={"week-day-" + date} onPress={() => onDay(date)}
                 accessibilityRole="button"
-                style={{ flex: 1, minHeight: 44, justifyContent: "center", gap: 3 }}
-              >
-                <Text
-                  style={{
-                    fontWeight: "600",
-                    fontSize: 16,
-                    color: date === today ? colors.accent : colors.text,
-                  }}
-                >
+                style={({ pressed }) => ({ flex: 1, minHeight: 44, justifyContent: "center", gap: 3, opacity: pressed ? .6 : 1 })}>
+                <Text style={{ fontWeight: "600", fontSize: desktop ? 15 : 16, color: date === today ? colors.accent : colors.text }}>
                   {(date === today ? "Сегодня · " : "") + label(date)}
                 </Text>
                 {Boolean(tasks) && (
                   <Text style={{ color: colors.muted, fontSize: 13 }}>Открытых задач · {tasks}</Text>
                 )}
               </Pressable>
-              <IconButton
-                label={"Назначить встречу · " + label(date)}
-                colors={colors}
-                name="plus"
-                testID={"week-add-" + date}
-                onPress={() => add(date)}
-              />
+              {!timetable && plus}
             </View>
-            {events.map((item) => (
-              <EventActions
-                key={item.rootId + item.occurrence}
-                event={item}
-                colors={colors}
-                open={() => onOpen(item)}
-                menu={() => onEdit(item)}
-              >
-                {(control) => (
-                  <Pressable
-                    {...control}
-                    accessibilityRole="button"
-                    testID={"week-event-" + item.rootId + "-" + item.occurrence}
-                    style={({ pressed }) => [
-                      controls.row,
-                      {
-                        minHeight: 46,
-                        backgroundColor: pressed ? colors.line : colors.tool,
-                        paddingVertical: 9,
-                        paddingHorizontal: 12,
-                        borderRadius: 12,
-                      },
-                    ]}
-                  >
-                    <Text style={{ fontVariant: ["tabular-nums"], fontSize: 13, color: colors.muted, width: 61 }}>
-                      {allDay(item) ? "Весь день" : item.time + "\n" + endsAt(item)}
-                    </Text>
-                    <Text style={{ flex: 1, fontSize: 16, color: colors.text, lineHeight: 21 }} numberOfLines={2}>
-                      {item.title}
-                    </Text>
-                    <Icon name="chevron-right" size={16} color={colors.muted} />
-                  </Pressable>
-                )}
-              </EventActions>
-            ))}
+            <View style={[{ gap: 5 }, timetable && { flex: 1, flexDirection: "row", flexWrap: "wrap" }]}>
+              {events.map(item => (
+                <View key={item.rootId + item.occurrence}
+                  style={timetable && { width: events.length > 1 && width >= 900 ? "49%" : "100%" }}>
+                  <EventActions event={item} colors={colors} open={() => onOpen(item)} menu={() => onEdit(item)}>
+                    {(control) => (
+                      <Pressable {...control} accessibilityRole="button"
+                        testID={"week-event-" + item.rootId + "-" + item.occurrence}
+                        style={({ pressed }) => [controls.row, {
+                          minHeight: 46, backgroundColor: pressed ? colors.line : colors.tool, paddingVertical: 8,
+                          paddingHorizontal: 12, borderRadius: desktop ? 8 : 12,
+                        }]}>
+                        <Text style={{ fontVariant: ["tabular-nums"], fontSize: 13, color: colors.muted, width: 61 }}>
+                          {allDay(item) ? "Весь день" : item.time + "\n" + endsAt(item)}
+                        </Text>
+                        <Text style={{ flex: 1, fontSize: desktop ? 14 : 16, color: colors.text, lineHeight: 20 }} numberOfLines={2}>
+                          {item.title}
+                        </Text>
+                        {!desktop && <Icon name="chevron-right" size={16} color={colors.muted} />}
+                      </Pressable>
+                    )}
+                  </EventActions>
+                </View>
+              ))}
+            </View>
+            {timetable && plus}
           </View>
         );
       })}

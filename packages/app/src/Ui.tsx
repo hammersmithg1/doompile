@@ -1,9 +1,50 @@
-import { createElement, memo, useCallback, useLayoutEffect, useRef } from "react";
-import { Image, Platform, Pressable, StyleSheet, View, NativeModules, type ViewStyle } from "react-native";
+import { createContext, createElement, memo, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
+import { Image, Platform, Pressable, StyleSheet, Text, View, NativeModules, type GestureResponderEvent, type ViewStyle } from "react-native";
 import iconRegistry from "../../design/icons.json";
 type IconName = keyof typeof iconRegistry.icons;
 const iconNodes = iconRegistry.icons;
 import type { AppColors } from "./theme";
+
+export const commandKey = Platform.OS === "macos" ||
+  (Platform.OS === "web" && typeof navigator !== "undefined" && /Mac/.test(navigator.platform)) ? "⌘" : "Ctrl";
+export const dismissArea = Platform.OS === "web" ? { dataSet: { dismissArea: "" } } : {};
+export const DismissPopover = createContext<React.RefObject<(() => void) | undefined> | null>(null);
+// The Mac keeps its keyboard, pointer and desktop controls even in a small
+// window. Each pane adapts to its own width, independently of this choice.
+export const DesktopMode = createContext(Platform.OS === "macos");
+export const useDesktop = () => useContext(DesktopMode);
+
+export function useHover() {
+  const [hovered, set] = useState(false);
+  return { hovered, onHoverIn: () => set(true), onHoverOut: () => set(false) };
+}
+
+// RN Web filters the title prop on a Pressable. Set the native DOM tooltip
+// on the actual button so focus and the hit target remain a single element.
+export function hint(label: string) {
+  if (Platform.OS === "web") return { ref: (node: View | null) => {
+    (node as unknown as HTMLElement | null)?.setAttribute("title", label);
+  } };
+  return Platform.OS === "macos" ? { tooltip: label } : {};
+}
+
+export function CreateButton({ colors, label, testID, onPress, disabled, accessibleLabel }: {
+  colors: AppColors; label: string; testID?: string; onPress: () => void;
+  disabled?: boolean; accessibleLabel?: string;
+}) {
+  const { hovered, ...hover } = useHover();
+  return (
+    <Pressable {...hover} disabled={disabled} accessibilityRole="button" accessibilityLabel={accessibleLabel ?? label} testID={testID}
+      onPress={onPress} style={({ pressed }) => ({
+        flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 13,
+        minHeight: 34, borderRadius: 9, backgroundColor: colors.lime,
+        opacity: disabled ? .4 : pressed ? .65 : hovered ? .83 : 1,
+      })}>
+      <Icon name="plus" color={colors.onLime} size={16} />
+      <Text style={{ color: colors.onLime, fontSize: 14, fontWeight: "600" }}>{label}</Text>
+    </Pressable>
+  );
+}
 
 // RN Web exposes ARIA properties directly; native hosts use accessibilityState.
 export function webA11y(state: {
@@ -108,10 +149,12 @@ export function IconButton({
   active,
   disabled,
   style,
+  compact,
+  size,
 }: {
   name: IconName;
   label: string;
-  onPress?: () => void;
+  onPress?: (event: GestureResponderEvent) => void;
   colors: AppColors;
   iconColor?: string;
   testID?: string;
@@ -119,9 +162,15 @@ export function IconButton({
   active?: boolean;
   disabled?: boolean;
   style?: ViewStyle;
+  compact?: boolean;
+  size?: number;
 }) {
+  const desktop = useDesktop();
+  const { hovered, ...hover } = useHover();
   return (
     <Pressable
+      {...(desktop ? hover : {})}
+      {...(desktop ? hint(label) : {})}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{
@@ -143,14 +192,15 @@ export function IconButton({
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
+        compact && { width: 30, height: 30, borderRadius: 7 },
         {
           opacity: disabled ? 0.4 : pressed ? 0.55 : 1,
-          backgroundColor: active ? colors.tool : "transparent",
+          backgroundColor: active || (desktop && hovered && !disabled) ? colors.tool : "transparent",
         },
         style,
       ]}
     >
-      <Icon name={name} color={iconColor ?? colors.text} />
+      <Icon name={name} size={size ?? (compact ? 17 : 22)} color={iconColor ?? colors.text} />
     </Pressable>
   );
 }

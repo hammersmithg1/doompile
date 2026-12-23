@@ -393,3 +393,87 @@ test("Inbox actions on phone keep controls out of the feed and distinguish a sho
     await shot(page, info, "profile");
   }
 });
+
+test("The desktop search opens the highlighted document and Escape dismisses only the active layer", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  const id = (value: string) => page.getByTestId(value);
+  await seed(page, "Пилот запуска", {}, 2);
+  await seed(page, "Пилот отчёт", {}, 1);
+  await open(page);
+  await id("calendar-toggle").click();
+  await expect(id("calendar-toggle")).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(id("calendar-toggle")).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Control+k");
+  const field = id("desktop-search-input");
+  await expect(field).toBeFocused();
+  await field.fill("пилот");
+  const hits = id("search-results").locator('[data-testid^="result-"]');
+  await expect(hits).toHaveCount(2);
+  const target = await hits.nth(1).getAttribute("data-testid");
+  await field.press("ArrowDown");
+  await expect(id("search-highlight").getByTestId(target!)).toBeVisible();
+  await expect(field).toBeFocused();
+  await shot(page, info, "keyboard-search");
+  await field.press("Enter");
+  await expect(id("desktop-search-panel")).toHaveCount(0);
+  await expect(id(target!.replace("result-", "desktop-tab-"))).toHaveAttribute("aria-selected", "true");
+  const editor = page.locator('iframe[title="Редактор заметки"]:visible').contentFrame();
+  await expect(editor.locator('[data-editor-action=keyboard]')).toBeHidden();
+  const toolbar = editor.locator("#editor-toolbar");
+  const body = editor.locator(".tiptap");
+  await expect(toolbar).toBeVisible();
+  expect((await toolbar.boundingBox())!.y).toBeLessThan((await body.boundingBox())!.y);
+  await body.click();
+  await page.keyboard.press("Control+k");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("");
+  await field.press("Escape");
+  await expect(id("desktop-search-panel")).toHaveCount(0);
+  await expect(id("note-more")).toBeVisible();
+});
+
+test("A busy day keeps the plan visible and the draft reachable on each platform", async ({ page }, info) => {
+  const desktop = info.project.name === "desktop";
+  const id = (value: string) => page.getByTestId(value);
+  for (let i = 0; i < 5; i++)
+    await seed(page, i === 2 ? "Сверить смету" : "Шаг " + (i + 1), { taskOnly: true, taskStatus: "todo", taskDeadline: day }, i);
+  await open(page);
+  const composer = id("daily-composer");
+  const plan = id("daily-plan-" + day);
+  const checks = plan.getByRole("checkbox");
+  await expect(checks.first()).toBeVisible({ timeout: 25000 });
+  await expect(checks.first()).toBeInViewport({ ratio: 1 });
+  await expect(composer).toBeInViewport({ ratio: 1 });
+  const draftBox = (await composer.boundingBox())!;
+  const planBox = (await plan.boundingBox())!;
+  const feed = (await id("daily-scroll").boundingBox())!;
+  if (desktop) {
+    expect(draftBox.y + draftBox.height).toBeLessThanOrEqual(feed.y);
+    expect(planBox.x).toBeGreaterThanOrEqual(feed.x + feed.width - 1);
+    await checks.first().click({ button: "right" });
+    await expect(id("row-delete")).toBeVisible();
+    await shot(page, info, "plan-context");
+    await page.keyboard.press("Escape");
+    await expect(id("row-delete")).toHaveCount(0);
+    await expect(checks.first()).not.toBeChecked();
+  } else {
+    expect(draftBox.y).toBeGreaterThan(planBox.y + planBox.height);
+    await expect(checks).toHaveCount(2);
+    await id("all-daily-tasks-" + day).click();
+    await expect(checks).toHaveCount(5);
+    await expect(composer).toBeInViewport({ ratio: 1 });
+  }
+  await shot(page, info, "visible-plan");
+  await id("nav-tasks").click();
+  if (!desktop) await expectSettledMobilePage(page, "tasks");
+  await id("search-tasks").click();
+  await id("task-query").fill("смету");
+  await id("tasks-view-board").click();
+  await expect(id("board-count-todo")).toHaveText("1");
+  await id("tasks-board").locator('[data-testid^="board-task-"]').first().click();
+  await expect(id("note-more")).toBeVisible();
+  await id(desktop ? "desktop-section-tab" : "back-to-notes").click();
+  await expect(id("task-query")).toHaveValue("смету");
+  await expect(id("board-count-todo")).toHaveText("1");
+});

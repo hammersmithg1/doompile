@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableProps } from "react-native";
-import { Action, controls, Field, Sheet } from "./Controls";
+import { Action, controls, DialogActions, Field, Sheet } from "./Controls";
 import { haptic, Icon } from "./Ui";
 import type { RowDrag } from "./horizontal";
 import { SwipeActions, useRowMenu } from "./SwipeActions";
@@ -127,7 +127,7 @@ export function ConfirmNoteDeletion({ note, colors, close, confirm, recording, c
   const [changed, setChanged] = useState(false);
   const { title, detail } = noteDeletion(note);
   return (
-    <Sheet colors={colors} title={title} close={close}>
+    <Sheet colors={colors} title={title} close={close} desktopWidth={432}>
       <Text style={{ color: colors.text, fontSize: 17, lineHeight: 24 }} numberOfLines={3}>
         {note.dailyDate ? dayLabel(note.dailyDate) : note.title.trim() || "Без названия"}
       </Text>
@@ -136,15 +136,14 @@ export function ConfirmNoteDeletion({ note, colors, close, confirm, recording, c
           {recording ? "Сначала заверши запись встречи." : "Запись изменилась или недоступна. Открой её заново."}
         </Text>
       ) : (
-        <>
-          <Text style={{ color: colors.muted }}>{checklist
-            ? "Задача исчезнет из списка в заметке. Её можно будет вернуть из корзины."
-            : detail}</Text>
-          <Action colors={colors} label="В корзину" icon="trash2" danger testID="confirm-delete-note"
-            onPress={() => { if (!confirm()) setChanged(true); }} />
-        </>
+        <Text style={{ color: colors.muted, lineHeight: 20 }}>{checklist
+          ? "Задача исчезнет из списка в заметке. Её можно будет вернуть из корзины."
+          : detail}</Text>
       )}
-      <Action colors={colors} label="Отмена" testID="cancel-delete-note" onPress={close} />
+      <DialogActions colors={colors} cancel={close} cancelID="cancel-delete-note">
+        {!recording && !changed && <Action colors={colors} label="В корзину" icon="trash2" danger testID="confirm-delete-note"
+          onPress={() => { if (!confirm()) setChanged(true); }} />}
+      </DialogActions>
     </Sheet>
   );
 }

@@ -3,10 +3,10 @@ import {
   useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps, type ReactNode,
 } from "react";
 import {
-  Animated, Pressable, Platform, ScrollView, StyleSheet, View, useWindowDimensions,
+  Animated, Pressable, Platform, ScrollView, StyleSheet, View,
   type PressableProps, type ScrollViewProps, type StyleProp, type ViewStyle,
 } from "react-native";
-import { haptic, Icon, useListAction, webA11y } from "./Ui";
+import { haptic, hint, Icon, useDesktop, useListAction, webA11y } from "./Ui";
 import { ActiveHorizontalDrag, HorizontalScrollLock, useHorizontalDrag, type DragPoint, type RowDrag, type RowHold } from "./horizontal";
 import { useReducedMotion } from "./useReducedMotion";
 import { type AppColors } from "./theme";
@@ -41,8 +41,7 @@ export const SwipeScope = createContext<{ exposed: MutableRefObject<Dismiss | nu
 /** Only one row in the workspace can expose an action. */
 export function SwipeGroup({ children, route }: { children: ReactNode; route: string }) {
   const reduce = useReducedMotion();
-  const viewport = useWindowDimensions();
-  const showMenus = Platform.OS === "macos" || (Platform.OS === "web" && viewport.width >= 900);
+  const showMenus = useDesktop();
   const exposed = useRef<Dismiss | null>(null);
   const active = useRef<Dismiss | null>(null);
   const value = useMemo(() => ({ exposed, reduce, showMenus }), [reduce, showMenus]);
@@ -75,7 +74,7 @@ export type RowMenu = { held: boolean; point?: DragPoint };
 export function useRowMenu<T>(prepare: () => T) {
   const [menu, setMenu] = useState<(RowMenu & { actions: T })>();
   const close = () => setMenu(undefined);
-  const show = () => setMenu({ held: false, actions: prepare() });
+  const show = (point?: DragPoint) => setMenu({ held: false, point, actions: prepare() });
   const onHold: RowHold = (phase, point) => {
     if (phase === "preview") setMenu({ held: true, point, actions: prepare() });
     else setMenu(previous => previous?.held
@@ -142,7 +141,7 @@ export function SwipeActions({
   style?: StyleProp<ViewStyle>;
   left?: Command;
   right?: Command;
-  menu?: () => void;
+  menu?: (point?: DragPoint) => void;
   onHold?: RowHold;
   menuLabel?: string;
   menuID?: string;
@@ -211,14 +210,18 @@ export function SwipeActions({
     close();
     return false;
   };
-  const showMenu = useListAction(() => {
+  const root = useRef<View>(null);
+  const showMenu = useListAction((point?: DragPoint) => {
     if (!menu || !canTap()) return;
     haptic();
     suppress.current = Date.now() + 400;
-    menu();
+    if (group?.showMenus && !point && root.current) {
+      root.current.measure((_x, _y, width, height, x, y) => menu({ x: x + width - 18, y: y + height }));
+    } else menu(group?.showMenus ? point : undefined);
   });
   const handlers = useHorizontalDrag({
     enabled: !disabled,
+    onSecondary: menu ? showMenu : undefined,
     begin: () => {
       suppress.current = 0;
       snapshot.current = revision;
@@ -245,7 +248,7 @@ export function SwipeActions({
       },
     },
     moved: moving => { suppress.current = moving ? Infinity : Date.now() + 450; },
-    canStart: dx => revision === snapshot.current && Boolean(opened.current || (dx > 0 ? right : left)),
+    canStart: dx => Platform.OS !== 'macos' && revision === snapshot.current && Boolean(opened.current || (dx > 0 ? right : left)),
     move: dx => {
       if (disabled || snapshot.current !== revision) return;
       if (!dragging.current) {
@@ -307,7 +310,10 @@ export function SwipeActions({
       // Browsers can fire contextmenu on right button down or up. A true
       // secondary click is distinct from the touch-and-hold used to lift.
       if (onHold && (e.nativeEvent as PointerEvent).pointerType === "touch") return;
-      if (!lifted.current && (!e.buttons || e.button === 2)) showMenu();
+      if (!lifted.current && (!e.buttons || e.button === 2)) {
+        e.stopPropagation();
+        showMenu(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : undefined);
+      }
     },
     onKeyDownCapture: (e: React.KeyboardEvent) => {
       if (disabled) return;
@@ -326,9 +332,9 @@ export function SwipeActions({
   const action = side > 0 ? right : side < 0 ? left : null;
   const control: RowControl = {
     onPress: () => { if (canTap()) open(); },
-    onLongPress: menu && !onHold ? showMenu : undefined,
+    onLongPress: menu && !onHold && Platform.OS !== 'macos' ? () => showMenu() : undefined,
     delayLongPress: 415,
-    accessibilityHint: menu ? (drag ? "Удерживай для меню, затем тяни для перемещения" : "Удерживай, чтобы показать действия") : undefined,
+    accessibilityHint: !menu ? undefined : group?.showMenus ? "Щёлкните правой кнопкой для действий" : (drag ? "Удерживай для меню, затем тяни для перемещения" : "Удерживай, чтобы показать действия"),
     accessibilityActions: [
       ...(menu ? [{ name: "menu", label: menuLabel }] : []),
       ...(right ? [{ name: "right", label: right.label }] : []),
@@ -344,7 +350,7 @@ export function SwipeActions({
     },
   };
   return (
-    <View {...handlers} {...shortcuts} style={[style, s.clip, Platform.OS === "web" && ({ touchAction: drag?.mouse === "both" ? "auto" : "pan-y", WebkitTouchCallout: "none", userSelect: onHold ? "none" : undefined } as never)]}>
+    <View ref={root} {...handlers} {...shortcuts} style={[style, s.clip, Platform.OS === "web" && ({ touchAction: drag?.mouse === "both" ? "auto" : "pan-y", WebkitTouchCallout: "none", userSelect: onHold ? "none" : undefined } as never)]}>
       {action && (
         <Animated.View
           pointerEvents={uncovered ? "auto" : "none"}
@@ -403,19 +409,24 @@ export function SwipeActions({
         </Animated.View>
       )}
       <Animated.View style={[s.main, { transform: [{ translateX: offset }],
-        backgroundColor: side ? colors.background : undefined }]}>
+        backgroundColor: side ? colors.background : hover && group?.showMenus ? colors.tool : undefined,
+        borderRadius: group?.showMenus ? 7 : 0 }]}>
         <View style={s.body}>{children(control, canTap)}</View>
         {menu && menuButton && group?.showMenus && (
-          <View style={[s.trailing, Platform.OS === "web" && !hover && !focused && { opacity: 0 }]}>
+          <View pointerEvents={!drag || hover || focused ? "auto" : "none"} style={[s.trailing,
+            drag && { position: "absolute", right: 2, top: drag.mouse === "both" ? 5 : 2,
+              height: 30, borderRadius: 6, backgroundColor: colors.tool },
+            !hover && !focused && { opacity: 0 }]}>
             <Pressable
               testID={menuID}
               disabled={disabled}
               accessibilityLabel={menuLabel}
               accessibilityRole="button"
-              onPress={showMenu}
+              {...hint(menuLabel ?? "Действия")}
+              onPress={e => showMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
               style={({ pressed }) => [s.menu, { backgroundColor: pressed ? colors.tool : "transparent" }]}
             >
-              <Icon name="more-horizontal" size={19} color={hover ? colors.text : colors.muted} />
+              <Icon name="more-horizontal" size={17} color={hover ? colors.text : colors.muted} />
             </Pressable>
           </View>
         )}
@@ -428,7 +439,7 @@ const s = StyleSheet.create({
   clip: { overflow: "hidden", justifyContent: "center" },
   main: { flexDirection: "row", alignItems: "center" },
   body: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
-  trailing: { width: Platform.OS === "macos" ? 34 : 44, minHeight: 34, alignSelf: "stretch", justifyContent: "center" },
+  trailing: { width: 30, minHeight: 30, alignSelf: "stretch", justifyContent: "center" },
   menu: { flex: 1, maxHeight: 44, justifyContent: "center", alignItems: "center", borderRadius: 12 },
   band: {
     position: "absolute",

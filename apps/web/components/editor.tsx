@@ -1,5 +1,8 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { useDesktop } from "../../../packages/app/src/Ui";
+import { WorkspaceShortcut } from "../../../packages/app/src/useDeviceActions";
+import { isWebShortcut } from "../../../packages/editor/src/workspace-shortcuts";
 import { OpeningText } from "../../../packages/app/src/OpeningText";
 import { useEditorDocument } from "../../../packages/app/src/useEditorDocument";
 import type { EditorProps } from "../../../packages/app/src/Workspace";
@@ -38,7 +41,11 @@ export function RichEditor({
   onNoteAction,
   getCurrentDocument,
 }: EditorProps) {
+  const desktop = useDesktop();
   const frame = useRef<HTMLIFrameElement>(null);
+  const command = useContext(WorkspaceShortcut);
+  const shortcut = useRef(command);
+  shortcut.current = command;
   const [height, setHeight] = useState(44);
   const document = useEditorDocument(
     note,
@@ -48,6 +55,7 @@ export function RichEditor({
     readOnly,
     {
       embedded,
+      initialDesktop: desktop,
       trackCaret: embedded,
       collapseDraft: !!onCollapseDraft,
       placeholder,
@@ -83,8 +91,8 @@ export function RichEditor({
   currentMediaAction.current = onMediaAction;
   const currentNoteAction = useRef(onNoteAction);
   currentNoteAction.current = onNoteAction;
-  const currentMediaState = useRef({ ...mediaState, dark });
-  currentMediaState.current = { ...mediaState, dark };
+  const currentMediaState = useRef({ ...mediaState, dark, desktop });
+  currentMediaState.current = { ...mediaState, dark, desktop };
   const updateActivity = () => {
     frame.current?.contentWindow?.postMessage(
       { type: "editor-activity", active: currentActive.current },
@@ -104,7 +112,7 @@ export function RichEditor({
   };
   useEffect(updateViewport, [visibleViewport, document.html]);
   useEffect(updateActivity, [active, document.html]);
-  useEffect(updateMedia, [mediaState, dark, document.html]);
+  useEffect(updateMedia, [mediaState, dark, desktop, document.html]);
   useEffect(updateDocumentPatch, [document.documentPatch, document.html]);
   useEffect(() => {
     const receive = (event: MessageEvent) => {
@@ -113,6 +121,11 @@ export function RichEditor({
         if (event.data.documentToken !== liveDocument.current.documentToken) return;
         if (!event.data.waitingForPhoto) liveDocument.current.ready();
         updateActivity(); updateMedia(); updateDocumentPatch(); updateViewport();
+      }
+      else if (event.data?.type === "workspace-shortcut") {
+        if (currentActive.current && event.data.documentToken === liveDocument.current.documentToken &&
+            window.document.activeElement === frame.current && isWebShortcut(event.data.action))
+          shortcut.current?.(event.data.action);
       }
       else if (event.data?.type === "collapse-draft") {
         if (currentActive.current && event.data.documentToken === liveDocument.current.documentToken)

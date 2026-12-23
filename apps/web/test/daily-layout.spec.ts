@@ -436,11 +436,12 @@ test("The inline day note stays centred and keeps its caret when the feed gains 
   const id = (value: string) => page.getByTestId(value);
   await open(page, 1090, 800);
   const feed = id("daily-scroll");
-  const chrome = 1090 - Math.round((await feed.boundingBox())!.width);
-  const split = chrome + 720;
+  const columns = id("daily-columns");
+  const chrome = 1090 - Math.round((await columns.boundingBox())!.width);
+  const split = chrome + 680;
   expect(split).toBeGreaterThanOrEqual(900);
   await page.setViewportSize({ width: split - 1, height: 800 });
-  await expect.poll(async () => Math.round((await feed.boundingBox())!.width)).toBe(719);
+  await expect.poll(async () => Math.round((await feed.boundingBox())!.width)).toBe(679);
   const frame = page.locator('iframe[title="Заметка дня"]');
   const body = frame.contentFrame().locator(".tiptap");
   const first = body.locator(":scope > p").first();
@@ -456,7 +457,7 @@ test("The inline day note stays centred and keeps its caret when the feed gains 
   await id("add-task-" + day).click();
   await id("daily-task-input").fill(task);
   await id("save-daily-task").click();
-  const check = feed.getByRole("checkbox", { name: task, exact: true });
+  const check = columns.getByRole("checkbox", { name: task, exact: true });
   await expect(check).toBeVisible();
   await expect(first).toBeVisible();
   await expect.poll(centre).toBeLessThanOrEqual(2);
@@ -478,7 +479,11 @@ test("The inline day note stays centred and keeps its caret when the feed gains 
       await expect.poll(centre).toBeLessThanOrEqual(2);
       await expect.poll(async () => (await first.boundingBox())!.y > (await check.boundingBox())!.y).toBe(true);
     } else {
-      await expect.poll(async () => (await first.boundingBox())!.x > (await check.boundingBox())!.x).toBe(true);
+      await expect(id("daily-plan-scroll")).toBeInViewport();
+      await expect.poll(async () => {
+        const stream = (await feed.boundingBox())!;
+        return stream.x + stream.width <= (await check.boundingBox())!.x;
+      }).toBe(true);
       const openNote = id("daily-open-note-" + day);
       await expect(openNote).toBeInViewport({ ratio: 1 });
       await expect.poll(async () => {

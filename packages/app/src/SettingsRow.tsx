@@ -1,15 +1,22 @@
 import type { ComponentProps, ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import tokens from "../../design/tokens.json";
-import { Icon, webA11y } from "./Ui";
-import type { AppColors } from "./theme";
+import { Icon, useDesktop, useHover, webA11y } from "./Ui";
+import { desktopPanel, type AppColors } from "./theme";
 
 const tiles = tokens.settings;
 
-export function SettingsGroup({ children, colors }: { children: ReactNode; colors: AppColors }) {
+export function SettingsGroup({ children, colors, title }: { children: ReactNode; colors: AppColors; title?: string }) {
+  const desktop = useDesktop();
   return (
-    <View style={[s.group, { backgroundColor: colors.surface }]}>
-      <View style={s.rows}>{children}</View>
+    <View style={{ gap: 8 }}>
+      {desktop && title && (
+        <Text accessibilityRole="header" style={{ color: colors.muted, fontWeight: "600", fontSize: 13 }}>{title}</Text>
+      )}
+      <View style={[s.group, { backgroundColor: desktop ? desktopPanel(colors) : colors.surface },
+        desktop && { borderWidth: 1, borderColor: colors.line, borderRadius: 12 }]}>
+        <View style={s.rows}>{children}</View>
+      </View>
     </View>
   );
 }
@@ -30,18 +37,21 @@ export function SettingsRow({
   expanded?: boolean;
   onPress?: () => void;
 }) {
+  const desktop = useDesktop();
+  const { hovered, ...hover } = useHover();
+  const row = [s.row, desktop && s.desktopRow];
   const body = (
     <>
-      <View style={[s.line, { backgroundColor: colors.line }]} />
-      <View style={[s.tile, { backgroundColor: tiles[tile] }]}>
-        <Icon name={icon} color={tiles.glyph} size={19} />
+      <View style={[s.line, { backgroundColor: colors.line }, desktop && { left: 47 }]} />
+      <View style={[s.tile, { backgroundColor: tiles[tile] }, desktop && s.desktopTile]}>
+        <Icon name={icon} color={tiles.glyph} size={desktop ? 15 : 19} />
       </View>
       <View style={s.name}>
-        <Text style={{ color: colors.text, fontSize: 17, letterSpacing: -.2 }}>{label}</Text>
+        <Text style={{ color: colors.text, fontSize: desktop ? 15 : 17, letterSpacing: -.2 }}>{label}</Text>
         {detail}
       </View>
       {!!value && (
-        <Text numberOfLines={1} testID={valueID} style={[s.value, { color: alert ? colors.danger : colors.muted }]}>
+        <Text numberOfLines={1} testID={valueID} style={[s.value, { color: alert ? colors.danger : colors.muted }, desktop && { fontSize: 14 }]}>
           {value}
         </Text>
       )}
@@ -51,17 +61,18 @@ export function SettingsRow({
   return onPress ? (
     <Pressable
       testID={testID}
+      {...(desktop ? hover : {})}
       accessibilityRole="button"
       accessibilityLabel={value ? label + " · " + value : detail ? undefined : label}
       accessibilityState={{ expanded }}
       {...webA11y({ expanded })}
       onPress={onPress}
-      style={({ pressed }) => [s.row, pressed && { backgroundColor: colors.tool }]}
+      style={({ pressed }) => [row, (pressed || hovered) && { backgroundColor: colors.tool }]}
     >
       {body}
     </Pressable>
   ) : (
-    <View testID={testID} style={s.row}>{body}</View>
+    <View testID={testID} style={row}>{body}</View>
   );
 }
 
@@ -78,6 +89,8 @@ const s = StyleSheet.create({
   tile: {
     width: 30, height: 30, borderRadius: 8, justifyContent: "center", alignItems: "center", marginRight: 7,
   },
+  desktopTile: { width: 24, height: 24, borderRadius: 6, marginRight: 4 },
+  desktopRow: { minHeight: 44, paddingLeft: 12, paddingVertical: 6 },
   name: { flex: 1, minWidth: 0, gap: 3 },
   value: { fontSize: 16, maxWidth: "43%", flexShrink: 1, textAlign: "right" },
 });

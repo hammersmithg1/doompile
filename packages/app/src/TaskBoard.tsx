@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { Icon, IconButton, useListAction, webA11y } from "./Ui";
+import { Icon, IconButton, useDesktop, useListAction, webA11y } from "./Ui";
 import { Action, controls } from "./Controls";
 import { SwipeScrollView } from "./SwipeActions";
 import { TaskActions } from "./PlanActions";
@@ -8,14 +8,15 @@ import { deadline, TaskCheck } from "./TaskProperties";
 import { taskStates, type TaskStatus } from "./task-pages";
 import { useDragSurface } from "./DragSurface";
 import type { Task, TaskPatch } from "./library";
-import type { AppColors } from "./theme";
+import { desktopPanel, type AppColors } from "./theme";
 import { useReducedMotion } from "./useReducedMotion";
 
 const statuses = Object.keys(taskStates) as TaskStatus[];
 const gap = 12;
 const inset = 16;
 
-export function TaskBoard({ tasks, colors, today, add, open, edit, update, showColumn }: {
+export function TaskBoard({ tasks, colors, today, add, open, edit, update, showColumn, remember }: {
+  remember: (status: TaskStatus) => void;
   showColumn?: { status: TaskStatus };
   tasks: Task[];
   colors: AppColors;
@@ -28,9 +29,15 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
   const [width, setWidth] = useState(0);
   const [page, setPage] = useState(0);
   const [limits, setLimits] = useState({ todo: 30, doing: 30, done: 30 });
-  const narrow = width < 716;
+  const desktop = useDesktop();
+  const narrow = width < (desktop ? 646 : 716);
+  const gutter = desktop ? 28 : inset;
   const reduce = useReducedMotion();
-  const column = narrow ? Math.floor(width * .79) : (width - 2 * inset - 2 * gap) / 3;
+  // A small Mac window should still show the next drop target. A phone
+  // leaves just enough of it visible to signal horizontal navigation.
+  const column = narrow
+    ? desktop ? Math.max(212, Math.floor((width - 2 * gutter - gap) / 2)) : Math.floor(width * .79)
+    : (width - 2 * gutter - 2 * gap) / 3;
   const stride = column + gap;
   const groups = useMemo(() => {
     const result: Record<TaskStatus, Task[]> = { todo: [], doing: [], done: [] };
@@ -59,7 +66,8 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
   const goTo = useListAction((index: number) => {
     if (!narrow) return;
     setPage(index);
-    surface.scroll.current?.scrollTo({ x: Math.min(index * stride, 2 * inset + 3 * column + 2 * gap - width), animated: !reduce });
+    remember(statuses[index]);
+    surface.scroll.current?.scrollTo({ x: Math.min(index * stride, 2 * gutter + 3 * column + 2 * gap - width), animated: !reduce });
   });
   // A new task can change status in the sheet, or be created while its
   // column is offscreen. Wait for the scroll view to have a measured width.
@@ -79,13 +87,14 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
     return (
       <View key={task.key} testID={"card-" + task.key} style={[
         s.card,
+        desktop && { borderRadius: 9, borderWidth: 1 },
         {
-          backgroundColor: source ? colors.limeSoft : colors.surface,
+          backgroundColor: source ? colors.limeSoft : desktop && desktopPanel(colors) === colors.surface ? colors.tool : colors.surface,
           borderColor: source ? colors.accent : colors.line,
           opacity: source && surface.active?.moving ? .42 : 1,
         },
       ]}>
-        <TaskActions colors={colors} task={task} open={() => open(task)} menuButton={false}
+        <TaskActions colors={colors} task={task} open={() => open(task)}
           edit={() => edit(task)} update={patch => update(task, patch)}
           drag={{ ...drag, start: point => { dragging.current = task; drag.start(point); },
             finish: commit => { drag.finish(commit); dragging.current = null; } }}>
@@ -95,15 +104,20 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
                 onPress={() => { if (canTap()) update(task, { checked: !task.checked }); }} />
               <Pressable {...control} accessibilityRole="button" accessibilityLabel={"Открыть задачу " + task.text}
                 testID={"board-task-" + task.key}
-                style={({ pressed }) => [s.open, { opacity: pressed && !source ? .6 : 1 }]}>
-                <View style={[controls.row, { alignItems: "flex-start", gap: 6 }]}>
-                  <Text numberOfLines={4} style={[s.title, {
+                style={({ pressed }) => [s.open, desktop && { gap: 4, paddingRight: 9 }, { opacity: pressed && !source ? .6 : 1 }]}>
+                <View style={[controls.row, { alignItems: "flex-start", gap: 6 }, desktop && { paddingRight: 20 }]}>
+                  <Text numberOfLines={4} style={[s.title, desktop && { fontSize: 14, lineHeight: 20, fontWeight: "600" }, {
                     color: task.checked ? colors.muted : colors.text, textDecorationLine: task.checked ? "line-through" : "none",
                   }]}>{task.text}</Text>
                   {task.pinned && <Icon name="pin" size={15} color={colors.accent} />}
                 </View>
                 {!!task.excerpt && <Text numberOfLines={2} style={[s.detail, { color: colors.muted }]}>{task.excerpt}</Text>}
-                {!!task.source && <Text numberOfLines={1} style={[s.detail, { color: colors.muted }]}>{task.source}</Text>}
+                {!!task.source && (
+                  <View style={[controls.row, { gap: 5 }]}>
+                    <Icon name="file" size={13} color={colors.muted} />
+                    <Text numberOfLines={1} style={[s.detail, { color: colors.muted, flexShrink: 1 }]}>{task.source}</Text>
+                  </View>
+                )}
                 {!!task.relation && <Text numberOfLines={2} style={[s.detail, { color: colors.muted }]}>{task.relation}</Text>}
                 {!!task.date && (
                   <View style={[controls.row, { gap: 5, marginTop: 3 }]}>
@@ -144,16 +158,17 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
       <View style={s.board} ref={surface.view} collapsable={false}>
         {width > 0 && (
           <SwipeScrollView horizontal ref={surface.scroll} {...surface.scrollProps} testID="tasks-board"
-            scrollEnabled={narrow} bounces={narrow} showsHorizontalScrollIndicator={false}
-            decelerationRate="fast" snapToInterval={narrow ? stride : undefined}
-            style={[s.board, Platform.OS === "web" && narrow && ({ scrollSnapType: surface.active ? "none" : "x proximity" } as never)]}
-            contentContainerStyle={s.columns}
+            scrollEnabled={narrow} bounces={narrow} showsHorizontalScrollIndicator={desktop && narrow}
+            decelerationRate="fast" snapToInterval={narrow && !desktop ? stride : undefined}
+            style={[s.board, Platform.OS === "web" && narrow && !desktop && ({ scrollSnapType: surface.active ? "none" : "x proximity" } as never)]}
+            contentContainerStyle={[s.columns, { paddingHorizontal: gutter }]}
             onScroll={event => {
               surface.scrollProps.onScroll?.(event);
               if (!narrow || surface.active) return;
               const offset = event.nativeEvent.contentOffset.x;
-              const end = 2 * inset + 3 * column + 2 * gap - width;
-              setPage(offset >= (stride + end) / 2 ? 2 : offset < stride / 2 ? 0 : 1);
+              const end = 2 * gutter + 3 * column + 2 * gap - width;
+              const next = offset >= (stride + end) / 2 ? 2 : offset < stride / 2 ? 0 : 1;
+              if (!desktop) { setPage(next); remember(statuses[next]); }
             }}>
             {statuses.map((status, index) => {
               const rows = groups[status];
@@ -161,26 +176,29 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
               return (
                 <View key={status} ref={surface.anchor(status)} collapsable={false}
                   testID={"column-" + status}
-                  style={[s.column, { width: column, backgroundColor: over ? colors.limeSoft : colors.sidebar,
+                  style={[s.column, desktop && { borderRadius: 12 }, { width: column, backgroundColor: over ? colors.limeSoft : desktop ? desktopPanel(colors) : colors.sidebar,
                     borderColor: over ? colors.accent : "transparent" },
                     Platform.OS === "web" && narrow && ({ scrollSnapAlign: index === 2 ? "end" : "start", scrollMarginInline: inset } as never)]}>
-                  {!narrow && <View style={s.heading}>
-                    <Icon name={status === "done" ? "circle-check" : status === "doing" ? "play" : "square"}
-                      color={status === "doing" ? colors.accent : colors.muted} size={16} />
-                    <Text numberOfLines={1} style={{ color: colors.text, marginRight: 1, fontSize: 15,
+                  {(!narrow || desktop) && <View style={[s.heading, desktop && { minHeight: 42, paddingRight: 6 }]}>
+                    {status === "done" ? <Icon name="circle-check" color={colors.accent} size={16} /> :
+                      <View style={{ borderColor: status === "doing" ? colors.link : colors.muted,
+                        borderRadius: 7, borderWidth: 1.5, width: 14, height: 14, alignItems: "center", justifyContent: "center" }}>
+                        {status === "doing" && <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.link }} />}
+                      </View>}
+                    <Text numberOfLines={1} style={{ color: colors.text, marginRight: 1, fontSize: desktop ? 14 : 15,
                       letterSpacing: -.2, fontWeight: "600", flexShrink: 1 }}>{taskStates[status]}</Text>
                     <Text testID={"board-count-" + status} style={{ color: colors.muted, fontSize: 13 }}>{rows.length}</Text>
                     <View style={{ flex: 1 }} />
-                    <IconButton name="plus" label={"Новая задача · " + taskStates[status]} testID={"board-add-" + status}
+                    <IconButton compact={desktop} name="plus" label={"Новая задача · " + taskStates[status]} testID={"board-add-" + status}
                       colors={colors} onPress={() => add(status)} />
                   </View>}
                   <SwipeScrollView style={s.board} testID={"cards-" + status} keyboardShouldPersistTaps="handled"
-                    contentContainerStyle={[s.cards, narrow && { paddingTop: 9 }]} keyboardDismissMode="on-drag">
+                    contentContainerStyle={[s.cards, narrow && !desktop && { paddingTop: 9 }]} keyboardDismissMode="on-drag">
                     {rows.slice(0, limits[status]).map(card)}
                     {rows.length > limits[status] && <Action label="Показать ещё" colors={colors}
                       onPress={() => setLimits(previous => ({ ...previous, [status]: previous[status] + 30 }))} />}
-                    {(!rows.length || narrow) && (
-                      <Pressable accessibilityRole="button" testID={narrow ? "board-add-" + status : undefined}
+                    {(!rows.length || narrow || desktop) && (
+                      <Pressable accessibilityRole="button" testID={narrow && !desktop ? "board-add-" + status : undefined}
                         accessibilityLabel={"Добавить · " + taskStates[status]}
                         onPress={() => add(status)}
                         style={({ pressed }) => [s.placeholder, { opacity: pressed ? .6 : 1, borderColor: over ? colors.accent : colors.line },

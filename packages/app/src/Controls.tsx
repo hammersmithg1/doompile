@@ -25,21 +25,26 @@ import {
   type TextInputProps,
 } from "react-native";
 import { addDays, dateFromKey, localDateKey } from "./daily";
-import { Icon, IconButton, webA11y } from "./Ui";
+import { dismissArea, Icon, IconButton, useDesktop, useHover, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import { dayLabel } from "./library";
 import { SwipeScrollView, useDismissSwipe, type RowMenu } from "./SwipeActions";
 import { DragWindowInset, type DropBox } from "./DragSurface";
 import { useReducedMotion } from "./useReducedMotion";
 
-type PanelElement = ReactElement<{ menu?: RowMenu }>;
+const MenuLayout = createContext(false);
+const ButtonRow = createContext(false);
+type PanelElement = ReactElement<{ menu?: RowMenu; close: () => void }>;
 type PanelOutlet = (id: string, sheet: PanelElement | null) => void;
 const SheetOutlet = createContext<PanelOutlet | null>(null);
 const SheetFocus = createContext<((field: TextInput, active: boolean) => void) | null>(null);
 
 /** Render a sheet above both navigation and content. Keeping its source
  * mounted preserves a draft, selection and the scroll position underneath. */
-export function SheetHost({ children }: { children: ReactNode }) {
+export function SheetHost({ children, dismiss }: {
+  children: ReactNode;
+  dismiss?: { current: (() => void) | undefined };
+}) {
   const [panels, setPanels] = useState(new Map<string, PanelElement>());
   const show = useCallback<PanelOutlet>((id, element) => {
     setPanels((old) => {
@@ -54,6 +59,10 @@ export function SheetHost({ children }: { children: ReactNode }) {
   // The preview must not cancel the underlying iOS responder or make the
   // original DOM target inert before the user decides to release or drag.
   const blocked = !!panel && !panel.props.menu?.held;
+  useLayoutEffect(() => {
+    if (dismiss) dismiss.current = panel?.props.close;
+    return () => { if (dismiss) dismiss.current = undefined; };
+  }, [dismiss, panel]);
   return (
     <SheetOutlet.Provider value={show}>
       <View
@@ -91,6 +100,8 @@ function Panel({
   close,
   footer,
   menu,
+  anchor,
+  desktopWidth,
 }: {
   title: string;
   children: ReactNode;
@@ -98,26 +109,31 @@ function Panel({
   close: () => void;
   footer?: ReactNode;
   menu?: RowMenu;
+  anchor?: RowMenu["point"];
+  desktopWidth?: number;
 }) {
   const { width } = useWindowDimensions();
-  const wide = width >= 650;
+  const desktop = useDesktop();
+  const wide = desktop || width >= 650;
+  const popover = desktop && !!(menu || anchor);
   const held = !!menu?.held;
   useDismissSwipe(undefined, !held);
   const inset = useContext(DragWindowInset);
   const plane = useRef<View>(null);
   const [frame, setFrame] = useState<DropBox>();
   const [size, setSize] = useState<{ width: number; height: number }>();
-  const point = menu?.point;
+  const point = menu?.point ?? (desktop ? anchor : undefined);
   const anchored = point && frame && size;
   let position;
   if (point && frame && size) {
     const y = point.y - frame.y - inset;
     const below = frame.height - y;
-    const top = below >= size.height + 38 || below >= y ? y + 26 : y - size.height - 26;
+    const gap = desktop ? 4 : 26;
+    const top = below >= size.height + gap + 12 || below >= y ? y + gap : y - size.height - gap;
     position = {
       position: "absolute" as const,
       top: Math.max(10, Math.min(top, frame.height - size.height - 10)),
-      left: Math.max(10, Math.min(point.x - frame.x - size.width / 2, frame.width - size.width - 10)),
+      left: Math.max(10, Math.min(point.x - frame.x - (anchor ? size.width - 24 : desktop ? 4 : size.width / 2), frame.width - size.width - 10)),
     };
   }
   const reduce = useReducedMotion();
@@ -203,6 +219,16 @@ function Panel({
         event.preventDefault();
         dismiss.current();
       }
+      if (popover && (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+          !element.querySelector("input,textarea")) {
+        const commands = targets().filter(el => el.hasAttribute("data-menu-command"));
+        if (!commands.length) return;
+        event.preventDefault();
+        const at = commands.indexOf(document.activeElement as HTMLElement);
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        commands.at(at < 0 ? (step > 0 ? 0 : -1) : (at + step) % commands.length)?.focus();
+        return;
+      }
       if (event.key !== "Tab") return;
       const list = targets();
       if (!list.length) return;
@@ -213,7 +239,10 @@ function Panel({
       }
     };
     const frame = requestAnimationFrame(() => {
-      if (!element.contains(document.activeElement)) targets()[0]?.focus({ preventScroll: true });
+      if (!element.contains(document.activeElement)) {
+        const first = popover ? targets().find(el => el.hasAttribute("data-menu-command")) : null;
+        (first ?? targets()[0])?.focus({ preventScroll: true });
+      }
     });
     document.addEventListener("keydown", keys);
     element.addEventListener("focusin", reveal);
@@ -226,7 +255,7 @@ function Panel({
       if (previous instanceof HTMLElement && previous.isConnected && !element.contains(previous))
         previous.focus({ preventScroll: true });
     };
-  }, [reveal, held]);
+  }, [reveal, held, popover]);
   return (
     <Animated.View
       ref={plane}
@@ -237,7 +266,7 @@ function Panel({
       style={[
         StyleSheet.absoluteFill,
         { zIndex: 50, alignItems: "center", justifyContent: menu || wide ? "center" : "flex-end" },
-        menu && { opacity: ready ? appear : 0 },
+        (menu || popover) && { opacity: ready ? appear : 0 },
       ]}
       accessibilityViewIsModal={!held}
       accessibilityElementsHidden={held}
@@ -246,9 +275,9 @@ function Panel({
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Закрыть окно"
+        {...dismissArea} accessibilityLabel="Закрыть окно"
         onPress={close}
-        style={[StyleSheet.absoluteFill, { backgroundColor: menu ? "#0e101638" : "#15161b55" }]}
+        style={[StyleSheet.absoluteFill, { backgroundColor: popover ? "transparent" : menu ? "#0e101638" : "#15161b55" }]}
       />
       <View
         ref={dialog}
@@ -265,6 +294,10 @@ function Panel({
           { backgroundColor: colors.surface, borderColor: colors.line },
           wide && { borderRadius: 22, maxHeight: "92%" },
           menu && styles.menu,
+          desktop && { borderRadius: 14, borderTopLeftRadius: 14, borderTopRightRadius: 14,
+            boxShadow: "0px 5px 24px rgba(0,0,0,0.16)", borderWidth: 1 },
+          desktop && !!desktopWidth && { width: "94%", maxWidth: desktopWidth },
+          popover && { maxWidth: menu ? 278 : 358, paddingBottom: 2 },
           position,
         ]}
       >
@@ -272,9 +305,9 @@ function Panel({
           paddingVertical: 2, paddingLeft: 17, paddingRight: 4,
           borderBottomColor: colors.line, borderBottomWidth: StyleSheet.hairlineWidth,
         }]}>
-          <Text numberOfLines={menu ? 2 : undefined} style={[{ flex: 1, color: colors.text, fontSize: 21, fontWeight: "700" },
+          <Text numberOfLines={menu ? 2 : undefined} style={[{ flex: 1, color: colors.text, fontSize: desktop ? 18 : 21, fontWeight: "700" },
             menu && { color: colors.muted, fontSize: 14, fontWeight: "600", paddingVertical: 8 }]}>{title}</Text>
-          <IconButton colors={colors} name="x" label="Закрыть" onPress={close} />
+          <IconButton colors={colors} name="x" compact={desktop} label="Закрыть" onPress={close} />
         </View>
         <SwipeScrollView
           ref={scroll}
@@ -287,10 +320,12 @@ function Panel({
           // React Native Web also blurs on programmatic scroll-to-reveal.
           keyboardDismissMode={Platform.OS === "web" ? "none" : "on-drag"}
           style={{ flexShrink: 1, flexGrow: 0 }}
-          contentContainerStyle={menu ? { paddingHorizontal: 10, paddingVertical: 3 } :
-            { paddingHorizontal: 20, paddingBottom: 20, gap: 12 }}
+          contentContainerStyle={menu ? { paddingHorizontal: desktop ? 5 : 10, paddingVertical: 4 } :
+            { paddingHorizontal: 20, paddingBottom: 20, gap: desktop ? 8 : 12 }}
         >
-          <SheetFocus.Provider value={focus}>{children}</SheetFocus.Provider>
+          <SheetFocus.Provider value={focus}>
+            <MenuLayout.Provider value={popover}>{children}</MenuLayout.Provider>
+          </SheetFocus.Provider>
         </SwipeScrollView>
         {footer && (
           <View
@@ -329,8 +364,11 @@ export function Choice({
   count?: number;
   disabled?: boolean;
 }) {
+  const desktop = useDesktop();
+  const { hovered, ...hover } = useHover();
   return (
     <Pressable
+      {...(desktop && hover)}
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={label}
@@ -340,6 +378,8 @@ export function Choice({
       onPress={onPress}
       style={({ pressed }) => [
         styles.choice,
+        desktop && { minHeight: 32, borderRadius: 8, paddingHorizontal: 11, borderWidth: 1,
+          borderColor: hovered ? colors.muted : "transparent" },
         {
           backgroundColor: selected ? colors.limeSoft : colors.tool,
           opacity: disabled ? 0.55 : pressed ? 0.6 : 1,
@@ -355,6 +395,24 @@ export function Choice({
       </Text>
       {count !== undefined && <Text style={{ color: colors.muted, fontSize: 12 }}>{count}</Text>}
     </Pressable>
+  );
+}
+
+/** Phone confirmations stack with the main action first. On a desktop
+ * the safe action precedes the explicit commit at the bottom right. */
+export function DialogActions({ colors, cancel, cancelID, mobileCancel = true, children }: {
+  colors: AppColors; cancel: () => void; cancelID?: string; mobileCancel?: boolean; children: ReactNode;
+}) {
+  const desktop = useDesktop();
+  const back = <Action colors={colors} label="Отмена" testID={cancelID} onPress={cancel} />;
+  if (!desktop) return <>{children}{mobileCancel && back}</>;
+  return (
+    <ButtonRow.Provider value>
+      <View style={[controls.row, { justifyContent: "flex-end", flexWrap: "wrap", marginTop: 4 }]}>
+        {back}
+        {children}
+      </View>
+    </ButtonRow.Provider>
   );
 }
 
@@ -380,6 +438,10 @@ export function Action({
   detail?: string;
 }) {
   const color = danger ? colors.danger : primary ? colors.onLime : colors.text;
+  const compact = useContext(MenuLayout);
+  const button = useContext(ButtonRow);
+  const desktop = useDesktop();
+  const { hovered, ...hover } = useHover();
   return (
     <Pressable
       testID={testID}
@@ -387,19 +449,26 @@ export function Action({
       accessibilityLabel={label}
       disabled={disabled}
       accessibilityState={{ disabled }}
+      {...(desktop ? hover : {})}
+      {...(compact && Platform.OS === "web" ? { dataSet: { menuCommand: "" } } : {})}
       onPress={onPress}
       style={({ pressed }) => [
         styles.action,
+        desktop && { minHeight: 38, borderRadius: 8 },
+        compact && { minHeight: 32, paddingVertical: 5, gap: 9, paddingHorizontal: 9 },
         {
-          backgroundColor: primary ? colors.lime : pressed ? colors.tool : "transparent",
+          backgroundColor: primary ? colors.lime : pressed || hovered && !disabled ? colors.tool : "transparent",
           opacity: disabled ? 0.48 : pressed ? 0.75 : 1,
           justifyContent: primary ? "center" : "flex-start",
         },
+        button && { justifyContent: "center", minHeight: 34, minWidth: 96, gap: 7, paddingHorizontal: 15,
+          backgroundColor: danger ? colors.urgent : primary ? colors.lime : colors.tool,
+          borderWidth: 1, borderColor: hovered && !disabled ? colors.muted : "transparent" },
       ]}
     >
-      {icon && <Icon name={icon} color={color} size={21} />}
+      {icon && <Icon name={icon} color={color} size={compact || button ? 16 : 21} />}
       <View style={{ flexShrink: 1, gap: 3 }}>
-        <Text style={{ fontSize: 16, fontWeight: primary ? "700" : "500", color }}>{label}</Text>
+        <Text style={{ fontSize: compact || button ? 14 : desktop ? 15 : 16, fontWeight: primary ? "700" : "500", color }}>{label}</Text>
         {detail && <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 18 }}>{detail}</Text>}
       </View>
     </Pressable>
@@ -429,6 +498,7 @@ export function Field({
   draft,
   ...props
 }: TextInputProps & { colors: AppColors; draft?: boolean }) {
+  const desktop = useDesktop();
   const Input = draft ? DraftInput : TextInput;
   const track = useContext(SheetFocus);
   const input = useRef<TextInput>(null);
@@ -451,7 +521,8 @@ export function Field({
         if (input.current) track?.(input.current, false);
         props.onBlur?.(event);
       }}
-      style={[styles.field, { color: colors.text, backgroundColor: colors.tool }, style]}
+      style={[styles.field, { color: colors.text, backgroundColor: colors.tool },
+        desktop && { minHeight: 34, fontSize: 15, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8 }, style]}
     />
   );
 }

@@ -9,8 +9,8 @@ import {
 } from "react-native";
 import { PhotoPreview } from "./PhotoViews";
 import { SwipeActions } from "./SwipeActions";
-import { useHorizontalDrag } from "./horizontal";
-import { Icon } from "./Ui";
+import { useHorizontalDrag, type DragPoint } from "./horizontal";
+import { Icon, useDesktop, useHover } from "./Ui";
 import type { DailyCapture } from "./daily";
 import { deliveryIcons, deliveryLabels, type Delivery } from "./delivery";
 import type { Photos } from "./photos";
@@ -43,6 +43,7 @@ export const InboxMessage = memo(function InboxMessage({
   fragment,
   fragmentImage,
   delivery,
+  detail,
   deviceIcon,
   ...item
 }: Omit<DailyCapture, "node"> & {
@@ -59,12 +60,15 @@ export const InboxMessage = memo(function InboxMessage({
   fragment?: string;
   fragmentImage?: string;
   delivery: Delivery;
+  detail?: string;
   deviceIcon?: "monitor" | "smartphone";
   position?: number;
   seek: (id: string, milliseconds: number) => void;
   revision: string;
-  act: (id: string, action: MessageAction, revision: string) => void;
+  act: (id: string, action: MessageAction, revision: string, point?: DragPoint) => void;
 }) {
+  const desktop = useDesktop();
+  const { hovered, ...hover } = useHover();
   const voice = item.kind === "audio";
   const command = (action: MessageAction) => act(item.id, action, revision);
   const duration = item.durationMs ?? 0;
@@ -78,6 +82,9 @@ export const InboxMessage = memo(function InboxMessage({
   const repair = "Пустое сообщение · Редактировать";
   const text = empty ? repair : image ? caption : fragment ?? item.text;
   const photoOnly = !!item.photoId && !text;
+  const paper = !image && !voice;
+  const [first, ...lines] = text?.trim().split(/\n+/) ?? [];
+  const preview = lines.join(" ") || (detail && detail.trim() !== first && !fragment ? detail.trim() : "");
   const label = fragment
     ? `${fragment}${/[.!?…]$/.test(fragment) ? "" : "."} В заметке «${item.text}»`
     : empty ? repair : item.text;
@@ -100,7 +107,10 @@ export const InboxMessage = memo(function InboxMessage({
     </View>
   );
   return (
-    <View ref={(view) => reveal(item.id, view)} collapsable={false} style={[styles.wrapper, photoOnly && styles.photoOnly]}>
+    <View ref={(view) => reveal(item.id, view)} collapsable={false} style={[
+      styles.wrapper, (desktop || paper) && { marginVertical: 0, borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: colors.line, paddingVertical: photoOnly ? 8 : desktop ? 3 : 1 }, photoOnly && styles.photoOnly,
+    ]}>
       <SwipeActions
         colors={colors}
         disabled={interactionDisabled}
@@ -108,7 +118,7 @@ export const InboxMessage = memo(function InboxMessage({
         menuID={"capture-actions-" + item.id}
         menuLabel={"Действия с сообщением · " + (label.slice(0, 60) || time)}
         open={() => command(missing || (voice && recording) ? "menu" : "open")}
-        menu={() => command("menu")}
+        menu={point => act(item.id, "menu", revision, point)}
         right={
           missing || scrubbable || empty
             ? undefined
@@ -153,8 +163,9 @@ export const InboxMessage = memo(function InboxMessage({
               style={[
                 styles.row,
                 styles.voiceRow,
+                desktop && styles.desktopRow,
                 {
-                  backgroundColor: colors.surface,
+                  backgroundColor: desktop ? "transparent" : colors.surface,
                   opacity: recording ? 0.65 : 1,
                 },
               ]}
@@ -189,6 +200,7 @@ export const InboxMessage = memo(function InboxMessage({
           ) : (
             <Pressable
               {...control}
+              {...(desktop ? hover : {})}
               testID={"daily-capture-" + item.id}
               disabled={interactionDisabled}
               accessibilityRole="button"
@@ -197,39 +209,42 @@ export const InboxMessage = memo(function InboxMessage({
               style={({ pressed }) => [
                 styles.row,
                 {
-                  backgroundColor: pressed ? colors.tool : colors.surface,
+                  backgroundColor: pressed || hovered ? colors.tool : desktop || paper ? "transparent" : colors.surface,
                   opacity: missing ? 0.65 : 1,
                 },
+                desktop ? styles.desktopRow : paper && styles.mobileRow,
                 !!fragment && styles.filedRow,
                 !!image && styles.withPhoto,
                 photoOnly && styles.barePhoto,
                 photoOnly && pressed && { opacity: 0.8 },
               ]}
             >
-              {!!item.noteId && !fragment && (
-                <Icon
-                  name={item.kind === "meeting" ? "calendar" : "file-text"}
-                  color={colors.accent}
-                  size={19}
-                />
+              {((paper && !fragment) || (!!item.noteId && !fragment)) && (
+                <View style={{ alignSelf: "flex-start", marginTop: 2 }}>
+                  <Icon
+                    name={item.kind === "meeting" ? "calendar" : url ? "link2" : item.noteId ? "file-text" : "file"}
+                    color={item.noteId ? colors.accent : colors.muted}
+                    size={17}
+                  />
+                </View>
               )}
               {!!image && (
                 <PhotoPreview store={photos} id={image} active={active} colors={colors} confirmed={delivery === "confirmed"}
                   thumbnail={!photoOnly} />
               )}
               {!photoOnly && <View style={[styles.content, !!fragment && styles.filedContent]}>
-                {!!text && (
-                  <Text
-                    numberOfLines={item.noteId || url ? 2 : 4}
-                    style={[
-                      styles.text,
-                      {
-                        color: empty ? colors.muted : url ? colors.link : colors.text,
-                        fontWeight: item.noteId && !fragment ? "600" : "400",
-                      },
-                    ]}
-                  >
-                    {text}
+                {!!first && (
+                  <Text numberOfLines={preview || item.noteId || url ? 2 : 3}
+                    style={[styles.text, desktop && { fontSize: 15, lineHeight: 21 }, {
+                      color: empty ? colors.muted : url ? colors.link : colors.text,
+                      fontWeight: desktop || item.noteId || preview ? "600" : "500",
+                    }]}>
+                    {first}
+                  </Text>
+                )}
+                {!!preview && (
+                  <Text numberOfLines={2} style={{ color: colors.muted, fontSize: 14, lineHeight: 20 }}>
+                    {preview}
                   </Text>
                 )}
                 {!!fragment && (
@@ -444,11 +459,13 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    borderRadius: 16,
+    borderRadius: 12,
     paddingHorizontal: 13,
     paddingVertical: 10,
   },
-  content: { flex: 1, minWidth: 0, gap: 5 },
+  desktopRow: { minHeight: 48, borderRadius: 7, paddingHorizontal: 6, paddingVertical: 11 },
+  mobileRow: { minHeight: 50, paddingHorizontal: 1, paddingVertical: 11, gap: 9, borderRadius: 7 },
+  content: { flex: 1, minWidth: 0, gap: 4 },
   text: { fontSize: 16, lineHeight: 22, letterSpacing: -0.12 },
   stamp: {
     alignSelf: "flex-end",

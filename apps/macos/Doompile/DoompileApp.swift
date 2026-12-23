@@ -80,6 +80,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.center()
         self.window = window
         createMenu()
+        // Menus and popovers can be open while the first responder still
+        // belongs to a WKWebView. Preserve Escape for native text input too.
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let window = self?.window, event.window === window,
+                  !event.isARepeat, event.keyCode == 53,
+                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+            else { return event }
+            InboxRoutes.shared.onOpen?("escape")
+            return event
+        }
         if !arguments.contains("--doompile-review"), !isUITesting, Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
             updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
         }
@@ -102,11 +112,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func createMenu() {
         let bar = NSMenu()
+        func shortcut(_ menu: NSMenu, _ title: String, _ action: String, _ key: String,
+                      _ modifiers: NSEvent.ModifierFlags = .command) {
+            let item = menu.addItem(withTitle: title, action: #selector(performShortcut(_:)), keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            item.representedObject = action
+            item.target = self
+        }
         let appMenu = NSMenu()
         let appItem = NSMenuItem()
         appItem.submenu = appMenu
         bar.addItem(appItem)
         appMenu.addItem(withTitle: "О Doompile", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        shortcut(appMenu, "Настройки…", "profile", ",")
         let updateItem = appMenu.addItem(withTitle: "Проверить обновления…", action: #selector(checkForUpdates), keyEquivalent: "")
         updateItem.target = self
         appMenu.addItem(.separator())
@@ -115,15 +133,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let notesItem = NSMenuItem(title: "Заметки", action: nil, keyEquivalent: "")
         notesItem.submenu = notes
         bar.addItem(notesItem)
-        for (title, action, key) in [
-            ("Быстрая заметка", "capture", "n"), ("Добавить фото…", "photo", "p"),
-            ("Новая встреча", "meeting", "m"), ("Найти…", "search", "k"),
-        ] {
-            let item = notes.addItem(withTitle: title, action: #selector(performShortcut(_:)), keyEquivalent: key)
-            item.keyEquivalentModifierMask = ["meeting", "photo"].contains(action) ? [.command, .shift] : [.command]
-            item.representedObject = action
-            item.target = self
-        }
+        shortcut(notes, "Быстрая заметка", "capture", "n")
+        shortcut(notes, "Новая вкладка с заметкой", "new-note", "t")
+        shortcut(notes, "Добавить фото…", "photo", "p", [.command, .shift])
+        shortcut(notes, "Новая встреча", "meeting", "m", [.command, .shift])
+        notes.addItem(.separator())
+        shortcut(notes, "Найти…", "search", "k")
+        shortcut(notes, "Закрыть вкладку", "close-tab", "w")
         let edit = NSMenu(title: "Правка")
         let editItem = NSMenuItem(title: "Правка", action: nil, keyEquivalent: "")
         editItem.submenu = edit
@@ -133,6 +149,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             ("Вырезать", "cut:", "x"), ("Скопировать", "copy:", "c"),
             ("Вставить", "paste:", "v"), ("Выбрать всё", "selectAll:", "a"),
         ] { edit.addItem(withTitle: title, action: Selector(selector), keyEquivalent: key) }
+        let view = NSMenu(title: "Вид")
+        let viewItem = NSMenuItem(title: "Вид", action: nil, keyEquivalent: "")
+        viewItem.submenu = view
+        bar.addItem(viewItem)
+        shortcut(view, "Daily Inbox", "daily", "1")
+        shortcut(view, "Задачи", "tasks", "2")
+        shortcut(view, "Библиотека", "notes", "3")
+        view.addItem(.separator())
+        shortcut(view, "Показать или скрыть боковую панель", "sidebar", "\\")
+        shortcut(view, "Следующая вкладка", "next-tab", "\t", [.control])
+        shortcut(view, "Предыдущая вкладка", "previous-tab", "\t", [.control, .shift])
         NSApp.mainMenu = bar
     }
 }

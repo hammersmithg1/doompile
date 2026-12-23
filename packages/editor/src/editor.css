@@ -187,3 +187,58 @@
   .property-row .property-value.reference{gap:5px}
   .property-value.reference .detail-icon{display:none}
 }
+
+/* The host selects the input mode. A Mac editor can be just 420px wide
+   beside a sidebar, while a touch editor often has much more room. */
+:root[data-desktop=true][data-theme=light] { --background: var(--surface) }
+:root[data-desktop=true] #editor-toolbar {
+  order:-1;
+  width:100%;
+  max-width:none;
+  min-height:40px;
+  height:40px;
+  padding:0 12px;
+  border-bottom:1px solid var(--line);
+}
+:root[data-desktop=true] #editor-toolbar .toolbar-actions {
+  max-width:820px;
+  margin:auto;
+  padding:0 8px;
+  justify-content:flex-start;
+  gap:4px;
+}
+:root[data-desktop=true] #editor-toolbar .toolbar-actions button {
+  flex:0 0 auto;
+  width:auto;
+  min-width:30px;
+  max-width:none;
+  height:30px;
+  padding:0 7px;
+  gap:6px;
+  border-radius:6px;
+  font-size:13px;
+  color:var(--text);
+}
+:root[data-desktop=true] #editor-toolbar .toolbar-actions button svg { width:16px; height:16px }
+:root[data-desktop=true] #editor-toolbar .type-icon { font-size:16px }
+:root[data-desktop=true] #editor-toolbar .circle-icon,
+:root[data-desktop=true] #editor-toolbar .check-icon { padding:1px; border-width:1.5px }
+:root[data-desktop=true] #editor-toolbar .toolbar-actions :is(.check-icon,.circle-icon) svg { width:11px; height:11px }
+:root[data-desktop=true] #editor-toolbar > .toolbar-divider,
+:root[data-desktop=true] #editor-toolbar [data-editor-action=keyboard] { display:none }
+:root[data-desktop=true] #editor-toolbar .toolbar-actions .toolbar-divider { margin:0 4px; height:14px }
+:root[data-desktop=true] #editor-toolbar .toolbar-actions .toolbar-divider:nth-last-child(4) { margin-left:auto }
+:root[data-desktop=true] .selection-tools button { min-width:31px; height:30px }
+:root[data-desktop=true] .block-handle { cursor:grab; min-height:0; height:30px }
+:root[data-desktop=true] .block-handle[data-dragging=true] { cursor:grabbing }
+:root[data-desktop=true] .block-handle:not(:hover,:focus-visible,[data-dragging=true],[data-over=true]) { opacity:0 }
+:root[data-desktop=true] .block-handle[data-over=true]:not(:hover) { opacity:.62 }
+:root[data-desktop=true] .block-menu { width:min(306px,calc(100vw - 16px)); box-shadow:var(--shadow) }
+:root[data-desktop=true][data-embedded=true] .tiptap { font-size:15px; line-height:1.55; padding-block:10px }
+:root[data-desktop=true][data-embedded=true] .tiptap > p:last-child { min-height:1.55em }
+@media(min-width:555px) {
+  :root[data-desktop=true] #editor-toolbar [data-editor-action=insert]::after { content:"Блок" }
+  :root[data-desktop=true] #editor-toolbar [data-editor-action=format]::after { content:"Текст" }
+  :root[data-desktop=true] #editor-toolbar [data-editor-action=task]::after { content:"Чек-лист" }
+  :root[data-desktop=true] #editor-toolbar [data-editor-action=meeting]::after { content:"Встреча" }
+}

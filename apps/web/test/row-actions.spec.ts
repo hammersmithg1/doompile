@@ -291,7 +291,7 @@ test("Daily task controls and meetings reveal commands without opening, toggling
   await expect(left).toHaveCount(0);
   await page.keyboard.press("Escape");
   await drag(page, inbox, [[154, 0]], .2);
-  const check = id("daily-scroll").getByRole("checkbox", { name: task, exact: true });
+  const check = id("daily-plan-" + day).getByRole("checkbox", { name: task, exact: true });
   await expect(check).toHaveCount(1);
   await expect(inbox).toHaveCount(0);
   expect(await selectedText(page)).toBe("");
@@ -351,8 +351,9 @@ test("Daily task controls and meetings reveal commands without opening, toggling
   await page.keyboard.press("Escape");
   await expect(meeting).toContainText(title);
   await expect(check).toBeChecked();
-  await id("daily-day-" + day).getByText("Встречи", { exact: true }).selectText();
-  expect((await selectedText(page)).trim()).toBe("Встречи");
+  const heading = info.project.name === "desktop" ? "Встречи" : "План";
+  await id("daily-plan-" + day).getByText(heading, { exact: true }).selectText();
+  expect((await selectedText(page)).trim()).toBe(heading);
 });
 
 test("A promoted note that now owns a series names the consequence in both deletion prompts", async ({ page }, info) => {
