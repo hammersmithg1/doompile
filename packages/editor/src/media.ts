@@ -17,6 +17,7 @@ export type EditorMediaState = {
   noteContext?: import('./note-context').NoteContext;
   dark?: boolean;
   desktop?: boolean;
+  previewHeight?: number;
   recordingStartFailed?: boolean;
   reveal?: { key: string; path: number[] };
   photos?: Record<string, string | null>;

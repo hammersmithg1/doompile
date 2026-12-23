@@ -236,6 +236,14 @@
 :root[data-desktop=true] .block-menu { width:min(306px,calc(100vw - 16px)); box-shadow:var(--shadow) }
 :root[data-desktop=true][data-embedded=true] .tiptap { font-size:15px; line-height:1.55; padding-block:10px }
 :root[data-desktop=true][data-embedded=true] .tiptap > p:last-child { min-height:1.55em }
+/* The host clips a collapsed Daily to the same height. A wrapped line or
+   an attachment can cross that edge. Keep both themes and the live caret. */
+:root[data-embedded=true] .editor-stage:not(:focus-within) {
+  --preview-mask: linear-gradient(black calc(var(--preview-height) - 24px), transparent calc(var(--preview-height) - 2px));
+  -webkit-mask-image: var(--preview-mask, none);
+  mask-image: var(--preview-mask, none);
+}
+:root[data-embedded=true] .tiptap > p.is-empty:not(:only-child)::before { content:none }
 @media(min-width:555px) {
   :root[data-desktop=true] #editor-toolbar [data-editor-action=insert]::after { content:"Блок" }
   :root[data-desktop=true] #editor-toolbar [data-editor-action=format]::after { content:"Текст" }

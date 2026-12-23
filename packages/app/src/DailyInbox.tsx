@@ -329,10 +329,11 @@ function DateHeader({
     return () => agenda.browseCalendar?.();
   }, [active, visibleMonth, date, agenda.browseCalendar]);
   const [resetStrip, setResetStrip] = useState(0);
-  const browse = (day: string) => {
+  // DateStrip is memoized. Don't rebuild all 21 cells for each keystroke.
+  const browse = useCallback((day: string) => {
     setCenter(day);
     setMonth(day.slice(0, 7));
-  };
+  }, []);
   const height = useRef(new Animated.Value(0)).current;
   const [reduce, setReduce] = useState(false);
   const monthDrag = useRef(0);
@@ -997,7 +998,8 @@ function Day({
   const [messageLimit, setMessageLimit] = useState(30);
   const [longBody, setLongBody] = useState(false);
   const [showBody, setShowBody] = useState(false);
-  const previewBody = longBody && !showBody;
+  // Three ordinary paragraphs fit here, with a soft edge for rich content.
+  const previewHeight = longBody && !showBody ? 112 : undefined;
   const wide = !plan;
   // The placeholder is an editor creation option. Keep the same instance and
   // selection when resizing a desktop window through the split or phone layout.
@@ -1107,7 +1109,7 @@ function Day({
         )}
         <View style={!wide && s.inlineNote}>
           {!wide && openNoteAction}
-          <View style={[!wide && { flex: 1, minWidth: 0 }, previewBody && { maxHeight: desktop ? 100 : 90, overflow: "hidden" }]}>
+          <View style={[!wide && { flex: 1, minWidth: 0 }, previewHeight !== undefined && { maxHeight: previewHeight, overflow: "hidden" }]}>
           <View ref={bodyAnchor} collapsable={false} style={{ flexShrink: 0 }}
             onLayout={e => setLongBody(e.nativeEvent.layout.height > (desktop ? 165 : 128))}>
             {renderEditor({
@@ -1116,6 +1118,7 @@ function Day({
               autoFocus: false,
               active,
               embedded: true,
+              previewHeight,
               readOnly: disabled,
               onScrollAttempt,
               visibleViewport,
@@ -2951,7 +2954,8 @@ const s = StyleSheet.create({
     maxWidth: 836,
     alignSelf: "center",
   },
-  desktopComposerShell: { borderRadius: 13, paddingHorizontal: 6, boxShadow: "0px 2px 6px rgba(0,0,0,0.05)" },
+  desktopComposerShell: { borderRadius: 13, paddingHorizontal: 6,
+    ...(Platform.OS === "web" && { boxShadow: "0px 2px 6px rgba(0,0,0,0.05)" }) },
   calendar: { paddingHorizontal: 20 },
   calendarTitle: {
     flexDirection: "row",

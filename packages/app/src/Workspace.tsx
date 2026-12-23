@@ -61,6 +61,7 @@ export type EditorProps = {
   onCaretChange?: (caret: EditorCaret) => void;
   onCollapseDraft?: () => void;
   visibleViewport?: EditorViewport;
+  previewHeight?: number;
   onChange: (content: JSONContent) => void;
   onMediaAction?: (message: EditorMediaAction) => void;
   onNoteAction?: (action: NoteAction) => void;
@@ -343,6 +344,7 @@ export function Workspace({
         },
         mediaState: {
           ...recordings?.editorState(props.note),
+          previewHeight: props.previewHeight,
           ...(!props.readOnly && !props.embedded && { mentionOrigin,
             mention: mentionResult?.noteId === props.note.id ? mentionResult.value : undefined }),
           ...(!props.embedded && { noteContext: props.readOnly

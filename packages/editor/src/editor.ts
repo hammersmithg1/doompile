@@ -33,6 +33,9 @@ function applyAppearance() {
   const desktop = window.__DOOMPILE_MEDIA_STATE__?.desktop ?? window.__DOOMPILE_OPTIONS__?.initialDesktop;
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.dataset.desktop = String(Boolean(desktop));
+  const preview = window.__DOOMPILE_MEDIA_STATE__?.previewHeight;
+  if (preview) document.documentElement.style.setProperty('--preview-height', preview + 'px');
+  else document.documentElement.style.removeProperty('--preview-height');
 }
 applyAppearance();
 window.addEventListener('doompile-media-state', applyAppearance);

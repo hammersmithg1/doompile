@@ -2,6 +2,7 @@ import { expect, type Page, type TestInfo } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { meetingDocument, slotId } from "../../../packages/app/src/agenda";
+import { dailyNoteId } from "../../../packages/app/src/daily";
 import type { Note } from "../../../packages/app/src/model";
 import { isolated as test } from "./isolated";
 import { setBrowserDate } from "./browser-date";
@@ -21,6 +22,43 @@ async function open(page: Page, width: number, height: number) {
 async function shot(page: Page, info: TestInfo, file: string) {
   await page.screenshot({ path: info.outputPath(file + ".png"), scale: "css", caret: "initial" });
 }
+
+test("A long daily note can unfold in place and keeps the editor when focus returns", async ({ page }, info) => {
+  const id = dailyNoteId(day);
+  const lines = Array.from({ length: 10 }, (_, n) => "Строка " + (n + 1) + " заметки дня");
+  const note = {
+    id, title: "", preview: "", createdAt: time, updatedAt: time, revision: 0, deletedAt: null,
+    content: { type: "doc", attrs: { editorVersion: 2, dailyDate: day },
+      content: lines.map(text => ({ type: "paragraph", content: [{ type: "text", text }] })) },
+  };
+  expect((await page.request.put("/api/v2/notes/" + id, { data: { note, baseRevision: 0 } })).ok()).toBe(true);
+  await open(page, info.project.name === "desktop" ? 1120 : 390, 844);
+  const toggle = page.getByTestId("daily-body-toggle-" + day);
+  const frame = page.frameLocator('iframe[title="Заметка дня"]');
+  const stage = frame.locator(".editor-stage");
+  const rows = frame.locator(".tiptap > p");
+  await expect(rows).toHaveText(lines);
+  // Layout crosses the editor frame and the native-style host observer.
+  await expect(toggle).toHaveAttribute("aria-expanded", "false", { timeout: 15000 });
+  await expect(stage).toHaveCSS("mask-image", /linear-gradient/);
+  await expect.poll(async () => {
+    const line = (await rows.nth(2).boundingBox())!;
+    return line.y + line.height <= (await toggle.boundingBox())!.y;
+  }).toBe(true);
+  await shot(page, info, "long-day-collapsed");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(stage).toHaveCSS("mask-image", "none");
+  await expect(rows.last()).toBeInViewport();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await rows.first().click();
+  await expect(frame.locator(".tiptap")).toBeFocused();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(stage).toHaveCSS("mask-image", "none");
+  await expect(rows).toHaveText(lines);
+  await shot(page, info, "long-day-editing");
+});
 
 test("A focused Inbox keeps its last line, selection and clear height across pane changes", async ({ page }, info) => {
   await open(page, 899, 580);

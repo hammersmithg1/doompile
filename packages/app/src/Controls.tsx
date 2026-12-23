@@ -294,8 +294,10 @@ function Panel({
           { backgroundColor: colors.surface, borderColor: colors.line },
           wide && { borderRadius: 22, maxHeight: "92%" },
           menu && styles.menu,
-          desktop && { borderRadius: 14, borderTopLeftRadius: 14, borderTopRightRadius: 14,
-            boxShadow: "0px 5px 24px rgba(0,0,0,0.16)", borderWidth: 1 },
+          desktop && { borderRadius: 14, borderTopLeftRadius: 14, borderTopRightRadius: 14, borderWidth: 1 },
+          // With overflow:hidden, Fabric's boxShadow inserts an unflipped
+          // NSView. It reverses the header and footer but not their hit areas.
+          desktop && Platform.OS === "web" && { boxShadow: "0px 5px 24px rgba(0,0,0,0.16)" },
           desktop && !!desktopWidth && { width: "94%", maxWidth: desktopWidth },
           popover && { maxWidth: menu ? 278 : 358, paddingBottom: 2 },
           position,
