@@ -559,7 +559,7 @@ export function DayAgenda({
     </Text>
   );
   return (
-    <View style={{ gap: 3 }}>
+    <View style={{ gap: 3, marginTop: inPlan ? 5 : 0 }}>
       {!inPlan && <View style={[controls.row, { minHeight: desktop ? 35 : 44, justifyContent: "space-between" }]}>
         {events.length > limit ? (
           <Pressable testID={"all-meetings-" + date} accessibilityRole="button"

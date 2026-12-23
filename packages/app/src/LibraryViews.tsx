@@ -92,7 +92,9 @@ export function SearchResults({
       .sort(taskOrder);
   }, [scope, tasks, deferred, rows]);
   const total = items.length + matchingTasks.length;
-  const cursor = useSearchCursor(deferred, scope, Math.min(total, limit), index => {
+  // Reset position on input, not on the later mobile results render. If
+  // recent rows already match, the user can be scrolling them by then.
+  const cursor = useSearchCursor(query, scope, Math.min(total, limit), index => {
     if (scope === "tasks") actions.open(matchingTasks[index]);
     else onOpen(items[index].note.id, { query: deferred });
   });
