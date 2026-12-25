@@ -646,10 +646,11 @@ final class NotesTests: XCTestCase {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "yyyy-MM-dd"
-        let day = formatter.string(from: Date())
-        let previousDay = formatter.string(from: Calendar.current.date(byAdding: .day, value: -1, to: Date())!)
-        let neighboringOffset = Calendar.current.component(.weekday, from: Date()) == 2 ? 1 : -1
-        let neighboringDay = formatter.string(from: Calendar.current.date(byAdding: .day, value: neighboringOffset, to: Date())!)
+        let now = Date()
+        let day = formatter.string(from: now)
+        let previousDay = formatter.string(from: Calendar.current.date(byAdding: .day, value: -1, to: now)!)
+        let neighboringOffset = Calendar.current.component(.weekday, from: now) == 2 ? 1 : -1
+        let neighboringDay = formatter.string(from: Calendar.current.date(byAdding: .day, value: neighboringOffset, to: now)!)
         return (day, previousDay, neighboringDay)
     }
 
@@ -962,7 +963,11 @@ final class NotesTests: XCTestCase {
         } else {
             assertBodyContains(expected)
         }
+#if os(macOS)
+        waitForInteraction(control("note-attach"))
+#else
         waitForInteraction(command("Добавить блок"))
+#endif
         capture(fullNoteCapture)
         returnToPage("daily")
 #if os(macOS)
@@ -1022,18 +1027,19 @@ final class NotesTests: XCTestCase {
     }
 
     func testDailyInboxCalendarAndHiddenProfile() {
-        let dates = dailyDates()
         launch(reset: true, notes: false)
         reviewDailyCalendarIntro()
         // Keep calendar/day/profile coverage independent of native text entry.
         app.terminate()
         launch(dark: true, notes: false)
+        // The second launch can be on the next day after the light-mode pass.
+        let dates = dailyDates()
         reviewDailyNavigation(day: dates.day, previousDay: dates.previousDay, expected: [], fullNoteCapture: "daily-calendar-note-toolbar-dark")
     }
 
     func testDailyInboxEditingAndPersistence() {
-        let dates = dailyDates()
         launch(reset: true, notes: false)
+        let dates = dailyDates()
         let expected = reviewDailyEditing(day: dates.day)
         // Stay in the displayed Monday–Sunday week while checking that each
         // date keeps its own note and the original content survives a return.
@@ -1052,7 +1058,11 @@ final class NotesTests: XCTestCase {
         waitForInteraction(app.buttons["daily-open-note-\(dates.day)"])
         app.buttons["daily-open-note-\(dates.day)"].tap()
         assertBodyContains(expected)
+#if os(macOS)
+        waitForInteraction(control("note-attach"))
+#else
         waitForInteraction(command("Добавить блок"))
+#endif
         capture("daily-full-note-toolbar-dark")
     }
 

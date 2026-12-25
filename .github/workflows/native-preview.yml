@@ -12,7 +12,7 @@ on:
       scenario:
         description: Short isolated UI scenario
         type: choice
-        options: [both, daily, editor, keyboard, gestures, history, navigation, task, meeting, context, agenda, library, organize, integrations, links, photo, share, safari, safari-recovery]
+        options: [both, daily, editor, keyboard, gestures, history, navigation, task, meeting, context, agenda, library, organize, tickets, integrations, links, photo, share, safari, safari-recovery]
         default: daily
       request_id:
         description: Optional dispatch identifier for the server CLI
@@ -390,6 +390,9 @@ jobs:
           if [ "$PREVIEW_SCENARIO" = organize ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testTreeDragPreview")
             filters+=("-only-testing:DoompileUITests/PreviewTests/testBoardPreview")
+          fi
+          if [ "$PREVIEW_SCENARIO" = tickets ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testTicketPreview")
           fi
           if [ "$PREVIEW_SCENARIO" = integrations ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testCalendarPreview")
