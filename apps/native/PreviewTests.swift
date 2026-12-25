@@ -3011,6 +3011,11 @@ final class PreviewTests: XCTestCase {
     /// Exercise the ordinary slash menu, the board inside the real WebView
     /// and the task page it links to. No seeded notes or network fixtures.
     func testTicketPreview() {
+#if os(iOS)
+        // 51846491321 completed the interaction at 109 s and the same-owner
+        // cleanup at 156 s. Include both in the existing 180 s job limit.
+        executionTimeAllowance = 180
+#endif
         resetWorkspaceAfterTest = true
         launch(dark: false, reset: true, awaitDailyEditor: false)
         tapControl("nav-notes")
@@ -3043,9 +3048,22 @@ final class PreviewTests: XCTestCase {
         activity.tap()
         let question = "Какой срок?"
         enter(question, in: activity)
+#if os(macOS)
+        let filled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", question),
+                                               object: activity)
+        XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: 8), .completed, "Pasting text into the comment field")
+        NSPasteboard.general.clearContents()
+        XCTAssertTrue(NSPasteboard.general.setData(app.screenshot().pngRepresentation, forType: .png))
+        app.typeKey("v", modifierFlags: .command)
+        require(app.buttons.matching(NSPredicate(format: "label == %@", "Убрать Изображение.jpg")).firstMatch, "a pasted image in the comment draft")
+        capture("preview-comment-draft-light")
+#endif
         tapControl("activity-send")
         let posted = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", question)).firstMatch
         require(posted, "the question in the ticket")
+#if os(macOS)
+        require(app.buttons.matching(NSPredicate(format: "label == %@", "Скачать Изображение.jpg")).firstMatch, "the attachment in the saved log")
+#endif
         waitForSaved()
         capture("preview-activity-light")
         tapControl("task-body-tab")

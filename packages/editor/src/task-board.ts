@@ -133,6 +133,8 @@ function boardView({ node, getPos, editor }: NodeViewRendererProps, send: Send) 
       }, schema.nodes.paragraph.create(null, schema.text(title)));
       const rows = [...list.content.content];
       if (rows.length === 1 && !rows[0].firstChild?.content.size && rows[0].childCount === 1) rows.length = 0;
+      // End the native input session before detaching the field on WebKit.
+      entry.blur();
       form.remove();
       const first = rows.findIndex(row => statusOf(row) === status);
       rows.splice(first < 0 ? rows.length : first, 0, item);
@@ -261,7 +263,7 @@ function boardView({ node, getPos, editor }: NodeViewRendererProps, send: Send) 
   function showActivity() {
     const inline = window.__DOOMPILE_MEDIA_STATE__?.noteContext?.inline ?? initial;
     for (const log of lanes.querySelectorAll<HTMLButtonElement>(".note-card-log")) {
-      const row = byCard.get(log.parentElement!.parentElement!);
+      const row = byCard.get(log.closest(".note-card")!);
       const count = inline?.[row?.attrs.taskId]?.activity ?? 0;
       log.hidden = !count;
       if (count) log.lastChild!.textContent = String(count);

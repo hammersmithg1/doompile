@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Keyboard, Linking, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { activity, activityTextLimit, type ActivityEntry } from "./activity";
+import { DraftInput } from "./Controls";
+import { pastedMacPhoto } from "./PhotoViews";
 import { chooseFiles, downloadFile, keepFiles } from "./files";
 import { browserFiles } from "../../editor/src/browser-files";
 import { linkRanges } from "../../editor/src/external-links";
@@ -154,13 +156,15 @@ function Timeline({ note, colors, repository, photos, drafts, active }: Props) {
     setDraft(next);
   };
   const enabled = active && !busy && !!(draft.text.trim() || draft.files.length);
-  const attach = useListAction(async (files?: File[]) => {
+  const attach = useListAction(async (files?: File[] | string) => {
     if (!active || working.current) return;
     working.current = true;
     setBusy(true);
     setError("");
     try {
-      const additions = files ? await browserFiles(files) : await chooseFiles();
+      const additions = typeof files === "string"
+        ? [{ data: await pastedMacPhoto(files), name: "Изображение.jpg" }]
+        : files ? await browserFiles(files) : await chooseFiles();
       if (!additions.length) return;
       const all = [...draft.files, ...additions];
       if (all.length > maxBatch || all.reduce((n, file) => n + file.data.length, 0) > maxFileBytes * 4 / 3 + maxBatch * 64)
@@ -185,6 +189,7 @@ function Timeline({ note, colors, repository, photos, drafts, active }: Props) {
         return;
       }
       follow.current = true;
+      if (Platform.OS !== "web") input.current?.clear();
       patch(empty);
       setHeight(40);
       haptic();
@@ -275,7 +280,7 @@ function Timeline({ note, colors, repository, photos, drafts, active }: Props) {
               ))}
             </ScrollView>
           )}
-          <TextInput testID="activity-input" ref={input} accessibilityLabel="Запись в активности" multiline
+          <DraftInput testID="activity-input" ref={input} accessibilityLabel="Запись в активности" multiline
             placeholder={drag ? "Перетащи файлы сюда" : draft.result ? "Что получилось?" : "Комментарий…"}
             maxLength={activityTextLimit} placeholderTextColor={colors.muted} value={draft.text} editable={active && !busy}
             onChangeText={text => patch({ text })} onContentSizeChange={e => setHeight(e.nativeEvent.contentSize.height)}
@@ -290,6 +295,13 @@ function Timeline({ note, colors, repository, photos, drafts, active }: Props) {
               },
             } : Platform.OS === "macos" ? {
               enableFocusRing: false,
+              pastedTypes: ["string", "image"],
+              onPaste: ({ nativeEvent }: {
+                nativeEvent: { dataTransfer?: { files?: { uri?: string }[] } };
+              }) => {
+                const files = nativeEvent.dataTransfer?.files;
+                if (files?.length === 1 && files[0].uri) void attach(files[0].uri);
+              },
               keyDownEvents: [{ key: "Enter", metaKey: true }],
               onKeyDown: ({ nativeEvent: key }: { nativeEvent: { key: string; metaKey?: boolean; repeat?: boolean } }) => {
                 if (key.key === "Enter" && key.metaKey && !key.repeat) void send();
