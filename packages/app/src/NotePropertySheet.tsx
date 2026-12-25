@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Keyboard, Pressable, Text, View } from "react-native";
+import { Keyboard, Text, View } from "react-native";
 import { Action, DialogActions, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import { dailyNoteDate, noteParentId } from "./daily";
 import { normalize, sourceLabel } from "./library";
@@ -10,7 +10,7 @@ import {
 } from "./properties";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
-import { Icon, IconButton } from "./Ui";
+import { Pressable, Icon, IconButton } from "./Ui";
 import { Segment } from "./TaskProperties";
 import { allowedChoice, bindChoice, ContactResults, type PersonChoice, usePeople } from "./ContactViews";
 import { isPerson, personMatches } from "./person-model";

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { KeyboardAvoidingView, useWindowDimensions, Linking, NativeModules, Platform, SafeAreaView, StatusBar, TurboModuleRegistry, View, useColorScheme, requireNativeComponent, type ViewProps, type NativeSyntheticEvent, type TurboModule } from 'react-native';
+import { KeyboardAvoidingView, Linking, NativeModules, Platform, SafeAreaView, StatusBar, TurboModuleRegistry, View, useColorScheme, requireNativeComponent, type ViewProps, type NativeSyntheticEvent, type TurboModule } from 'react-native';
 import type { JSONContent } from '@tiptap/core';
 import { Workspace, type EditorProps, type EditorCaret } from './src/Workspace';
 import { NotesRepository } from './src/repository';
@@ -8,7 +8,6 @@ import { readCache } from "./src/cache";
 import { clearDeviceAlerts } from "./src/useDeviceActions";
 import { clearSharedDestination } from "./src/useSharedInbox";
 import { InboxInset } from './src/inbox-inset';
-import { DragWindowInset } from './src/DragSurface';
 import { draftPrefix } from './src/drafts';
 import type { Storage } from './src/model';
 import { apiRemote } from './src/remote';
@@ -260,8 +259,6 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
   const Container = Platform.OS === 'ios' ? SafeAreaView : View;
   const [docked, setDocked] = useState(false);
   const [height, setHeight] = useState(0);
-  const { height: windowHeight } = useWindowDimensions();
-  const titleBar = Platform.OS === 'macos' && height ? Math.max(0, windowHeight - height) : 0;
   const [safeEnd, setSafeEnd] = useState(0);
   // A zero-height sibling measures the real lower safe edge even on devices
   // with no home indicator. Extend the keyboard-avoiding frame itself, so the
@@ -274,7 +271,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
       <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
       <KeyboardAvoidingView style={{ flex: 1, marginBottom: -extra }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <InboxInset.Provider value={Platform.OS === 'ios' ? setDocked : null}>
-          <DragWindowInset.Provider value={titleBar}>{content}</DragWindowInset.Provider>
+          {content}
           {ready && !session && !reviewMode ? <DetachedRecordingStatus dark={dark} /> : null}
         </InboxInset.Provider>
       </KeyboardAvoidingView>

@@ -1,6 +1,9 @@
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
-import { TaskItem, TaskList } from '@tiptap/extension-list';
+import { checklistItem, editorChecklist } from './task-items';
+import { attachmentBlock, fileInput } from './file-block';
+import { taskLists } from './task-board';
+import type { NoteAction } from './note-context';
 import Placeholder from '@tiptap/extension-placeholder';
 import { BlockDocument, inboxHint } from './blocks';
 import { TextSelection } from '@tiptap/pm/state';
@@ -128,28 +131,37 @@ function explainLimit() {
   window.clearTimeout(warningTimer);
   warningTimer = window.setTimeout(() => warning.remove(), 6500);
 }
+const noteCommand = (action: NoteAction) => {
+  if (active && !readOnly && !options.embedded) send({ type: 'note-action', documentToken, ...action });
+};
 let controls: EditorControls | undefined;
 const editor = new Editor({
   element: document.getElementById('editor')!,
-  content: window.__DOOMPILE_DOCUMENT__ ?? createBlockDocument(),
+  content: editorChecklist(window.__DOOMPILE_DOCUMENT__ ?? createBlockDocument()),
   extensions: [
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true } }),
-    TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }),
+    taskLists(noteCommand), checklistItem(noteCommand),
     BlockDocument.configure({
       onLimit: explainLimit,
       onProtect: () => { document.getElementById('indent-feedback')!.textContent = inboxHint; },
     }),
     Meeting, Audio, MeetingLink, NoteLink, Photo, MediaClipboard, PlainLinks,
-    ...(!options.embedded ? [noteView(action => {
-      if (active && !readOnly) send({ type: 'note-action', documentToken, ...action });
-    })] : []),
+    attachmentBlock(noteCommand),
+    ...(!options.embedded ? [noteView(noteCommand)] : []),
+    ...(!options.embedded && !readOnly && !options.collapseDraft ? [fileInput(noteCommand)] : []),
     Placeholder.configure({
-      includeChildren: true,
+      includeChildren: false,
+      showOnlyCurrent: false,
       // A retained native editor can load while inactive (e.g. a background tab).
       // Build decorations then too: setEditable alone does not rebuild the
       // placeholder plugin's cached state. Read-only versions keep them hidden.
       showOnlyWhenEditable: readOnly,
-      placeholder: ({ editor, node, pos }) => options.placeholder ?? (node.type.name === 'heading' && node.attrs.level === 1 && pos === 0 ? (editor.isEmpty ? 'Начни с мысли…' : '') : 'Текст или / для команд'),
+      placeholder: ({ editor, node, pos }) => {
+        const { doc } = editor.state;
+        const title = doc.firstChild?.type.name === 'heading' && doc.firstChild.attrs.level === 1;
+        if (title && editor.isEmpty) return pos === 0 ? options.placeholder ?? 'Начни с мысли…' : '';
+        return pos + node.nodeSize === doc.content.size ? options.placeholder ?? 'Текст или / для команд' : '';
+      },
     }),
   ],
   autofocus: false,
@@ -242,6 +254,7 @@ function setActive(next: boolean) {
   }
   // Changing interaction leaves the document, selection and undo history intact.
   editor.setEditable(!readOnly && active, false);
+  if (active && !readOnly) window.dispatchEvent(new Event('doompile-editor-resumed'));
   if (resume && document.activeElement === document.body) editor.view.focus();
 }
 window.addEventListener('message', event => {

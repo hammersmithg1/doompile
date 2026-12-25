@@ -1,8 +1,8 @@
+import { Pressable } from "./Ui";
 import type { ReactNode } from "react";
 import {
   ActivityIndicator,
   Image,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,

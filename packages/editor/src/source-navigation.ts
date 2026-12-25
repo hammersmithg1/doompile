@@ -17,15 +17,24 @@ export function installSourceNavigation(editor: Editor, active: () => boolean, o
     if (!Array.isArray(target.path) || !target.path.length || target.path.length > 40) return;
     let node = editor.state.doc;
     let pos = -1;
+    let card: HTMLElement | null = null;
     for (const index of target.path) {
       if (!Number.isInteger(index) || index < 0 || index >= node.childCount) return;
+      if (!card && node.type.name === 'taskList' && node.attrs.board) {
+        const board = editor.view.nodeDOM(pos);
+        if (board instanceof HTMLElement) card = board.querySelector<HTMLElement>('[data-item-index="' + index + '"]');
+      }
       pos++;
       for (let i = 0; i < index; i++) pos += node.child(i).nodeSize;
       node = node.child(index);
     }
-    const block = editor.view.nodeDOM(pos);
+    const block = card ?? editor.view.nodeDOM(pos);
     if (!(block instanceof HTMLElement)) return;
     const element = node.type.name === 'taskItem' ? block.querySelector('p') || block : block;
+    if (card) {
+      const strip = card.closest<HTMLElement>('.note-lanes');
+      if (strip) strip.scrollLeft += card.getBoundingClientRect().left - strip.getBoundingClientRect().left - 9;
+    }
     const rect = element.getBoundingClientRect();
     if (!rect.height) return;
     last = target.key;

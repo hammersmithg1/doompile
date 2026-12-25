@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   ActivityIndicator, AppState, Linking, NativeEventEmitter, NativeModules,
-  Platform, Pressable, StyleSheet, Switch, Text, View,
+  Platform, StyleSheet, Switch, Text, View,
 } from "react-native";
 import { Action, controls, Sheet } from "./Controls";
 import { SettingsRow } from "./SettingsRow";
-import { Icon } from "./Ui";
+import { Pressable, Icon } from "./Ui";
 import type { AppColors } from "./theme";
 import type { NotesRepository } from "./repository";
 import type { DailySessionStore } from "./drafts";

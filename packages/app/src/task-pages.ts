@@ -4,6 +4,7 @@ import { webLink } from "../../editor/src/external-links";
 import { uuidPattern, validDateKey } from "./daily";
 import type { Task, TaskPatch } from "./library";
 import type { Note } from "./model";
+import { validRank } from "./board-order";
 
 export const taskStates = {
   todo: "К выполнению",
@@ -40,6 +41,7 @@ export function pageTask(note: Note): Task | undefined {
     pageId: note.id,
     path: "",
     status: attrs.taskStatus,
+    ...(validRank(attrs.boardRank) && { boardRank: attrs.boardRank }),
     text: note.title.trim() || "Без названия",
     checked: attrs.taskStatus === "done",
     pinned: attrs.taskPinned === true,
@@ -88,6 +90,7 @@ export function pageChanges(note: Note, patch: TaskPatch): JSONContent | null {
   if (
     !task ||
     (patch.date && !validDateKey(patch.date)) ||
+    (patch.boardRank !== undefined && !validRank(patch.boardRank)) ||
     (patch.sourceUrl && !webLink(patch.sourceUrl)) ||
     (patch.status && !taskStatus(patch.status))
   )
@@ -96,6 +99,7 @@ export function pageChanges(note: Note, patch: TaskPatch): JSONContent | null {
   const attrs = {
     ...doc.attrs,
     taskStatus: statusAfter(task, patch),
+    ...(patch.boardRank && { boardRank: patch.boardRank }),
     taskDeadline: patch.date !== undefined ? patch.date : task.date,
     taskPinned: patch.pinned ?? task.pinned,
     taskUrl: patch.sourceUrl !== undefined ? patch.sourceUrl || null : (task.sourceUrl ?? null),

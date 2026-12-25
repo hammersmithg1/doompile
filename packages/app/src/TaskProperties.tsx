@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Keyboard, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Keyboard, Platform, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Action, DialogActions, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import { LinkChoices } from "./LinkChoices";
 import { PersonPicker } from "./People";
@@ -8,7 +8,7 @@ import { assignedField, isPerson } from "./person-model";
 import { dayLabel, sourceLabel, type OpenSource, type Task, type TaskPatch } from "./library";
 import { addDays, localDateKey } from "./daily";
 import { taskStates, type TaskStatus } from "./task-pages";
-import { haptic, Icon, useDesktop, useHover, webA11y } from "./Ui";
+import { Pressable, haptic, Icon, useDesktop, useHover, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import type { NotesRepository } from "./repository";
 import { webLink } from "../../editor/src/external-links";
@@ -402,9 +402,10 @@ export function TaskContext({
   onOpen: OpenSource;
 }) {
   const [editing, setEditing] = useState<Task>();
+  const desktop = useDesktop();
   const overdue = task.date && task.date < localDateKey() && !task.checked;
   return (
-    <View testID="task-properties" style={[styles.context, { borderColor: colors.line }]}>
+    <View testID="task-properties" style={[styles.context, desktop && { paddingHorizontal: 40 }]}>
       <Pressable
         testID="task-properties-edit"
         accessibilityRole="button"
@@ -499,7 +500,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     paddingHorizontal: 18,
     columnGap: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   status: {
     flexDirection: "row",

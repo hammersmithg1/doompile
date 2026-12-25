@@ -10,7 +10,10 @@ import { validSchedule } from "../../../../packages/app/src/agenda";
 import { dataDirectory } from "./identity";
 import { RequestError } from "./http";
 import { webLink } from "../../../../packages/editor/src/external-links";
+import { validActivity, type ActivityEntry } from "../../../../packages/app/src/activity";
+import { validAttachment } from "../../../../packages/editor/src/attachments";
 import { taskStatus } from "../../../../packages/app/src/task-pages";
+import { validRank } from "../../../../packages/app/src/board-order";
 import { validChecklistArchive } from "../../../../packages/app/src/task-trash";
 import { validProperties, type NoteProperty } from "../../../../packages/app/src/properties";
 import { documentTitle, documentPreview, isBlockDocument, metadataFields, pageFields, maxDocumentDepth, maxDocumentNodes } from "../../../../packages/editor/src/content";
@@ -18,18 +21,21 @@ import { documentTitle, documentPreview, isBlockDocument, metadataFields, pageFi
 /** Desktop, web and iOS before protocol 2.1 bind their user ID but omit
  * a protocol. Raw JSON tools do not load documents in a Tiptap editor.
  * This is a compatibility check only. Authorisation always happens in api(). */
-type Legacy = boolean | "2.1" | "2.2" | "2.3";
+type Legacy = boolean | "2.1" | "2.2" | "2.3" | "2.4";
 export function legacyEditor(request: Request): Legacy {
   const version = request.headers.get("X-Doompile-API-Version");
   if (!request.headers.has("X-Doompile-User-ID") || version === noteApiVersion) return false;
-  return version === "2.1" || version === "2.2" || version === "2.3" ? version : true;
+  return version === "2.1" || version === "2.2" || version === "2.3" || version === "2.4" ? version : true;
 }
 
 function requiresUpgrade(node: Note["content"], legacy: Legacy): boolean {
-  if (node.type === "doc" && node.attrs?.trashKind === "checklist") return true;
-  if (legacy === "2.3") return false;
-  if (node.type === "doc" && (node.attrs?.properties?.length || node.attrs?.person)) return true;
-  if (legacy === "2.2") return false;
+  if (node.type === "attachment" || node.type === "doc" && (node.attrs?.activity?.length || node.attrs?.boardRank) ||
+      node.type === "taskItem" && node.attrs?.checkOnly ||
+      node.type === "taskList" && node.attrs?.board != null) return true;
+  if (legacy !== "2.4" && node.type === "doc" && node.attrs?.trashKind === "checklist") return true;
+  if (legacy !== "2.4" && legacy !== "2.3" && node.type === "doc" && (node.attrs?.properties?.length || node.attrs?.person)) return true;
+  if (legacy === "2.4" || legacy === "2.3" || legacy === "2.2")
+    return node.content?.some((child) => requiresUpgrade(child, legacy)) ?? false;
   if (node.type === "doc" && (node.attrs?.trashedAt || pageFields.some(field => node.attrs?.[field] != null))) return true;
   if (node.type === "taskItem" && node.attrs?.inProgress) return true;
   if (node.type === "audio" && node.attrs?.waveform) return true;
@@ -50,19 +56,21 @@ export function checkLegacyDocument(note: Note, legacy: Legacy = true) {
 export type DocumentNode = {
   type: string;
   text?: string;
-  attrs?: Record<string, string | number | boolean | null | NoteProperty[]>;
+  attrs?: Record<string, string | number | boolean | null | NoteProperty[] | ActivityEntry[]>;
   marks?: { type: string; attrs?: Record<string, string | number | boolean | null> }[];
   content?: DocumentNode[];
 };
 export type { Note } from "../../../../packages/app/src/model";
 export const noteID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const nodeTypes = new Set(["doc", "paragraph", "text", "heading", "bulletList", "orderedList", "listItem", "blockquote", "codeBlock", "hardBreak", "horizontalRule", "taskList", "taskItem", "meeting", "audio", "meetingLink", "noteLink", "photo"]);
+const nodeTypes = new Set(["doc", "paragraph", "text", "heading", "bulletList", "orderedList", "listItem", "blockquote", "codeBlock", "hardBreak", "horizontalRule", "taskList", "taskItem", "meeting", "audio", "meetingLink", "noteLink", "photo", "attachment"]);
 const markTypes = new Set(["bold", "italic", "underline", "strike", "code", "link"]);
 const timestamp = (value: unknown): value is string => typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value));
 function attributes(value: unknown, owner?: string): value is DocumentNode["attrs"] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   return Object.entries(value).every(([key, entry]) => {
+    if (key === "activity") return !!owner && validActivity(entry);
     if (key === "properties") return !!owner && validProperties(entry, owner);
+    if (key === "boardRank") return !!owner && validRank(entry);
     if (key === "treeOrder") return !!owner && (entry === null || (typeof entry === "number" && Number.isFinite(entry)));
     if (key === "person") return !!owner && typeof entry === "boolean";
     return key.length < 100 && !["__proto__", "constructor", "prototype"].includes(key) &&
@@ -123,14 +131,21 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
     if (node.type === "audio" && metadata?.waveform != null && (typeof metadata.waveform !== "string" || !/^[a-f0-9]{36}$/.test(metadata.waveform))) {
       throw new RequestError("Некорректная форма аудиосигнала.");
     }
+    if (node.type === "taskList" && metadata?.board != null && typeof metadata.board !== "boolean")
+      throw new RequestError("Некорректный вид списка.");
     if (node.type === "taskItem" && metadata) {
-      if ((metadata.taskId != null && (typeof metadata.taskId !== "string" || !noteID.test(metadata.taskId))) ||
+      if ((metadata.checkOnly != null && typeof metadata.checkOnly !== "boolean") ||
+          (metadata.taskId != null && (typeof metadata.taskId !== "string" || !noteID.test(metadata.taskId))) ||
           (metadata.dueDate != null && metadata.dueDate !== "" && !validDateKey(metadata.dueDate)) ||
           (metadata.inProgress != null && typeof metadata.inProgress !== "boolean") ||
           (metadata.priority != null && typeof metadata.priority !== "boolean")) {
         throw new RequestError("Проверь срок и приоритет задачи.");
       }
     }
+    if (node.type === "attachment" && (!validAttachment(metadata) || metadata.photo !== undefined ||
+        Object.keys(metadata).some(key => !["name", "size", "fileId", "indent"].includes(key)) ||
+        (Array.isArray(node.content) && node.content.length)))
+      throw new RequestError("Некорректные данные вложения.");
     if (node.type === "photo") {
       const photo = node.attrs as DocumentNode["attrs"];
       if (!photo || typeof photo.photoId !== "string" || !noteID.test(photo.photoId) ||
@@ -243,10 +258,12 @@ export class Notes {
     if (!this.get(note.id)) throw new RequestError("Заметка не найдена.", 404);
     return this.record(note, "edit", id);
   }
-  save(incoming: Omit<Note, "revision">, baseRevision: number, suppliedBase?: Note, legacy: Legacy = false): { ok: true; note: Note } {
+  save(incoming: Omit<Note, "revision">, baseRevision: number, suppliedBase?: Note, legacy: Legacy = false, options?: { exact: boolean }): { ok: true; note: Note } {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const current = this.get(incoming.id);
+      if (options?.exact && current?.revision !== baseRevision)
+        throw new RequestError("Задача изменилась. Повтори запрос.", 409);
       if (current && legacy) checkLegacyDocument(current, legacy);
       if (current) this.record(current);
       const draft: Note = { ...incoming, createdAt: current?.createdAt ?? incoming.createdAt, revision: baseRevision };

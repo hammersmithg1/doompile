@@ -1,9 +1,9 @@
 import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Animated, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Animated, Platform, StyleSheet, Text, View } from "react-native";
 import { addDays, dateFromKey, localDateKey } from "./daily";
 import type { AppColors } from "./theme";
 import { useHorizontalDrag } from "./horizontal";
-import { haptic, webA11y } from "./Ui";
+import { Pressable, haptic, webA11y } from "./Ui";
 
 const labels = ["ВС", "ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ"];
 const format = new Intl.DateTimeFormat("ru", { weekday: "long", day: "numeric", month: "long", year: "numeric" });

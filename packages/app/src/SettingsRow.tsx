@@ -1,7 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Platform, StyleSheet, Text, View } from "react-native";
 import tokens from "../../design/tokens.json";
-import { Icon, useDesktop, useHover, webA11y } from "./Ui";
+import { Pressable, Icon, useDesktop, useHover, webA11y } from "./Ui";
 import { desktopPanel, type AppColors } from "./theme";
 
 const tiles = tokens.settings;

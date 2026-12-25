@@ -1,6 +1,8 @@
 import { maxDocumentDepth, maxDocumentNodes } from "../../editor/src/content";
 import { uuid, type Note } from "./model";
 import { equal, mergeNotes } from "./merge";
+import { validActivity } from "./activity";
+import { validRank } from "./board-order";
 import { validProperties } from "./properties";
 import { checkpoint, mergeHistory, type CachedVersion } from "./history";
 
@@ -64,9 +66,11 @@ export function validNote(value: unknown): value is Note {
     Boolean(
       note.content &&
       note.content.type === "doc" &&
+      (note.content.attrs?.boardRank === undefined || validRank(note.content.attrs.boardRank)) &&
       (note.content.attrs?.treeOrder == null || Number.isFinite(note.content.attrs.treeOrder)) &&
       (note.content.attrs?.person === undefined || typeof note.content.attrs.person === "boolean") &&
       (note.content.attrs?.properties === undefined || validProperties(note.content.attrs.properties, note.id)) &&
+      (note.content.attrs?.activity === undefined || validActivity(note.content.attrs.activity)) &&
       validDocument(note.content),
     ) &&
     Number.isSafeInteger(note.revision) &&

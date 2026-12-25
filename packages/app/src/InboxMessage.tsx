@@ -1,7 +1,6 @@
 import { memo, useRef, useState } from "react";
 import {
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -10,7 +9,7 @@ import {
 import { PhotoPreview } from "./PhotoViews";
 import { SwipeActions } from "./SwipeActions";
 import { useHorizontalDrag, type DragPoint } from "./horizontal";
-import { Icon, useDesktop, useHover } from "./Ui";
+import { Pressable, Icon, useDesktop, useHover } from "./Ui";
 import type { DailyCapture } from "./daily";
 import { deliveryIcons, deliveryLabels, type Delivery } from "./delivery";
 import type { Photos } from "./photos";

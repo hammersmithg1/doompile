@@ -13,7 +13,16 @@
 .block-menu{width:306px;display:flex;flex-direction:column}.menu-heading{display:flex;justify-content:space-between;align-items:center;padding:12px 13px 9px;font-size:11px;font-weight:600;color:var(--muted);flex:none}.menu-heading span{font-weight:400;font-size:10px}#block-options{padding:0 5px 5px;overflow-y:auto;min-height:0;overscroll-behavior:contain;max-height:352px}#block-options button{display:flex;align-items:center;gap:11px;width:100%;text-align:left;background:transparent;border:0;border-radius:6px;padding:7px 8px;min-height:49px}#block-options button[data-selected=true],#block-options button:hover{background:var(--tool)}.command-icon{display:flex;align-items:center;justify-content:center;width:32px;height:32px;flex:none;background:var(--surface);border:1px solid var(--line);border-radius:5px;font-size:16px;font-weight:550}.command-copy{display:flex;flex-direction:column;gap:3px;min-width:0;font-size:13px;line-height:1.2}.command-copy small{font-size:10px;color:var(--muted);line-height:1.35}.menu-footer{padding:9px 13px;border-top:1px solid var(--line);color:var(--muted);font-size:10px;flex:none}.menu-action-start{margin-top:6px}.danger .command-copy>span{color:var(--danger)}.no-commands{font-size:13px;color:var(--muted);padding:8px 10px 14px}
 #indent-feedback{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none}
 .inbox-hint{margin:0;padding:8px 10px 6px;font-size:13px;line-height:1.35;color:var(--muted)}
-.block-drop{position:absolute;left:28px;right:20px;height:2px;border-radius:2px;pointer-events:none;background:var(--accent);z-index:4}
+.block-drop { position:absolute; border:1px dashed var(--accent); border-radius:8px;
+  pointer-events:none; background:var(--lime); opacity:.52; z-index:4 }
+.block-lift { position:fixed; z-index:40; pointer-events:none; padding:5px 10px; border-radius:9px;
+  max-height:42vh; overflow:hidden; background:var(--surface); box-shadow:var(--shadow);
+  outline:1px solid var(--line); overflow-wrap:anywhere; will-change:transform }
+.block-lift li { list-style:none }
+.block-lift li > label { margin-right:10px }
+.block-lift :is(p,ul,ol) { margin:0 }
+:root[data-lifting] * { cursor:grabbing!important }
+:root[data-lifting] :is(.block-add,.block-handle:not([data-dragging])) { visibility:hidden }
 #block-options{touch-action:pan-y}#block-options button:disabled{opacity:.42;cursor:default}
 .tiptap p.inbox-message{border-inline-start:2px solid var(--line);padding-left:9px}
 #mention-person{min-height:44px;padding:0 14px;cursor:pointer;font-size:15px;color:var(--text)}
@@ -191,43 +200,13 @@
 /* The host selects the input mode. A Mac editor can be just 420px wide
    beside a sidebar, while a touch editor often has much more room. */
 :root[data-desktop=true][data-theme=light] { --background: var(--surface) }
-:root[data-desktop=true] #editor-toolbar {
-  order:-1;
-  width:100%;
-  max-width:none;
-  min-height:40px;
-  height:40px;
-  padding:0 12px;
-  border-bottom:1px solid var(--line);
-}
-:root[data-desktop=true] #editor-toolbar .toolbar-actions {
-  max-width:820px;
-  margin:auto;
-  padding:0 8px;
-  justify-content:flex-start;
-  gap:4px;
-}
-:root[data-desktop=true] #editor-toolbar .toolbar-actions button {
-  flex:0 0 auto;
-  width:auto;
-  min-width:30px;
-  max-width:none;
-  height:30px;
-  padding:0 7px;
-  gap:6px;
-  border-radius:6px;
-  font-size:13px;
-  color:var(--text);
-}
-:root[data-desktop=true] #editor-toolbar .toolbar-actions button svg { width:16px; height:16px }
-:root[data-desktop=true] #editor-toolbar .type-icon { font-size:16px }
-:root[data-desktop=true] #editor-toolbar .circle-icon,
-:root[data-desktop=true] #editor-toolbar .check-icon { padding:1px; border-width:1.5px }
-:root[data-desktop=true] #editor-toolbar .toolbar-actions :is(.check-icon,.circle-icon) svg { width:11px; height:11px }
-:root[data-desktop=true] #editor-toolbar > .toolbar-divider,
-:root[data-desktop=true] #editor-toolbar [data-editor-action=keyboard] { display:none }
-:root[data-desktop=true] #editor-toolbar .toolbar-actions .toolbar-divider { margin:0 4px; height:14px }
-:root[data-desktop=true] #editor-toolbar .toolbar-actions .toolbar-divider:nth-last-child(4) { margin-left:auto }
+:root[data-desktop=true] #editor-toolbar { display:none }
+:root[data-desktop=true][data-embedded=false][data-readonly=false] .tiptap { padding-left:64px; padding-top:34px }
+.block-add { position:absolute; border:0; border-radius:5px; background:transparent; color:var(--muted);
+  cursor:pointer; padding:0; display:grid; place-items:center; width:25px; height:30px; opacity:0 }
+.block-add svg { width:17px; height:17px }
+.block-add[data-active=true] { opacity:.64 }
+.block-add:hover,.block-add:focus-visible { opacity:1; background:var(--tool); color:var(--text) }
 :root[data-desktop=true] .selection-tools button { min-width:31px; height:30px }
 :root[data-desktop=true] .block-handle { cursor:grab; min-height:0; height:30px }
 :root[data-desktop=true] .block-handle[data-dragging=true] { cursor:grabbing }
@@ -244,9 +223,122 @@
   mask-image: var(--preview-mask, none);
 }
 :root[data-embedded=true] .tiptap > p.is-empty:not(:only-child)::before { content:none }
-@media(min-width:555px) {
-  :root[data-desktop=true] #editor-toolbar [data-editor-action=insert]::after { content:"Блок" }
-  :root[data-desktop=true] #editor-toolbar [data-editor-action=format]::after { content:"Текст" }
-  :root[data-desktop=true] #editor-toolbar [data-editor-action=task]::after { content:"Чек-лист" }
-  :root[data-desktop=true] #editor-toolbar [data-editor-action=meeting]::after { content:"Встреча" }
+
+
+/* Checks stay ordinary editable list items. Only tracked tasks have a
+   round status, an open action and an expandable branch. */
+.tiptap ul[data-type=taskList] > li { position:relative; gap:7px }
+.tiptap li > div > p { position:relative }
+.tiptap li.inline-task > div > p:first-of-type { font-weight:520 }
+.tiptap li.inline-task > label input { appearance:none; border:1.6px solid var(--muted); border-radius:50%; display:grid; place-items:center }
+.tiptap li.inline-task[data-status=doing] > label input { border-color:var(--link); background:linear-gradient(to right,var(--link) 50%,transparent 50%); box-shadow:inset 0 0 0 2px var(--surface) }
+.tiptap li.inline-task > label input:checked { background:var(--accent); border-color:var(--accent) }
+.tiptap li.inline-task > label input:checked::after { content:""; width:4px; height:8px; border:solid var(--surface); border-width:0 2px 2px 0; transform:translateY(-1px) rotate(45deg) }
+.task-link,.task-promote,.task-disclosure,.task-log { display:inline-flex; align-items:center; justify-content:center;
+  color:var(--accent); background:transparent; border:0; border-radius:6px; min-width:25px; padding:2px 4px;
+  height:24px; font-size:12px; font-weight:550; gap:4px; vertical-align:middle; white-space:nowrap; user-select:none }
+.task-link,.task-promote { margin-inline:3px; vertical-align:-4px }
+.task-link svg,.task-promote svg,.task-disclosure svg,.task-log svg { width:16px; height:16px; stroke-width:2 }
+.task-link:hover,.task-link:focus-visible,.task-promote:hover,.task-log:hover { background:var(--lime) }
+.task-promote { color:var(--muted); opacity:0 }
+.tiptap p:hover > .task-promote,.task-promote:focus-visible { opacity:1 }
+.task-disclosure { flex:none; margin:2px 0 0 -3px; min-width:23px; color:var(--muted) }
+.tiptap li.inline-task:has(>div>.task-disclosure)>div { padding-left:19px; position:relative }
+.task-disclosure { position:absolute; left:-2px; padding:0 }
+.task-disclosure:hover,.task-disclosure:focus-visible { background:var(--tool); color:var(--text) }
+.task-disclosure[aria-expanded=true] svg { transform:rotate(90deg) }
+.tiptap li.task-folded > div > :not(.task-disclosure,p:first-of-type) { display:none }
+.tiptap .inline-task > div > ul,.task-summary { border-inline-start:1px solid var(--line); padding-inline-start:12px; margin:2px 0 8px }
+.tiptap .inline-task > div > ul[data-type=taskList] { padding-left:10px }
+.task-preview { font-size:.88em; line-height:1.5; color:var(--muted); margin:4px 0 }
+.task-subrow { display:flex; align-items:baseline; gap:8px }
+.task-subrow input { cursor:pointer; accent-color:var(--accent) }
+.task-subrow button { background:none; border:0; text-align:left; font-size:.95em; color:var(--text); padding:3px }
+.task-subrow input:checked + button { text-decoration:line-through; color:var(--muted) }
+.task-subrow button:hover { color:var(--link) }
+.task-log { margin:2px 0 0 -4px; color:var(--muted) }
+:root[data-desktop=false] .task-promote { display:none }
+:root[data-desktop=false] .tiptap li.inline-task > div > p:has(> .task-link) { position:relative; padding-right:34px }
+:root[data-desktop=false] .tiptap li.inline-task > div > p:has(> .task-link[data-due]) { padding-right:74px }
+:root[data-desktop=false] .task-link { position:absolute; right:0; top:0; min-width:32px; height:30px; margin:0 }
+:root[data-desktop=false] .task-disclosure::after,:root[data-desktop=false] .task-link::after { content:""; position:absolute; width:34px; height:36px }
+
+/* Boards and their list views share a switch. A narrow surface scrolls
+   horizontally inside the block and the page remains the vertical scroller. */
+.task-view { display:flex; align-items:center; gap:5px; border-bottom:1px solid var(--line); margin-bottom:13px }
+.task-view button,.lane-heading button { background:transparent; color:var(--muted); border:0; display:flex;
+  align-items:center; gap:7px; font-size:14px; font-weight:520; padding:7px 10px 9px; line-height:20px; position:relative }
+.task-view svg,.lane-heading svg,.note-card-grip svg { width:16px; height:16px; flex:none }
+.task-view button:hover,.lane-heading button:hover { color:var(--text) }
+.task-view button:disabled { color:var(--text); cursor:default; opacity:1 }
+.task-view button:disabled::after { content:""; position:absolute; left:6px; right:6px; bottom:-1px; border-bottom:2px solid var(--accent) }
+.note-board,.board-list { margin:16px 0 22px; white-space:normal }
+.note-board { user-select:none; -webkit-user-select:none }
+.note-board.ProseMirror-selectednode { outline:2px solid var(--accent); outline-offset:3px; border-radius:10px }
+.note-lanes { overflow:auto hidden; display:flex; align-items:stretch; gap:11px; padding:0 1px 8px;
+  overscroll-behavior-x:contain; scrollbar-width:thin; scroll-snap-type:x proximity }
+.note-lanes[data-drag] { scroll-snap-type:none; cursor:grabbing }
+.note-lane { display:flex; flex-direction:column; gap:8px; background:var(--tool); border-radius:12px;
+  padding:7px 8px 12px; flex:1 0 205px; min-width:0; min-height:144px; scroll-snap-align:start }
+.lane-heading { display:flex; align-items:center; gap:6px; line-height:18px; font-weight:600; padding-left:5px; font-size:14px }
+.lane-heading::before { content:""; border-radius:50%; width:8px; height:8px; background:var(--muted) }
+[data-status=doing] > .lane-heading::before { background:var(--link) }
+[data-status=done] > .lane-heading::before { background:var(--accent) }
+.lane-heading button { margin-left:auto; padding:7px; border-radius:6px }
+.lane-heading button:hover { background:var(--surface) }
+.lane-count { font-weight:400; color:var(--muted); font-size:13px }
+.note-card,.note-card-entry { background:var(--surface); border:1px solid var(--line); border-radius:9px; padding:11px;
+  box-shadow:0 1px 2px #15142009; white-space:normal; display:flex; flex-direction:column; gap:12px;
+  width:100%; min-width:0; cursor:grab; line-height:1.42; font-size:14px }
+.note-card:hover { border-color:var(--muted) }
+.note-card-title { background:transparent; border:0; text-align:left; padding:0; margin:0; font-size:inherit;
+  font-weight:550; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:5; -webkit-box-orient:vertical; overflow:hidden }
+.note-card-title:hover { color:var(--accent) }
+.note-card-footer { display:flex; align-items:center; gap:6px; color:var(--muted); font-size:12px }
+.note-card-state { position:relative; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-weight:500; cursor:pointer; background:var(--tool); padding:2px 6px; border-radius:6px }
+[data-status=doing] .note-card-state { color:var(--link) }
+[data-status=done] .note-card-state { background:var(--lime); color:var(--accent) }
+.note-card-state select { position:absolute; inset:0; opacity:0; width:100%; cursor:pointer }
+.note-card-state:focus-within { outline:2px solid var(--accent) }
+.note-card-grip { margin:-5px -5px -5px auto; padding:5px 2px; display:flex; touch-action:none }
+.card-compose { display:flex; background:var(--surface); align-items:center; box-shadow:inset 0 0 0 1px var(--accent);
+  gap:1px; border-radius:9px; padding:3px }
+.card-compose button { width:28px; height:36px; border:0; border-radius:7px; color:var(--muted);
+  padding:0; display:grid; place-items:center; background:none }
+.card-compose button:hover { background:var(--tool) }
+.card-compose button:first-of-type { color:var(--accent) }
+.card-compose svg { width:18px; height:18px }
+.note-card-entry { cursor:text; box-shadow:none; border:none; outline:none; padding:6px; flex:1; font-size:16px }
+.note-card-grip { cursor:grab }
+.note-card-title { cursor:grab }
+.note-card-title:active { cursor:grabbing }
+@media (pointer:coarse) {
+  .card-compose button { width:40px; height:44px }
+  .lane-heading button { min-width:44px; height:44px; justify-content:center }
+  .note-card-state { font-size:13px; padding:6px 9px }
+  .note-card-grip { padding:9px 6px 9px 12px }
 }
+.note-card.lifted { display:none }
+.card-gap { border-radius:9px; background:var(--selection); border:1px dashed var(--accent) }
+.board-lift { pointer-events:none; position:fixed; z-index:40; left:0; top:0; box-shadow:var(--shadow); cursor:grabbing; border-color:var(--accent) }
+:root[data-desktop=false] .note-board { margin-inline:-24px -8px }
+:root[data-desktop=false] .note-lane { flex-basis:min(82%,280px); padding:6px 10px 12px }
+:root[data-desktop=false] .task-view button,:root[data-desktop=false] .lane-heading button { min-height:44px }
+:root[data-desktop=false] .note-card,:root[data-desktop=false] .note-card-entry { font-size:16px }
+:root[data-desktop=false] .note-card-grip { padding:12px; margin:-9px -10px -9px auto }
+:root[data-desktop=false] .note-card-state { padding:6px 9px; font-size:13px }
+@media (min-width:870px) {
+  :root[data-desktop=true] .editor-stage:has(.note-board) { max-width:1100px }
+}
+
+.attachment { display:flex; margin:9px 0; max-width:100%; overflow-wrap:anywhere }
+.attachment button { display:flex; gap:10px; align-items:center; min-height:44px; padding:9px 12px; max-width:100%;
+  text-align:left; font-size:15px; border:1px solid var(--line); background:var(--surface); border-radius:9px; color:var(--text) }
+.attachment button:hover { background:var(--tool) }
+.attachment button svg { width:18px; height:18px; flex:none; color:var(--muted) }
+.attachment button > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.attachment button > small { flex:none; color:var(--muted) }
+.attachment.ProseMirror-selectednode button { outline:2px solid var(--accent) }
+.attachment-drop { pointer-events:none; position:fixed; z-index:12; left:8%; width:84%; color:var(--accent); font-weight:550;
+  padding:7px; border-top:2px solid var(--accent); background:var(--lime); border-radius:4px; font-size:13px }

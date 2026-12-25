@@ -106,7 +106,7 @@ export function dailyTasks(
 ): DailyTask[] {
   const tasks: DailyTask[] = [];
   function visit(node: JSONContent, path: number[]) {
-    if (node.type === "taskItem") {
+    if (node.type === "taskItem" && !node.attrs?.checkOnly) {
       const ownContent = {
         ...node,
         content: (node.content ?? []).filter(

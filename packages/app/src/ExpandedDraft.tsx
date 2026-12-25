@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Image, Platform, Pressable, Text, View } from "react-native";
+import { Image, Platform, Text, View } from "react-native";
 import { Action, DialogActions, Sheet } from "./Controls";
 import { draftDocument, updateDraft, type DailySessionStore } from "./drafts";
 import { newNote } from "./model";
 import type { EditorMediaAction } from "./recording-types";
 import type { RecordingController } from "./recordings";
 import type { AppColors } from "./theme";
-import { IconButton } from "./Ui";
+import { Pressable, IconButton } from "./Ui";
 import type { EditorProps } from "./Workspace";
 
 /** The same editor, backed only by this account's per-day draft store.

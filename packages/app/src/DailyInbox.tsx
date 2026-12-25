@@ -18,7 +18,6 @@ import {
   Image,
   PanResponder,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -65,7 +64,7 @@ import type { InboxCommand } from "./reminders";
 import { cancelPhotoChoice, choosePhoto, pastedMacPhoto } from "./PhotoViews";
 import type { NotesRepository } from "./repository";
 import { desktopCanvas, desktopPanel, type AppColors } from "./theme";
-import { commandKey, DismissPopover, dismissArea, haptic, Icon, IconButton, Rule, useListAction, webA11y } from "./Ui";
+import { Pressable, commandKey, DismissPopover, dismissArea, haptic, Icon, IconButton, Rule, useListAction, webA11y } from "./Ui";
 import { hasTransport, RecordingMicrophone, VoiceRecordingHint } from "./RecordingControls";
 import type { RecordingController, RecordingSnapshot } from "./recordings";
 import { InboxMessage, type MessageAction } from "./InboxMessage";

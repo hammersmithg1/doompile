@@ -6,8 +6,8 @@ export function documentKey(content: JSONContent): string {
   const canonical = (node: JSONContent): JSONContent => {
     const result = { ...node };
     const attrs = Object.fromEntries(Object.entries(node.attrs ?? {}).filter(([key, value]) => {
-      if (['dailyDate', 'parentId', 'captureId', 'capturedAt', 'taskId', 'dueDate', 'waveform', ...metadataFields].includes(key) && value === null) return false;
-      if (['favorite', 'dailyTasks', 'priority', 'inProgress'].includes(key) && value === false || key === 'indent' && value === 0) return false;
+      if (['dailyDate', 'parentId', 'captureId', 'capturedAt', 'taskId', 'board', 'dueDate', 'waveform', ...metadataFields].includes(key) && value === null) return false;
+      if (['favorite', 'dailyTasks', 'checkOnly', 'priority', 'inProgress'].includes(key) && value === false || key === 'indent' && value === 0) return false;
       if (['meeting', 'audio', 'meetingLink', 'noteLink'].includes(node.type ?? '')) {
         if (['id', 'audioId', 'startedAt'].includes(key) && value === null || key === 'durationMs' && value === 0) return false;
         if (node.type !== 'audio' && key === 'title' && value === 'Встреча' || node.type === 'meeting' && key === 'status' && value === 'ready') return false;

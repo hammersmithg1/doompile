@@ -1,9 +1,27 @@
-import { createContext, createElement, memo, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
-import { Image, Platform, Pressable, StyleSheet, Text, View, NativeModules, type GestureResponderEvent, type ViewStyle } from "react-native";
+import { createContext, createElement, forwardRef, memo, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
+import { Image, Platform, Pressable as NativePressable, type PressableProps, StyleSheet, Text, View, NativeModules, type GestureResponderEvent, type ViewStyle } from "react-native";
 import iconRegistry from "../../design/icons.json";
 type IconName = keyof typeof iconRegistry.icons;
 const iconNodes = iconRegistry.icons;
 import type { AppColors } from "./theme";
+
+// AppKit does not infer a hand cursor from the accessibility role. Style
+// the actual hit target, also for icon-only buttons. Resizers and draggable
+// rows can supply their more specific cursors in the regular style prop.
+export const Pressable = Platform.OS === "macos"
+  ? forwardRef<View, PressableProps>(function MacPressable({ style, ...props }, ref) {
+      const cursor = !props.disabled && (props.onPress || props.onLongPress) && { cursor: "pointer" as const };
+      return <NativePressable ref={ref} {...props} style={state => [
+        cursor, typeof style === "function" ? style(state) : style,
+      ]} />;
+    })
+  : NativePressable;
+
+// The upstream RN types list the iOS subset. Fabric on Mac understands
+// the CSS grab, grabbing and col-resize cursor names as well.
+export function pointerStyle(cursor: "grab" | "grabbing" | "col-resize") {
+  return { cursor } as unknown as ViewStyle;
+}
 
 export const commandKey = Platform.OS === "macos" ||
   (Platform.OS === "web" && typeof navigator !== "undefined" && /Mac/.test(navigator.platform)) ? "⌘" : "Ctrl";

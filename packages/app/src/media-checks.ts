@@ -1,3 +1,4 @@
+import { fileMime } from "../../editor/src/attachments";
 import { assets, type Asset, type DeliveryContext } from "./delivery";
 import type { Note } from "./model";
 import { deviceOffline, fetchWithTimeout } from "./network";
@@ -119,7 +120,7 @@ export class MediaChecks {
         ? /^"[a-f0-9]{64}"$/.test(response.headers.get("etag") ?? "")
         : Number.isSafeInteger(Number(length)) && Number(length) > 0;
       return response.status === 200 && !response.redirected && complete &&
-        type.startsWith(asset.kind === "audio" ? "audio/" : "image/") ? "confirmed" : "receipt";
+        (asset.file ? type === fileMime : type.startsWith(asset.kind === "audio" ? "audio/" : "image/")) ? "confirmed" : "receipt";
     } catch {
       return "connection";
     }

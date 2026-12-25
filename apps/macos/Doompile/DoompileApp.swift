@@ -70,8 +70,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             props["reviewStorageKey"] = key
         }
         let root = factory.rootViewFactory.view(withModuleName: "Doompile", initialProperties: props)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 780), styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 780), styleMask: [.titled, .resizable, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        // One coordinate space for the AppKit pointer and the Fabric root.
+        // Leave the native traffic lights, fullscreen and system window menu intact.
         window.title = "Doompile"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.tabbingMode = .disallowed
+        window.acceptsMouseMovedEvents = true
         window.minSize = NSSize(width: 480, height: 480)
         window.contentView = root
         window.delegate = self
@@ -140,7 +147,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         notesItem.submenu = notes
         bar.addItem(notesItem)
         shortcut(notes, "Быстрая заметка", "capture", "n")
-        shortcut(notes, "Новая вкладка с заметкой", "new-note", "t")
+        shortcut(notes, "Новая вкладка", "new-note", "t")
         shortcut(notes, "Добавить фото…", "photo", "p", [.command, .shift])
         shortcut(notes, "Новая встреча", "meeting", "m", [.command, .shift])
         notes.addItem(.separator())

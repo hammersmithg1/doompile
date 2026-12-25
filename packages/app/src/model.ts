@@ -1,7 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 
-/** 2.4 can restore an archived checklist item to its source. */
-export const noteApiVersion = "2.4";
+/** 2.5 preserves ordinary checks, task boards, activity and opaque files. */
+export const noteApiVersion = "2.5";
 
 export interface Note {
   id: string;

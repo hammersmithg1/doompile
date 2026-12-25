@@ -19,6 +19,8 @@ import {
   type Event,
   type MeetingDraft,
 } from "./agenda";
+import { activity, logStatus, withActivity } from "./activity";
+import { validAttachment, type Attachment } from "../../editor/src/attachments";
 import { planMove, type NoteDrop } from "./note-order";
 import { library, patchTask, type Task, type TaskPatch } from "./library";
 import { noteProperties, propertyNameKey, sameProperty, type NoteProperty } from "./properties";
@@ -532,6 +534,20 @@ export class NotesRepository {
     }));
   }
 
+  // A file picker can outlive its originating editor. Never insert into the
+  // newly selected note when a user changes tabs while a file is being read.
+  appendAttachments(id: string, files: Attachment[]) {
+    const note = this.notes.get(id);
+    if (!note || note.deletedAt || inTrash(note) || !files.length || !files.every(validAttachment)) return false;
+    const doc = noteDocument(note);
+    const blocks = files.map(file => file.photo
+      ? { type: "photo", attrs: { photoId: file.fileId, caption: "" } }
+      : { type: "attachment", attrs: { ...file } });
+    return this.saveDraftNotes(this.changedDocument(note, {
+      ...doc, content: [...(doc.content ?? []), ...blocks, paragraph()],
+    }));
+  }
+
   private noteLink(target: Note, captureId: string, capturedAt: string): JSONContent {
     return {
       type: "noteLink",
@@ -879,6 +895,16 @@ export class NotesRepository {
     return doc && this.saveTaskChanges([this.changedDocument(page, doc)], patch.assignment) ? page.id : "";
   }
 
+  addActivity(id: string, text: string, files: Attachment[] = [], kind: "comment" | "result" = "comment") {
+    const note = this.notes.get(id);
+    if (!note || note.deletedAt || inTrash(note) || (!isTaskNote(note) && !activity(note.content).length)) return false;
+    const doc = withActivity(note.content, {
+      id: uuid(), at: new Date().toISOString(), kind, author: "me", text: text.trim(),
+      ...(files.length ? { files } : {}),
+    });
+    return !!doc && this.saveDraftNotes(this.changedDocument(note, doc));
+  }
+
   makeTask(id: string) {
     const note = this.notes.get(id);
     if (!note || note.deletedAt || inTrash(note) || dailyNoteDate(note)) return false;
@@ -895,7 +921,7 @@ export class NotesRepository {
     const task = pageTask(note);
     if (!task || (expected && (expected.key !== task.key || !currentTask(task, expected)))) return false;
     const attrs = { ...note.content.attrs };
-    for (const field of ["taskOnly", "taskPinned", "taskStatus", "taskDeadline", "taskUrl"]) delete attrs[field];
+    for (const field of ["taskOnly", "taskPinned", "taskStatus", "taskDeadline", "taskUrl", "boardRank"]) delete attrs[field];
     return this.saveDraftNotes(this.changedDocument(note, { ...note.content, attrs }));
   }
 
@@ -929,13 +955,14 @@ export class NotesRepository {
 
   patchTask(task: Task, patch: TaskPatch) {
     const note = this.notes.get(task.noteId);
-    // An assigned checklist item needs a rich page for its properties.
+    // Assignment and manual card order belong to the rich task page.
     // Give the original item and that page the same ID in a single save.
-    const proposed = task.path && !task.pageId && patch.assignment ? task.taskId ?? legacyItemId(task) : undefined;
+    const proposed = task.path && !task.pageId && (patch.assignment || patch.boardRank) ? task.taskId ?? legacyItemId(task) : undefined;
     const item = proposed && !task.taskId && this.notes.has(proposed) ? uuid() : proposed;
     const content = note && patchTask(note, task, patch, item);
     if (!note || !content) return false;
-    const edits = [this.changedDocument(note, content)];
+    const edits = task.path && task.taskId && patch.boardRank && Object.keys(patch).length === 1 ? [] :
+      [this.changedDocument(note, logStatus(note.content, content))];
     if (task.path) {
       const page = task.pageId ? this.notes.get(task.pageId)
         : task.taskId ? this.currentIndex().taskPagesBySource.get(task.noteId)?.find((n) => taskOriginKey(n) === task.key) : undefined;
@@ -944,13 +971,13 @@ export class NotesRepository {
             (page.content.attrs?.taskUrl ?? undefined) !== task.sourceUrl) return false;
         const changed = pageChanges(page, { ...patch, ...(!pageTask(page)?.canRename ? { text: undefined } : {}) });
         if (!changed) return false;
-        edits.push(this.changedDocument(page, changed));
+        edits.push(this.changedDocument(page, logStatus(page.content, changed)));
       } else if (task.pageId || patch.sourceUrl) return false;
       else if (item) {
         const draft = this.taskDocument(task, item);
         const changed = pageChanges(draft, patch);
         if (!changed) return false;
-        edits.push(this.changedDocument(draft, changed));
+        edits.push(this.changedDocument(draft, logStatus(draft.content, changed)));
       }
     }
     return this.saveTaskChanges(edits, patch.assignment);
@@ -999,18 +1026,37 @@ export class NotesRepository {
     if (!links?.length) return edits;
     const old = new Map(library([before]).tasks.map((item) => [item.key, item]));
     const tasks = new Map(library([after]).tasks.map((item) => [item.key, item]));
+    const plain = new Set<string>();
+    const visit = (node: JSONContent) => {
+      if (node.type === "taskItem" && node.attrs?.checkOnly && node.attrs.taskId)
+        plain.add(after.id + "/" + node.attrs.taskId);
+      node.content?.forEach(visit);
+    };
+    visit(after.content);
     for (const page of links) {
       const key = taskOriginKey(page);
       if (!key || edits.some((n) => n.id === page.id)) continue;
       const task = tasks.get(key);
       const previous = old.get(key);
+      if (!task && plain.has(key) && isTaskNote(page)) {
+        // Keep the full page and its identity. Converting the row back to a
+        // task can reconnect its body, files and activity, including on undo.
+        const attrs = { ...page.content.attrs };
+        delete attrs.taskStatus;
+        delete attrs.taskOnly;
+        edits.push(this.changedDocument(page, { ...page.content, attrs }));
+        continue;
+      }
       if (!task || (previous && currentTask(previous, task))) continue;
-      const doc = pageChanges(page, {
+      const target = isTaskNote(page) ? page : { ...page, content: {
+        ...page.content, attrs: { ...page.content.attrs, taskStatus: task.status, taskOnly: true },
+      } };
+      const doc = pageChanges(target, {
         date: task.date, pinned: task.pinned, status: task.status,
-        ...(task.text !== previous?.text && pageTask(page)?.canRename && task.text.length <= 500 && !task.text.includes("\n")
+        ...(task.text !== previous?.text && pageTask(target)?.canRename && task.text.length <= 500 && !task.text.includes("\n")
           ? { text: task.text } : {}),
       });
-      if (doc) edits.push(this.changedDocument(page, doc));
+      if (doc) edits.push(this.changedDocument(page, logStatus(page.content, doc)));
     }
     return edits;
   }

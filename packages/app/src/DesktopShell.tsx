@@ -3,7 +3,6 @@ import {
   Keyboard,
   PanResponder,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -21,7 +20,7 @@ import { SearchCommands, type SearchCommand } from "./SearchCursor";
 import { type NoteCommands } from "./NoteActions";
 import { Action, Choice, Sheet } from "./Controls";
 import { DocumentPaneSize } from "./OpeningText";
-import { commandKey, hint, Icon, IconButton, useHover, useListAction, webA11y } from "./Ui";
+import { Pressable, pointerStyle, commandKey, hint, Icon, IconButton, useHover, useListAction, webA11y } from "./Ui";
 
 export interface DesktopShellProps {
   enabled: boolean;
@@ -36,6 +35,7 @@ export interface DesktopShellProps {
   onSelectNote: (noteId: string) => void;
   onCloseNote: (noteId: string) => void;
   onCreateNote: (parentId?: string) => void;
+  onNewTab: () => void;
   onSearchOpen: () => void;
   onSearchClose: () => void;
   onSearchChange: (query: string) => void;
@@ -188,9 +188,9 @@ const NoteTree = memo(
 );
 
 function DocumentTabs({
-  documents, activePage, selectedNoteId, searchOpen, colors, loading, onSelectNote, onCloseNote, onSection, createNote,
+  documents, activePage, selectedNoteId, searchOpen, colors, loading, onSelectNote, onCloseNote, onSection, onNewTab,
 }: Pick<DesktopShellProps, "documents" | "activePage" | "selectedNoteId" | "searchOpen" | "colors" |
-  "loading" | "onSelectNote" | "onCloseNote"> & { onSection: () => void; createNote: () => void }) {
+  "loading" | "onSelectNote" | "onCloseNote" | "onNewTab"> & { onSection: () => void }) {
   const [width, setWidth] = useState(0);
   const [start, setStart] = useState(0);
   const [menu, setMenu] = useState(false);
@@ -219,7 +219,7 @@ function DocumentTabs({
         testID="desktop-section-tab"
         onPress={onSection}
         style={({ pressed }) => [styles.documentTab, { maxWidth: compact ? 38 : 130,
-          backgroundColor: searchOpen || !selectedNoteId || pressed ? colors.tool : "transparent",
+          backgroundColor: searchOpen || !selectedNoteId || pressed ? desktopCanvas(colors) : "transparent",
         }]}>
         <Icon name={sectionIcon} color={colors.muted} size={16} />
         {!compact && <Text testID="desktop-section-title" numberOfLines={1}
@@ -233,7 +233,7 @@ function DocumentTabs({
         return (
           <View key={document.noteId}
             style={[styles.documentTab, styles.openTab, {
-              maxWidth: tabWidth, backgroundColor: active ? colors.tool : "transparent",
+              maxWidth: tabWidth, backgroundColor: active ? desktopCanvas(colors) : "transparent",
             }]}>
             <Pressable
               accessibilityRole={Platform.OS === "web" ? "tab" : "button"}
@@ -261,9 +261,9 @@ function DocumentTabs({
         );
       })}
       <IconButton
-        colors={colors} name="plus" label="Новая заметка"
+        colors={colors} name="plus" label="Новая вкладка"
         size={17} testID="desktop-new-tab" disabled={loading}
-        onPress={createNote} style={styles.chromeButton}
+        onPress={onNewTab} style={styles.chromeButton}
       />
       {overflow && <View ref={menuButton} collapsable={false}>
         <IconButton colors={colors} compact name="list" label="Все вкладки" testID="desktop-all-tabs"
@@ -295,6 +295,7 @@ export function DesktopShell({
   onSelectNote,
   onCloseNote,
   onCreateNote,
+  onNewTab,
   onSearchOpen,
   onSearchClose,
   onSearchChange,
@@ -308,7 +309,12 @@ export function DesktopShell({
   footerStatus,
   searchOverlay,
 }: DesktopShellProps) {
-  const { width } = useWindowDimensions();
+  const viewport = useWindowDimensions();
+  // Dimensions can be the monitor size during macOS launch. Use the actual
+  // Fabric root for all subsequent sidebar and tab layout decisions.
+  const [measured, setMeasured] = useState(0);
+  const mac = Platform.OS === "macos";
+  const width = mac && measured ? measured : viewport.width;
   const compact = width < 710;
   const [collapsed, setCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(246);
@@ -410,8 +416,8 @@ export function DesktopShell({
   }, [enabled, sidebarCommand, toggleSidebar]);
   const searchField = (
     <View style={[styles.searchBox, {
-      backgroundColor: searchOpen ? colors.surface : colors.tool,
-      borderColor: searchFocused ? colors.link : searchOpen ? colors.muted : "transparent",
+      backgroundColor: searchOpen ? colors.surface : colors.background,
+      borderColor: searchFocused ? colors.link : searchOpen ? colors.muted : colors.line,
     }]}>
       {!searchOpen && <Icon name="search" size={16} color={colors.muted} />}
       <TextInput
@@ -437,7 +443,11 @@ export function DesktopShell({
           onKeyPress: event => {
             const { key, isComposing } = event.nativeEvent as unknown as KeyboardEvent;
             if (isComposing) return;
-            if (key === "Escape") closeSearch();
+            if (key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              closeSearch();
+            }
             if (key === "ArrowUp" || key === "ArrowDown") {
               event.preventDefault();
               searchCommand.current?.(key);
@@ -467,10 +477,11 @@ export function DesktopShell({
   const sidebar = enabled && (
     <View style={[styles.sidebar, { width: shown ? visibleWidth : 48,
       backgroundColor: colors.sidebar, borderRightColor: colors.line }]}>
+      {mac && <View style={styles.titleSpace} pointerEvents="box-none">{shown && railToggle}</View>}
       {shown ? (
-        <View style={styles.searchRow}>
+        <View style={[styles.searchRow, mac && { minHeight: 44, paddingTop: 1 }]}>
           {searchField}
-          {railToggle}
+          {!mac && railToggle}
         </View>
       ) : (
         <View style={{ alignItems: "center", paddingVertical: 6, gap: 4 }}>
@@ -501,7 +512,7 @@ export function DesktopShell({
       <View style={[styles.sidebarFooter, { borderTopColor: colors.line }, !shown && { paddingHorizontal: 5 }]}>
         <Destination page="profile" label="Настройки" icon="settings" colors={colors} select={selectPage}
           current={!searchOpen && !selectedNoteId && activePage === "profile"} rail={!shown} />
-        {shown && footerStatus && <View style={styles.footerStatus}>{footerStatus}</View>}
+        {shown && footerStatus && <View pointerEvents="none" style={styles.footerStatus}>{footerStatus}</View>}
       </View>
     </View>
   );
@@ -528,7 +539,9 @@ export function DesktopShell({
         }
       : {};
   return (
-    <View testID={enabled ? "desktop-shell" : undefined} style={[styles.root, enabled && { backgroundColor: desktopCanvas(colors) }]}>
+    <View testID={enabled ? "desktop-shell" : undefined}
+      onLayout={mac ? e => setMeasured(e.nativeEvent.layout.width) : undefined}
+      style={[styles.root, enabled && { backgroundColor: desktopCanvas(colors) }]}>
       {sidebar}
       {shown && (
         <View
@@ -560,7 +573,7 @@ export function DesktopShell({
                   cursor: "col-resize",
                   touchAction: "none",
                 } as unknown as ViewStyle)
-              : {},
+              : pointerStyle("col-resize"),
           ]}
         >
           <View style={[styles.resizeLine, { backgroundColor: colors.line }]} />
@@ -571,8 +584,8 @@ export function DesktopShell({
           style={[
             styles.tabBar,
             {
-              borderBottomColor: colors.line,
-              backgroundColor: desktopCanvas(colors),
+              backgroundColor: colors.sidebar,
+              paddingLeft: mac && !shown ? 42 : 6,
             },
           ]}
         >
@@ -581,7 +594,7 @@ export function DesktopShell({
             searchOpen={searchOpen} colors={colors} loading={loading}
             onSelectNote={selectNote} onCloseNote={onCloseNote}
             onSection={() => searchOpen ? search.current?.focus() : selectPage(activePage)}
-            createNote={createNote}
+            onNewTab={onNewTab}
           />
           {!searchOpen && headerActions &&
             <View style={[styles.headerActions, { borderLeftColor: colors.line }]}>{headerActions}</View>}
@@ -697,7 +710,8 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  footerStatus: { paddingHorizontal: 9, paddingTop: 8, paddingBottom: 3 },
+  footerStatus: { position: "absolute", right: 16, bottom: 17 },
+  titleSpace: { height: 44, alignItems: "flex-end", justifyContent: "center", paddingRight: 7 },
   resizer: { width: 8, marginLeft: -4, marginRight: -4, zIndex: 2, flexShrink: 0, alignItems: "center" },
   resizeLine: { width: StyleSheet.hairlineWidth, height: "100%" },
   workspace: { flex: 1, minWidth: 0, minHeight: 0 },
@@ -706,14 +720,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     height: 44,
     flexShrink: 0,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    paddingLeft: 6,
     gap: 4,
   },
   chromeButton: { width: 36, height: 36, borderRadius: 7 },
   tabs: { flex: 1, minWidth: 0, minHeight: 43, alignItems: "center", flexDirection: "row", gap: 4 },
   documentTab: {
-    minHeight: 31,
+    minHeight: 33,
     paddingHorizontal: 11,
     maxWidth: 235,
     flexDirection: "row",
@@ -735,7 +747,6 @@ const styles = StyleSheet.create({
   tabTitle: { flexShrink: 1, fontSize: 13, lineHeight: 19 },
   tabClose: { width: 24, height: 24, borderRadius: 5 },
   headerActions: {
-    borderLeftWidth: StyleSheet.hairlineWidth,
     paddingLeft: 5,
     flexDirection: "row",
     alignItems: "center",

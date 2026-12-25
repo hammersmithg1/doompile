@@ -405,7 +405,9 @@
     decisionHandler(WKNavigationActionPolicyCancel);
     return;
   }
-  decisionHandler((!url || [@[@"about", @"file", @"data"] containsObject:url.scheme.lowercaseString]) ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+  // WKWebView must not replace the editor with a Finder drop, including
+  // a local HTML document. loadHTMLString: uses the about:blank document.
+  decisionHandler((!url || [url.scheme.lowercaseString isEqualToString:@"about"]) ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 @end
 

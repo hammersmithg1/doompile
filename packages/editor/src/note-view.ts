@@ -97,7 +97,7 @@ function relatedRow(item: RelatedRow, send: Send) {
 
 function relatedGroups(context: NoteContext, send: Send, expanded: Set<string>) {
   const footer = element("div", "note-related");
-  function group(id: string, label: string, rows: RelatedRow[], add?: "add-task" | "add-child") {
+  function group(id: string, label: string, rows: RelatedRow[], add?: "add-task") {
     if (!rows.length) return;
     const section = element("section", "related-group");
     section.setAttribute("aria-label", label);
@@ -105,7 +105,7 @@ function relatedGroups(context: NoteContext, send: Send, expanded: Set<string>) 
     const count = rows[0].task ? rows.filter(item => item.task?.status === "done").length + " из " + rows.length : String(rows.length);
     head.append(element("span", "related-heading", label), element("span", "related-count", count));
     if (add) {
-      const create = button("detail-action", add === "add-task" ? "Добавить задачу" : "Добавить заметку",
+      const create = button("detail-action", "Добавить задачу",
         () => send({ action: add }));
       create.append(icon("plus"));
       head.append(create);
@@ -133,7 +133,6 @@ function relatedGroups(context: NoteContext, send: Send, expanded: Set<string>) 
     footer.append(section);
   }
   group("tasks", "Задачи", context.children.filter(item => item.task), "add-task");
-  group("notes", "Заметки", context.children.filter(item => !item.task), "add-child");
   if (context.backlinks.length) {
     const title = element("div", "backlink-title");
     title.append(icon("link2"), "Обратные ссылки", element("span", "related-count", String(context.backlinks.length)));
@@ -182,7 +181,7 @@ export function noteView(send: Send) {
               parent.append(icon("arrow-up"), element("span", "property-copy", title));
               stage.prepend(parent);
             }
-            if (context && (context.children.length || context.backlinks.length)) {
+            if (context && (context.children.some(item => item.task) || context.backlinks.length)) {
               footer = relatedGroups(context, send, expanded);
               stage.append(footer);
             }

@@ -1,7 +1,7 @@
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 import { agenticSearchProviders, type AgenticSearchControls } from "./agentic-search";
 import type { AppColors } from "./theme";
-import { Icon, webA11y } from "./Ui";
+import { Pressable, Icon, webA11y } from "./Ui";
 import { brandCopy } from "../../design/copy";
 
 export function AgenticSearchSettings({

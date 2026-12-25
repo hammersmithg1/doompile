@@ -371,3 +371,24 @@ test("private photos validate signature, size, immutable bytes and authenticated
     assert.equal((await upload(Buffer.concat([png,Buffer.of(1)]))).status,409);
   } finally { fixture.cleanup(); }
 });
+
+test("opaque artifacts are authenticated immutable downloads, never inline content", async () => {
+  const fixture = testEnvironment(), alice = fixture.account("file-a"), bob = fixture.account("file-b");
+  const id = randomUUID();
+  const bytes = Buffer.from("<html>draft</html>");
+  try {
+    const upload = (body: Buffer, extra = {}) => PUT(request(alice.token, id, "PUT", body, {
+      "Content-Type": "application/octet-stream", ...extra,
+    }), context(id));
+    assert.equal((await upload(bytes, { "Content-Length": String(16 * 1024 * 1024 + 1) })).status, 413);
+    assert.equal((await upload(bytes)).status, 200);
+    assert.equal((await upload(bytes)).status, 200);
+    assert.equal((await upload(Buffer.of(5))).status, 409);
+    assert.equal((await GET(request(bob.token, id), context(id))).status, 404);
+    const read = await GET(request(alice.token, id), context(id));
+    assert.equal(read.headers.get("content-type"), "application/octet-stream");
+    assert.match(read.headers.get("content-disposition")!, /^attachment;/);
+    assert.equal(read.headers.get("x-content-type-options"), "nosniff");
+    assert.deepEqual(Buffer.from(await read.arrayBuffer()), bytes);
+  } finally { fixture.cleanup(); }
+});

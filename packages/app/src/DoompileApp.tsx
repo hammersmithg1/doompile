@@ -5,7 +5,6 @@ import {
   Keyboard,
   Linking,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -20,10 +19,11 @@ import { ConfirmNoteDeletion, type NoteCommands } from "./NoteActions";
 import { PrepareTaskDeletion } from "./PlanActions";
 import { SwipeGroup, SwipeScrollView } from "./SwipeActions";
 import { CollapsingRows, RemovedRows } from "./CollapsingRows";
-import { DesktopMode, DismissPopover, dismissArea, Icon, IconButton, useDesktop, useHover, useListAction, webA11y } from "./Ui";
+import { Pressable, DesktopMode, DismissPopover, dismissArea, Icon, IconButton, useDesktop, useHover, useListAction, webA11y } from "./Ui";
 import type { DoompileAppProps, NoteSummary, SaveStatus } from "./types";
 import type { AppPage } from "./navigation";
 import { DesktopShell } from "./DesktopShell";
+import { NewTabPage, newTab } from "./NewTabPage";
 import { MobileNavigation } from "./MobileNavigation";
 import { MobilePageTransition } from "./MobilePageTransition";
 import { AgenticSearchSettings } from "./AgenticSearchSettings";
@@ -62,23 +62,34 @@ function Status({
   testID?: string;
 }) {
   const text = statusText(status, label);
+  const pending = status === "saving" || status === "offline";
+  const [delayed, setDelayed] = useState(false);
+  useEffect(() => {
+    if (!pending) {
+      setDelayed(false);
+      return;
+    }
+    const timer = setTimeout(() => setDelayed(true), 3500);
+    return () => clearTimeout(timer);
+  }, [pending]);
+  const visible = !compact || status === "error" || (pending && delayed);
   return (
     <View
       testID={testID}
       accessible
       accessibilityLabel={text}
-      accessibilityLiveRegion="polite"
-      style={s.status}
+      accessibilityLiveRegion={visible ? "polite" : "none"}
+      style={[s.status, compact && { width: 20, height: 24, justifyContent: "center" }]}
     >
-      {status === "saving" ? (
+      {visible && (status === "saving" ? (
         <ActivityIndicator size="small" color={colors.muted} />
       ) : (
         <Icon
-          name={status === "saved" ? "circle-check" : "refresh-cw"}
+          name={status === "saved" ? "circle-check" : status === "error" ? "circle-alert" : "cloud-upload"}
           color={status === "error" ? colors.danger : colors.muted}
-          size={compact ? 21 : 15}
+          size={compact ? 17 : 15}
         />
-      )}
+      ))}
       {!compact && (
         <Text
           numberOfLines={2}
@@ -242,6 +253,12 @@ export function DoompileApp(props: DoompileAppProps) {
   const [expandedNotes, setExpandedNotes] = useState<Map<string, boolean>>(new Map());
   const routeSelect = useRef(props.onSelect);
   const selected = props.selectedNote;
+  // undefined means closed, null means the section that opened the page.
+  const [returnTab, setReturnTab] = useState<string | null>();
+  const starting = desktop && !selected && returnTab !== undefined;
+  useEffect(() => {
+    if (selected || !desktop) setReturnTab(undefined);
+  }, [desktop, selected?.id]);
 
   useEffect(() => {
     routeSelect.current = props.onSelect;
@@ -268,6 +285,7 @@ export function DoompileApp(props: DoompileAppProps) {
     props.onThemeChange?.(value);
   };
   const changePage = (next: AppPage) => {
+    setReturnTab(undefined);
     noteTrail.current = [];
     Keyboard.dismiss();
     props.onSelect(null);
@@ -284,6 +302,7 @@ export function DoompileApp(props: DoompileAppProps) {
       if (url !== "doompile://settings/agentic-search") return;
       Keyboard.dismiss();
       routeSelect.current(null);
+      setReturnTab(undefined);
       setPage("profile");
       setAgenticSearchOpen(true);
       setMenu(false);
@@ -298,6 +317,8 @@ export function DoompileApp(props: DoompileAppProps) {
     return () => subscription.remove();
   }, []);
   const select = (id: string | null, followLink = false) => {
+    if (id === newTab.noteId) return;
+    setReturnTab(undefined);
     if (!followLink) noteTrail.current = [];
     Keyboard.dismiss();
     setFresh(false);
@@ -305,7 +326,17 @@ export function DoompileApp(props: DoompileAppProps) {
     setSearchOpen(false);
     props.onSelect(id);
   };
+  const startTab = () => {
+    if (!desktop || props.loading) return;
+    if (!starting) setReturnTab(selected?.id ?? null);
+    Keyboard.dismiss();
+    setSearchOpen(false);
+    setMenu(false);
+    setFresh(false);
+    props.onSelect(null);
+  };
   const create = (parentId?: string) => {
+    setReturnTab(undefined);
     setFresh(true);
     setSearchOpen(false);
     setMenu(false);
@@ -336,6 +367,10 @@ export function DoompileApp(props: DoompileAppProps) {
     return note ? [note] : [];
   });
   const closeDocument = (id: string) => {
+    if (id === newTab.noteId) {
+      select(returnTab && visibleIds.includes(returnTab) ? returnTab : null);
+      return;
+    }
     const index = visibleIds.indexOf(id);
     const remaining = visibleIds.filter((value) => value !== id);
     setOpenIds(remaining);
@@ -398,6 +433,7 @@ export function DoompileApp(props: DoompileAppProps) {
     else if (menu) setMenu(false);
     else if (move) setMove(false);
     else if (searchOpen) closeSearch();
+    else if (starting) closeDocument(newTab.noteId);
     else dismissPopover.current?.();
   });
   useEffect(() => {
@@ -418,17 +454,18 @@ export function DoompileApp(props: DoompileAppProps) {
       if (action === "daily" || action === "notes" || action === "tasks" || action === "profile")
         return changePage(action);
       if (action === "new-note") {
-        if (!props.loading) create();
+        startTab();
         return;
       }
       if (action === "close-tab") {
         if (searchOpen) closeSearch();
+        else if (starting) closeDocument(newTab.noteId);
         else if (selected) closeDocument(selected.id);
         return;
       }
       if (action === "previous-tab" || action === "next-tab") {
         const tabs = [null, ...openNotes.map(note => note.id)];
-        const at = Math.max(0, tabs.indexOf(selected?.id ?? null));
+        const at = starting ? (action === "next-tab" ? -1 : 0) : Math.max(0, tabs.indexOf(selected?.id ?? null));
         const id = tabs[(at + tabs.length + (action === "next-tab" ? 1 : -1)) % tabs.length];
         return id ? select(id) : changePage(page);
       }
@@ -534,12 +571,16 @@ export function DoompileApp(props: DoompileAppProps) {
         status={props.saveStatus}
         label={props.statusLabel}
         compact
-        testID={desktop ? "document-save-status" : "save-status"}
+        testID="save-status"
       />
       {!selected.dailyDate && (
         <IconButton name="pin" label={selected.favorite ? "Открепить" : "Закрепить"} colors={colors}
           active={selected.favorite} iconColor={selected.favorite ? colors.accent : colors.muted}
           compact={desktop} testID="pin-document" onPress={() => pinRow(selected.id, !selected.favorite)} />
+      )}
+      {desktop && props.onAttach && !props.renderHistory && (
+        <IconButton name="paperclip" label="Прикрепить файл или фото" colors={colors} compact testID="note-attach"
+          onPress={() => { setMenu(false); props.onAttach?.(selected.id); }} />
       )}
       {!selected.dailyDate && props.onAddToNote && (
         <IconButton name="plus" label="Добавить в заметку" colors={colors} compact={desktop} testID="note-add"
@@ -605,6 +646,10 @@ export function DoompileApp(props: DoompileAppProps) {
               {!selected.dailyDate && props.onPerson && (
                 <MenuItem colors={colors} icon="user" label={selected.person ? "Карточка человека" : "Добавить в люди"}
                   testID="note-person" onPress={() => { setMenu(false); props.onPerson?.(selected.id); }} />
+              )}
+              {!desktop && props.onAttach && (
+                <MenuItem colors={colors} icon="paperclip" label="Прикрепить файл" testID="note-attach"
+                  onPress={() => { setMenu(false); props.onAttach?.(selected.id); }} />
               )}
               {props.onPhoto && (
                 <MenuItem
@@ -697,8 +742,8 @@ export function DoompileApp(props: DoompileAppProps) {
         testID="back-to-notes"
         onPress={goBack}
       />
-      {selected.dailyDate && (
-        <Text testID="document-day" accessibilityRole="header" numberOfLines={1}
+      {(selected.dailyDate || props.activityOpen) && (
+        <Text testID={selected.dailyDate ? "document-day" : "activity-title"} accessibilityRole="header" numberOfLines={props.activityOpen ? 2 : 1}
           style={{ color: colors.text, flexShrink: 1, fontWeight: "600", fontSize: 16, lineHeight: 22 }}>
           {title(selected)}
         </Text>
@@ -771,7 +816,10 @@ export function DoompileApp(props: DoompileAppProps) {
             </View>
           );
         })}
-        {!selected && (
+        {starting && (
+          <NewTabPage notes={props.notes} colors={colors} create={() => create()} select={select} search={openSearch} />
+        )}
+        {!selected && !starting && (
           <MobilePageTransition page={page} desktop={desktop} interactive={!searchOpen} renderPage={renderPage} />
         )}
         {!desktop && searchOpen && (
@@ -800,7 +848,7 @@ export function DoompileApp(props: DoompileAppProps) {
     <View testID="doompile-app" style={[s.root, { backgroundColor: colors.background }]}>
       <RemovedRows.Provider value={props.removedRows}>
       <DesktopMode.Provider value={desktop}>
-      <SwipeGroup route={searchOpen ? "search" : selected?.id ?? page}>
+      <SwipeGroup route={searchOpen ? "search" : starting ? "start" : selected?.id ?? page}>
       <PrepareTaskDeletion.Provider value={prepareTaskDelete}>
       <WorkspaceShortcut.Provider value={desktop && props.shortcutsReady ? deviceAction : null}>
       <DismissPopover.Provider value={dismissPopover}>
@@ -813,8 +861,10 @@ export function DoompileApp(props: DoompileAppProps) {
             notes={props.notes}
             activePage={page}
             sidebarCommand={toggleSidebar}
-            selectedNoteId={selected?.id ?? null}
-            documents={openNotes.map((note) => ({ noteId: note.id, title: title(note), daily: !!note.dailyDate }))}
+            selectedNoteId={starting ? newTab.noteId : selected?.id ?? null}
+            documents={openNotes.map((note) => ({ noteId: note.id, title: title(note), daily: !!note.dailyDate }))
+              .concat(starting ? [newTab] : [])}
+            onNewTab={startTab}
             onSelectPage={changePage}
             onSelectNote={select}
             onCloseNote={closeDocument}
@@ -826,7 +876,7 @@ export function DoompileApp(props: DoompileAppProps) {
             onSearchChange={setSearchQuery}
             headerActions={noteActions}
             recording={desktop && props.renderRecording?.({ dark })}
-            footerStatus={<Status colors={colors} status={props.saveStatus} label={props.statusLabel} />}
+            footerStatus={!selected && <Status compact colors={colors} status={props.saveStatus} label={props.statusLabel} />}
             searchOverlay={searchResults}
             loading={props.loading}
           >

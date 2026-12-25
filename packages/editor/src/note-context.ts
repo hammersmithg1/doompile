@@ -1,3 +1,5 @@
+import { maxBatch, maxFileBytes, type LocalAttachment } from "./attachments";
+
 /** Only display values enter the editor. Commands are resolved against
  * the live note by the host, never by trusting titles from the web view. */
 export type PropertyRow = {
@@ -15,7 +17,14 @@ export type RelatedRow = {
   reason?: string;
   task?: { status: "todo" | "doing" | "done"; deadline?: string; overdue?: boolean };
 };
+export type InlineDetails = {
+  preview?: string;
+  subtasks: { id: string; title: string; checked: boolean }[];
+  activity?: number;
+};
+
 export type NoteContext = {
+  inline?: Record<string, InlineDetails>;
   parent?: { id: string; title: string };
   fields: PropertyRow[];
   children: RelatedRow[];
@@ -39,7 +48,9 @@ export function mentionQuery(value: string) {
 export type NoteAction =
   | { action: "add-property" | "add-task" | "add-child" }
   | { action: "mention"; id: string; query: string }
-  | { action: "open"; id: string }
+  | { action: "open" | "open-inline" | "download" | "files-inserted"; id: string }
+  | { action: "attach-files"; id: string; files: LocalAttachment[] }
+  | { action: "open-subtask" | "check-subtask"; id: string; item: string; checked?: boolean }
   | { action: "edit-property"; id: string }
   | { action: "check-property" | "check-task"; id: string; checked: boolean };
 
@@ -52,7 +63,18 @@ export function noteAction(data: unknown, documentToken: string): NoteAction | u
   if (typeof id !== "string" || !uuid.test(id)) return;
   if (action === "mention" && typeof message.query === "string" && mentionQuery(message.query))
     return { action, id, query: message.query };
-  if (action === "open" || action === "edit-property") return { action, id };
+  if (action === "attach-files" && Array.isArray(message.files) && message.files.length && message.files.length <= maxBatch) {
+    let length = 0;
+    for (const file of message.files) {
+      if (!file || typeof file.data !== "string" || typeof file.name !== "string" || file.name.length > 255) return;
+      length += file.data.length;
+    }
+    if (length <= maxFileBytes * 4 / 3 + maxBatch * 64) return { action, id, files: message.files };
+  }
+  if (action === "open" || action === "download" || action === "files-inserted" || action === "open-inline" || action === "edit-property") return { action, id };
+  if ((action === "open-subtask" || action === "check-subtask") && typeof message.item === "string" &&
+      uuid.test(message.item) && (action === "open-subtask" || typeof checked === "boolean"))
+    return { action, id, item: message.item, ...(typeof checked === "boolean" && { checked }) };
   if ((action === "check-property" || action === "check-task") && typeof checked === "boolean")
     return { action, id, checked };
 }

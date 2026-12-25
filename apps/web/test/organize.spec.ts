@@ -70,11 +70,16 @@ test("A held note can be reordered, nested, taken out and linked without opening
     await page.getByRole("button", { name: "Недавние", exact: true }).click();
   }
   const drag = async (source: string, target: string, fraction: number, label?: string) => {
+    const origin = (await tree(source).boundingBox())!;
     await hold(page, link(source));
     await expect(id("row-menu")).toBeVisible();
     const box = (await tree(target).boundingBox())!;
     await page.mouse.move(box.x + box.width * .46, box.y + box.height * fraction, { steps: 8 });
     await expect(id("drag-preview")).toBeVisible();
+    if (!mobile) {
+      const lifted = (await id("drag-preview").boundingBox())!;
+      expect(Math.abs(lifted.y + origin.height / 2 - box.y - box.height * fraction)).toBeLessThan(3);
+    }
     await expect(id("row-menu")).toHaveCount(0);
     if (label) {
       await expect(id("drag-preview")).toContainText(label);
@@ -255,6 +260,7 @@ test("The board and list use one set of tasks, support lateral drag, create in s
   }
   await page.mouse.move(Math.min(box.x + box.width - 18, target.x + target.width / 2), target.y + 110, { steps: 10 });
   await expect(id("drag-preview")).toContainText("В работе");
+  await expect(id("board-drop-slot")).toBeVisible();
   await shot(page, info, "board-drag");
   await page.mouse.up();
   await expect(id("board-count-doing")).toHaveText("2");
@@ -437,8 +443,9 @@ test("The desktop search opens the highlighted document and Escape dismisses onl
   await expect(editor.locator('[data-editor-action=keyboard]')).toBeHidden();
   const toolbar = editor.locator("#editor-toolbar");
   const body = editor.locator(".tiptap");
-  await expect(toolbar).toBeVisible();
-  expect((await toolbar.boundingBox())!.y).toBeLessThan((await body.boundingBox())!.y);
+  await expect(toolbar).toBeHidden();
+  await body.locator("h1").first().hover();
+  await expect(editor.locator(".block-add:visible").first()).toBeVisible();
   await body.click();
   await page.keyboard.press("Control+k");
   await expect(field).toBeFocused();

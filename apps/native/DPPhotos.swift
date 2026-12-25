@@ -9,11 +9,16 @@ import UIKit
 import AppKit
 #endif
 
-/// The host hands JS a bounded raster only. No library access or persistent file URL.
+/// File and photo choices are scoped to a single explicit user action.
 @objc(DPPhotos)
 final class DPPhotos: NSObject {
     private var completion: ((String?, Error?) -> Void)?
     private var requestID: UUID?
+    private var documentBusy = false
+#if os(iOS)
+    private var documentPicker: UIDocumentPickerViewController?
+    private var pickedFiles: (([URL]) -> Void)?
+#endif
 #if os(iOS)
     private var presentedPicker: PHPickerViewController?
     private var loading: Progress?
@@ -45,7 +50,7 @@ final class DPPhotos: NSObject {
     }
 
     @MainActor @objc func pick(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-        guard completion == nil else {
+        guard !documentBusy, completion == nil else {
             reject("photo_busy", "Сначала закончи выбор фотографии.", nil)
             return
         }
@@ -104,6 +109,146 @@ final class DPPhotos: NSObject {
         #endif
     }
 
+    // The host reads only files explicitly selected by the user. Filenames
+    // and bounded bytes cross the bridge. Paths and bookmarks stay here.
+    @MainActor @objc func pickFiles(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        guard !documentBusy, completion == nil else {
+            reject("picker_busy", "Сначала закончи выбор файла.", nil)
+            return
+        }
+        documentBusy = true
+        let finish: ([URL]) -> Void = { [weak self] urls in
+            guard let self else { return }
+            if urls.isEmpty {
+                self.documentBusy = false
+                resolve([])
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let files = try? Self.readFiles(urls)
+                DispatchQueue.main.async {
+                    self.documentBusy = false
+                    if let files { resolve(files) }
+                    else { reject("file_unavailable", "Не удалось прочитать вложение.", nil) }
+                }
+            }
+        }
+        #if os(iOS)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false)
+        picker.allowsMultipleSelection = true
+        show(picker, finish: finish, fail: { reject("picker_failed", "Не удалось открыть файлы.", nil) })
+        #else
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.resolvesAliases = false
+        panel.begin { response in finish(response == .OK ? panel.urls : []) }
+        #endif
+    }
+
+    private static let maximum = 16 * 1024 * 1024
+    private static func readFiles(_ urls: [URL]) throws -> [[String: String]] {
+        guard urls.count <= 8 else { throw CocoaError(.fileReadTooLarge) }
+        var remaining = maximum
+        return try urls.map { url in
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            var issue: NSError?
+            var file: [String: String]?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &issue) { readable in
+                guard readable.isFileURL,
+                      let info = try? readable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                      info.isRegularFile == true, info.isSymbolicLink != true,
+                      let bytes = info.fileSize, bytes > 0 else { return }
+                let data: Data
+                let mime: String
+                let formats = ["jpg", "jpeg", "heic", "heif", "png", "webp", "gif", "tiff", "tif", "avif", "bmp"]
+                if formats.contains(readable.pathExtension.lowercased()) {
+                    guard bytes <= 40 * 1024 * 1024, let picture = PhotoData.encode(readable) else { return }
+                    data = picture
+                    mime = "image/jpeg"
+                } else {
+                    guard bytes <= remaining, let handle = try? FileHandle(forReadingFrom: readable) else { return }
+                    defer { try? handle.close() }
+                    guard let blob = try? handle.read(upToCount: bytes + 1), blob.count == bytes else { return }
+                    data = blob
+                    mime = "application/octet-stream"
+                }
+                guard data.count <= remaining else { return }
+                remaining -= data.count
+                file = ["name": url.lastPathComponent, "data": "data:" + mime + ";base64," + data.base64EncodedString()]
+            }
+            guard issue == nil, let file else { throw CocoaError(.fileReadUnknown) }
+            return file
+        }
+    }
+
+    @MainActor @objc func exportFile(_ name: String, encoded: String, resolver resolve: @escaping RCTPromiseResolveBlock,
+                                     rejecter reject: @escaping RCTPromiseRejectBlock) {
+        guard !documentBusy, completion == nil, !name.isEmpty, name.utf8.count <= 255,
+              !name.hasPrefix("."), (name as NSString).lastPathComponent == name,
+              name.rangeOfCharacter(from: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/:\\"))) == nil,
+              encoded.utf8.count <= (Self.maximum + 2) / 3 * 4 else {
+            reject("invalid_file", "Проверь вложение.", nil)
+            return
+        }
+        let failed = { reject("export_failed", "Не удалось сохранить вложение.", nil) }
+        documentBusy = true
+        #if os(iOS)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = dir.appendingPathComponent(name, isDirectory: false)
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                guard let data = Data(base64Encoded: encoded), !data.isEmpty, data.count <= Self.maximum else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                try data.write(to: url, options: [.atomic, .completeFileProtection])
+                DispatchQueue.main.async {
+                    let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+                    self.show(picker, finish: { urls in
+                        try? FileManager.default.removeItem(at: dir)
+                        self.documentBusy = false
+                        resolve(!urls.isEmpty)
+                    }, fail: {
+                        try? FileManager.default.removeItem(at: dir)
+                        failed()
+                    })
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+                DispatchQueue.main.async { self.documentBusy = false; failed() }
+            }
+        }
+        #else
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else {
+                self.documentBusy = false
+                resolve(false)
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    guard let data = Data(base64Encoded: encoded), !data.isEmpty, data.count <= Self.maximum else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    try data.write(to: url, options: .atomic)
+                    DispatchQueue.main.async { self.documentBusy = false; resolve(true) }
+                } catch {
+                    DispatchQueue.main.async { self.documentBusy = false; failed() }
+                }
+            }
+        }
+        #endif
+    }
+
 #if os(macOS)
     @objc func pastedImage(_ dataURL: String, resolver resolve: @escaping RCTPromiseResolveBlock,
                            rejecter reject: @escaping RCTPromiseRejectBlock) {
@@ -128,9 +273,42 @@ final class DPPhotos: NSObject {
 }
 
 #if os(iOS)
+extension DPPhotos: UIDocumentPickerDelegate {
+    @MainActor private func show(_ picker: UIDocumentPickerViewController,
+                                 finish: @escaping ([URL]) -> Void, fail: () -> Void) {
+        guard let presenter = RCTPresentedViewController(), presenter.viewIfLoaded?.window != nil,
+              !presenter.isBeingDismissed, presenter.presentedViewController == nil else {
+            documentBusy = false
+            fail()
+            return
+        }
+        pickedFiles = finish
+        documentPicker = picker
+        picker.delegate = self
+        presenter.present(picker, animated: true)
+        picker.presentationController?.delegate = self
+    }
+
+    @MainActor func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard documentPicker === controller else { return }
+        let callback = pickedFiles
+        pickedFiles = nil
+        documentPicker = nil
+        callback?(urls)
+    }
+
+    @MainActor func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        documentPicker(controller, didPickDocumentsAt: [])
+    }
+}
+#endif
+
+#if os(iOS)
 extension DPPhotos: PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
     @MainActor func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        if let picker = presentationController.presentedViewController as? PHPickerViewController {
+        if let document = presentationController.presentedViewController as? UIDocumentPickerViewController {
+            documentPickerWasCancelled(document)
+        } else if let picker = presentationController.presentedViewController as? PHPickerViewController {
             finish(picker)
         }
     }

@@ -16,7 +16,6 @@ import {
   Animated,
   Keyboard,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -26,11 +25,11 @@ import {
   type TextInputProps,
 } from "react-native";
 import { addDays, dateFromKey, localDateKey } from "./daily";
-import { dismissArea, Icon, IconButton, useDesktop, useHover, webA11y } from "./Ui";
+import { Pressable, dismissArea, Icon, IconButton, useDesktop, useHover, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import { dayLabel } from "./library";
 import { SwipeScrollView, useDismissSwipe, type RowMenu } from "./SwipeActions";
-import { DragWindowInset, type DropBox } from "./DragSurface";
+import type { DropBox } from "./DragSurface";
 import { useReducedMotion } from "./useReducedMotion";
 
 const MenuLayout = createContext(false);
@@ -119,7 +118,6 @@ function Panel({
   const popover = desktop && !!(menu || anchor);
   const held = !!menu?.held;
   useDismissSwipe(undefined, !held);
-  const inset = useContext(DragWindowInset);
   const plane = useRef<View>(null);
   const [frame, setFrame] = useState<DropBox>();
   const [size, setSize] = useState<{ width: number; height: number }>();
@@ -132,7 +130,7 @@ function Panel({
   const anchored = point && frame && size;
   let position;
   if (point && frame && size) {
-    const y = point.y - frame.y - (trigger ? 0 : inset);
+    const y = point.y - frame.y;
     const above = y - (trigger && button ? button.height : 0);
     const below = frame.height - y;
     const gap = desktop ? 4 : 26;

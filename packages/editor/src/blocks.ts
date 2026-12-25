@@ -7,7 +7,7 @@ import { mediaBlockId } from './media';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
 export { maxIndent } from './content';
-export const blockTypes = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'bulletList', 'orderedList', 'taskList', 'meeting', 'audio', 'meetingLink', 'noteLink', 'photo'];
+export const blockTypes = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'bulletList', 'orderedList', 'taskList', 'meeting', 'audio', 'meetingLink', 'noteLink', 'photo', 'attachment'];
 type Preview = { pos: number; offset: number } | null;
 const previewKey = new PluginKey<Preview>('blockSwipePreview');
 
@@ -156,6 +156,7 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?
         state.doc.descendants((node, pos) => {
           if (node.type.name !== 'taskItem') return;
           let id = node.attrs.taskId;
+          if (node.attrs.checkOnly && !id) return;
           if (!id || seen.has(id)) {
             id = mediaBlockId();
             tr.setNodeMarkup(pos, undefined, { ...node.attrs, taskId: id });
@@ -230,12 +231,17 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?
         capturedAt: { default: null, rendered: false, keepOnSplit: false },
       } },
       { types: ['taskItem'], attributes: {
+        // Existing JSON is normalized on entry. New checkboxes from the
+        // toolbar, typed [] or a pasted list are local by default. Enter
+        // inherits only the kind, never the ID, state, deadline or priority.
+        checkOnly: { default: true, rendered: false, keepOnSplit: true, parseHTML: () => true },
         taskId: { default: null, rendered: false, keepOnSplit: false },
         dueDate: { default: null, rendered: false, keepOnSplit: false },
         priority: { default: false, rendered: false, keepOnSplit: false },
         inProgress: { default: false, rendered: false, keepOnSplit: false },
       } },
       { types: ['taskList'], attributes: {
+        board: { default: null, rendered: false, keepOnSplit: false },
         dailyTasks: { default: false, rendered: false, keepOnSplit: false },
       } },
       {

@@ -7,6 +7,10 @@ import { SearchResults, TaskPanel, type TaskPanelMemory } from "./LibraryViews";
 import { MeetingContext, MeetingSheet } from "./MeetingViews";
 import { CalendarSettings, useCalendar } from "./CalendarSettings";
 import { Photos } from "./photos";
+import { chooseFiles, downloadFile, findFile, keepFiles } from "./files";
+import type { AttachmentPlacement, LocalAttachment } from "../../editor/src/attachments";
+import { activity } from "./activity";
+import { TaskDocument, type CommentDraft } from "./TaskDocument";
 import { MediaChecks } from "./media-checks";
 import { workspaceDelivery } from "./delivery";
 import { SyncProfile } from "./SyncProfile";
@@ -195,6 +199,14 @@ export function Workspace({
   const [scheduleSelected, setScheduleSelected] = useState<Note | null>(null);
   const [editing, setEditing] = useState<Event | null>(null);
   const [photoError, setPhotoError] = useState("");
+  const [timelineId, setTimelineId] = useState<string>();
+  const commentDrafts = useRef(new Map<string, CommentDraft>()).current;
+  const [placements, setPlacements] = useState<(AttachmentPlacement & { noteId: string })[]>([]);
+  const currentId = useRef(selectedId);
+  useLayoutEffect(() => {
+    currentId.current = selectedId;
+    setTimelineId(undefined);
+  }, [selectedId]);
   const index = useMemo(() => library(state.notes), [state.notes]);
   const mentionOrigin = Platform.OS === "web" && typeof window !== "undefined" ? window.location.origin
     : recordingEnvironment?.apiOrigin.replace(/\/$/, "");
@@ -218,6 +230,21 @@ export function Workspace({
       ),
     [repository, recordingEnvironment?.userId, recordingEnvironment?.token, recordingEnvironment?.apiOrigin, recordingEnvironment?.offline],
   );
+  const attachFiles = async (noteId: string, id: string, data?: LocalAttachment[]) => {
+    setPhotoError("");
+    try {
+      const input = data ?? await chooseFiles();
+      if (!input.length) return;
+      const files = await keepFiles(photos, input);
+      if (currentId.current === noteId) {
+        setPlacements(items => [...items, { noteId, id, files }]);
+      } else if (!repository.appendAttachments(noteId, files)) {
+        throw new Error();
+      }
+    } catch {
+      setPhotoError("Не удалось прикрепить файл. Выбери до 8 файлов общим размером до 16 МБ.");
+    }
+  };
   const checks = useMemo(() => new MediaChecks(recordingEnvironment), [photos]);
   useSyncExternalStore(checks.subscribe, checks.snapshot, checks.snapshot);
   const shared = useSharedInbox(
@@ -346,6 +373,7 @@ export function Workspace({
           ...recordings?.editorState(props.note),
           previewHeight: props.previewHeight,
           ...(!props.readOnly && !props.embedded && { mentionOrigin,
+            attachments: placements.filter(item => item.noteId === props.note.id).map(({ id, files }) => ({ id, files })),
             mention: mentionResult?.noteId === props.note.id ? mentionResult.value : undefined }),
           ...(!props.embedded && { noteContext: props.readOnly
             ? { fields: fieldRows(props.note, relations.notes), children: [], backlinks: [] }
@@ -460,7 +488,8 @@ export function Workspace({
       searchOpen={searchOpen}
       setSearchOpen={setSearchOpen}
       onCreate={(parentId) => setSelectedId(repository.create(parentId))}
-      onAddToNote={(id, type) => setAdding({ id, type })}
+      activityOpen={!!timelineId && timelineId === selectedId}
+      onAddToNote={timelineId ? undefined : (id, type) => setAdding({ id, type })}
       onMoveNote={(id, drop) => repository.moveNote(id, drop)}
       onMetadata={(id, metadata) => repository.updateNoteMetadata(id, metadata)}
       onMakeTask={(id) => {
@@ -612,7 +641,8 @@ export function Workspace({
               )
             : undefined
       }
-      onPhoto={async (id) => {
+      onAttach={timelineId ? undefined : id => void attachFiles(id, uuid())}
+      onPhoto={timelineId ? undefined : async (id) => {
         setPhotoError("");
         try {
           const data = await choosePhoto();
@@ -704,17 +734,31 @@ export function Workspace({
         // Retained desktop panes can render a note other than the selected tab.
         // Bind each editor's writes to its requested document for its lifetime.
         const note = state.notes.find((item) => item.id === noteId);
-        return note
-          ? editorWithMedia({
+        if (!note) return null;
+        const showTimeline = timelineId === note.id;
+        const editor = editorWithMedia({
               note,
               dark,
               autoFocus,
-              active,
+              active: active && !showTimeline,
               desktop,
               onNoteAction: (command) => {
-                if (!active || noteId !== selectedId) return;
+                if (command.action === "files-inserted") {
+                  setPlacements(items => items.filter(item => item.noteId !== noteId || item.id !== command.id));
+                  return;
+                }
+                if (!active || showTimeline || noteId !== selectedId) return;
                 if (dailyNoteDate(note) && (command.action === "add-child" || command.action === "add-task")) return;
                 switch (command.action) {
+                  case "attach-files": return void attachFiles(noteId, command.id, command.files);
+                  case "download": {
+                    const file = findFile(note.content, command.id);
+                    if (file) {
+                      setPhotoError("");
+                      void downloadFile(photos, file).catch(() => setPhotoError("Не удалось скачать файл. Проверь подключение."));
+                    }
+                    return;
+                  }
                   case "add-child": return onChild();
                   case "add-task": return setAdding({ id: noteId, type: "task" });
                   case "add-property": return setAdding({ id: noteId, type: "property" });
@@ -726,6 +770,27 @@ export function Workspace({
                     if (command.action === "edit-property") return setAdding({ id: noteId, type: "property", field });
                     if (field.kind === "checkbox" && field.value !== command.checked &&
                         repository.changeProperty(noteId, field, { ...field, value: command.checked })) haptic();
+                    return;
+                  }
+                  case "open-inline":
+                  case "open-subtask":
+                  case "check-subtask": {
+                    // A change can arrive just before the open command. Use the
+                    // repository snapshot, not a row from the prior render.
+                    const live = library(repository.getSnapshot().notes);
+                    const parent = live.tasks.find(t => t.noteId === noteId && t.path && t.taskId === command.id);
+                    if (!parent) return;
+                    const task = command.action === "open-inline" ? parent :
+                      "item" in command && parent.pageId && noteRelations(live).subtasks.get(parent.pageId)?.find(t =>
+                        (t.taskId ?? t.pageId) === command.item);
+                    if (!task) return;
+                    if (command.action === "check-subtask") {
+                      if (typeof command.checked === "boolean" && task.checked !== command.checked &&
+                          repository.patchTask(task, { checked: command.checked })) haptic();
+                    } else {
+                      const id = repository.openTask(task);
+                      if (id) onRelated(id);
+                    }
                     return;
                   }
                   case "check-task": {
@@ -743,8 +808,22 @@ export function Workspace({
                 }
               },
               onChange: (content) => repository.update(noteId, { content }),
-            })
-          : null;
+            });
+        return (
+          <TaskDocument
+            note={note}
+            available={isTaskNote(note) || !!activity(note.content).length}
+            timeline={showTimeline}
+            showTimeline={open => setTimelineId(open ? note.id : undefined)}
+            drafts={commentDrafts}
+            colors={appColors(dark)}
+            photos={photos}
+            repository={repository}
+            active={!!active}
+          >
+            {editor}
+          </TaskDocument>
+        );
       }}
     />
     </PeopleProvider>

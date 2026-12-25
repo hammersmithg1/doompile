@@ -22,6 +22,7 @@ export type Task = {
   key: string;
   taskId?: string;
   pageId?: string;
+  boardRank?: string;
   status: TaskStatus;
   sourceUrl?: string;
   relation?: string;
@@ -38,7 +39,7 @@ export type Task = {
   canRename: boolean;
   sourceDay: string | null;
 };
-export type TaskPatch = { status?: TaskStatus; sourceUrl?: string | null; text?: string; checked?: boolean; date?: string | null; pinned?: boolean; assignment?: Assignment };
+export type TaskPatch = { boardRank?: string; status?: TaskStatus; sourceUrl?: string | null; text?: string; checked?: boolean; date?: string | null; pinned?: boolean; assignment?: Assignment };
 export type Scope = "all" | "notes" | "days" | "meetings" | "tasks" | "photos" | "voice" | "favorites";
 export const scopes: Record<Scope, string> = {
   all: "Все",
@@ -113,7 +114,7 @@ export function sourcePath(note: Note, source: Source): number[] | undefined {
       }
     } else if ("captureId" in source || "assetId" in source) {
       if ("captureId" in source ? node.attrs?.captureId === source.captureId :
-        node.attrs?.photoId === source.assetId || node.attrs?.audioId === source.assetId) {
+        node.attrs?.photoId === source.assetId || node.attrs?.audioId === source.assetId || node.attrs?.fileId === source.assetId) {
         found = path;
         return;
       }
@@ -121,7 +122,7 @@ export function sourcePath(note: Note, source: Source): number[] | undefined {
       const leaf = ["paragraph", "heading", "codeBlock"].includes(node.type || "");
       // Match the exact body, including text split by marks, only on the
       // smallest readable block. A list itself can be many screens long.
-      const content = leaf ? documentText(node) : String(node.attrs?.title || node.attrs?.caption || "");
+      const content = leaf ? documentText(node) : String(node.attrs?.title || node.attrs?.caption || node.attrs?.name || "");
       const links =
         node.content?.flatMap((child) => child.marks?.map((mark) => mark.attrs?.href) || []) || [];
       const value = normalize(content + " " + links.join(" "));
@@ -184,7 +185,7 @@ function indexNote(note: Note) {
       if (mark.attrs.title === mentionTitle) mentions.add(mark.attrs.href);
       else extra.push(mark.attrs.href);
     }
-    if (node.type === "taskItem") {
+    if (node.type === "taskItem" && !node.attrs?.checkOnly) {
       const text = ownText(node);
       if (text)
         tasks.push({
@@ -271,7 +272,7 @@ export function library(notes: Note[]) {
       });
       const row = links?.length ? { ...task, relation: links.join(" · ") } : task;
       if (page && !task.pageId && !linked.has(page.noteId)) {
-        tasks.push({ ...row, pageId: page.noteId, sourceUrl: page.sourceUrl });
+        tasks.push({ ...row, pageId: page.noteId, sourceUrl: page.sourceUrl, boardRank: page.boardRank });
         linked.add(page.noteId);
       } else tasks.push(row);
     }
@@ -409,7 +410,7 @@ export function patchTask(note: Note, task: Task, patch: TaskPatch, id?: string)
   function visit(node: JSONContent, depth: number): JSONContent | null {
     if (depth === path.length) {
       if (
-        node.type !== "taskItem" ||
+        node.type !== "taskItem" || node.attrs?.checkOnly ||
         (node.attrs?.taskId ?? undefined) !== task.taskId ||
         ownText(node) !== task.text ||
         (node.attrs?.checked === true) !== task.checked ||

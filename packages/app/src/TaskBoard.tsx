@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { Icon, IconButton, useDesktop, useListAction, webA11y } from "./Ui";
+import { Animated, Platform, StyleSheet, Text, View } from "react-native";
+import { betweenCards, compareCards } from "./board-order";
+import { Pressable, pointerStyle, Icon, IconButton, useDesktop, useListAction, webA11y } from "./Ui";
 import { Action, controls } from "./Controls";
 import { SwipeScrollView } from "./SwipeActions";
 import { TaskActions } from "./PlanActions";
@@ -14,6 +15,20 @@ import { useReducedMotion } from "./useReducedMotion";
 const statuses = Object.keys(taskStates) as TaskStatus[];
 const gap = 12;
 const inset = 16;
+
+type Destination = { status: TaskStatus; before?: string };
+function Slot({ height, colors, reduce }: { height: number; colors: AppColors; reduce: boolean }) {
+  const size = useRef(new Animated.Value(reduce ? height : 0)).current;
+  useEffect(() => {
+    const animation = Animated.timing(size, { toValue: height, duration: reduce ? 0 : 125, useNativeDriver: false });
+    animation.start();
+    return () => animation.stop();
+  }, [height, size, reduce]);
+  return <Animated.View testID="board-drop-slot" pointerEvents="none" style={{
+    height: size, borderRadius: 10, borderWidth: 1, borderStyle: "dashed", borderColor: colors.accent,
+    backgroundColor: colors.limeSoft,
+  }} />;
+}
 
 export function TaskBoard({ tasks, colors, today, add, open, edit, update, showColumn, remember }: {
   remember: (status: TaskStatus) => void;
@@ -44,25 +59,59 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
   const groups = useMemo(() => {
     const result: Record<TaskStatus, Task[]> = { todo: [], doing: [], done: [] };
     for (const task of tasks) result[task.status].push(task);
+    for (const status of statuses) result[status].sort(compareCards);
     return result;
   }, [tasks]);
   const dragging = useRef<Task | null>(null);
-  const surface = useDragSurface<TaskStatus>({
+  const surface = useDragSurface<Destination>({
     colors, horizontal: true,
+    renderPreview() {
+      const task = dragging.current;
+      if (!task) return;
+      return (
+        <View style={[s.cardBody, { paddingTop: 12, paddingLeft: 13, paddingRight: 10, gap: 12, overflow: "hidden" }]}>
+          <Icon name={task.checked ? "circle-check" : "square"} size={18} color={colors.muted} />
+          <View style={{ flex: 1, gap: 5 }}>
+            <Text numberOfLines={4} style={[s.title, { flex: undefined, color: colors.text },
+              desktop && { fontSize: 14, lineHeight: 20, fontWeight: "600", paddingRight: 18 }]}>{task.text}</Text>
+            {!!task.excerpt && <Text numberOfLines={2} style={[s.detail, { color: colors.muted }]}>{task.excerpt}</Text>}
+            {!!task.source && <Text numberOfLines={1} style={[s.detail, { color: colors.muted }]}>{task.source}</Text>}
+            {!!task.relation && <Text numberOfLines={1} style={[s.detail, { color: colors.muted }]}>{task.relation}</Text>}
+            {!!task.date && <Text style={{ color: colors.muted, fontSize: 13 }}>{deadline(task.date, today)}</Text>}
+          </View>
+        </View>
+      );
+    },
     hit(source, point, boxes) {
-      for (const key of statuses) {
-        const box = boxes.get(key);
+      const task = dragging.current;
+      if (!task || task.key !== source) return;
+      for (const status of statuses) {
+        const box = boxes.get(status);
         if (!box || point.x < box.x - gap / 2 || point.x > box.x + box.width + gap / 2) continue;
-        if (dragging.current?.key !== source || dragging.current.status === key) return;
-        return { key, caption: taskStates[key], value: key };
+        const rows = groups[status].filter(t => t.key !== source);
+        const before = rows.find(row => {
+          // A manual move must not silently pin or unpin a card.
+          if (row.pinned !== task.pinned) return task.pinned;
+          const card = boxes.get(row.key);
+          return !card || point.y < card.y + card.height / 2;
+        })?.key;
+        if (task.status === status && groups[status][groups[status].findIndex(t => t.key === source) + 1]?.key === before)
+          return;
+        return { key: status + ":" + (before ?? ""), caption: taskStates[status], value: { status, before } };
       }
     },
-    commit(source, status) {
+    commit(source, { status, before }) {
       const task = dragging.current;
-      if (task?.key === source && task.status !== status) {
-        update(task, { status });
-        goTo(statuses.indexOf(status));
-      }
+      if (!task || task.key !== source) return;
+      const rows = groups[status].filter(t => t.key !== source);
+      const at = before ? rows.findIndex(t => t.key === before) : rows.length;
+      if (at < 0) return;
+      const left = rows[at - 1], right = rows[at];
+      const boardRank = betweenCards(left?.pinned === task.pinned ? left : undefined,
+        right?.pinned === task.pinned ? right : undefined);
+      if (!boardRank) return;
+      update(task, { ...(task.status !== status && { status }), boardRank });
+      goTo(statuses.indexOf(status));
     },
   });
   const currentColumn = useRef(0);
@@ -95,13 +144,13 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
     const source = surface.active?.source === task.key;
     const drag = surface.drag(task.key, task.text);
     return (
-      <View key={task.key} testID={"card-" + task.key} style={[
+      <View key={task.key} ref={surface.anchor(task.key)} collapsable={false} testID={"card-" + task.key} style={[
         s.card,
         desktop && { borderRadius: 9, borderWidth: 1 },
         {
           backgroundColor: source ? colors.limeSoft : desktop && desktopPanel(colors) === colors.surface ? colors.tool : colors.surface,
           borderColor: source ? colors.accent : colors.line,
-          opacity: source && surface.active?.moving ? .42 : 1,
+          opacity: source && surface.active?.moving ? .19 : 1,
         },
       ]}>
         <TaskActions colors={colors} task={task} open={() => open(task)}
@@ -114,7 +163,7 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
                 onPress={() => { if (canTap()) update(task, { checked: !task.checked }); }} />
               <Pressable {...control} accessibilityRole="button" accessibilityLabel={"Открыть задачу " + task.text}
                 testID={"board-task-" + task.key}
-                style={({ pressed }) => [s.open, desktop && { gap: 4, paddingRight: 9 }, { opacity: pressed && !source ? .6 : 1 }]}>
+                style={({ pressed }) => [s.open, desktop && { gap: 4, paddingRight: 9, ...pointerStyle(source && surface.active?.moving ? "grabbing" : "grab") }, { opacity: pressed && !source ? .6 : 1 }]}>
                 <View style={[controls.row, { alignItems: "flex-start", gap: 6 }, desktop && { paddingRight: 20 }]}>
                   <Text numberOfLines={4} style={[s.title, desktop && { fontSize: 14, lineHeight: 20, fontWeight: "600" }, {
                     color: task.checked ? colors.muted : colors.text, textDecorationLine: task.checked ? "line-through" : "none",
@@ -188,11 +237,17 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
             }}>
             {statuses.map((status, index) => {
               const rows = groups[status];
-              const over = surface.active?.target?.value === status;
+              const target = surface.active?.target?.value;
+              const over = target?.status === status;
+              const visible = rows.slice(0, limits[status]);
+              const at = over && target.before ? visible.findIndex(t => t.key === target.before) : -1;
+              const cards = visible.map(card);
+              if (over) cards.splice(at < 0 ? cards.length : at, 0,
+                <Slot key="drop-placeholder" reduce={reduce} height={surface.active!.box!.height} colors={colors} />);
               return (
                 <View key={status} ref={surface.anchor(status)} collapsable={false}
                   testID={"column-" + status}
-                  style={[s.column, desktop && { borderRadius: 12 }, { width: column, backgroundColor: over ? colors.limeSoft : desktop ? desktopPanel(colors) : colors.sidebar,
+                  style={[s.column, desktop && { borderRadius: 12 }, { width: column, backgroundColor: desktop ? desktopPanel(colors) : colors.sidebar,
                     borderColor: over ? colors.accent : "transparent" },
                     Platform.OS === "web" && narrow && ({ scrollSnapAlign: index === 2 ? "end" : "start", scrollMarginInline: inset } as never)]}>
                   {(!narrow || desktop) && <View style={[s.heading, desktop && { minHeight: 42, paddingRight: 6 },
@@ -211,7 +266,7 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
                   </View>}
                   <SwipeScrollView style={s.board} testID={"cards-" + status} keyboardShouldPersistTaps="handled"
                     contentContainerStyle={[s.cards, narrow && !desktop && { paddingTop: 9 }]} keyboardDismissMode="on-drag">
-                    {rows.slice(0, limits[status]).map(card)}
+                    {cards}
                     {rows.length > limits[status] && <Action label="Показать ещё" colors={colors}
                       onPress={() => setLimits(previous => ({ ...previous, [status]: previous[status] + 30 }))} />}
                     {(!rows.length || narrow || desktop) && (
@@ -220,8 +275,8 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
                         onPress={() => add(status)}
                         style={({ pressed }) => [s.placeholder, { opacity: pressed ? .6 : 1, borderColor: over ? colors.accent : colors.line },
                           !!rows.length && { minHeight: 44, borderWidth: 0 }]}>
-                        <Icon name={over ? "arrow-down" : "plus"} size={16} color={colors.muted} />
-                        <Text style={{ color: colors.muted, fontSize: 14 }}>{over ? "Перенести сюда" : "Добавить"}</Text>
+                        <Icon name="plus" size={16} color={colors.muted} />
+                        <Text style={{ color: colors.muted, fontSize: 14 }}>Добавить</Text>
                       </Pressable>
                     )}
                   </SwipeScrollView>

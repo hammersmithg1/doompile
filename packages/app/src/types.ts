@@ -78,6 +78,8 @@ export interface DoompileAppProps {
   renderOverlay?: (props: { dark: boolean }) => ReactNode;
   renderTransfers?: (props: { dark: boolean }) => ReactNode;
   onPhoto?: (id: string) => void;
+  onAttach?: (id: string) => void;
+  activityOpen?: boolean;
   onScheduleNote?:()=>void;
   onDay?: (date: string) => void;
   onDelete: (id: string) => void | boolean;

@@ -96,3 +96,21 @@ for (const status of [401, 403, "disconnect"] as const) {
     assert.equal(await photos.get(second), image);
   });
 }
+
+test("a local file survives restart, shares the photo journal and cannot be decoded as a photo", async t => {
+  const { photos, open } = await fixture();
+  const data = "data:application/octet-stream;base64,YWJj";
+  const file = await photos.storeAttachment({ name: "проект.pdf", data });
+  assert.equal(file.size, 3);
+  assert.equal(await open().attachment(file), data);
+  await assert.rejects(photos.get(file.fileId));
+  await assert.rejects(photos.store(data));
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    const id = url.split("/").pop()!;
+    return Response.json({ asset: { id, mimeType: id === file.fileId ? "application/octet-stream" : "image/png",
+      size: (options.body as ArrayBuffer).byteLength } });
+  });
+  const next = open();
+  await next.sync();
+  assert.ok(next.snapshot().uploads.confirmed.has(file.fileId));
+});
