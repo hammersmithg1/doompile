@@ -3,7 +3,8 @@ import { KeyboardAvoidingView, Linking, NativeModules, Platform, SafeAreaView, S
 import type { JSONContent } from '@tiptap/core';
 import { Workspace, type EditorProps, type EditorCaret } from './src/Workspace';
 import { NotesRepository } from './src/repository';
-import { photoIds, Photos } from "./src/photos";
+import { Photos } from "./src/photos";
+import { assets } from "./src/delivery";
 import { readCache } from "./src/cache";
 import { clearDeviceAlerts } from "./src/useDeviceActions";
 import { clearSharedDestination } from "./src/useSharedInbox";
@@ -180,7 +181,9 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
             if(reviewStorageKey.startsWith("doompile:v2:https://preview.invalid:")){
               const cache=readCache(await storage.getItem(reviewStorageKey));
               const photos=new Photos(storage,{apiOrigin,userId:reviewRecordingOwner(reviewStorageKey),offline:true});
-              await photos.clearReview(cache.notes.flatMap(note=>photoIds(note.content)));
+              const ids = cache.notes.flatMap(note => assets(note.content)
+                .filter(asset => asset.kind === "photo").map(asset => asset.id));
+              await photos.clearReview([...new Set(ids)]);
             }
             if (reviewStorageKey.startsWith('doompile:v2:https://preview.invalid:calendar:')) await NativeModules.DPCalendar?.disconnect?.();
             await storage.setItem('doompile:calendar:' + reviewStorageKey, '');

@@ -1,6 +1,6 @@
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { isolated as test } from "./isolated";
-import { editorFrame, enterParagraph, noteEditor, setAppTheme } from "./editor-helpers";
+import { editorFrame, editorHistory, enterParagraph, noteEditor, setAppTheme } from "./editor-helpers";
 import type { Note } from "../../../packages/app/src/model";
 
 async function capture(page: Page, info: TestInfo, name: string) {
@@ -88,7 +88,8 @@ test("A project, child task and linked person form one editable loop", async ({ 
   await editor.locator("h1").click();
   await page.keyboard.insertText("Требования к свету");
   await command(page, "Открыть родительскую заметку " + project).click();
-  await expect(command(page, "Открыть Требования к свету")).toBeVisible();
+  await expect(editor.locator("h1")).toHaveText(project);
+  await expect(command(page, "Открыть Требования к свету")).toHaveCount(0);
   await expect(frame.locator(".related-row").first()).toContainText("Ведёт · " + person);
   await capture(page, info, "project-overview");
   await setAppTheme(page, "dark");
@@ -98,7 +99,9 @@ test("A project, child task and linked person form one editable loop", async ({ 
     const parent = saved.find((n) => n.title === project);
     const child = saved.find((n) => n.title === task);
     const owner = saved.find((n) => n.title === person);
+    const nested = saved.find(n => n.title === "Требования к свету");
     return !!parent && !!child && !!owner && child.content.attrs?.parentId === parent.id &&
+      nested?.content.attrs?.parentId === parent.id &&
       child.content.attrs?.taskStatus === "todo" && child.content.attrs?.properties?.[0]?.value === owner.id &&
       owner.content.attrs?.properties?.[0]?.value === "Архитектор" &&
       parent.content.attrs?.properties?.[0]?.value === "Подготовка" && !parent.preview.includes("Подготовка");
@@ -145,7 +148,7 @@ test("Typed properties stay outside text undo, survive theme changes and can be 
   await page.keyboard.press("End");
   await page.keyboard.insertText("!");
   await expect(heading).toContainText("!");
-  await frame.locator('[data-editor-action="undo"]').click();
+  await editorHistory(page, "undo");
   await expect(heading).toHaveText("Подготовка выставки");
   await expect(checkbox).toHaveAttribute("aria-checked", "true");
   await command(page, "Изменить свойство Смета").click();
