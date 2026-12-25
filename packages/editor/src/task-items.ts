@@ -101,7 +101,7 @@ function relatedWork(id: string, details: InlineDetails | undefined, send: Send)
     summary.append(row);
   }
   if (details?.activity) {
-    const link = control("Открыть задачу с обсуждением", "history", () => send({ action: "open-inline", id }));
+    const link = control("Открыть активность задачи", "history", () => send({ action: "open-activity", id }));
     link.className = "task-log";
     link.append("Активность · " + details.activity);
     summary.append(link);

@@ -606,5 +606,31 @@ test("An authorized client appends a result once, preserving body edits and isol
     assert.equal(store.get(task.id)?.revision, updated.revision);
     assert.equal((await post({ ...result, id: randomUUID(), kind: "comment", text: "Обновлён отчёт" })).status, 201);
     assert.equal(store.get(task.id)!.content.attrs!.activity.length, 2);
+    const source = draft();
+    const card = randomUUID();
+    const check = randomUUID();
+    const initial = { ...source, content: { type: "doc", attrs: { editorVersion: 2 }, content: [
+      ...lines("Спринт").content!,
+      { type: "taskList", attrs: { board: true }, content: [
+        { type: "taskItem", attrs: { taskId: card, inProgress: true }, content: lines("Отчёт").content },
+      ] },
+      { type: "taskList", content: [
+        { type: "taskItem", attrs: { taskId: check, checkOnly: true }, content: lines("Бумага").content },
+      ] },
+    ] } };
+    assert.equal((await put(request(user.token, initial, 0), context(source.id))).status, 200);
+    const inline = { ...result, sourceId: source.id };
+    assert.equal((await post(inline, user.token, check)).status, 404);
+    assert.equal((await post(inline, user.token, task.id)).status, 404);
+    assert.equal((await post(inline, other.token, card)).status, 404);
+    assert.equal((await post(inline, user.token, card)).status, 201);
+    assert.equal((await post(inline, user.token, card)).status, 200);
+    assert.equal(store.get(card)!.content.attrs!.taskSourceId, source.id);
+    assert.equal(store.get(card)!.content.attrs!.taskStatus, "doing");
+    assert.equal(store.get(card)!.title, "Отчёт");
+    assert.equal(store.get(card)!.content.attrs!.activity.length, 1);
+    assert.equal(store.get(source.id)!.revision, 1);
+    assert.throws(() => store.save(parseNote(initial, source.id), 1, undefined, false,
+      { exact: true, source: { id: task.id, revision: 1 } }));
   } finally { fixture.cleanup(); }
 });

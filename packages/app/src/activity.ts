@@ -57,8 +57,7 @@ export function withActivity(doc: JSONContent, entry: ActivityEntry): JSONConten
 
 // Status changes belong to the same mutation as the page. A sync retry,
 // opening a source or a title edit must never produce a second event.
-export function logStatus(previous: JSONContent, next: JSONContent) {
-  const from = previous.attrs?.taskStatus;
+export function logStatus(from: unknown, next: JSONContent) {
   const to = next.attrs?.taskStatus;
   if (!taskStatus(from) || !taskStatus(to) || from === to) return next;
   return withActivity(next, { id: uuid(), at: new Date().toISOString(), kind: "status", author: "me", from, to }) ?? next;

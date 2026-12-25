@@ -568,3 +568,35 @@ test("A narrow desktop board keeps both drop targets and the last column after r
   await id("previous-columns").click();
   await visible("todo");
 });
+
+test("Reordering in one board column keeps the order across reload without changing statuses", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  const ids = await Promise.all(["Зал", "Музыка", "Свет"].map((label, i) =>
+    seed(page, label, { taskStatus: "todo", taskDeadline: "2030-05-" + (21 + i) })));
+  await open(page);
+  const control = (key: string) => page.getByTestId(key);
+  await control("nav-tasks").click();
+  await control("tasks-view-board").click();
+  const order = () => control("cards-todo").locator('[data-testid^="board-task-"]').evaluateAll(
+    rows => rows.map(row => row.getAttribute("data-testid")!.slice("board-task-".length)));
+  await expect.poll(order).toEqual(ids);
+  const from = (await control("board-task-" + ids[2]).boundingBox())!;
+  const target = (await control("card-" + ids[0]).boundingBox())!;
+  await page.mouse.move(from.x + 14, from.y + 16);
+  await page.mouse.down();
+  await page.mouse.move(target.x + 60, target.y + 8, {steps: 14});
+  await expect(control("board-drop-slot")).toBeVisible();
+  await shot(page, info, "board-in-column");
+  await page.mouse.up();
+  const after = [ids[2], ids[0], ids[1]];
+  await expect.poll(order).toEqual(after);
+  await expect.poll(async () => (await records(page)).find(n => n.id === ids[2])?.content.attrs?.boardRank, {timeout:30000}).toBeTruthy();
+  await page.reload();
+  await expect(control("nav-tasks")).toBeVisible({timeout:45000});
+  await control("nav-tasks").click();
+  await expect.poll(order).toEqual(after);
+  for (const note of (await records(page)).filter(n => ids.includes(n.id))) {
+    expect(note.content.attrs?.taskStatus).toBe("todo");
+    expect(note.content.attrs?.activity).toBeUndefined();
+  }
+});

@@ -158,11 +158,14 @@ export function useDragSurface<T>({
       {!!active.target && (
         <View style={{
           position: "absolute", alignSelf: "center", maxWidth: "96%", borderRadius: 8,
-          top: desktop ? active.box.height + 5 : -30,
-          flexDirection: "row", alignItems: "center", gap: 5, paddingVertical: 5, paddingHorizontal: 9, backgroundColor: colors.text,
+          top: horizontal ? -15 : desktop ? active.box.height + 5 : -30,
+          flexDirection: "row", alignItems: "center", gap: 5, paddingVertical: 5, paddingHorizontal: 9,
+          backgroundColor: horizontal ? colors.lime : colors.text,
+          ...(horizontal && { right: 8, paddingVertical: 3 }),
         }}>
-          <Icon name="arrow-up-right" size={14} color={colors.background} />
-          <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, color: colors.background }}>{active.target.caption}</Text>
+          {!horizontal && <Icon name="arrow-up-right" size={14} color={colors.background} />}
+          <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, fontWeight: "500",
+            color: horizontal ? colors.onLime : colors.background }}>{active.target.caption}</Text>
         </View>
       )}
     </Animated.View>

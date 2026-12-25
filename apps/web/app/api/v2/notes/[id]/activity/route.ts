@@ -3,7 +3,8 @@ import { api, options, readJSON, RequestError } from "../../../../../../lib/serv
 import { media } from "../../../../../../lib/server/media";
 import { checkLegacyDocument, legacyEditor, noteID, notes, parseNote } from "../../../../../../lib/server/notes";
 import { activity, validActivity, withActivity, type ActivityEntry } from "../../../../../../../../packages/app/src/activity";
-import { isTaskNote } from "../../../../../../../../packages/app/src/task-pages";
+import { library } from "../../../../../../../../packages/app/src/library";
+import { inlineDocument, isTaskNote } from "../../../../../../../../packages/app/src/task-pages";
 import { inTrash } from "../../../../../../../../packages/app/src/trash";
 import { fileName, maxBatch, type Attachment } from "../../../../../../../../packages/editor/src/attachments";
 
@@ -21,14 +22,33 @@ export function POST(request: Request, context: Context) {
     if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json")
       throw new RequestError("Ожидается JSON.", 415);
     const input = await readJSON(request, 96 * 1024) as Record<string, unknown> | null;
-    if (!input || typeof input !== "object" || Object.keys(input).some(k => !["id", "kind", "text", "name", "files"].includes(k))
+    if (!input || typeof input !== "object" || Object.keys(input).some(k => !["id", "sourceId", "kind", "text", "name", "files"].includes(k))
       || typeof input.id !== "string" || !noteID.test(input.id) || (input.kind !== "comment" && input.kind !== "result")
       || (input.text !== undefined && typeof input.text !== "string")
+      || (input.sourceId !== undefined && (typeof input.sourceId !== "string" || !noteID.test(input.sourceId) || input.sourceId === id))
       || (input.name !== undefined && typeof input.name !== "string")
       || (input.files !== undefined && (!Array.isArray(input.files) || input.files.length > maxBatch)))
       throw new RequestError("Проверь поля записи.");
     const store = notes(user.id);
-    const current = store.get(id);
+    let current = store.get(id);
+    let source;
+    if (input.sourceId) {
+      // Unopened inline cards have a stable item ID but no task page yet.
+      // Only resolve that item against the explicitly named live source.
+      source = store.get(input.sourceId);
+      if (!source || source.deletedAt || inTrash(source))
+        throw new RequestError("Задача не найдена.", 404);
+      const itemId = current?.content.attrs?.taskSourceItem ?? id;
+      const task = library([source]).tasks.find(row => row.path && row.taskId === itemId);
+      if (!task || (current && current.content.attrs?.taskSourceId !== source.id))
+        throw new RequestError("Задача не найдена.", 404);
+      checkLegacyDocument(source, legacyEditor(request));
+      if (!current) {
+        const now = new Date().toISOString();
+        current = { ...parseNote({ id, title: "", createdAt: now, updatedAt: now, deletedAt: null,
+          content: inlineDocument(task, id) }, id), revision: 0 };
+      }
+    }
     if (!current || current.deletedAt || inTrash(current) || !isTaskNote(current))
       throw new RequestError("Задача не найдена.", 404);
     checkLegacyDocument(current, legacyEditor(request));
@@ -58,7 +78,10 @@ export function POST(request: Request, context: Context) {
     const note = parseNote({ ...current, content, updatedAt: candidate.at }, id);
     if (Buffer.byteLength(JSON.stringify(note)) > 2 * 1024 * 1024)
       throw new RequestError("Превышен размер задачи.", 413);
-    const { note: saved } = store.save(note, current.revision, undefined, legacyEditor(request), { exact: true });
+    checkLegacyDocument({ ...note, revision: current.revision }, legacyEditor(request));
+    const { note: saved } = store.save(note, current.revision, undefined, legacyEditor(request), {
+      exact: true, source: source && { id: source.id, revision: source.revision },
+    });
     return Response.json({ entry: candidate, revision: saved.revision }, { status: 201 });
   });
 }

@@ -258,11 +258,12 @@ export class Notes {
     if (!this.get(note.id)) throw new RequestError("Заметка не найдена.", 404);
     return this.record(note, "edit", id);
   }
-  save(incoming: Omit<Note, "revision">, baseRevision: number, suppliedBase?: Note, legacy: Legacy = false, options?: { exact: boolean }): { ok: true; note: Note } {
+  save(incoming: Omit<Note, "revision">, baseRevision: number, suppliedBase?: Note, legacy: Legacy = false, options?: { exact: true; source?: Pick<Note, "id" | "revision"> | null }): { ok: true; note: Note } {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const current = this.get(incoming.id);
-      if (options?.exact && current?.revision !== baseRevision)
+      if (options?.exact && ((current?.revision ?? 0) !== baseRevision ||
+          (options.source && this.get(options.source.id)?.revision !== options.source.revision)))
         throw new RequestError("Задача изменилась. Повтори запрос.", 409);
       if (current && legacy) checkLegacyDocument(current, legacy);
       if (current) this.record(current);

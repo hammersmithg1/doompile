@@ -48,7 +48,7 @@ export function mentionQuery(value: string) {
 export type NoteAction =
   | { action: "add-property" | "add-task" | "add-child" }
   | { action: "mention"; id: string; query: string }
-  | { action: "open" | "open-inline" | "download" | "files-inserted"; id: string }
+  | { action: "open" | "open-inline" | "open-activity" | "download" | "files-inserted"; id: string }
   | { action: "attach-files"; id: string; files: LocalAttachment[] }
   | { action: "open-subtask" | "check-subtask"; id: string; item: string; checked?: boolean }
   | { action: "edit-property"; id: string }
@@ -71,7 +71,7 @@ export function noteAction(data: unknown, documentToken: string): NoteAction | u
     }
     if (length <= maxFileBytes * 4 / 3 + maxBatch * 64) return { action, id, files: message.files };
   }
-  if (action === "open" || action === "download" || action === "files-inserted" || action === "open-inline" || action === "edit-property") return { action, id };
+  if (action === "open" || action === "download" || action === "files-inserted" || action === "open-inline" || action === "open-activity" || action === "edit-property") return { action, id };
   if ((action === "open-subtask" || action === "check-subtask") && typeof message.item === "string" &&
       uuid.test(message.item) && (action === "open-subtask" || typeof checked === "boolean"))
     return { action, id, item: message.item, ...(typeof checked === "boolean" && { checked }) };

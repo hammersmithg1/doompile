@@ -279,7 +279,10 @@
   overscroll-behavior-x:contain; scrollbar-width:thin; scroll-snap-type:x proximity }
 .note-lanes[data-drag] { scroll-snap-type:none; cursor:grabbing }
 .note-lane { display:flex; flex-direction:column; gap:8px; background:var(--tool); border-radius:12px;
-  padding:7px 8px 12px; flex:1 0 205px; min-width:0; min-height:144px; scroll-snap-align:start }
+  padding:0 8px 12px; flex:1 0 205px; min-width:0; min-height:144px; scroll-snap-align:start;
+  max-height:clamp(240px,72vh,840px); overflow-y:auto; scrollbar-width:thin; scroll-padding-top:52px }
+.note-lane > * { flex-shrink:0 }
+.lane-heading { position:sticky; top:0; z-index:1; background:var(--tool); padding-top:7px }
 .lane-heading { display:flex; align-items:center; gap:6px; line-height:18px; font-weight:600; padding-left:5px; font-size:14px }
 .lane-heading::before { content:""; border-radius:50%; width:8px; height:8px; background:var(--muted) }
 [data-status=doing] > .lane-heading::before { background:var(--link) }
@@ -301,6 +304,10 @@
 [data-status=done] .note-card-state { background:var(--lime); color:var(--accent) }
 .note-card-state select { position:absolute; inset:0; opacity:0; width:100%; cursor:pointer }
 .note-card-state:focus-within { outline:2px solid var(--accent) }
+.note-card-log:not([hidden]) { display:flex; gap:4px; padding:4px; margin:-4px; align-items:center;
+  border:0; border-radius:5px; background:transparent; color:var(--muted); font:inherit }
+.note-card-log svg { width:14px; height:14px }
+.note-card-log:hover,.note-card-log:focus-visible { background:var(--tool); color:var(--accent) }
 .note-card-grip { margin:-5px -5px -5px auto; padding:5px 2px; display:flex; touch-action:none }
 .card-compose { display:flex; background:var(--surface); align-items:center; box-shadow:inset 0 0 0 1px var(--accent);
   gap:1px; border-radius:9px; padding:3px }
@@ -317,13 +324,14 @@
   .card-compose button { width:40px; height:44px }
   .lane-heading button { min-width:44px; height:44px; justify-content:center }
   .note-card-state { font-size:13px; padding:6px 9px }
+  .note-card-log:not([hidden]) { padding:8px; margin:-6px }
   .note-card-grip { padding:9px 6px 9px 12px }
 }
 .note-card.lifted { display:none }
 .card-gap { border-radius:9px; background:var(--selection); border:1px dashed var(--accent) }
 .board-lift { pointer-events:none; position:fixed; z-index:40; left:0; top:0; box-shadow:var(--shadow); cursor:grabbing; border-color:var(--accent) }
 :root[data-desktop=false] .note-board { margin-inline:-24px -8px }
-:root[data-desktop=false] .note-lane { flex-basis:min(82%,280px); padding:6px 10px 12px }
+:root[data-desktop=false] .note-lane { flex-basis:min(82%,280px); padding:0 10px 12px }
 :root[data-desktop=false] .task-view button,:root[data-desktop=false] .lane-heading button { min-height:44px }
 :root[data-desktop=false] .note-card,:root[data-desktop=false] .note-card-entry { font-size:16px }
 :root[data-desktop=false] .note-card-grip { padding:12px; margin:-9px -10px -9px auto }

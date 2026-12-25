@@ -146,6 +146,7 @@ function boardView({ node, getPos, editor }: NodeViewRendererProps, send: Send) 
     });
     form.onpointerdown = event => { if (event.target !== entry && event.pointerType === "mouse") event.preventDefault(); };
     lane.querySelector(".lane-heading")!.after(form);
+    lane.scrollTop = 0;
     entry.focus();
   }
 
@@ -199,18 +200,21 @@ function boardView({ node, getPos, editor }: NodeViewRendererProps, send: Send) 
     if (!hit) { gap.remove(); drag.target = undefined; }
     const speed = (p: number, min: number, max: number) =>
       p < min + 38 ? -10 : p > max - 38 ? 10 : 0;
-    const dx = speed(x, box.left, box.right), dy = speed(y, top, bottom);
+    const lane = drag.target?.lane;
+    const dx = speed(x, box.left, box.right), dy = speed(y, top + 28, bottom);
     if (inside && (dx || dy) && !drag.frame) drag.frame = requestAnimationFrame(() => {
       if (!drag) return;
       drag.frame = undefined;
       const left = lanes.scrollLeft, scroll = scroller.scrollTop;
+      const previous = lane?.scrollTop;
       lanes.scrollLeft += dx;
-      scroller.scrollTop += dy;
-      if (left !== lanes.scrollLeft || scroll !== scroller.scrollTop) locate();
+      if (lane) lane.scrollTop += dy;
+      if (previous === lane?.scrollTop) scroller.scrollTop += dy;
+      if (left !== lanes.scrollLeft || scroll !== scroller.scrollTop || previous !== lane?.scrollTop) locate();
     });
   }
   function start(event: PointerEvent, item: DocNode, card: HTMLElement) {
-    if (event.button || !event.isPrimary || (event.target as Element).closest("select,input")) return;
+    if (event.button || !event.isPrimary || (event.target as Element).closest("select,input,.note-card-log")) return;
     // Touch scrolling stays native everywhere except the dedicated grip.
     if (event.pointerType === "touch" && !(event.target as Element).closest(".note-card-grip")) return;
     finish();
@@ -251,8 +255,27 @@ function boardView({ node, getPos, editor }: NodeViewRendererProps, send: Send) 
   const escape = (event: KeyboardEvent) => { if (event.key === "Escape") cancel(); };
   window.addEventListener("keydown", escape);
 
+  // Update only the counters when an activity arrives. The focused input,
+  // column scroll offsets and a card under the pointer must stay in place.
+  let initial = window.__DOOMPILE_OPTIONS__?.initialContext?.inline;
+  function showActivity() {
+    const inline = window.__DOOMPILE_MEDIA_STATE__?.noteContext?.inline ?? initial;
+    for (const log of lanes.querySelectorAll<HTMLButtonElement>(".note-card-log")) {
+      const row = byCard.get(log.parentElement!.parentElement!);
+      const count = inline?.[row?.attrs.taskId]?.activity ?? 0;
+      log.hidden = !count;
+      if (count) log.lastChild!.textContent = String(count);
+    }
+  }
+  function activityChanged() {
+    initial = undefined;
+    showActivity();
+  }
+  window.addEventListener("doompile-media-state", activityChanged);
+
   function render() {
     const contents = new Map<Column, HTMLElement>();
+    const scroll = Array.from(lanes.children, lane => lane.scrollTop);
     for (const status of keys) {
       const lane = element("section", "note-lane");
       lane.dataset.status = status;
@@ -295,6 +318,12 @@ function boardView({ node, getPos, editor }: NodeViewRendererProps, send: Send) 
       const count = item.content.content.filter(child => child.type.name === "taskList")
         .flatMap(child => child.content.content);
       if (count.length) footer.append(element("span", "note-card-count", count.filter(row => row.attrs.checked).length + "/" + count.length));
+      if (item.attrs.taskId) {
+        const log = button("Активность · " + title, "history", () => send({ action: "open-activity", id: item.attrs.taskId }));
+        log.className = "note-card-log";
+        log.append(element("span", "log-count"));
+        footer.append(log);
+      }
       const grip = element("span", "note-card-grip");
       grip.innerHTML = editorIcon("grip-vertical");
       footer.append(grip);
@@ -306,7 +335,9 @@ function boardView({ node, getPos, editor }: NodeViewRendererProps, send: Send) 
     if (pending) contents.get(pending.dataset.column as Column)?.querySelector(".lane-heading")?.after(pending);
     const left = lanes.scrollLeft;
     lanes.replaceChildren(...contents.values());
+    showActivity();
     lanes.scrollLeft = left;
+    for (const [i, lane] of Array.from(lanes.children).entries()) lane.scrollTop = scroll[i] ?? 0;
   }
   render();
   return {
@@ -322,6 +353,7 @@ function boardView({ node, getPos, editor }: NodeViewRendererProps, send: Send) 
     },
     destroy() {
       cancel();
+      window.removeEventListener("doompile-media-state", activityChanged);
       window.removeEventListener("pointermove", track, true);
       window.removeEventListener("pointerup", up, true);
       window.removeEventListener("pointercancel", cancel);

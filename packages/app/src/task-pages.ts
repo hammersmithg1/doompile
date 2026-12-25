@@ -85,6 +85,15 @@ export function pageDocument(text: string, attrs: Record<string, unknown> = {}):
   };
 }
 
+/** The same starting page is used by the local editor and by a first
+ * authorized log entry for an inline card. The source keeps its rich row. */
+export function inlineDocument(task: Task, id: string): JSONContent {
+  return pageDocument(task.text.replace(/\s*\n\s*/g, " "), {
+    taskStatus: task.status, taskDeadline: task.date, taskPinned: task.pinned, taskOnly: true,
+    taskSourceId: task.noteId, taskSourceItem: id,
+  });
+}
+
 export function pageChanges(note: Note, patch: TaskPatch): JSONContent | null {
   const task = pageTask(note);
   if (

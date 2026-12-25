@@ -322,3 +322,29 @@ test("Slash inserts a live board and leaves an editable line below it", async ({
   await expect.poll(async () => (await notes(page)).find(n => n.id !== id)?.content.attrs?.activity?.length, {timeout:30000}).toBe(1);
   expect(library(await notes(page)).tasks).toHaveLength(2);
 });
+
+test("A long board keeps the column action in reach and opens the first logged move directly", async ({ page }, info) => {
+  const backlog = Array.from({ length: 16 }, (_, i) =>
+    item("Запланировать проверку макета для этапа " + (i + 1) + " и подготовить материалы"));
+  await start(page, "Подготовка выставки", [
+    { type: "taskList", attrs: { board: true }, content: backlog }, paragraph("После доски"),
+  ]);
+  const board = noteEditor(page).locator(".note-board");
+  const lane = board.locator('[data-status="todo"]');
+  const head = lane.locator(".lane-heading");
+  const originalY = (await head.boundingBox())!.y;
+  const last = lane.locator(".note-card").last();
+  await lane.evaluate(column => { column.scrollTop = column.scrollHeight; });
+  await expect(last).toBeInViewport();
+  expect(Math.abs((await head.boundingBox())!.y - originalY)).toBeLessThan(2);
+  await page.screenshot({path: info.outputPath("long-board.png")});
+  await last.locator("select").selectOption("doing");
+  const moved = board.locator('[data-status="doing"] .note-card');
+  await expect(moved.locator(".note-card-log")).toHaveText("1", {timeout:30000});
+  await expect.poll(async () => (await notes(page)).find(n => n.id === backlog[15].attrs.taskId)?.content.attrs?.activity?.length,
+    {timeout:30000}).toBe(1);
+  await moved.locator(".note-card-log").click();
+  await expect(page.getByTestId("event-status")).toContainText(/В работе/);
+  await expect(page.getByTestId("activity-title")).toContainText("16");
+  await page.screenshot({path: info.outputPath("activity-status.png")});
+});

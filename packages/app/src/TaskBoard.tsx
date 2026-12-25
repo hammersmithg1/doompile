@@ -5,7 +5,7 @@ import { Pressable, pointerStyle, Icon, IconButton, useDesktop, useListAction, w
 import { Action, controls } from "./Controls";
 import { SwipeScrollView } from "./SwipeActions";
 import { TaskActions } from "./PlanActions";
-import { deadline, TaskCheck } from "./TaskProperties";
+import { deadline, TaskCheck, TaskIndicator } from "./TaskProperties";
 import { taskStates, type TaskStatus } from "./task-pages";
 import { useDragSurface } from "./DragSurface";
 import type { Task, TaskPatch } from "./library";
@@ -69,16 +69,11 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
       const task = dragging.current;
       if (!task) return;
       return (
-        <View style={[s.cardBody, { paddingTop: 12, paddingLeft: 13, paddingRight: 10, gap: 12, overflow: "hidden" }]}>
-          <Icon name={task.checked ? "circle-check" : "square"} size={18} color={colors.muted} />
-          <View style={{ flex: 1, gap: 5 }}>
-            <Text numberOfLines={4} style={[s.title, { flex: undefined, color: colors.text },
-              desktop && { fontSize: 14, lineHeight: 20, fontWeight: "600", paddingRight: 18 }]}>{task.text}</Text>
-            {!!task.excerpt && <Text numberOfLines={2} style={[s.detail, { color: colors.muted }]}>{task.excerpt}</Text>}
-            {!!task.source && <Text numberOfLines={1} style={[s.detail, { color: colors.muted }]}>{task.source}</Text>}
-            {!!task.relation && <Text numberOfLines={1} style={[s.detail, { color: colors.muted }]}>{task.relation}</Text>}
-            {!!task.date && <Text style={{ color: colors.muted, fontSize: 13 }}>{deadline(task.date, today)}</Text>}
+        <View style={[s.cardBody, { overflow: "hidden" }]}>
+          <View style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
+            <TaskIndicator checked={task.checked} colors={colors} />
           </View>
+          <View style={[s.open, desktop && { gap: 4, paddingRight: 9 }]}>{details(task)}</View>
         </View>
       );
     },
@@ -139,8 +134,36 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
     });
     return () => cancelAnimationFrame(frame);
   }, [width, desktop, showColumn, goTo]);
-  function card(task: Task) {
+  function details(task: Task) {
     const late = !!task.date && task.date < today && !task.checked;
+    return (
+      <>
+        <View style={[controls.row, { alignItems: "flex-start", gap: 6 }, desktop && { paddingRight: 20 }]}>
+          <Text numberOfLines={4} style={[s.title, desktop && { fontSize: 14, lineHeight: 20, fontWeight: "600" }, {
+            color: task.checked ? colors.muted : colors.text, textDecorationLine: task.checked ? "line-through" : "none",
+          }]}>{task.text}</Text>
+          {task.pinned && <Icon name="pin" size={15} color={colors.accent} />}
+        </View>
+        {!!task.excerpt && <Text numberOfLines={2} style={[s.detail, { color: colors.muted }]}>{task.excerpt}</Text>}
+        {!!task.source && (
+          <View style={[controls.row, { gap: 5 }]}>
+            <Icon name="file" size={13} color={colors.muted} />
+            <Text numberOfLines={1} style={[s.detail, { color: colors.muted, flexShrink: 1 }]}>{task.source}</Text>
+          </View>
+        )}
+        {!!task.relation && <Text numberOfLines={2} style={[s.detail, { color: colors.muted }]}>{task.relation}</Text>}
+        {!!task.date && (
+          <View style={[controls.row, { gap: 5, marginTop: 3 }]}>
+            <Icon name="calendar" size={14} color={late ? colors.danger : colors.muted} />
+            <Text style={{ color: late ? colors.danger : colors.muted, fontSize: 13, fontWeight: "500" }}>
+              {deadline(task.date, today)}
+            </Text>
+          </View>
+        )}
+      </>
+    );
+  }
+  function card(task: Task) {
     const source = surface.active?.source === task.key;
     const drag = surface.drag(task.key, task.text);
     return (
@@ -164,28 +187,7 @@ export function TaskBoard({ tasks, colors, today, add, open, edit, update, showC
               <Pressable {...control} accessibilityRole="button" accessibilityLabel={"Открыть задачу " + task.text}
                 testID={"board-task-" + task.key}
                 style={({ pressed }) => [s.open, desktop && { gap: 4, paddingRight: 9, ...pointerStyle(source && surface.active?.moving ? "grabbing" : "grab") }, { opacity: pressed && !source ? .6 : 1 }]}>
-                <View style={[controls.row, { alignItems: "flex-start", gap: 6 }, desktop && { paddingRight: 20 }]}>
-                  <Text numberOfLines={4} style={[s.title, desktop && { fontSize: 14, lineHeight: 20, fontWeight: "600" }, {
-                    color: task.checked ? colors.muted : colors.text, textDecorationLine: task.checked ? "line-through" : "none",
-                  }]}>{task.text}</Text>
-                  {task.pinned && <Icon name="pin" size={15} color={colors.accent} />}
-                </View>
-                {!!task.excerpt && <Text numberOfLines={2} style={[s.detail, { color: colors.muted }]}>{task.excerpt}</Text>}
-                {!!task.source && (
-                  <View style={[controls.row, { gap: 5 }]}>
-                    <Icon name="file" size={13} color={colors.muted} />
-                    <Text numberOfLines={1} style={[s.detail, { color: colors.muted, flexShrink: 1 }]}>{task.source}</Text>
-                  </View>
-                )}
-                {!!task.relation && <Text numberOfLines={2} style={[s.detail, { color: colors.muted }]}>{task.relation}</Text>}
-                {!!task.date && (
-                  <View style={[controls.row, { gap: 5, marginTop: 3 }]}>
-                    <Icon name="calendar" size={14} color={late ? colors.danger : colors.muted} />
-                    <Text style={{ color: late ? colors.danger : colors.muted, fontSize: 13, fontWeight: "500" }}>
-                      {deadline(task.date, today)}
-                    </Text>
-                  </View>
-                )}
+                {details(task)}
               </Pressable>
             </View>
           )}

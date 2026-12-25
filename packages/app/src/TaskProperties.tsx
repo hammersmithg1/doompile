@@ -125,19 +125,28 @@ export function TaskCheck({
       }}
       style={({ pressed }) => [styles.check, { opacity: pressed ? 0.6 : 1 }]}
     >
-      <View
-        style={[
-          styles.box,
-          desktop && { width: 17, height: 17, borderRadius: 5, borderWidth: 1.25 },
-          {
-            backgroundColor: task.checked ? colors.lime : hovered ? colors.limeSoft : "transparent",
-            borderColor: task.checked ? colors.lime : hovered ? colors.accent : colors.muted,
-          },
-        ]}
-      >
-        {task.checked && <Icon name="check" color={colors.onLime} size={desktop ? 13 : 16} />}
-      </View>
+      <TaskIndicator checked={task.checked} colors={colors} hovered={hovered} />
     </Pressable>
+  );
+}
+
+export function TaskIndicator({ checked, colors, hovered = false }: {
+  checked: boolean; colors: AppColors; hovered?: boolean;
+}) {
+  const desktop = useDesktop();
+  return (
+    <View
+      style={[
+        styles.box,
+        desktop && { width: 17, height: 17, borderRadius: 5, borderWidth: 1.25 },
+        {
+          backgroundColor: checked ? colors.lime : hovered ? colors.limeSoft : "transparent",
+          borderColor: checked ? colors.lime : hovered ? colors.accent : colors.muted,
+        },
+      ]}
+    >
+      {checked && <Icon name="check" color={colors.onLime} size={desktop ? 13 : 16} />}
+    </View>
   );
 }
 

@@ -1290,3 +1290,27 @@ test("Board order survives filtering and reload without moving the inline source
     right = between;
   }
 });
+
+test("The first change to an unopened board card already belongs to that card's timeline", async () => {
+  const { repo, notes, find, load } = await fixture();
+  const id = repo.createFromDraft(date, "Спринт"), taskId = uuid(), secondId = uuid();
+  const board = (doing: boolean) => repo.update(id, { content: {
+    ...find(id).content, content: [find(id).content.content![0], { type: "taskList", attrs: { board: true }, content: [
+      { type: "taskItem", attrs: { taskId, inProgress: doing }, content: [paragraph("Обновить макет")] },
+      { type: "taskItem", attrs: { taskId: secondId }, content: [paragraph("Выпустить сборку")] },
+    ] }],
+  } });
+  board(false);
+  assert.equal(library(notes()).tasks.filter(t => t.pageId).length, 0);
+  board(true);
+  board(true);
+  const inline = library(notes()).tasks.find(t => t.taskId === taskId)!;
+  assert.equal(repo.openTask(inline), taskId);
+  const first = find(taskId).content.attrs!.activity;
+  assert.deepEqual(first.map(({from,to}: {from: string; to: string}) => [from,to]), [["todo","doing"]]);
+  const second = library(notes()).tasks.find(t => t.taskId === secondId)!;
+  assert.ok(repo.patchTask(second, { checked: true }));
+  assert.equal(find(secondId).content.attrs!.activity[0].to, "done");
+  await repo.flush();
+  assert.equal(library((await load()).getSnapshot().notes).tasks.length, 2);
+});

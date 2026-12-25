@@ -205,7 +205,7 @@ export function Workspace({
   const currentId = useRef(selectedId);
   useLayoutEffect(() => {
     currentId.current = selectedId;
-    setTimelineId(undefined);
+    setTimelineId(id => id === selectedId ? id : undefined);
   }, [selectedId]);
   const index = useMemo(() => library(state.notes), [state.notes]);
   const mentionOrigin = Platform.OS === "web" && typeof window !== "undefined" ? window.location.origin
@@ -773,6 +773,7 @@ export function Workspace({
                     return;
                   }
                   case "open-inline":
+                  case "open-activity":
                   case "open-subtask":
                   case "check-subtask": {
                     // A change can arrive just before the open command. Use the
@@ -780,7 +781,7 @@ export function Workspace({
                     const live = library(repository.getSnapshot().notes);
                     const parent = live.tasks.find(t => t.noteId === noteId && t.path && t.taskId === command.id);
                     if (!parent) return;
-                    const task = command.action === "open-inline" ? parent :
+                    const task = command.action === "open-inline" || command.action === "open-activity" ? parent :
                       "item" in command && parent.pageId && noteRelations(live).subtasks.get(parent.pageId)?.find(t =>
                         (t.taskId ?? t.pageId) === command.item);
                     if (!task) return;
@@ -789,7 +790,10 @@ export function Workspace({
                           repository.patchTask(task, { checked: command.checked })) haptic();
                     } else {
                       const id = repository.openTask(task);
-                      if (id) onRelated(id);
+                      if (id) {
+                        if (command.action === "open-activity") setTimelineId(id);
+                        onRelated(id);
+                      }
                     }
                     return;
                   }
