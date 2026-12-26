@@ -166,12 +166,18 @@ test("The task timeline keeps a draft across tabs and adds a result with its own
   expect(await (await page.request.get(url)).body()).toEqual(data);
   await page.screenshot({path: info.outputPath("activity-light.png")});
   const route = "/api/v2/notes/" + id + "/activity";
+  await input.fill("Проверю этот расчёт");
   const update = { id: randomUUID(), kind: "comment", name: "Аналитик", text: "Сверил цифры с источником." };
   expect((await page.request.post(route, { data: update })).status()).toBe(201);
   expect((await page.request.post(route, { data: update })).status()).toBe(200);
   const updated = (await notes(page)).find(n => n.id === id)!;
   expect(updated.content.content).toEqual(saved.content.content);
   expect(updated.content.attrs?.activity).toHaveLength(3);
+  // A background sync can append an agent's answer while the author is typing.
+  // Wait for the regular refresh without reloading or touching the editor.
+  await expect(control("event-comment").filter({hasText: "Аналитик"})).toHaveText(/Сверил цифры/, {timeout: 35000});
+  await expect(input).toHaveValue("Проверю этот расчёт");
+  await input.fill("");
   await page.reload();
   await expect(noteEditor(page)).toBeEditable({ timeout: 45000 });
   await expect(noteEditor(page)).toContainText("Добавить выводы");

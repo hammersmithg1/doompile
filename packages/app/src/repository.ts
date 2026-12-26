@@ -1736,10 +1736,17 @@ export class NotesRepository {
     const current = this.notes.get(id);
     if (!current || current.deletedAt || inTrash(current) || version.note.id !== id || !validVersion(version) || inTrash(version.note)) return;
     this.versions = mergeHistory(this.versions, [checkpoint(current)]);
+    // A version restores the note body and its fields. It must not roll
+    // back comments or attachments posted since that version was written.
+    const restored = version.note.content;
+    const entries = activity(current.content);
+    const content = entries.length
+      ? { ...restored, attrs: { ...restored.attrs, activity: entries } }
+      : restored;
     this.mutateMany(this.taskEdits(current, {
       ...current,
       title: version.note.title,
-      content: version.note.content,
+      content: logStatus(current.content.attrs?.taskStatus, content),
       preview: documentText(version.note.content).slice(0, 280),
       updatedAt: new Date().toISOString(),
       deletedAt: null,

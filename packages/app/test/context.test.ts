@@ -9,6 +9,7 @@ import { Audio, Meeting, MeetingLink, NoteLink } from "../../editor/src/media";
 import { editorChecklist } from "../../editor/src/task-items";
 import { documentKey } from "../../editor/src/document-key";
 import { deletionFor, fragmentText, resolveCapture } from "../src/trash";
+import { checkpoint } from "../src/history";
 import { NotesRepository } from "../src/repository";
 import { noteContext, noteRelations } from "../src/note-context";
 import { editorBody, noteProperties, type NoteProperty } from "../src/properties";
@@ -1250,6 +1251,26 @@ test("Only promoted items enter the board, and a change of kind preserves the wh
   assert.equal(again.tasks.length, 2);
   assert.equal(again.tasks.find(t => t.taskId === taskId)?.pageId, page);
   assert.equal(restored.find(n => n.id === page)?.content.attrs?.activity[0].files[0].fileId, file.fileId);
+});
+
+test("Restoring a ticket's body keeps later comments and records the restored status", async () => {
+  const { repo, notes, find } = await fixture();
+  const id = repo.createTask("Черновик", {});
+  const original = checkpoint(find(id));
+  assert.ok(repo.patchTask(library(notes()).tasks[0], { text: "Финал", status: "done" }));
+  const file = { fileId: uuid(), name: "Оценка.csv", size: 15 };
+  assert.ok(repo.addActivity(id, "Уточнение", [file]));
+  repo.restoreVersion(id, original);
+  const restored = find(id);
+  assert.equal(restored.title, "Черновик");
+  assert.equal(restored.content.attrs?.taskStatus, "todo");
+  const entries = restored.content.attrs!.activity;
+  assert.equal(entries.length, 3);
+  assert.equal(entries[0].to, "done");
+  assert.equal(entries[1].text, "Уточнение");
+  assert.equal(entries[1].files[0].fileId, file.fileId);
+  assert.equal(entries[2].from, "done");
+  assert.equal(entries[2].to, "todo");
 });
 
 test("Board order survives filtering and reload without moving the inline source or changing the task list", async () => {
