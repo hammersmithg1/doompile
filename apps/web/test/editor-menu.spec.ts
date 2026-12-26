@@ -125,12 +125,23 @@ test('the writing hint follows the new line without moving the caret into an Inb
     await lines.last().click();
     await page.keyboard.press('End');
     if (embedded) await page.keyboard.insertText('Встреча');
+    // Chromium can send both keys in the frame that focused the editor.
+    // Wait for selectionchange and verify the actual starting position.
+    await settleFocus(page);
+    await expect.poll(() => lines.last().evaluate(el => {
+      const selection = getSelection();
+      if (!selection?.isCollapsed || !el.contains(selection.focusNode)) return null;
+      // WebKit can place the caret after the text node, on the paragraph.
+      const prefix = selection.getRangeAt(0).cloneRange();
+      prefix.setStart(el, 0);
+      return prefix.toString();
+    })).toBe('Встреча');
     for (let i = 1; i <= 2; i++) {
       await page.keyboard.press('Enter');
       await expect(lines).toHaveCount(content.length + i);
       await expect(hints).toHaveCount(1);
       await expect(lines.last()).toHaveAttribute('data-placeholder', 'Текст или / для команд');
-      expect(await lines.last().evaluate(el => el.contains(getSelection()?.focusNode ?? null))).toBe(true);
+      await expect.poll(() => lines.last().evaluate(el => el.contains(getSelection()?.focusNode ?? null))).toBe(true);
     }
     await page.keyboard.insertText('Я');
     await expect(lines.last()).toHaveText('Я');
