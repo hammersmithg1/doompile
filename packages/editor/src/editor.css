@@ -250,3 +250,14 @@
   :root[data-desktop=true] #editor-toolbar [data-editor-action=task]::after { content:"Чек-лист" }
   :root[data-desktop=true] #editor-toolbar [data-editor-action=meeting]::after { content:"Встреча" }
 }
+
+.tiptap .agent-annotation { background:var(--lime); box-shadow:inset 0 -2px 0 var(--accent) }
+.selection-tools button[data-command=annotate] { display:none }
+:root[data-agents=true] .selection-tools button[data-command=annotate] { display:inline-flex; align-items:center; justify-content:center; gap:5px; background:var(--lime); color:var(--text); padding:0 10px; font-size:13px; font-weight:600 }
+.selection-tools button[data-command=annotate] svg { width:17px; height:17px }
+.selection-tools button[data-command=annotate]:disabled { opacity:.55 }
+@media (max-width:400px) {
+  .selection-tools button[data-command=annotate] span { display:none }
+  .selection-tools [role=toolbar] { overflow-x:auto }
+  .selection-tools button { min-width:min(44px,calc((100vw - 38px)/7)) }
+}

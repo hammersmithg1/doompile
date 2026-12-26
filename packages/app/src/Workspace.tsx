@@ -12,6 +12,8 @@ import { workspaceDelivery } from "./delivery";
 import { SyncProfile } from "./SyncProfile";
 import { useSharedInbox } from "./useSharedInbox";
 import { PhotoEditor, choosePhoto } from "./PhotoViews";
+import { useAgents } from "./agent-client";
+import { AgentButton } from "./AgentPanel";
 import { DoompileApp } from "./DoompileApp";
 import { NotesRepository } from "./repository";
 import { uuid, type Note } from "./model";
@@ -98,6 +100,7 @@ export function Workspace({
   recordingEnvironment?: RecordingEnvironment;
 }) {
   const state = useSyncExternalStore(repository.subscribe, repository.getSnapshot, repository.getSnapshot);
+  const agents = useAgents(repository, recordingEnvironment, state);
   const [selectedId, setSelectedId] = useState<string | null>(initialNoteId ?? null);
   const [link, setLink] = useState<NoteTarget | null>(null);
   const [destination, setDestination] = useState<{ noteId: string; key: string; path: number[] } | null>(
@@ -299,6 +302,18 @@ export function Workspace({
     if (delivery) delivery.checks.retain(state.notes, delivery);
   }, [delivery, state.notes]);
   const display = workspaceDelivery(state.status, delivery);
+  useEffect(() => {
+    if (selectedId) agents.record("editor_ready");
+  }, [agents.record, selectedId]);
+  useEffect(() => {
+    if (audio.active) agents.record("recording");
+  }, [agents.record, !!audio.active]);
+  useEffect(() => {
+    if (display.status === "error" && state.status === "saved") agents.record("upload_failed");
+  }, [agents.record, display.status, state.status]);
+  useEffect(() => {
+    if (draftState === "error") agents.record("editor_error");
+  }, [agents.record, draftState]);
   const [retrying, setRetrying] = useState(false);
   const retryWork = useRef<Promise<void> | null>(null);
   const retry = () => {
@@ -345,6 +360,11 @@ export function Workspace({
         mediaState: {
           ...recordings?.editorState(props.note),
           previewHeight: props.previewHeight,
+          agents: !props.embedded && !props.readOnly && Boolean(props.onNoteAction),
+          shortcuts: agents.shortcuts,
+          ...(!props.embedded && !props.readOnly && agents.anchor?.id === props.note.id && {
+            annotation: { from: agents.anchor.from, to: agents.anchor.to, text: agents.anchor.text },
+          }),
           ...(!props.readOnly && !props.embedded && { mentionOrigin,
             mention: mentionResult?.noteId === props.note.id ? mentionResult.value : undefined }),
           ...(!props.embedded && { noteContext: props.readOnly
@@ -432,9 +452,11 @@ export function Workspace({
   return (
     <PeopleProvider key={repository.key} repository={repository} notes={relations.notes}>
     <DoompileApp
+      agents={agents}
       agenticSearch={agenticSearch}
       dark={theme}
       onThemeChange={(value) => {
+        agents.record("theme");
         didChoose.current = true;
         setTheme(value ?? undefined);
         if (synced)
@@ -627,6 +649,7 @@ export function Workspace({
       }}
       renderDaily={({ dark, desktop, active, onOpen, onOpenDraft, onExpandedChange, onTasks }) => (
         <DailyInbox
+          agentButton={!desktop && active ? <AgentButton compact control={agents} colors={appColors(dark)} /> : undefined}
           delivery={delivery}
           onRetry={retry}
           onOpenDraft={onOpenDraft}
@@ -715,6 +738,11 @@ export function Workspace({
                 if (!active || noteId !== selectedId) return;
                 if (dailyNoteDate(note) && (command.action === "add-child" || command.action === "add-task")) return;
                 switch (command.action) {
+                  case "annotate": {
+                    const { text, from, to } = command;
+                    agents.show("new", { id: note.id, revision: note.revision, text, from, to });
+                    return;
+                  }
                   case "add-child": return onChild();
                   case "add-task": return setAdding({ id: noteId, type: "task" });
                   case "add-property": return setAdding({ id: noteId, type: "property" });

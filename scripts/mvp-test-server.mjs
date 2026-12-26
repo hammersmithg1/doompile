@@ -2,6 +2,7 @@
 // mode shares this disposable loopback fixture but starts Next in dev mode.
 const focus = process.argv.includes('--focus');
 if (focus && process.env.CI) throw new Error('The CI suite must use the production server.');
+import { testAgentSocket } from "./agent-test-socket.mjs";
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer, request as upstreamRequest } from 'node:http';
@@ -17,6 +18,9 @@ const env = {
   NODE_ENV: focus ? 'development' : 'production',
   DOOMPILE_DATA_DIR: data,
   DOOMPILE_DEV_LOGIN: '0',
+  DOOMPILE_AGENT_SOCKET: path.join(data, 'agents.sock'),
+  DOOMPILE_ADMIN_EMAIL: 'agent-fixture@example.test',
+  DOOMPILE_ADMIN_USER_ID: '',
   DOOMPILE_PUBLIC_URL: 'http://127.0.0.1:4191',
   NEXT_TELEMETRY_DISABLED: '1',
   DOOMPILE_BUILD_DIR: focus ? '.next-editor-tests' : reuse ? '.next-verify' : '.next-ui-build',
@@ -25,6 +29,7 @@ const env = {
 let child;
 let proxy;
 let fixture;
+let agents;
 let stopping = false;
 function stop(code = 0) {
   if (stopping) return;
@@ -34,6 +39,7 @@ function stop(code = 0) {
   if (child?.pid) {
     child.kill('SIGTERM');
   }
+  agents?.close();
   fixture?.close();
   rmSync(data, { recursive: true, force: true });
   process.exitCode = code;
@@ -78,6 +84,7 @@ try {
   const module = await import('../apps/web/lib/server/identity.ts');
   const { IdentityStore } = module.default || module;
   fixture = new IdentityStore(data);
+  agents = await testAgentSocket(env.DOOMPILE_AGENT_SOCKET);
   const next = startServer();
   next.once('exit', code => { if (!stopping) stop(code || 1); });
   const deadline = Date.now() + 60000;
@@ -105,7 +112,9 @@ try {
           return;
         }
         const subject = `mvp-ui-fixture-${fixtures[0]?.toLowerCase() ?? randomUUID()}`;
-        const user = fixture.login({ provider: 'development', subject, email: 'fixture@localhost', emailVerified: false, name: 'Тестовый аккаунт' });
+        const user = url.searchParams.get('agents') === '1' && fixtures.length === 1
+          ? fixture.login({ provider:'google', subject, email:env.DOOMPILE_ADMIN_EMAIL, emailVerified:true, name:'Тест агентов' })
+          : fixture.login({ provider: 'development', subject, email: 'fixture@localhost', emailVerified: false, name: 'Тестовый аккаунт' });
         const { token } = fixture.issue(user.id, 'web');
         response.writeHead(303, { Location: '/', 'Set-Cookie': `doompile_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400`, 'Cache-Control': 'no-store' });
         response.end();

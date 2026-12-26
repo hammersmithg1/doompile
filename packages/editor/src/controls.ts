@@ -96,7 +96,7 @@ export class EditorControls {
     });
     this.tools.addEventListener('click', event => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-command]');
-      if (button) this.format(button.dataset.command!);
+      if (button && button.dataset.command !== 'annotate') this.format(button.dataset.command!);
     });
     // WKWebView can blur contenteditable between touchdown and click. Keep
     // the menu alive only for this exact gesture and document selection.
@@ -276,6 +276,9 @@ export class EditorControls {
     this.tools.hidden = !visible;
     if (!visible) { this.linkForm.hidden = true; return; }
     this.selectedRange = { from: selection.from, to: selection.to };
+    const annotation = this.tools.querySelector<HTMLButtonElement>('[data-command=annotate]')!;
+    annotation.disabled = selection.empty || this.editor.state.doc.textBetween(selection.from, selection.to, '\n', '\n').length > 32000;
+    annotation.title = annotation.disabled && !selection.empty ? 'Выбери до 32 000 символов' : 'Поручить агенту';
     for (const button of this.tools.querySelectorAll<HTMLButtonElement>('[data-command]')) {
       button.setAttribute('aria-pressed', String(this.editor.isActive(button.dataset.command!)));
     }

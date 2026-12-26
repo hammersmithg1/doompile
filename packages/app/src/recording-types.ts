@@ -39,7 +39,7 @@ export type AudioPlayback = {
   durationMs: number;
   positionMs: number;
 };
-export type EditorMediaState = {
+export type EditorMediaState = Pick<import("../../editor/src/media").EditorMediaState,"agents"|"annotation"|"shortcuts"> & {
   previewHeight?: number;
   mentionOrigin?: string;
   mention?: import("../../editor/src/note-context").MentionResult;

@@ -44,7 +44,7 @@ export type OAuthAttempt = {
 };
 
 export class IdentityStore {
-  private db: DatabaseSync;
+  readonly db: DatabaseSync;
   constructor(directory: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(resolve(directory, "identity.sqlite"));

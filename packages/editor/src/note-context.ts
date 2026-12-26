@@ -37,6 +37,7 @@ export function mentionQuery(value: string) {
   return value.length <= 64 && query.test(value);
 }
 export type NoteAction =
+  | { action: "annotate"; text: string; from: number; to: number }
   | { action: "add-property" | "add-task" | "add-child" }
   | { action: "mention"; id: string; query: string }
   | { action: "open"; id: string }
@@ -49,6 +50,14 @@ export function noteAction(data: unknown, documentToken: string): NoteAction | u
   if (message.type !== "note-action" || !documentToken || message.documentToken !== documentToken) return;
   const { action, id, checked } = message;
   if (action === "add-property" || action === "add-task" || action === "add-child") return { action };
+  if (action === "annotate") {
+    const { text, from, to } = message;
+    if (typeof text === "string" && text.trim() && text.length <= 32000 &&
+        typeof from === "number" && Number.isSafeInteger(from) && from >= 0 &&
+        typeof to === "number" && Number.isSafeInteger(to) && to > from && to - from >= text.length)
+      return { action, text, from, to };
+    return;
+  }
   if (typeof id !== "string" || !uuid.test(id)) return;
   if (action === "mention" && typeof message.query === "string" && mentionQuery(message.query))
     return { action, id, query: message.query };

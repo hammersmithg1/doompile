@@ -11,6 +11,10 @@ import UIKit
 final class InboxRoutes: NSObject, UNUserNotificationCenterDelegate {
     static let shared = InboxRoutes()
     static let prefix = "doompile.calendar."
+    #if os(macOS)
+    var updateApplication: (() -> Bool)?
+    var changeShortcuts: (([String: String]) -> Bool)?
+    #endif
     private var pending: String?
     var onOpen: ((String) -> Void)? {
         didSet {
@@ -50,6 +54,30 @@ final class InboxRoutes: NSObject, UNUserNotificationCenterDelegate {
 
 @objc(DPInbox)
 final class DPInbox: RCTEventEmitter {
+    @objc(setWorkspaceShortcuts:resolver:rejecter:)
+    func setWorkspaceShortcuts(_ keys: [String: String], resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        #if os(macOS)
+        resolve(InboxRoutes.shared.changeShortcuts?(keys) ?? false)
+        #else
+        resolve(false)
+        #endif
+    }
+
+    @objc func checkForUpdates(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        #if os(macOS)
+        resolve(InboxRoutes.shared.updateApplication?() ?? false)
+        #else
+        guard let url = URL(string: "itms-beta://") else { resolve(false); return }
+        UIApplication.shared.open(url, options: [:]) { opened in resolve(opened) }
+        #endif
+    }
+
+    @objc func appBuild(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        resolve(version + " (" + build + ")")
+    }
+
     @objc(copyNoteLink:resolver:rejecter:)
     func copyNoteLink(_ link: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         #if os(macOS)

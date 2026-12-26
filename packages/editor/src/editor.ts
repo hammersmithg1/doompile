@@ -1,3 +1,4 @@
+import { annotation } from './annotation';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
@@ -33,6 +34,7 @@ function applyAppearance() {
   const desktop = window.__DOOMPILE_MEDIA_STATE__?.desktop ?? window.__DOOMPILE_OPTIONS__?.initialDesktop;
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.dataset.desktop = String(Boolean(desktop));
+  document.documentElement.dataset.agents = String(Boolean(window.__DOOMPILE_MEDIA_STATE__?.agents));
   const preview = window.__DOOMPILE_MEDIA_STATE__?.previewHeight;
   if (preview) document.documentElement.style.setProperty('--preview-height', preview + 'px');
   else document.documentElement.style.removeProperty('--preview-height');
@@ -133,6 +135,7 @@ const editor = new Editor({
   element: document.getElementById('editor')!,
   content: window.__DOOMPILE_DOCUMENT__ ?? createBlockDocument(),
   extensions: [
+    annotation,
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true } }),
     TaskList, TaskItem.configure({ nested: true, a11y: { checkboxLabel: node => `Выполнено: ${node.textContent || 'задача'}` } }),
     BlockDocument.configure({
@@ -186,7 +189,17 @@ const editor = new Editor({
   onFocus: () => { controls?.update(); scheduleCaret(); },
   onBlur: () => { controls?.update(); scheduleCaret(); },
 });
-if (!readOnly) controls = new EditorControls(editor);
+if (!readOnly) {
+  controls = new EditorControls(editor);
+  document.querySelector('[data-command=annotate]')?.addEventListener('click', () => {
+    if (!active || !documentToken || options.embedded || !window.__DOOMPILE_MEDIA_STATE__?.agents) return;
+    const { from, to } = editor.state.selection;
+    const text = editor.state.doc.textBetween(from, to, '\n', '\n');
+    if (!text.trim() || text.length > 32000) return;
+    send({ type: 'note-action', action: 'annotate', documentToken, from, to, text });
+    editor.view.dom.blur();
+  });
+}
 function applyDocumentPatch(payload: DocumentMediaPatch | undefined) {
   if (!payload || payload.documentToken !== documentToken || !Array.isArray(payload.patches)) return;
   const tr = editor.state.tr;
@@ -286,7 +299,7 @@ if (!window.ReactNativeWebView && window.parent !== window) {
   document.addEventListener('keydown', event => {
     if (!active || !documentToken || editor.view.composing ||
         document.documentElement.dataset.desktop !== 'true') return;
-    const action = webShortcut(event, true);
+    const action = webShortcut(event, true, window.__DOOMPILE_MEDIA_STATE__?.shortcuts);
     // Only the two commands which preserve and fold a private draft should
     // intercept key presses while the rest of the workspace is hidden.
     if (!action || (options.collapseDraft && action !== 'capture' && action !== 'search')) return;

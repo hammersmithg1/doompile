@@ -1,0 +1,253 @@
+import { z } from "zod";
+import { validDateKey, uuidPattern } from "../../../../packages/app/src/daily";
+import { RequestError } from "./http";
+
+export const uuidSchema = z.string().regex(uuidPattern);
+const id = uuidSchema;
+const revision = z.number().int().min(0);
+const plain = z.string().trim().min(1).max(32000);
+const date = z
+  .string()
+  .regex(/^\d{4}-\d\d-\d\d$/)
+  .refine(validDateKey);
+const title = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .regex(/^[^\r\n]+$/);
+const status = z.enum(["todo", "doing", "done"]);
+const target = { id, revision };
+const textEdit = {
+  ...target,
+  quote: z.string().min(1).max(32000),
+  replacement: z.string().max(32000),
+  occurrence: z.number().int().min(0).optional(),
+};
+const tool = <T extends z.ZodRawShape>(label: string, description: string, shape: T, write = false) => ({
+  label,
+  description,
+  schema: z.strictObject(shape),
+  write,
+});
+
+/** Every surface gets the same bounded input contracts. Deliberately no
+ * raw document, file path, SQL, shell, arbitrary URL fetch or grant argument. */
+export const notebookTools = {
+  search: tool(
+    "Поиск по заметкам",
+    "Search accessible notes. Use keywords, #tags, date filters (inclusive YYYY-MM-DD) or kind. Empty query lists recent notes. Returns matching snippets and citation URLs.",
+    {
+      query: z.string().max(400),
+      root: id.optional(),
+      kind: z.enum(["task", "meeting", "daily", "person", "favorite"]).optional(),
+      since: date.optional(),
+      until: date.optional(),
+      offset: revision.optional(),
+      limit: z.number().int().min(1).max(40).optional(),
+    },
+  ),
+  fetch: tool(
+    "Чтение заметки",
+    "Fetch a note or an excerpt by character offset. Use its revision when editing. Includes tasks, properties, links and attachment references when allowed.",
+    {
+      id,
+      offset: revision.optional(),
+      length: z.number().int().min(1).max(32000).optional(),
+    },
+  ),
+  backlinks: tool("Обратные ссылки", "Find visible notes linking to this note by mention, property or parent.", {
+    id,
+    offset: revision.optional(),
+  }),
+  list_notes: tool("Структура библиотеки", "List accessible roots or children of parentId in tree order.", {
+    parentId: id.optional(),
+    offset: revision.optional(),
+  }),
+  create_note: tool(
+    "Создание заметки",
+    "Create a child of parentId. Body accepts paragraphs, # headings, - [ ] tasks and links [name](https://...). Can create a task with status. Use a unique requestId for safe retries.",
+    {
+      parentId: id.optional(),
+      title,
+      body: plain.optional(),
+      status: status.optional(),
+      deadline: date.optional(),
+      requestId: z.string().min(1).max(120),
+    },
+    true,
+  ),
+  append_note: tool(
+    "Дополнение заметки",
+    "Append paragraphs, headings or checklists to a note without touching existing blocks.",
+    { ...target, body: plain },
+    true,
+  ),
+  edit_note: tool(
+    "Правка текста",
+    "Replace a unique exact quote in text, including a heading. Use occurrence (zero based) only for duplicate quotes. Leave unrelated formatting intact.",
+    textEdit,
+    true,
+  ),
+  suggest_edit: tool(
+    "Предложение правки",
+    "Suggest a replacement next to the original passage for owner review. Never applies silently.",
+    textEdit,
+    true,
+  ),
+  move_note: tool(
+    "Перемещение заметки",
+    "Move a note and descendants inside a permitted branch, or order before/after a visible sibling. Cross-branch grants require the owner.",
+    {
+      ...target,
+      targetId: id,
+      position: z.enum(["inside", "before", "after"]),
+    },
+    true,
+  ),
+  set_property: tool(
+    "Изменение поля",
+    "Set a field by name. Use kind note for an internal relation by ID.",
+    {
+      ...target,
+      name: z.string().trim().min(1).max(64),
+      kind: z.enum(["text", "checkbox", "date", "number", "note"]),
+      value: z.union([z.string().max(1000), z.boolean(), z.number(), z.null()]),
+    },
+    true,
+  ),
+  set_task: tool(
+    "Изменение задачи",
+    "Set a task page or checklist item (pass item path from fetch) and optional deadline. Use null to clear the deadline.",
+    {
+      ...target,
+      item: z
+        .string()
+        .regex(/^\d+(\.\d+)*$/)
+        .max(240)
+        .optional(),
+      status,
+      deadline: date.nullable().optional(),
+    },
+    true,
+  ),
+  plan_meeting: tool(
+    "Планирование встречи",
+    "Schedule this note in the Doompile calendar. Uses local wall time. Does not send invites.",
+    {
+      ...target,
+      date,
+      time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      minutes: z.number().int().min(1).max(1440),
+      repeat: z.enum(["none", "daily", "weekdays", "weekly", "fortnightly", "monthly", "yearly"]).optional(),
+    },
+    true,
+  ),
+  daily_capture: tool(
+    "Запись в Daily",
+    "Append a message to the daily inbox. Requires access to Daily.",
+    {
+      date,
+      text: plain,
+      requestId: z.string().min(1).max(120),
+    },
+    true,
+  ),
+  favorite: tool("Избранное", "Pin or unpin a note in Favorites.", { ...target, pinned: z.boolean() }, true),
+  note_history: tool(
+    "История заметки",
+    "List older revisions or read a version by versionId. Requires history access.",
+    {
+      id,
+      versionId: id.optional(),
+      before: revision.optional(),
+    },
+  ),
+  read_attachment: tool(
+    "Чтение вложения",
+    "Read a bounded portion of an attachment from fetch. Requires media access.",
+    {
+      id,
+      asset: id,
+      offset: revision.optional(),
+    },
+  ),
+  trash_note: tool(
+    "Перенос в корзину",
+    "Send one standalone note to the recoverable trash. Never permanently deletes data.",
+    target,
+    true,
+  ),
+};
+export const privateTools = {
+  edit_selection: tool(
+    "Правка выделения",
+    "Rewrite just the original user selection. Use for annotated rewrite instructions. Keeps the rest of the document unchanged.",
+    {
+      replacement: z.string().min(1).max(32000),
+    },
+    true,
+  ),
+  control_device: tool(
+    "Команда устройству",
+    "Act on the selected Doompile device. open takes noteId or page (daily also accepts date as YYYY-MM-DD). theme takes light/dark/system. shortcut remaps command to Ctrl/Cmd+Shift+letter, or use value default to reset it. Set checkOnly for shortcut availability without changing it. sync checks sync. update opens the official updater.",
+    {
+      action: z.enum(["open", "theme", "shortcut", "sync", "update"]),
+      noteId: id.optional(),
+      page: z.enum(["daily", "tasks", "notes", "search", "profile"]).optional(),
+      value: z.string().max(24).optional(),
+      command: z.enum(["capture", "search", "new-note", "meeting", "photo"]).optional(),
+      date: date.optional(),
+      checkOnly: z.boolean().optional(),
+    },
+    true,
+  ),
+  service_tools: tool(
+    "Инструменты сервиса",
+    "Discover tools for an allowed service. Read their schemas before calling.",
+    {
+      service: z.string().max(200),
+      query: z.string().max(200).optional(),
+      offset: revision.optional(),
+    },
+  ),
+  service_call: tool(
+    "Внешнее действие",
+    "Use an explicitly enabled external service tool with arguments per service_tools. Do not send information that is not required.",
+    {
+      service: z.string().max(200),
+      tool: z.string().max(300),
+      args: z.record(z.string(), z.unknown()),
+    },
+    true,
+  ),
+};
+export const allTools = { ...notebookTools, ...privateTools };
+export type ToolName = keyof typeof allTools;
+export type Invocation = { [K in ToolName]: { name: K; args: z.infer<(typeof allTools)[K]["schema"]> } }[ToolName];
+export function invocation(name: string, args: unknown, external = false): Invocation {
+  if (!Object.hasOwn(external ? notebookTools : allTools, name)) throw new RequestError("Команда недоступна.", 403);
+  const tool = allTools[name as ToolName];
+  const result = tool.schema.safeParse(args);
+  if (!result.success || Buffer.byteLength(JSON.stringify(result.data)) > 96 * 1024)
+    throw new RequestError("Проверь параметры команды.");
+  return { name, args: result.data } as Invocation;
+}
+export function definitions(names: string[]) {
+  return names.map((name) => {
+    const tool = allTools[name as ToolName];
+    const { $schema: _, ...inputSchema } = z.toJSONSchema(tool.schema, { target: "draft-7", io: "input" });
+    return {
+      name,
+      description: tool.description,
+      inputSchema,
+      annotations: {
+        title: tool.label,
+        readOnlyHint: !tool.write,
+        destructiveHint:
+          tool.write && !["suggest_edit", "create_note", "append_note", "daily_capture"].includes(name),
+        openWorldHint: name === "service_call",
+      },
+    };
+  });
+}

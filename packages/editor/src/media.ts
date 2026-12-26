@@ -12,6 +12,9 @@ export type EditorMediaAction =
   | { type: 'note-open'; noteId: string };
 
 export type EditorMediaState = {
+  annotation?: { text: string; from?: number; to?: number };
+  agents?: boolean;
+  shortcuts?: import('./workspace-shortcuts').Shortcuts;
   mentionOrigin?: string;
   mention?: import('./note-context').MentionResult;
   noteContext?: import('./note-context').NoteContext;

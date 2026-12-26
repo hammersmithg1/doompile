@@ -5121,6 +5121,55 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
+    /// Real document selection and the agent rail. This review account is
+    /// offline, so no complaint or note content can leave the simulator.
+    func testAgentPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        let agents = control("open-agents")
+        require(agents, "the agent entry point")
+        agents.tap()
+        let settings = control("agent-settings")
+        require(settings, "agent settings")
+        capture("preview-agents-threads-light")
+        settings.tap()
+        require(control("agent-accounts"), "Codex connections")
+        capture("preview-agents-settings-light")
+        control("agent-back").tap()
+        let report = control("agent-complaint")
+        require(report, "private feedback")
+        report.tap()
+        require(control("agent-diagnostic"), "telemetry selection")
+        capture("preview-agents-report-light")
+        control("agent-close").tap()
+        app.terminate()
+
+        launch(dark: true, awaitDailyEditor: false)
+        control("nav-notes").tap()
+        let create = control("create-note")
+        require(create, "create a meeting note")
+        create.tap()
+        let field = requireDocument("the meeting editor")
+        field.tap()
+        let text = "С чистого листа\nОдна мысль. Одна заметка. И немного важного."
+        enter(text, in: field)
+        assertDocument(text)
+#if os(iOS)
+        field.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 100, dy: 100)).doubleTap()
+#else
+        app.typeKey("a", modifierFlags: .command)
+#endif
+        let assign = command("Поручить агенту")
+        require(assign, "the selection toolbar action")
+        capture("preview-agents-selection-dark")
+        assign.tap()
+        require(control("agent-message"), "the annotation composer")
+        capture("preview-agents-annotation-dark")
+        control("agent-close").tap()
+        assertDocument(text)
+    }
+
     func testNavigationPreview() {
         resetWorkspaceAfterTest = true
 #if os(iOS)

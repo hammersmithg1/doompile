@@ -1,0 +1,28 @@
+[Unit]
+Description=Doompile Codex session store (%i)
+After=tailscaled.service network-online.target
+
+[Service]
+Type=simple
+Environment=HOME=/root
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /usr/local/lib/doompile/agent-vault.py %i
+Restart=on-failure
+RuntimeDirectory=doompile-vault-%i
+RuntimeDirectoryMode=0710
+RuntimeDirectoryPreserve=restart
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

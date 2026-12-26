@@ -12,6 +12,7 @@ import {
   type ViewProps,
   type ViewStyle,
 } from "react-native";
+import { AgentButton } from "./AgentPanel";
 import { desktopCanvas, type AppColors } from "./theme";
 import type { NoteSummary } from "./types";
 import { tabLayout, type AppPage, type OpenDocumentTab } from "./navigation";
@@ -25,6 +26,8 @@ import { commandKey, hint, Icon, IconButton, useHover, useListAction, webA11y } 
 
 export interface DesktopShellProps {
   enabled: boolean;
+  agents?: import("./agent-client").AgentControls;
+  inset?: number;
   sidebarCommand: { current: (() => void) | undefined };
   commands: NoteCommands;
   colors: AppColors;
@@ -284,6 +287,7 @@ function DocumentTabs({
 }
 
 export function DesktopShell({
+  agents, inset = 0,
   commands,
   colors,
   sidebarCommand,
@@ -308,7 +312,7 @@ export function DesktopShell({
   footerStatus,
   searchOverlay,
 }: DesktopShellProps) {
-  const { width } = useWindowDimensions();
+  const width = useWindowDimensions().width - inset;
   const compact = width < 710;
   const [collapsed, setCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(246);
@@ -455,7 +459,7 @@ export function DesktopShell({
           onPress={closeSearch} />
       ) : (
         <Text pointerEvents="none" style={{ fontSize: 11, paddingRight: 4, color: colors.muted }}>
-          {commandKey} K
+          {commandKey} {agents?.shortcuts.search ? "⇧ " + agents.shortcuts.search : "K"}
         </Text>
       )}
     </View>
@@ -499,6 +503,7 @@ export function DesktopShell({
         />
       ) : <View style={{ flex: 1 }} />}
       <View style={[styles.sidebarFooter, { borderTopColor: colors.line }, !shown && { paddingHorizontal: 5 }]}>
+        {agents && <AgentButton compact={!shown} control={agents} colors={colors} />}
         <Destination page="profile" label="Настройки" icon="settings" colors={colors} select={selectPage}
           current={!searchOpen && !selectedNoteId && activePage === "profile"} rail={!shown} />
         {shown && footerStatus && <View style={styles.footerStatus}>{footerStatus}</View>}

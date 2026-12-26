@@ -1,0 +1,434 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { POST as mcp } from "../../app/mcp/route";
+import { testEnvironment } from "./test-accounts";
+import { notes, parseNote, type Note } from "./notes";
+import { accessPresets, emptyProfile, type Scope } from "../../../../packages/app/src/agents";
+import {
+  getProfile,
+  events,
+  newThread,
+  saveProfile,
+  readExposures,
+  resolveExposure,
+  getThread,
+  cancelThread,
+  threadAccess,
+} from "./agent-store";
+import { invocation } from "./agent-tools";
+import {
+  attachmentChunk,
+  claimDevice,
+  decide,
+  finishDevice,
+  perform,
+  registerDevice,
+  undoEvent,
+} from "./agent-commands";
+import {
+  authorize,
+  canApproveRequest,
+  connectedClients,
+  consent,
+  discovery,
+  registerClient,
+  revoke,
+  revokeConnection,
+  token,
+} from "./mcp-oauth";
+import { identities, opaque } from "./identity";
+import { safeReturnTo } from "./oauth";
+import { principal } from "./auth";
+import { media } from "./media";
+
+const origin = "https://doompile.example.test";
+function setup(t: TestContext) {
+  const env = testEnvironment();
+  const previous = process.env.DOOMPILE_PUBLIC_URL;
+  process.env.DOOMPILE_PUBLIC_URL = origin;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DOOMPILE_PUBLIC_URL;
+    else process.env.DOOMPILE_PUBLIC_URL = previous;
+    env.cleanup();
+  });
+  const { user, token } = env.account();
+  const store = notes(user.id);
+  const write = (note: Note) => store.save(parseNote(note, note.id), note.revision).note;
+  const note = (title: string, parentId?: string) => {
+    const date = new Date().toISOString();
+    return write({
+      id: randomUUID(),
+      title,
+      createdAt: date,
+      updatedAt: date,
+      revision: 0,
+      preview: "",
+      deletedAt: null,
+      content: {
+        type: "doc",
+        attrs: { editorVersion: 2, ...(parentId ? { parentId } : {}) },
+        content: [
+          { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: title }] },
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "First " },
+              { type: "text", text: "line", marks: [{ type: "bold" }] },
+            ],
+          },
+        ],
+      },
+    });
+  };
+  const root = note("Research"),
+    reviews = note("Reports", root.id),
+    hidden = note("Secret source", root.id),
+    other = note("Hidden project");
+  const rules: Scope[] = [
+    { root: root.id, tree: true, actions: accessPresets.read.actions },
+    { root: reviews.id, tree: true, actions: accessPresets.author.actions },
+    { root: hidden.id, tree: true, actions: accessPresets.exclude.actions },
+  ];
+  const profile = saveProfile(store, { ...emptyProfile("mcp"), rules });
+  const thread = newThread(store, profile, "MCP", { runtime: null }, "done");
+  const call = (name: string, args: unknown, job = thread.id) =>
+    perform(store, job, invocation(name, args), origin);
+  return { env, user, token, store, write, note, root, reviews, hidden, other, profile, thread, call, rules };
+}
+
+test("scoped tools resolve ancestry before snippets, links, task data and property labels", (t) => {
+  const { call, note, write, root, reviews, hidden, other, store } = setup(t);
+  const nested = note("Secret nested", hidden.id);
+  const sample = note("Visible", reviews.id);
+  sample.content.content!.push({
+    type: "paragraph",
+    content: [
+      {
+        type: "text",
+        text: "Secret source",
+        marks: [{ type: "link", attrs: { href: origin + "/notes/" + hidden.id } }],
+      },
+    ],
+  });
+  sample.content.attrs!.properties = [
+    { id: randomUUID(), name: "Protected reference", kind: "note", value: hidden.id },
+  ];
+  write(sample);
+  for (const id of [hidden.id, nested.id, other.id, randomUUID()])
+    assert.throws(() => call("fetch", { id }), /недоступна/);
+  const results = JSON.stringify(call("search", { query: "" }).data);
+  for (const key of ["Secret", "Hidden", nested.id, hidden.id, other.id])
+    assert.equal(results.includes(key), false);
+  assert.match(results, /Reports/);
+  assert.deepEqual(call("search", { query: "secret" }).data, { results: [], next: null });
+  const view = JSON.stringify(call("fetch", { id: sample.id }).data);
+  assert.doesNotMatch(view, /Protected|Secret/);
+  assert.equal(view.includes(hidden.id), false);
+  assert.throws(() => call("create_note", { title: "No", parentId: root.id, requestId: "abc" }), /недоступно/);
+  assert.throws(() => call("control_device", { action: "sync" }), /недоступно/);
+  assert.throws(() => call("note_history", { id: sample.id }), /недоступно/);
+  assert.throws(
+    () => call("edit_note", { id: sample.id, revision: 2, quote: "First", replacement: "New" }),
+    /недоступно/,
+  );
+  assert.equal(store.list().length, 6);
+});
+test("own artifacts, markdown links and tasks, idempotency, exact edits and selective undo", (t) => {
+  const { call, root, reviews, store, write } = setup(t);
+  const draft = {
+    parentId: reviews.id,
+    title: "Digest",
+    requestId: "once",
+    body: "- [ ] Follow up\nFirst line\n[Source](" + origin + "/notes/" + root.id + ")",
+  };
+  const created = call("create_note", draft);
+  assert.deepEqual(created, call("create_note", draft));
+  assert.throws(() => call("create_note", { ...draft, title: "Different" }), /ключ/);
+  const { id } = created.data as { id: string };
+  const page = call("fetch", { id }).data as { tasks: { item: string }[]; links: string[]; revision: number };
+  assert.ok(page.links.includes(root.id));
+  call("set_task", { id, revision: page.revision, item: page.tasks[0].item, status: "done" });
+  const edit = call("edit_note", { id, revision: 2, quote: "First", replacement: "Changed" });
+  assert.throws(() => call("append_note", { id, revision: 2, body: "too late" }), /Текст изменился/);
+  const changed = store.get(id)!;
+  changed.content.content!.push({ type: "paragraph", content: [{ type: "text", text: "Owner revision" }] });
+  write(changed);
+  undoEvent(store, edit.id);
+  const result = JSON.stringify(call("fetch", { id }).data);
+  assert.match(result, /First line/);
+  assert.match(result, /Owner revision/);
+  assert.match(result, /done/);
+  assert.throws(() => undoEvent(store, edit.id));
+  assert.ok(store.history(id).versions.length >= 4);
+});
+test("offline moves never widen grants until the owner reviews the current revision", (t) => {
+  const { call, root, write, other, profile, store, note } = setup(t);
+  const child = note("Child project", other.id);
+  const moved = write({
+    ...other,
+    content: { ...other.content, attrs: { ...other.content.attrs, parentId: root.id } },
+  });
+  const blocks = readExposures(store);
+  assert.equal(blocks.length, 2);
+  assert.throws(() => call("fetch", { id: other.id }));
+  assert.throws(() => call("fetch", { id: child.id }));
+  const request = { profile: profile.id, note: other.id, version: profile.version, allow: true };
+  assert.throws(() => resolveExposure(store, { ...request, revision: other.revision }));
+  resolveExposure(store, { ...request, revision: moved.revision });
+  assert.ok(call("fetch", { id: other.id }).data);
+  assert.throws(() => call("fetch", { id: child.id }));
+});
+test("suggestions require a single approval, preserve marks and fail closed on concurrent changes", (t) => {
+  const { store, call, reviews, write, thread } = setup(t);
+  const incoming = call("suggest_edit", { id: reviews.id, revision: 1, quote: "First", replacement: "New" });
+  assert.equal(incoming.pending, true);
+  assert.equal(store.get(reviews.id)!.revision, 1);
+  decide(store, incoming.id, true, origin);
+  assert.throws(() => decide(store, incoming.id, true, origin));
+  const current = store.get(reviews.id)!;
+  assert.equal(current.content.content![1].content![1].marks![0].type, "bold");
+  const next = call("suggest_edit", { id: reviews.id, revision: 2, quote: "New", replacement: "Replace" });
+  write({ ...current, content: { ...current.content, attrs: { ...current.content.attrs, favorite: true } } });
+  assert.throws(() => decide(store, next.id, true, origin), /Текст изменился/);
+  decide(store, next.id, false, origin);
+  assert.equal(getThread(store, thread.id).status, "done");
+});
+test("revoking a profile cancels waiting calls, prevents account mixing, and invalidates a single-use lease", (t) => {
+  const { store, call, reviews, profile, thread, env } = setup(t);
+  const result = call("suggest_edit", { id: reviews.id, revision: 1, quote: "First", replacement: "Next" });
+  const second = notes(env.account("other").user.id);
+  assert.throws(() => getProfile(second, profile.id));
+  assert.throws(() => decide(second, result.id, true, origin));
+  saveProfile(store, { ...profile, enabled: false });
+  assert.throws(() => decide(store, result.id, true, origin));
+  assert.throws(() => call("fetch", { id: reviews.id }));
+  assert.equal(getThread(store, thread.id).status, "stopped");
+  const single = saveProfile(store, { ...emptyProfile("agent"), once: true });
+  const job = newThread(store, single, "Once", { runtime: null });
+  assert.throws(() => newThread(store, single, "Twice", { runtime: null }));
+  cancelThread(store, job);
+  assert.throws(() => threadAccess(store, job));
+});
+test("device commands bind to the selected device and live session, with approval, ack and expiry", (t) => {
+  const { store, call } = setup(t);
+  const id = randomUUID();
+  registerDevice(store, "session", { id, name: "Laptop", actions: ["open", "theme"] });
+  assert.throws(() => registerDevice(store, "foreign", { id, name: "Other", actions: ["open"] }));
+  const profile = saveProfile(store, {
+    ...emptyProfile("agent"),
+    devices: [
+      {
+        device: id,
+        actions: {
+          open: "allow",
+          theme: "ask",
+          sync: "deny",
+          shortcut: "deny",
+          update: "deny",
+        },
+      },
+    ],
+  });
+  const thread = newThread(store, profile, "Theme", { runtime: null, device: id });
+  const ticket = call("control_device", { action: "theme", value: "dark" }, thread.id);
+  assert.deepEqual(claimDevice(store, "session", id), []);
+  decide(store, ticket.id, true, origin);
+  assert.deepEqual(claimDevice(store, "foreign", id), []);
+  const commands = claimDevice(store, "session", id);
+  assert.equal(commands[0].value, "dark");
+  assert.deepEqual(claimDevice(store, "session", id), []);
+  const ack = { id: commands[0].id, device: id, result: "ok" };
+  assert.throws(() => finishDevice(store, "foreign", ack));
+  finishDevice(store, "session", ack);
+  assert.throws(() => finishDevice(store, "session", ack));
+  assert.equal(events(store, thread.id).at(-1)?.kind, "result");
+});
+
+test("separate consent, PKCE, refresh rotation, MCP calls, confirmations and revocation", async (t) => {
+  const { store, user, profile, root, reviews, token: device } = setup(t);
+  const redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect";
+  const resource = origin + "/mcp";
+  const reg = (uri: string) =>
+    registerClient(
+      new Request(origin + "/api/mcp/register", { method: "POST", body: JSON.stringify({ redirect_uris: [uri] }) }),
+    );
+  assert.equal((await reg("https://evil.example/redirect")).status, 400);
+  const { client_id } = await (await reg(redirect_uri)).json();
+  assert.ok(client_id);
+  const issuer = await discovery(new Request(origin), "issuer").json();
+  const cookie = "doompile_session=" + identities().issue(user.id, "web").token;
+  const post = (path: string, data: Record<string, string>) =>
+    new Request(path, { method: "POST", headers: { origin, cookie }, body: new URLSearchParams(data) });
+  const verifier = opaque(),
+    code_challenge = createHash("sha256").update(verifier).digest("base64url");
+  const auth = {
+    client_id,
+    redirect_uri,
+    resource,
+    state: opaque(),
+    code_challenge,
+    code_challenge_method: "S256",
+    response_type: "code",
+    scope: "notes offline_access",
+  };
+  const start = (args = auth) =>
+    authorize(new Request(issuer.authorization_endpoint + "?" + new URLSearchParams(args)));
+  assert.equal(start({ ...auth, resource: origin }).status, 400);
+  assert.equal(start({ ...auth, code_challenge_method: "plain" }).status, 400);
+  const finish = async (scope = auth.scope) => {
+    const location = start({ ...auth, scope }).headers.get("location")!;
+    assert.notEqual(safeReturnTo(location.slice(origin.length)), "/");
+    const html = await (await consent(new Request(location, { headers: { cookie } }))).text();
+    const binding = html.match(/name="binding" value="([^"]+)"/)![1];
+    const fields = { choice: "yes", profile: profile.id + "." + profile.version, binding };
+    assert.equal((await consent(post(location, { ...fields, binding: "wrong" }))).status, 403);
+    const approved = await consent(post(location, fields));
+    assert.equal(approved.status, 303);
+    assert.equal((await consent(post(location, fields))).status, 400);
+    const callback = new URL(approved.headers.get("location")!);
+    assert.equal(callback.searchParams.get("state"), auth.state);
+    assert.equal(callback.searchParams.get("iss"), origin);
+    return callback.searchParams.get("code")!;
+  };
+  const exchange = (code: string, code_verifier = verifier) =>
+    token(
+      post(issuer.token_endpoint, {
+        client_id,
+        grant_type: "authorization_code",
+        redirect_uri,
+        resource,
+        code,
+        code_verifier,
+      }),
+    );
+  assert.equal((await exchange(await finish(), opaque())).status, 400);
+  const code = await finish();
+  const grant = await (await exchange(code)).json();
+  assert.ok(grant.access_token);
+  assert.equal((await exchange(code)).status, 400);
+  const rpc = (method: string, bearer?: string, name?: string, args?: unknown) =>
+    mcp(
+      new Request(resource, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie,
+          ...(bearer ? { authorization: "Bearer " + bearer } : {}),
+        },
+        body: JSON.stringify({ id: 1, jsonrpc: "2.0", method, params: { name, arguments: args } }),
+      }),
+    );
+  const catalog = await (await rpc("tools/list")).json();
+  assert.equal(
+    catalog.result.tools.some((x: { name: string }) => x.name === "control_device"),
+    false,
+  );
+  assert.equal((await rpc("tools/call", undefined, "fetch", { id: root.id })).status, 401);
+  assert.equal((await rpc("tools/call", device, "fetch", { id: root.id })).status, 401);
+  assert.equal(
+    principal(new Request(origin, { headers: { authorization: "Bearer " + grant.access_token, cookie } })),
+    null,
+  );
+  const invoke = async (name: string, args: unknown) =>
+    (await (await rpc("tools/call", grant.access_token, name, args)).json()).result;
+  assert.equal((await invoke("control_device", { action: "sync" })).isError, true);
+  assert.equal((await invoke("fetch", { id: root.id })).structuredContent.title, "Research");
+  const request = (
+    await invoke("suggest_edit", { id: reviews.id, revision: 1, quote: "First", replacement: "Improved" })
+  ).structuredContent.request;
+  decide(store, request, true, origin);
+  assert.equal((await invoke("decision", { request })).structuredContent.status, "accepted");
+  const refresh = () =>
+    token(
+      post(issuer.token_endpoint, {
+        grant_type: "refresh_token",
+        client_id,
+        refresh_token: grant.refresh_token,
+        resource,
+      }),
+    );
+  const renewed = await (await refresh()).json();
+  assert.ok(renewed.refresh_token);
+  assert.equal((await refresh()).status, 400);
+  assert.equal((await rpc("tools/call", grant.access_token, "search", { query: "" })).status, 401);
+  const extra = await (await exchange(await finish("notes"))).json();
+  assert.equal(extra.refresh_token, undefined);
+  assert.equal(extra.scope, "notes");
+  assert.equal(connectedClients(user.id, [profile]).length, 2);
+  const pending = (
+    await (
+      await rpc("tools/call", renewed.access_token, "suggest_edit", {
+        id: reviews.id,
+        revision: 2,
+        quote: "Improved",
+        replacement: "Another",
+      })
+    ).json()
+  ).result.structuredContent.request;
+  assert.ok(pending);
+  assert.equal(canApproveRequest(user.id, pending), true);
+  await revoke(post(issuer.revocation_endpoint, { token: renewed.access_token }));
+  assert.equal(canApproveRequest(user.id, pending), false);
+  assert.throws(() => decide(store, pending, true, origin));
+  const left = connectedClients(user.id, [profile]);
+  assert.equal(left.length, 1);
+  assert.equal(left[0].client, "ChatGPT");
+  revokeConnection(randomUUID(), left[0].id);
+  assert.equal((await rpc("tools/call", extra.access_token, "search", { query: "" })).status, 200);
+  revokeConnection(user.id, left[0].id);
+  assert.equal((await rpc("tools/call", extra.access_token, "search", { query: "" })).status, 401);
+  assert.equal((await rpc("tools/call", renewed.access_token, "search", { query: "" })).status, 401);
+  const last = await (await exchange(await finish())).json();
+  saveProfile(store, { ...profile, rules: [] });
+  assert.equal((await rpc("tools/call", last.access_token, "search", { query: "" })).status, 401);
+});
+
+test("the search index follows both edits and branch permissions and backlinks respect exclusions", (t) => {
+  const { call, note, write, root, other, hidden, reviews, store } = setup(t);
+  const report = note("Встреча за ёлкой", reviews.id);
+  const text = (s: string) => JSON.stringify(call("search", { query: s }).data);
+  assert.match(text("елкой"), /Встреча/);
+  const entry = write({
+    ...report,
+    content: {
+      ...report.content,
+      content: [report.content.content![0], { type: "paragraph", content: [{ type: "text", text: "Горизонт" }] }],
+    },
+  });
+  assert.match(text("горизонт"), /Встреча/);
+  assert.match(JSON.stringify(call("backlinks", { id: reviews.id }).data), /Встреча/);
+  assert.throws(() => call("backlinks", { id: hidden.id }));
+  const moved = write({
+    ...entry,
+    content: { ...entry.content, attrs: { ...entry.content.attrs, parentId: other.id } },
+  });
+  assert.doesNotMatch(text("горизонт"), /Встреча/);
+  const back = write({
+    ...moved,
+    content: { ...moved.content, attrs: { ...moved.content.attrs, parentId: root.id } },
+  });
+  assert.doesNotMatch(text("горизонт"), /Встреча/);
+  assert.equal(readExposures(store).length, 1);
+  write({ ...back, content: { ...back.content, attrs: { ...back.content.attrs, parentId: other.id } } });
+  assert.equal(readExposures(store).length, 0);
+});
+test("history credits the profile, undo keeps unrelated owner changes and never targets a duplicate", (t) => {
+  const { call, store, write, reviews } = setup(t);
+  const draft = call("create_note", {
+    title: "Эскиз",
+    parentId: reviews.id,
+    body: "Первая строка",
+    requestId: "s1",
+  });
+  const id = (draft.data as { id: string }).id;
+  const edit = call("edit_note", { id, revision: 1, quote: "Первая", replacement: "Свежая" });
+  assert.equal(store.history(id).versions.find((v) => v.current)?.agent, "ChatGPT");
+  const current = store.get(id)!;
+  current.content.content![1].content = [{ type: "text", text: "Правка автора" }];
+  current.content.content!.push({ type: "paragraph", content: [{ type: "text", text: "Свежая строка" }] });
+  write(current);
+  assert.throws(() => undoEvent(store, edit.id), /изменился/);
+  assert.equal(store.history(id).versions.find((v) => v.current)?.agent, undefined);
+  assert.match(JSON.stringify(store.get(id)), /Правка автора/);
+});

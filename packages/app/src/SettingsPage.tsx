@@ -49,6 +49,17 @@ export function SettingsPage({ app, colors, dark, automatic, changeTheme, openSe
         {app.renderCalendarSettings?.({ dark })}
         {app.renderReminders?.({ dark })}
       </SettingsGroup>
+      {app.agents && (
+        <SettingsGroup colors={colors} title="Агенты">
+          <SettingsRow colors={colors} label="Диалоги" tile="search" icon="users" testID="settings-agent-threads"
+            value={app.agents.badge.waiting ? "Ждут решения · " + app.agents.badge.waiting : undefined}
+            onPress={() => app.agents?.show()} />
+          <SettingsRow colors={colors} label="Настройки агентов" tile="system" icon="settings2" testID="settings-agents"
+            detail="Подключения, инструкции и права" onPress={() => app.agents?.show("settings")} />
+          <SettingsRow colors={colors} label="Сообщить о проблеме" tile="transfer" icon="circle-alert" testID="settings-complaint"
+            onPress={() => app.agents?.show("support")} />
+        </SettingsGroup>
+      )}
       <SettingsGroup colors={colors} title="Интерфейс">
         <SettingsRow colors={colors} label="Тёмная тема" tile="theme" icon="moon"
           action={toggle("theme-toggle", "Тёмная тема", dark, changeTheme)} />

@@ -80,6 +80,23 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.center()
         self.window = window
         createMenu()
+        InboxRoutes.shared.updateApplication = { [weak self] in
+            guard let updater = self?.updater, updater.updater.canCheckForUpdates else { return false }
+            updater.checkForUpdates(nil)
+            return true
+        }
+        InboxRoutes.shared.changeShortcuts = { [weak self] keys in
+            guard let self, keys.keys.allSatisfy({ ["search", "new-note", "photo", "meeting", "capture"].contains($0) }),
+                  keys.values.allSatisfy({ value in
+                      value.count == 1 && "ABCDEFGHIJKLMNOPRSTUVWXY".contains(value)
+                  }) else { return false }
+            var chords = keys
+            chords["photo"] = chords["photo"] ?? "P"
+            chords["meeting"] = chords["meeting"] ?? "M"
+            guard Set(chords.values).count == chords.count else { return false }
+            self.createMenu(custom: keys)
+            return true
+        }
         // A focused web editor may handle backtab before the menu sees it.
         // Own only Control-Tab and Control-Shift-Tab in the document window.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -116,12 +133,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         InboxRoutes.shared.open(action)
     }
 
-    private func createMenu() {
+    private func createMenu(custom: [String: String] = [:]) {
         let bar = NSMenu()
         func shortcut(_ menu: NSMenu, _ title: String, _ action: String, _ key: String,
                       _ modifiers: NSEvent.ModifierFlags = .command) {
-            let item = menu.addItem(withTitle: title, action: #selector(performShortcut(_:)), keyEquivalent: key)
-            item.keyEquivalentModifierMask = modifiers
+            let item = menu.addItem(withTitle: title, action: #selector(performShortcut(_:)), keyEquivalent: custom[action]?.lowercased() ?? key)
+            item.keyEquivalentModifierMask = custom[action] == nil ? modifiers : [.command, .shift]
             item.representedObject = action
             item.target = self
         }

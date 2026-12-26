@@ -1,0 +1,241 @@
+/** Wire types shared by the hosts. Only the server grants access. */
+export type Mode = "deny" | "ask" | "allow";
+export const noteActions = {
+  read: "Читать и искать",
+  suggest: "Предлагать правки",
+  create: "Создавать",
+  own: "Править созданные агентом",
+  edit: "Править любые",
+  move: "Перемещать",
+  trash: "В корзину",
+  history: "Читать историю",
+  media: "Получать вложения",
+} as const;
+export type NoteAction = keyof typeof noteActions;
+export type Actions = Record<NoteAction, Mode>;
+const closed: Actions = {
+  read: "deny",
+  suggest: "deny",
+  create: "deny",
+  own: "deny",
+  edit: "deny",
+  move: "deny",
+  trash: "deny",
+  history: "deny",
+  media: "deny",
+};
+const read: Actions = { ...closed, read: "allow" };
+const suggest: Actions = { ...read, suggest: "allow" };
+const author: Actions = { ...suggest, create: "allow", own: "allow" };
+const editor: Actions = { ...author, edit: "allow", move: "allow", trash: "ask" };
+export const accessPresets = {
+  read: { label: "Читать", actions: read },
+  suggest: { label: "Предлагать", actions: suggest },
+  author: { label: "Вести свои", actions: author },
+  editor: { label: "Редактировать", actions: editor },
+  exclude: { label: "Исключить", actions: closed },
+} as const;
+export const modes: Record<Mode, string> = { deny: "Запретить", ask: "Спросить", allow: "Авто" };
+export type Scope = { root: string; tree: boolean; actions: Actions };
+export const deviceActions = {
+  open: "Навигация и вкладки",
+  theme: "Тема",
+  shortcut: "Сочетания клавиш",
+  sync: "Проверка синхронизации",
+  update: "Проверка обновлений",
+} as const;
+export type DeviceAction = keyof typeof deviceActions;
+export type DeviceGrant = { device: string; actions: Record<DeviceAction, Mode> };
+export type Skill = { name: string; text: string; enabled: boolean };
+export type AgentProfile = {
+  id: string;
+  version: number;
+  name: string;
+  channel: "mcp" | "agent" | "support";
+  enabled: boolean;
+  expires: number | null;
+  once: boolean;
+  instructions: string;
+  skills: Skill[];
+  rules: Scope[];
+  daily: boolean;
+  devices: DeviceGrant[];
+  services: { name: string; mode: Mode }[];
+  runtime: string | null;
+};
+export function emptyProfile(channel: AgentProfile["channel"]): AgentProfile {
+  return {
+    id: "",
+    version: 0,
+    name: channel === "mcp" ? "ChatGPT" : channel === "support" ? "Поддержка" : "Помощник",
+    channel,
+    enabled: true,
+    expires: null,
+    once: false,
+    instructions: "",
+    skills: [],
+    rules: [],
+    daily: false,
+    devices: [],
+    services: [],
+    runtime: null,
+  };
+}
+export type ScopeNode = { id: string; revision?: number; parentId?: string | null; dailyDate?: string | null };
+/** A closed branch beats explicit grants below it. A page-only grant never
+ * implicitly includes its children. Broken ancestry is unsafe to traverse. */
+export function rights(profile: AgentProfile, nodes: ReadonlyMap<string, ScopeNode>, id: string): Actions {
+  if (
+    !profile.enabled ||
+    profile.channel === "support" ||
+    (profile.expires !== null && profile.expires <= Date.now())
+  )
+    return closed;
+  let found: Actions | undefined;
+  const seen = new Set<string>();
+  let next: string | null = id;
+  while (next !== null) {
+    const node: ScopeNode | undefined = nodes.get(next);
+    if (!node || seen.has(next) || (node.dailyDate && !profile.daily)) return closed;
+    seen.add(next);
+    const rule = profile.rules.find((r) => r.root === next && (id === next || r.tree));
+    if (rule?.actions.read === "deny") return closed;
+    found ??= rule?.actions;
+    next = node.parentId ?? null;
+  }
+  const all = profile.rules.find((r) => r.root === "*")?.actions;
+  return all?.read === "deny" ? closed : (found ?? all ?? closed);
+}
+export function widened(before: Actions, after: Actions) {
+  const level = { deny: 0, ask: 1, allow: 2 };
+  return (Object.keys(noteActions) as NoteAction[]).some((a) => level[after[a]] > level[before[a]]);
+}
+export type Anchor = { id: string; revision: number; text: string; from?: number; to?: number };
+export type AgentService = { id: string; name: string; tools: number };
+export type AgentRuntime = {
+  id: string;
+  name: string;
+  status: "ready" | "offline" | "login";
+  services: AgentService[];
+  scanning?: boolean;
+  limited?: boolean;
+  volatile?: boolean;
+};
+export type AgentLogin = { id: string; url: string; code: string };
+export type McpConnection = { id: string; profile: string; client: string; until: number };
+export type AgentDevice = { id: string; name: string; seen: number; actions: DeviceAction[]; platform?: string };
+export type AgentStatus = "queued" | "running" | "waiting" | "device" | "done" | "failed" | "stopped";
+export const statusLabel: Record<AgentStatus, string> = {
+  queued: "В очереди",
+  running: "Работает",
+  waiting: "Нужно решение",
+  device: "Ждёт устройство",
+  done: "Готово",
+  failed: "Ошибка",
+  stopped: "Остановлен",
+};
+export const inProgress = (status: AgentStatus) => ["queued", "running", "waiting", "device"].includes(status);
+export type AgentThread = {
+  id: string;
+  profile: string;
+  version: number;
+  runtime: string | null;
+  title: string;
+  name: string;
+  status: AgentStatus;
+  created: number;
+  updated: number;
+  source?: Anchor;
+  channel: AgentProfile["channel"];
+  ticket?: number;
+  device?: string;
+  unread?: boolean;
+};
+export type AgentEvent = {
+  id: number;
+  thread: string;
+  time: number;
+  kind: "user" | "assistant" | "step" | "tool" | "approval" | "result" | "error" | "suggestion" | "ticket";
+  text: string;
+  detail?: string;
+  noteId?: string;
+  status?: "pending" | "accepted" | "rejected" | "done" | "failed" | "cancelled";
+  before?: string;
+  after?: string;
+  undo?: boolean;
+  approval?: number;
+  recipients?: string[];
+};
+export type DeviceCommand = {
+  id: number;
+  action: DeviceAction;
+  noteId?: string;
+  page?: string;
+  value?: string;
+  command?: string;
+  date?: string;
+  checkOnly?: boolean;
+};
+export type Exposure = { profile: string; note: string; revision: number; name: string };
+export type AgentSnapshot = {
+  profiles: AgentProfile[];
+  threads: AgentThread[];
+  events: AgentEvent[];
+  devices: AgentDevice[];
+  runtimes: AgentRuntime[];
+  exposures: Exposure[];
+  connections: McpConnection[];
+  instructions: string;
+  instructionVersion: number;
+  selected?: string;
+  canConnect: boolean;
+  tickets: Ticket[];
+  moreThreads: boolean;
+  moreEvents: boolean;
+};
+export type AgentBadge = {
+  active: number;
+  waiting: number;
+  unread: number;
+  commands: DeviceCommand[];
+  lastEdit: number;
+};
+export type InstructionVersion = { version: number; instructions: string; skills: Skill[] };
+export type Ticket = { id: number; title: string; thread: string; status: string; release?: string };
+export type Diagnostic = {
+  version: string;
+  platform: string;
+  os: string;
+  sync: string;
+  recent: { name: (typeof diagnosticEvents)[number]; secondsAgo: number }[];
+};
+export const diagnosticEvents = [
+  "sync_ok",
+  "sync_error",
+  "sync_pending",
+  "offline",
+  "editor_error",
+  "editor_ready",
+  "app_active",
+  "app_background",
+  "recording",
+  "upload_failed",
+  "save_conflict",
+  "theme",
+  "device_command",
+] as const;
+export const diagnosticLabels: Record<(typeof diagnosticEvents)[number], string> = {
+  sync_ok: "Синхронизация завершена",
+  sync_error: "Ошибка синхронизации",
+  sync_pending: "Сохранение",
+  offline: "Нет связи",
+  editor_error: "Ошибка редактора",
+  editor_ready: "Открытие заметки",
+  app_active: "Окно активно",
+  app_background: "Приложение в фоне",
+  recording: "Запись",
+  upload_failed: "Ошибка вложения",
+  save_conflict: "Конфликт сохранения",
+  theme: "Смена темы",
+  device_command: "Команда устройства",
+};

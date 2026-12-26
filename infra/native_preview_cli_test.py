@@ -68,7 +68,7 @@ class PreviewCLITests(unittest.TestCase):
         cli.validate_scenario_options('ios', 'safari')
         cli.validate_scenario_options('ios', 'safari-recovery')
         for platform in ('both', 'ios', 'macos'):
-            for scenario in ('both', 'daily', 'editor', 'navigation', 'meeting', 'context', 'agenda', 'library', 'links', 'photo'):
+            for scenario in ('both', 'daily', 'editor', 'navigation', 'agents', 'meeting', 'context', 'agenda', 'library', 'links', 'photo'):
                 cli.validate_scenario_options(platform, scenario)
 
     @patch.object(cli, 'output')

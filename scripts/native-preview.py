@@ -202,7 +202,7 @@ def collect(run_id, directory, *, full_diagnostics=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--platform', choices=('both', 'ios', 'macos'), default='both')
-    parser.add_argument('--scenario', choices=('both', 'daily', 'editor', 'keyboard', 'gestures', 'history', 'navigation', 'task', 'meeting', 'context', 'agenda', 'library', 'organize', 'integrations', 'links', 'photo', 'share', 'safari', 'safari-recovery'), default='daily',
+    parser.add_argument('--scenario', choices=('both', 'daily', 'editor', 'keyboard', 'gestures', 'history', 'navigation', 'agents', 'task', 'meeting', 'context', 'agenda', 'library', 'organize', 'integrations', 'links', 'photo', 'share', 'safari', 'safari-recovery'), default='daily',
                         help='Short UI scenario; keyboard, gestures, task, history, share, safari and safari-recovery require --platform ios')
     parser.add_argument('--ref', help='Pushed branch; defaults to the current branch')
     parser.add_argument('--run', type=int, help='Collect an existing run instead of dispatching')

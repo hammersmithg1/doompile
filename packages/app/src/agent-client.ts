@@ -1,0 +1,296 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppState, NativeModules, Platform, useWindowDimensions } from "react-native";
+import { changedShortcut, type Shortcuts } from "../../editor/src/workspace-shortcuts";
+import type { AgentBadge, Anchor, DeviceAction, DeviceCommand, Diagnostic, diagnosticEvents } from "./agents";
+import { uuid } from "./model";
+import type { NotesRepository, Snapshot } from "./repository";
+import type { RecordingEnvironment } from "./recording-types";
+
+const native = Platform.OS === "web" ? undefined : NativeModules.DPInbox;
+const platform = Platform.OS as string;
+const label = platform === "macos" ? "Mac" : platform === "ios" ? "iPhone" : "Браузер";
+type Result = "saved" | "ok" | "offline" | "error" | "conflict" | "unavailable" | "available";
+type Destination = "threads" | "new" | "settings" | "support";
+type Panel = { view: Destination; key: string; source?: Anchor };
+const front = () =>
+  Platform.OS === "web" ? document.visibilityState !== "hidden" : AppState.currentState === "active";
+const emptyBadge: AgentBadge = { active: 0, waiting: 0, unread: 0, commands: [], lastEdit: 0 };
+class ClientError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+async function request<T>(environment: RecordingEnvironment, action: string, value?: unknown): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 52000);
+  const cancel = () => controller.abort();
+  if (Platform.OS === "web") window.addEventListener("pagehide", cancel, { once: true });
+  try {
+    const response = await fetch(environment.apiOrigin + "/api/v2/agents", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Doompile-User-ID": environment.userId,
+        ...(environment.token ? { Authorization: "Bearer " + environment.token } : {}),
+      },
+      signal: controller.signal,
+      credentials: environment.token ? "omit" : "same-origin",
+      body: JSON.stringify({ action, value }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new ClientError(data.error || "Команда не выполнена.", response.status);
+    return data;
+  } catch (e) {
+    if (e instanceof ClientError) throw e;
+    throw new ClientError("Нет связи с сервером Doompile.", 0);
+  } finally {
+    clearTimeout(timeout);
+    if (Platform.OS === "web") window.removeEventListener("pagehide", cancel);
+  }
+}
+export function useAgents(
+  repository: NotesRepository,
+  environment: RecordingEnvironment | undefined,
+  state: Snapshot,
+) {
+  const { width } = useWindowDimensions();
+  const desktop = platform === "macos" || (platform === "web" && width >= 900);
+  const [panel, setPanel] = useState<Panel>();
+  const [anchor, setAnchor] = useState<Anchor>();
+  const [badge, setBadge] = useState(emptyBadge);
+  const [device, setDevice] = useState("");
+  const [shortcuts, setShortcuts] = useState<Shortcuts>({});
+  const handle = useRef<(cmd: DeviceCommand) => boolean>(() => false);
+  const opened = useRef(false);
+  const [generation, wake] = useState(0);
+  const prefs = "doompile:prefs:agents:" + repository.key;
+  const online = !!environment && !environment.offline;
+  const env = useMemo(
+    () => environment,
+    [environment?.apiOrigin, environment?.userId, environment?.offline, environment?.token],
+  );
+  const send = useCallback(
+    <T>(action: string, value?: unknown) => {
+      if (!env || env.offline) return Promise.reject<T>(new ClientError("Подключись к серверу Doompile.", 0));
+      return request<T>(env, action, value);
+    },
+    [env],
+  );
+  const recent = useRef<{ name: (typeof diagnosticEvents)[number]; time: number }[]>([]);
+  const record = useCallback((name: (typeof diagnosticEvents)[number]) => {
+    if (recent.current.at(-1)?.name === name) return;
+    recent.current = [...recent.current.slice(-19), { name, time: Date.now() }];
+  }, []);
+  useEffect(() => {
+    const name = ({ saved: "sync_ok", saving: "sync_pending", offline: "offline", error: "sync_error" } as const)[
+      state.status
+    ];
+    record(name);
+  }, [state.status, record]);
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) =>
+      record(state === "active" ? "app_active" : "app_background"),
+    );
+    return () => subscription.remove();
+  }, [record]);
+  const diagnostic = async (): Promise<Diagnostic> => {
+    let version = "unknown";
+    try {
+      if (Platform.OS === "web") {
+        const response = await fetch("/api/health", { cache: "no-store" });
+        version = (await response.json()).commit;
+      } else version = await native.appBuild();
+    } catch {}
+    const os = platform === "web" ? "unknown" : String(Platform.Version);
+    return {
+      version: /^(?:r\d{8}t\d{6}z-[a-f0-9]{12,40}|[a-f0-9]{7,40}|[0-9.()+ -]{1,36}|development)$/.test(version)
+        ? version
+        : "unknown",
+      platform: ["ios", "macos", "web", "android"].includes(platform) ? platform : "other",
+      os: /^[0-9_.-]{1,36}$/.test(os) ? os : "unknown",
+      sync: state.status === "saving" ? "pending" : state.status,
+      recent: recent.current
+        .map((e) => ({ name: e.name, secondsAgo: Math.max(0, Math.floor((Date.now() - e.time) / 1000)) }))
+        .filter((e) => e.secondsAgo <= 3600),
+    };
+  };
+  const sync = useCallback(async () => {
+    await repository.flush();
+    await repository.sync();
+    return repository.getSnapshot();
+  }, [repository]);
+  const prepare = async (source: Anchor) => {
+    const data = await sync();
+    const note = data.notes.find((n) => n.id === source.id);
+    if (!note || !note.revision || data.status !== "saved")
+      throw Error("Дождись сохранения заметки перед отправкой.");
+    // Keep an earlier revision if the owner kept typing while writing the
+    // request. The server will require a new comparison of any replacement.
+    return { ...source, revision: source.revision || note.revision };
+  };
+  const updateShortcuts = useCallback(
+    async (next: Shortcuts) => {
+      if (platform === "macos" && !(await native.setWorkspaceShortcuts(next))) return false;
+      await repository.storage.setItem(prefs + ":keys", JSON.stringify(next));
+      setShortcuts(next);
+      return true;
+    },
+    [prefs, repository],
+  );
+  useEffect(() => {
+    if (!online || !state.ready) return;
+    let active = true;
+    void (async () => {
+      const [id, keys] = await Promise.all([
+        repository.storage.getItem(prefs + ":device"),
+        repository.storage.getItem(prefs + ":keys"),
+      ]);
+      if (!active) return;
+      const next = id || uuid();
+      if (!id) await repository.storage.setItem(prefs + ":device", next);
+      if (!active) return;
+      setDevice(next);
+      const mappings = keys ? (JSON.parse(keys) as Shortcuts) : {};
+      if (platform === "macos") await native.setWorkspaceShortcuts(mappings);
+      if (active) setShortcuts(mappings);
+    })().catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [online, state.ready, prefs, repository]);
+  const currentKeys = useRef(shortcuts);
+  currentKeys.current = shortcuts;
+  const actions = useMemo<DeviceAction[]>(
+    () => ["open", "theme", "sync", "update", ...(desktop ? ["shortcut" as const] : [])],
+    [desktop],
+  );
+  const execute = useCallback(
+    async (cmd: DeviceCommand): Promise<Result> => {
+      if (!front()) return "offline";
+      if (cmd.action === "sync" || cmd.action === "update") {
+        const current = await sync();
+        if (current.status !== "saved") return current.status === "offline" ? "offline" : "error";
+        if (cmd.action === "sync") return "saved";
+        if (platform === "web") return "ok";
+        return (await native.checkForUpdates()) ? "ok" : "unavailable";
+      }
+      if (cmd.action === "shortcut" && desktop && cmd.value && cmd.command) {
+        const next = changedShortcut(currentKeys.current, cmd.command, cmd.value, platform === "macos");
+        if (!next) return "conflict";
+        if (cmd.checkOnly) return "available";
+        return (await updateShortcuts(next)) ? "ok" : "unavailable";
+      }
+      if (cmd.action === "open" && cmd.noteId) {
+        const snapshot = await sync();
+        if (!snapshot.notes.some((n) => n.id === cmd.noteId)) return "unavailable";
+      }
+      return handle.current(cmd) ? "ok" : "unavailable";
+    },
+    [desktop, sync, updateShortcuts],
+  );
+  const edit = useRef<number | null>(null);
+  const registered = useRef(0);
+  const active = useRef(false);
+  useEffect(() => {
+    if (!device || !online) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    let running = false;
+    const poll = async () => {
+      if (!alive || running) return;
+      clearTimeout(timer);
+      running = true;
+      const register = registered.current < Date.now() - 60000;
+      try {
+        if (!front()) return;
+        const data = await send<AgentBadge>("badge", {
+          device,
+          register: register
+            ? { id: device, platform, name: label + " · " + device.slice(0, 4).toUpperCase(), actions }
+            : undefined,
+        });
+        if (!alive && !data.commands.length) return;
+        if (register) registered.current = Date.now();
+        active.current = !!data.active;
+        setBadge((prev) =>
+          prev.active === data.active &&
+          prev.waiting === data.waiting &&
+          prev.unread === data.unread &&
+          prev.lastEdit === data.lastEdit
+            ? prev
+            : { ...data, commands: [] },
+        );
+        if (edit.current !== null && data.lastEdit !== edit.current) void repository.sync().catch(() => {});
+        edit.current = data.lastEdit;
+        for (const cmd of data.commands) {
+          record("device_command");
+          const result = await execute(cmd).catch(() => "error" as const);
+          await send("ack", { id: cmd.id, device, result });
+          if (
+            cmd.action === "update" &&
+            result === "ok" &&
+            platform === "web" &&
+            repository.getSnapshot().status === "saved"
+          )
+            window.location.reload();
+        }
+      } catch (e) {
+        if (alive && register && e instanceof ClientError && e.status === 409) {
+          const id = uuid();
+          await repository.storage.setItem(prefs + ":device", id).catch(() => {});
+          if (alive) setDevice(id);
+        }
+      } finally {
+        running = false;
+        if (alive) timer = setTimeout(() => void poll(), active.current ? 1500 : opened.current ? 5000 : 18000);
+      }
+    };
+    registered.current = 0;
+    void poll();
+    const listener = AppState.addEventListener("change", (status) => {
+      if (status === "active") void poll();
+    });
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      listener.remove();
+    };
+  }, [device, actions, online, execute, prefs, repository, send, generation]);
+  const show = (view: Destination = "threads", source?: Anchor) => {
+    opened.current = true;
+    setAnchor(source);
+    setPanel({ view, source, key: uuid() });
+    wake((n) => n + 1);
+  };
+  const close = () => {
+    setPanel(undefined);
+    setAnchor(undefined);
+    opened.current = false;
+  };
+  const origin =
+    environment?.apiOrigin || (Platform.OS === "web" && typeof location !== "undefined" ? location.origin : "");
+  return {
+    panel,
+    show,
+    close,
+    online,
+    send,
+    origin,
+    device,
+    badge,
+    handle,
+    sync,
+    prepare,
+    diagnostic,
+    record,
+    shortcuts,
+    updateShortcuts,
+    anchor,
+    setAnchor,
+    wake: () => wake((n) => n + 1),
+  };
+}
+export type AgentControls = ReturnType<typeof useAgents>;

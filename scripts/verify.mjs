@@ -15,6 +15,8 @@ if (mode === "web" || mode === "checks" || mode === "all") {
   run("npm", ["run", "editor:build"]);
   run("npm", ["run", "typecheck"]);
   run("npm", ["test"]);
+  run("npm", ["ci", "--prefix", "infra/agent", "--omit=dev", "--ignore-scripts", "--no-audit"]);
+  run("node", ["--test", "infra/agent/codex.test.mjs"]);
   run("python3", ["-m", "unittest", "discover", "-s", "infra", "-p", "*test.py"]);
 }
 // Hosted CI runs checks and UI in parallel. The UI job builds and exercises the standalone server.
