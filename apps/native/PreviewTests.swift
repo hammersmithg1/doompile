@@ -3059,8 +3059,22 @@ final class PreviewTests: XCTestCase {
         capture("preview-comment-draft-light")
 #endif
         tapControl("activity-send")
-        let posted = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", question)).firstMatch
-        require(posted, "the question in the ticket")
+        func requirePosted(_ description: String) {
+#if os(macOS)
+            // AppKit exposes a selectable answer as a read-only TextView.
+            // Verify its displayed value independently of the editable draft.
+            let posted = app.textViews.matching(NSPredicate(
+                format: "value == %@ AND identifier != %@", question, "activity-input"
+            )).firstMatch
+            XCTAssertTrue(posted.waitForExistence(timeout: 15), description)
+            XCTAssertTrue(posted.frame.intersects(app.windows.firstMatch.frame), description)
+            XCTAssertEqual(posted.value as? String, question)
+#else
+            let posted = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", question)).firstMatch
+            require(posted, description)
+#endif
+        }
+        requirePosted("the question in the ticket")
 #if os(macOS)
         require(app.buttons.matching(NSPredicate(format: "label == %@", "Скачать Изображение.jpg")).firstMatch, "the attachment in the saved log")
 #endif
@@ -3070,7 +3084,7 @@ final class PreviewTests: XCTestCase {
         _ = requireDocument("the task note after commenting")
         XCTAssertFalse(command(question).exists, "A comment must never replace the note text")
         tapControl("task-activity-tab")
-        require(posted, "the comment after changing tabs")
+        requirePosted("the comment after changing tabs")
 #if os(macOS)
         tapControl("task-body-tab")
         let body = requireDocument("the editable task body")
