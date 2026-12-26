@@ -53,6 +53,7 @@ const sectionTabs = {
   daily: ["inbox", "Daily Inbox"],
   profile: ["settings", "Настройки"],
   notes: ["file", "Библиотека"],
+  files: ["folder", "Файлы"],
   tasks: ["circle-check", "Задачи"],
   search: ["search", "Поиск"],
 } as const;
@@ -61,6 +62,7 @@ const sections = [
   ["daily", "Daily Inbox", "inbox"],
   ["tasks", "Задачи", "circle-check"],
   ["notes", "Библиотека", "layers"],
+  ["files", "Файлы", "folder"],
 ] as const;
 
 function Destination({ page, label, icon, colors, select, current, rail }: {

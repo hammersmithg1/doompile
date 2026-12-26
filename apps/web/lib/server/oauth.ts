@@ -10,9 +10,9 @@ import {
   hash,
   identities,
   opaque,
+  type LoginProfile,
   type OAuthAttempt,
   type Provider,
-  type User,
 } from "./identity";
 
 const BROWSER_COOKIE = "doompile_oauth";
@@ -102,9 +102,7 @@ export async function exchangeProfile(
   code: string,
   attempt: OAuthAttempt,
   origin: string,
-): Promise<
-  Pick<User, "provider" | "subject" | "email" | "emailVerified" | "name">
-> {
+): Promise<LoginProfile> {
   const clientId = process.env[`DOOMPILE_${provider.toUpperCase()}_CLIENT_ID`]!;
   const token = await oauthJSON(
     provider === "google"
@@ -167,6 +165,7 @@ export async function exchangeProfile(
   return {
     provider,
     subject: profile.id,
+    loginHint: typeof profile.login === "string" ? profile.login : undefined,
     email: profile.default_email,
     emailVerified: true,
     name:

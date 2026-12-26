@@ -4,7 +4,7 @@ import type { AppPage } from "./navigation";
 import { webA11y } from "./Ui";
 import { useReducedMotion } from "./useReducedMotion";
 
-const order: AppPage[] = ["profile", "notes", "daily", "tasks"];
+const order: AppPage[] = ["profile", "notes", "files", "daily", "tasks"];
 type Scene = { page: AppPage; position: Animated.Value; visible: boolean };
 type Transition = {
   token: number;

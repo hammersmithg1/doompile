@@ -19,7 +19,7 @@ WORKDIR /app
 COPY --from=builder --chown=node:node /app/apps/web/.next/standalone ./
 COPY --from=builder --chown=node:node /app/apps/web/.next/static ./apps/web/.next/static
 COPY --from=builder --chown=node:node /app/apps/web/public ./apps/web/public
-COPY --from=builder --chown=node:node /app/.ops-build/backup.mjs /app/.ops-build/restore-s3.mjs /app/infra/verify-backup.mjs ./infra/
+COPY --from=builder --chown=node:node /app/.ops-build/ ./infra/
 RUN mkdir -p /data && chown node:node /data
 USER node
 WORKDIR /app/apps/web

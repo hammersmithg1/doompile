@@ -85,6 +85,7 @@ test("Yandex callback binds browser, provider and one-use state, sends PKCE and 
           default_email: "alice@example.test",
           emails: ["alice@example.test"],
           display_name: "Alice",
+          login: "Alice-Reader",
         });
       },
     );
@@ -101,6 +102,7 @@ test("Yandex callback binds browser, provider and one-use state, sends PKCE and 
       new Request(origin, { headers: { cookie: sessionCookie.split(";")[0] } }),
     )!.user;
     assert.equal(user.subject, "immutable-subject");
+    assert.equal(identities().publicLogin(user.id), "alice-reader");
     assert.equal(user.email, "alice@example.test");
     assert.match(
       (await finishOAuth(callback(), "yandex")).headers.get("location")!,

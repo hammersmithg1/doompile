@@ -29,6 +29,8 @@ CASES = {
     ('ios', 'links'): ['testLinksPreview'],
     ('ios', 'photo'): ['testPhotoPreview', 'testPhotoRecoveryPreview'],
     ('ios', 'share'): ['testSharePreview'],
+    ('ios', 'files'): ['testFilesPreview'],
+    ('macos', 'files'): ['testFilesPreview'],
     ('ios', 'safari'): ['testSafariPermissionsPreview', 'testSafariSearchPreview'],
     ('ios', 'safari-recovery'): ['testSafariPermissionsPreview', 'testSafariSearchRecoveryPreview'],
     ('macos', 'daily'): ['testDailyPreview', 'testDailyComposerPreview'],

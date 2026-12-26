@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { validLogin } from "../../../../packages/app/src/sharing";
 
 export type Provider = "google" | "yandex" | "development";
 export type User = {
@@ -14,6 +15,9 @@ export type User = {
   createdAt: string;
   lastLoginAt: string;
   lastSeenAt: string;
+};
+export type LoginProfile = Pick<User, "provider" | "subject" | "email" | "emailVerified" | "name"> & {
+  loginHint?: string;
 };
 export type Principal = {
   user: User;
@@ -61,6 +65,11 @@ export class IdentityStore {
         kind TEXT NOT NULL, label TEXT NOT NULL, expires INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+      CREATE TABLE IF NOT EXISTS public_logins (
+        login TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        active INTEGER NOT NULL CHECK(active IN (0,1))
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS public_owner ON public_logins(user_id) WHERE active=1;
       CREATE TABLE IF NOT EXISTS oauth_attempts (
         state TEXT PRIMARY KEY, browser_hash TEXT NOT NULL, provider TEXT NOT NULL,
         verifier TEXT NOT NULL, nonce TEXT NOT NULL, return_to TEXT NOT NULL, expires INTEGER NOT NULL
@@ -75,12 +84,38 @@ export class IdentityStore {
       this.db.prepare(`SELECT ${userColumns} FROM users WHERE id=?`).get(id),
     );
   }
-  login(
-    profile: Pick<
-      User,
-      "provider" | "subject" | "email" | "emailVerified" | "name"
-    >,
-  ): User {
+  // Keep old handles reserved. A link sent before a rename must never lead
+  // to somebody else's page, even if they choose exactly the same slug.
+  publicLogin(userId: string): string {
+    const find = this.db.prepare("SELECT login FROM public_logins WHERE user_id=? AND active=1");
+    let row = find.get(userId);
+    while (!row) {
+      this.db.prepare("INSERT OR IGNORE INTO public_logins VALUES (?,?,1)")
+        .run("u-" + randomBytes(5).toString("hex"), userId);
+      row = find.get(userId);
+    }
+    return row.login as string;
+  }
+  publicOwner(login: string): string | undefined {
+    return this.db.prepare("SELECT user_id FROM public_logins WHERE login=? AND active=1")
+      .get(login)?.user_id as string | undefined;
+  }
+  renamePublicLogin(userId: string, previous: string, login: string): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const owner = this.db.prepare("SELECT user_id FROM public_logins WHERE login=?").get(login);
+      if (this.publicOwner(previous) !== userId || (owner && owner.user_id !== userId)) {
+        this.db.exec("ROLLBACK");
+        return false;
+      }
+      this.db.prepare("UPDATE public_logins SET active=0 WHERE user_id=? AND active=1").run(userId);
+      this.db.prepare("INSERT INTO public_logins VALUES (?,?,1) ON CONFLICT(login) DO UPDATE SET active=1")
+        .run(login, userId);
+      this.db.exec("COMMIT");
+      return true;
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+  login(profile: LoginProfile): User {
     const now = new Date().toISOString();
     // Identity is the provider's immutable subject; matching emails never link accounts.
     this.db
@@ -100,13 +135,19 @@ export class IdentityStore {
         now,
         now,
       );
-    return decodeUser(
+    const user = decodeUser(
       this.db
         .prepare(
           `SELECT ${userColumns} FROM users WHERE provider=? AND subject=?`,
         )
         .get(profile.provider, profile.subject),
     )!;
+    // An explicit provider handle is a suggestion only. Never derive it from
+    // an email, update a chosen login on sign-in or take a retired address.
+    const suggested = profile.loginHint?.trim().toLowerCase();
+    if (suggested && validLogin(suggested))
+      this.db.prepare("INSERT OR IGNORE INTO public_logins VALUES (?,?,1)").run(suggested, user.id);
+    return user;
   }
   issue(userId: string, kind: Principal["kind"], label = "", now = Date.now()) {
     this.prune(now);

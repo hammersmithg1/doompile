@@ -76,6 +76,10 @@ export interface DoompileAppProps {
   renderSearch?: (props: { dark: boolean; query: string; browse?: boolean; commands?: NoteCommands; onOpen: (id: string) => void; onCreate?: () => void }) => ReactNode;
   renderNoteContext?: (props: { dark: boolean; onOpen: (id: string) => void; onDay: (date: string) => void }) => ReactNode;
   renderOverlay?: (props: { dark: boolean }) => ReactNode;
+  renderFiles?: (props: { dark: boolean; active: boolean }) => ReactNode;
+  renderLogin?: (props: { dark: boolean }) => ReactNode;
+  publication?: import("./sharing").Publication;
+  onPublish?: () => void;
   renderTransfers?: (props: { dark: boolean }) => ReactNode;
   onPhoto?: (id: string) => void;
   onScheduleNote?:()=>void;

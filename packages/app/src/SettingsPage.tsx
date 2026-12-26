@@ -62,6 +62,7 @@ export function SettingsPage({ app, colors, dark, automatic, changeTheme, openSe
         )}
       </SettingsGroup>
       <SettingsGroup colors={colors} title="Хранение и синхронизация">
+        {app.renderLogin?.({ dark })}
         {app.renderSync?.({ dark, onOpen: select })}
         {app.renderTrash?.({ dark })}
         {app.renderTransfers && (

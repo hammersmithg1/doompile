@@ -223,6 +223,11 @@ export class Notes {
     this.db.prepare("INSERT INTO note_versions(id, note_id, fingerprint, payload, recorded_at, kind) VALUES (?, ?, ?, ?, ?, ?)").run(id, note.id, fingerprint, JSON.stringify(note), recordedAt, kind);
     return { id, note, recordedAt, kind };
   }
+  currentVersion(id: string): NoteVersion {
+    const note = this.get(id);
+    if (!note || note.deletedAt || note.content.attrs?.trashedAt) throw new RequestError("Заметка не найдена.", 404);
+    return { ...this.record(note), note };
+  }
   history(id: string, before?: number): VersionPage {
     const current = this.get(id);
     if (!current) throw new RequestError("Заметка не найдена.", 404);

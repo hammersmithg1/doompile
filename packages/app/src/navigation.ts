@@ -1,4 +1,4 @@
-export type AppPage = "notes" | "daily" | "tasks" | "profile";
+export type AppPage = "notes" | "files" | "daily" | "tasks" | "profile";
 
 export interface OpenDocumentTab {
   noteId: string;

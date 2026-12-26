@@ -32,6 +32,7 @@ import { useNoteRows } from "./NoteRows";
 import { MoveNoteSheet, useCopyNoteLink } from "./NoteTools";
 import type { NoteDrop } from "./note-order";
 import { Choice, SheetHost } from "./Controls";
+import { newerVersions } from "./sharing";
 
 const title = (note: NoteSummary) => note.dailyDate ? dayLabel(note.dailyDate) : note.title.trim() || "Без названия";
 function statusText(status?: SaveStatus, label?: string) {
@@ -478,8 +479,8 @@ export function DoompileApp(props: DoompileAppProps) {
         })
       : null;
   const renderPage = (which: AppPage, active = true) => {
-    if (which === "notes") {
-      return desktop ? (
+    if (which === "files" || which === "notes") {
+      if (desktop && which === "notes") return (
         props.renderSearch?.({
           dark,
           query: "",
@@ -488,8 +489,17 @@ export function DoompileApp(props: DoompileAppProps) {
           commands,
           onCreate: props.loading ? undefined : () => create(),
         })
-      ) : (
-        <Notes
+      );
+      return <>
+        {!desktop && props.renderFiles && (
+          <View style={{ paddingHorizontal: 16, flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Choice label="Заметки" icon="file-text" colors={colors} selected={which === "notes"}
+              testID={active ? "library-notes" : undefined} onPress={() => changePage("notes")} />
+            <Choice label="Файлы" icon="folder" colors={colors} selected={which === "files"}
+              testID={active ? "nav-files" : undefined} onPress={() => changePage("files")} />
+          </View>
+        )}
+        {which === "files" ? props.renderFiles?.({ dark, active: active && !searchOpen }) : <Notes
           commands={commands}
           props={pageProps}
           colors={colors}
@@ -497,8 +507,8 @@ export function DoompileApp(props: DoompileAppProps) {
           setClosed={setClosedSections}
           expanded={expandedNotes}
           setExpanded={setExpandedNotes}
-        />
-      );
+        />}
+      </>;
     }
     if (which === "daily")
       return props.renderDaily?.({
@@ -536,6 +546,19 @@ export function DoompileApp(props: DoompileAppProps) {
         compact
         testID={desktop ? "document-save-status" : "save-status"}
       />
+      {props.publication && props.onPublish && (
+        <Pressable testID="note-public-status" accessibilityRole="button"
+          accessibilityLabel={props.publication.ahead ? newerVersions(props.publication.ahead) : "Версия опубликована"}
+          onPress={props.onPublish} style={({ pressed }) => ({
+            gap: 3, minHeight: desktop ? 32 : 44, minWidth: desktop ? 32 : 44, marginHorizontal: desktop ? 5 : 0,
+            justifyContent: "center", flexDirection: "row", alignItems: "center", opacity: pressed ? 0.6 : 1,
+          })}>
+          <Icon name="globe2" color={colors.accent} size={19} />
+          {props.publication.ahead > 0 && <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "600" }}>
+            +{props.publication.ahead}
+          </Text>}
+        </Pressable>
+      )}
       {!selected.dailyDate && (
         <IconButton name="pin" label={selected.favorite ? "Открепить" : "Закрепить"} colors={colors}
           active={selected.favorite} iconColor={selected.favorite ? colors.accent : colors.muted}
@@ -602,6 +625,10 @@ export function DoompileApp(props: DoompileAppProps) {
               )}
               <MenuItem colors={colors} icon="link2" label="Скопировать ссылку" testID="copy-note-link"
                 onPress={() => { setMenu(false); copy(selected.id); }} />
+              {props.onPublish && (
+                <MenuItem colors={colors} icon="globe2" label={props.publication ? "Публичная ссылка" : "Опубликовать"}
+                  testID="note-publish" onPress={() => { setMenu(false); props.onPublish?.(); }} />
+              )}
               {!selected.dailyDate && props.onPerson && (
                 <MenuItem colors={colors} icon="user" label={selected.person ? "Карточка человека" : "Добавить в люди"}
                   testID="note-person" onPress={() => { setMenu(false); props.onPerson?.(selected.id); }} />
@@ -714,7 +741,7 @@ export function DoompileApp(props: DoompileAppProps) {
       {!desktop && !immersive && (!selected || searchOpen) && (
         <View style={s.headerWidth}>
           <MobileNavigation
-            page={page}
+            page={page === "files" ? "notes" : page}
             onChange={changePage}
             colors={colors}
             searchOpen={searchOpen}

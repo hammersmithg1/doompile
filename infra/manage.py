@@ -17,6 +17,7 @@ import time
 import urllib.request
 
 from instance import instance_environment, site_origin
+from object_storage import app_settings, managed_settings, transfer
 
 SOURCE = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ.get('DOOMPILE_PROJECT_ROOT') or SOURCE).resolve()
@@ -57,7 +58,7 @@ def release(release_id):
         raise RuntimeError('Invalid release ID')
     return json.loads((ROOT/'releases'/release_id/'manifest.json').read_text())
 
-def compose_env(environment, current):
+def compose_env(environment, current, remote=None):
     cfg = CONFIG['environments'][environment]
     settings = instance_environment(ROOT)
     origin = site_origin(settings, environment)
@@ -67,6 +68,7 @@ def compose_env(environment, current):
         p.mkdir(parents=True,exist_ok=True,mode=0o750)
         os.chown(p,1000,1000)
     return {**settings,
+        **app_settings(remote if environment == 'prod' else None),
         'DOOMPILE_COMPOSE_PROJECT':f'doompile-{environment}',
         'DOOMPILE_APP_IMAGE':current['image'], 'DOOMPILE_MINIO_IMAGE':current['minio_image'],
         'DOOMPILE_BUILD_COMMIT':current['release'],
@@ -77,8 +79,8 @@ def compose_env(environment, current):
         'DOOMPILE_S3_BUCKET_PREFIX':cfg['bucket_prefix'],
     }
 
-def compose(environment, current):
-    env = compose_env(environment,current)
+def compose(environment, current, remote=None):
+    env = compose_env(environment,current,remote)
     run(['docker','compose','-f',SOURCE/'infra/compose.yml','up','-d','--no-build','--wait','--wait-timeout','240'],env=env)
     cfg = CONFIG['environments'][environment]
     with urllib.request.urlopen(f'http://127.0.0.1:{cfg["port"]}/api/health',timeout=15) as response:
@@ -133,14 +135,52 @@ def build(source):
     return current
 
 def deploy(environment,current):
-    origin = site_origin(instance_environment(ROOT), environment)
+    settings = instance_environment(ROOT)
+    origin = site_origin(settings, environment)
     previous=state(environment)
-    if previous and environment=='prod':backup(environment)
+    prefix = CONFIG['environments'][environment]['bucket_prefix']
+    marker = RUNTIME/environment/'managed-s3.json'
+    pinned = json.loads(marker.read_text()) if environment == 'prod' and marker.exists() else None
+    requested = environment == 'prod' and settings.get('DOOMPILE_MIGRATE_S3') == '1'
+    remote = target = None
+    if pinned or requested:
+        target, remote = managed_settings(settings, prefix, pinned)
+    # Older images assume a physical bucket per user. A rollback to one of
+    # them must first bring MinIO up to date using the managed image.
+    compatible = (Path(current['source'])/'infra/migrate-s3.mjs').is_file()
+    if requested and not compatible:
+        raise RuntimeError('The selected release does not support managed storage.')
+    managed = bool(remote and compatible)
+    switching = bool(pinned) != managed
+    snapshot = backup(environment) if previous and environment == 'prod' else None
+    if switching:
+        if not previous or not snapshot:
+            raise RuntimeError('Storage migration requires a verified production snapshot.')
+        image = (current if managed else previous)['image_id']
+        evidence = transfer(settings, remote, prefix, image, reverse=not managed, snapshot=snapshot)
+        old_app = container(environment)
+        run(['docker', 'stop', '--time', '60', old_app], capture=True)
+        try:
+            # The second pass covers writes that committed during the first.
+            transfer(settings, remote, prefix, image, reverse=not managed, evidence=evidence, snapshot=snapshot)
+            atomic(marker, target if managed else None)
+        except Exception:
+            run(['docker', 'start', old_app], capture=True)
+            raise
     try:
-        compose(environment,current)
+        compose(environment,current,remote if managed else None)
     except Exception:
         if previous:
-            compose(environment,previous)
+            if switching:
+                # The new process may already have accepted an upload while
+                # Compose was waiting for health. Preserve it across rollback.
+                active = run(['docker','ps','--filter','label=com.docker.compose.project=doompile-prod',
+                              '--filter','label=com.docker.compose.service=app','--format','{{.ID}}'],capture=True)
+                if active:
+                    run(['docker','stop','--time','60',active],capture=True)
+                    transfer(settings, remote, prefix, image, reverse=managed)
+                atomic(marker,pinned)
+            compose(environment,previous,remote if pinned else None)
             print('Restored previous application image; database was not automatically reverted.',file=sys.stderr)
         raise
     if previous:atomic(RUNTIME/environment/'previous-release.json',previous)

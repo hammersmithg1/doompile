@@ -37,7 +37,7 @@ export interface MobileNavigationProps {
 }
 
 const items = [
-  { id: "notes", label: "Заметки", icon: "file" },
+  { id: "notes", label: "Библиотека", icon: "layers" },
   { id: "daily", label: "Daily Inbox", icon: "inbox" },
   { id: "tasks", label: "Задачи", icon: "circle-check" },
 ] as const;

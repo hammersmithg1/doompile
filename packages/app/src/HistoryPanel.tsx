@@ -15,6 +15,8 @@ import type { Note } from "./model";
 import { summarize, type NoteVersion, type VersionSummary } from "./history";
 import { equal, noteDiff, versionKey } from "./merge";
 import { appColors } from "./theme";
+import { Icon, IconButton } from "./Ui";
+import { newerVersions, type Publication } from "./sharing";
 
 const date = new Intl.DateTimeFormat("ru", {
   day: "numeric",
@@ -72,6 +74,8 @@ export function HistoryPanel({
   renderEditor,
   onClose,
   onRestore,
+  publication,
+  onPublish,
 }: {
   repository: NotesRepository;
   current: Note;
@@ -79,6 +83,8 @@ export function HistoryPanel({
   renderEditor: (props: EditorProps) => ReactNode;
   onClose: () => void;
   onRestore: (version: NoteVersion) => void;
+  publication?: Publication;
+  onPublish?: (version?: NoteVersion) => void;
 }) {
   const colors = appColors(dark);
   const [width, setWidth] = useState(0);
@@ -136,7 +142,7 @@ export function HistoryPanel({
     };
   }, [repository, current.id]);
 
-  async function select(version: VersionSummary | null) {
+  async function select(version: Pick<VersionSummary, "id"> | null) {
     const request = ++selection.current;
     setPreviewOpen(true);
     setSelectionError(false);
@@ -193,6 +199,12 @@ export function HistoryPanel({
       : [];
   const textChanged = changes.some((line) => line.kind !== "same");
   const formattingChanged = !equal(current.content, selectedNote.content);
+  const publicBadge = (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }} testID="history-public-badge">
+      <Icon name="globe2" size={14} color={colors.accent} />
+      <Text style={[styles.caption, { color: colors.accent, fontWeight: "600" }]}>Публичная</Text>
+    </View>
+  );
   return (
     <View
       style={styles.root}
@@ -225,7 +237,7 @@ export function HistoryPanel({
           >
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Текущая версия"
+              accessibilityLabel={publication?.ahead === 0 ? "Текущая версия. Публичная" : "Текущая версия"}
               accessibilityState={{ selected: !selected && previewOpen }}
               testID="history-current"
               onPress={() => {
@@ -246,7 +258,20 @@ export function HistoryPanel({
               <Text style={[styles.caption, { color: colors.muted }]}>
                 {dateLabel(current.updatedAt)}
               </Text>
+              {publication?.ahead === 0 && publicBadge}
             </Pressable>
+            {publication?.versionId && publication.ahead > 0 && (
+              <Pressable testID="history-public" accessibilityRole="button"
+                accessibilityLabel={newerVersions(publication.ahead) + ". Открыть публичную версию"}
+                onPress={() => void select({ id: publication.versionId! })}
+                style={({ pressed }) => [styles.row, { backgroundColor: colors.limeSoft, opacity: pressed ? 0.6 : 1 }]}>
+                <Text style={[styles.rowTitle, { color: colors.text }]}>{newerVersions(publication.ahead)}</Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Icon name="globe2" size={15} color={colors.accent} />
+                  <Text style={[styles.caption, { color: colors.accent }]}>Открыть публичную версию</Text>
+                </View>
+              </Pressable>
+            )}
             <FlatList
               data={versions}
               keyExtractor={(version) => version.id}
@@ -255,7 +280,7 @@ export function HistoryPanel({
               renderItem={({ item }) => (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`${dateLabel(item.updatedAt)}${item.local ? ". На устройстве" : ""}${item.kind === "merge" ? ". Объединение" : ""}${item.deletedAt ? ". Удаление" : ""}. ${item.title || "Без названия"}`}
+                  accessibilityLabel={`${dateLabel(item.updatedAt)}${publication?.versionId === item.id ? ". Публичная" : ""}${item.local ? ". На устройстве" : ""}${item.kind === "merge" ? ". Объединение" : ""}${item.deletedAt ? ". Удаление" : ""}. ${item.title || "Без названия"}`}
                   accessibilityState={{ selected: selected?.id === item.id }}
                   testID={`history-version-${item.id}`}
                   onPress={() => {
@@ -281,6 +306,7 @@ export function HistoryPanel({
                   >
                     {item.title || "Без названия"}
                   </Text>
+                  {publication?.versionId === item.id && publicBadge}
                   {item.local && (
                     <Text style={[styles.caption, { color: colors.muted }]}>
                       На устройстве
@@ -365,6 +391,11 @@ export function HistoryPanel({
                   ? dateLabel(selected.note.updatedAt)
                   : "Текущая версия"}
               </Text>
+              {onPublish && !selecting && !selectionError && !selectedNote.deletedAt && !selectedNote.content.attrs?.trashedAt && (
+                <IconButton name="globe2" colors={colors} label="Публичная ссылка" testID="history-publish"
+                  active={selected ? selected.id === publication?.versionId : publication?.ahead === 0}
+                  onPress={() => onPublish(selected ?? undefined)} />
+              )}
             </View>
             {selecting ? (
               <View style={styles.center}>

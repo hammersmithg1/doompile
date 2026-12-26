@@ -4,6 +4,8 @@ import { existsSync, createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import path from "node:path";
+import { objectTarget, storageClient } from "./s3-target.mjs";
+import { readManifest, verifyBytes, verifyObject } from "./s3-maintenance.mjs";
 const directory = process.argv[2];
 if (!directory || !path.isAbsolute(directory))
   throw new Error(
@@ -186,6 +188,69 @@ async function file(filename, size) {
     throw new Error("Backup attachment is missing or incomplete.");
   attachments++;
 }
+
+const managed = await readManifest(path.join(directory,"s3"));
+async function stored(bucket,key,size) {
+  if (managed) {
+    if (managed.get(bucket+"/"+key)?.size !== size)
+      throw new Error("Missing or incomplete managed backup entry.");
+    attachments++;
+  } else await file(path.join(directory,"s3",bucket,key),size);
+}
+
+async function object(asset,owner) {
+  if (asset.storage==="filesystem") {
+    const filename=path.join(directory,"users",owner,"media",asset.sha256);
+    await file(filename,asset.size);
+    await verifyBytes(createReadStream(filename),asset.sha256,asset.size);
+    return;
+  }
+  if (asset.storage!=="s3" || typeof asset.bucket!=="string" ||
+      !/^[a-z][a-z0-9-]{0,24}-[a-f0-9-]{36}$/.test(asset.bucket) ||
+      !asset.bucket.endsWith("-"+owner))
+    throw new Error("Backup bucket belongs to a different account.");
+  await stored(asset.bucket,asset.sha256,asset.size);
+}
+
+async function drive(db,owner,hasLogin) {
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='drive_entries'").get())return;
+  const entries = new Map(db.prepare("SELECT * FROM drive_entries").all().map(row=>[row.id,row]));
+  for(const entry of entries.values()){
+    const {id,parent,name,asset,trashed,trash_root:root}=entry;
+    if (!uuid.test(id) || !name?.trim() || (parent && (!entries.has(parent) || entries.get(parent).asset)) ||
+        (!trashed && (root || entries.get(parent)?.trashed)) ||
+        (trashed && (!root || entries.get(root)?.trash_root!==root)))
+      throw new Error("Invalid drive entry.");
+    const seen=new Set();
+    for(let folder=entry;folder;folder=entries.get(folder.parent)){
+      if(seen.has(folder.id))throw new Error("Folder cycle in backup.");
+      seen.add(folder.id);
+    }
+    if(root&&!seen.has(root))throw new Error("Invalid trash root.");
+    if(asset){
+      const value=JSON.parse(asset);
+      if (value.id!==id || !/^[a-f0-9]{64}$/.test(value.sha256) ||
+        !Number.isSafeInteger(value.size) || value.size<0 || value.size>512*1024*1024 ||
+        value.mimeType!=="application/octet-stream" || !Number.isFinite(Date.parse(value.createdAt)))
+        throw new Error("Invalid drive object.");
+      await object(value,owner);
+    }
+  }
+  for(const row of db.prepare("SELECT * FROM publications").iterate()){
+    if(!hasLogin || !uuid.test(row.token) || !row.slug || !Number.isFinite(Date.parse(row.published_at)))
+      throw new Error("Invalid publication.");
+    if(row.kind==="note"){
+      const snapshot=db.prepare("SELECT payload FROM note_versions WHERE id=? AND note_id=?").get(row.version,row.target);
+      const current=db.prepare("SELECT payload FROM notes WHERE id=?").get(row.target);
+      for(const saved of [snapshot,current]){
+        const note=saved && JSON.parse(saved.payload);
+        if(!note || note.deletedAt || note.content.attrs?.trashedAt)throw new Error("Unresolvable note publication.");
+      }
+    }else if (row.kind!=="file" || !entries.get(row.target)?.asset || entries.get(row.target).trashed || row.version || !row.filename)
+      throw new Error("Unresolvable file publication.");
+  }
+}
+
 async function mediaAssets(db, owner) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audio_assets'").get()) return;
   for (const row of db.prepare("SELECT id,payload FROM audio_assets").iterate()) {
@@ -196,20 +261,7 @@ async function mediaAssets(db, owner) {
         !["image/jpeg", "image/png", "audio/mp4", "audio/aac", "audio/webm", "audio/ogg", "audio/wav", "audio/mpeg"].includes(asset.mimeType) ||
         !["filesystem", "s3"].includes(asset.storage) || !Number.isFinite(Date.parse(asset.createdAt)))
       throw new Error("Backup contains invalid audio metadata.");
-    let filename;
-    if (asset.storage === "filesystem") filename = path.join(directory, "users", owner, "media", asset.sha256);
-    else {
-      if (typeof asset.bucket !== "string" || !/^[a-z][a-z0-9-]{0,24}-[a-f0-9-]{36}$/.test(asset.bucket) || !asset.bucket.endsWith("-" + owner))
-        throw new Error("Backup audio bucket belongs to a different account.");
-      filename = path.join(directory, "s3", asset.bucket, asset.sha256);
-    }
-    await file(filename, asset.size);
-    // The common S3 pass below hashes every object once, including audio.
-    if (asset.storage === "filesystem") {
-      const digest = createHash("sha256");
-      for await (const chunk of createReadStream(filename)) digest.update(chunk);
-      if (digest.digest("hex") !== asset.sha256) throw new Error("Backup audio checksum mismatch.");
-    }
+    await object(asset,owner);
   }
 }
 async function legacy(filename, files) {
@@ -238,6 +290,8 @@ if (existsSync(identityFile)) {
       .all()
       .map((row) => row.id),
   );
+  const logins = new Set(identity.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='public_logins'").get()
+    ? identity.prepare("SELECT user_id FROM public_logins WHERE active=1").all().map(row=>row.user_id) : []);
   identity.close();
   const folders = await readdir(path.join(directory, "users")).catch(
     (error) => {
@@ -254,6 +308,7 @@ if (existsSync(identityFile)) {
       try {
         notebookHistory(mvp);
         await mediaAssets(mvp, id);
+        await drive(mvp,id,logins.has(id));
         for (const row of mvp.prepare("SELECT id,payload FROM notes").all()) {
           const note = JSON.parse(row.payload);
           if (
@@ -299,14 +354,11 @@ if (existsSync(identityFile)) {
         if (!/^[a-f0-9]{64}$/.test(row.storage_key || ""))
           throw new Error("Backup attachment has no S3 object key.");
         const metadata = JSON.parse(row.payload);
-        const buckets = await readdir(path.join(directory, "s3"));
+        const buckets = managed ? Array.from(managed.values(),item=>item.bucket) : await readdir(path.join(directory, "s3"));
         const bucket = buckets.find((name) => name.endsWith("-" + id));
         if (!bucket || !/^[a-z][a-z0-9-]{0,24}-[a-f0-9-]{36}$/.test(bucket))
           throw new Error("Backup user bucket is missing.");
-        await file(
-          path.join(directory, "s3", bucket, row.storage_key),
-          metadata.size,
-        );
+        await stored(bucket,row.storage_key,metadata.size);
       }
     } finally {
       db.close();
@@ -317,7 +369,17 @@ if (existsSync(identityFile)) {
     if (error.code === "ENOENT") return [];
     throw error;
   });
-  for (const bucket of buckets) {
+  if(managed){
+    if(buckets.length!==1)throw new Error("Unexpected mixed backup.");
+    const s3=storageClient();
+    try{
+      for(const {bucket,key,size} of managed.values()){
+        if(!users.has(bucket.slice(-36)))throw new Error("Unexpected backup account.");
+        await verifyObject(s3,objectTarget(bucket,key,"backup"),key,size);
+      }
+    } finally {s3.destroy()}
+  }
+  for (const bucket of managed ? [] : buckets) {
     if (
       !/^[a-z][a-z0-9-]{0,24}-[a-f0-9-]{36}$/.test(bucket) ||
       !users.has(bucket.slice(-36))

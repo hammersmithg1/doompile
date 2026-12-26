@@ -132,7 +132,7 @@ export function corsHeaders(request: Request): Headers {
     headers.set("Vary", "Origin");
     headers.set(
       "Access-Control-Allow-Headers",
-      "Authorization, Content-Type, Range, If-Range, X-Doompile-API-Version, X-Doompile-Upload-ID, X-Doompile-User-ID, traceparent",
+      "Authorization, Content-Type, Range, If-Range, X-Doompile-API-Version, X-Doompile-Upload-ID, X-Doompile-Filename, X-Doompile-Folder, X-Doompile-User-ID, traceparent",
     );
     headers.set(
       "Access-Control-Expose-Headers",

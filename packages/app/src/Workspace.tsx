@@ -30,6 +30,9 @@ import { appColors } from "./theme";
 import { dailyNoteDate, dailyBodyDocument, localDateKey, noteParentId, noteIsFavorite } from "./daily";
 import { blocksFromText, noteDocument } from "../../editor/src/content";
 import { HistoryPanel } from "./HistoryPanel";
+import { LoginRow, PublicLinkSheet, usePublication } from "./PublicLink";
+import { CloudClient, type PublishTarget } from "./cloud-client";
+import { FilesPanel } from "./FilesPanel";
 import type { EditorMediaAction, EditorMediaState, RecordingEnvironment } from "./recording-types";
 import { useRecordings } from "./useRecordings";
 import { RecordingStatus } from "./RecordingControls";
@@ -365,6 +368,13 @@ export function Workspace({
     />
   );
   const selected = state.notes.find((n) => n.id === selectedId) ?? null;
+  const cloud = useMemo(() => synced && recordingEnvironment && !recordingEnvironment.offline
+    ? new CloudClient(recordingEnvironment) : undefined,
+    [synced, recordingEnvironment?.apiOrigin, recordingEnvironment?.userId, recordingEnvironment?.token, recordingEnvironment?.offline]);
+  const [share, setShare] = useState<PublishTarget>();
+  const { publication, update } = usePublication(repository, cloud, selected, historyOpen);
+  const publish = selected && cloud ? (version?: import("./history").NoteVersion) =>
+    setShare({ kind: "note", note: version?.note ?? selected, versionId: version?.id }) : undefined;
   const selectedTask = selected && isTaskNote(selected) ? index.tasks.find((task) => task.pageId === selected.id) : null;
   useEffect(() => {
     if (selectedId && selectedId === audio.recentNoteId) recordings?.viewed(selectedId);
@@ -385,6 +395,7 @@ export function Workspace({
   }, [link, state]);
   useEffect(() => {
     setHistoryOpen(false);
+    setShare(undefined);
     setEditing(null);
     setAdding(undefined);
     setPersonId(undefined);
@@ -444,6 +455,10 @@ export function Workspace({
       }}
       notes={summaries}
       selectedNote={summaries.find((note) => note.id === selectedId) ?? null}
+      publication={publication}
+      onPublish={publish && (() => publish())}
+      renderLogin={cloud && (({ dark }) => <LoginRow client={cloud} colors={appColors(dark)} />)}
+      renderFiles={({ dark, active }) => <FilesPanel client={cloud} colors={appColors(dark)} active={active} />}
       loading={!state.ready}
       error={
         state.error ||
@@ -569,7 +584,10 @@ export function Workspace({
       }
       onScheduleNote={selected && !eventForNote(selected) ? () => setScheduleSelected(selected) : undefined}
       renderOverlay={
-        scheduleSelected && selected?.id === scheduleSelected.id
+        share && cloud ? ({ dark }) => (
+          <PublicLinkSheet colors={appColors(dark)} client={cloud} target={share} repository={repository}
+            close={() => setShare(undefined)} onChange={update} />
+        ) : scheduleSelected && selected?.id === scheduleSelected.id
           ? ({ dark }) => (
               <MeetingSheet
                 colors={appColors(dark)}
@@ -664,6 +682,8 @@ export function Workspace({
                 key={selected.id}
                 repository={repository}
                 current={selected}
+                publication={publication}
+                onPublish={publish}
                 dark={dark}
                 renderEditor={editorWithMedia}
                 onClose={() => setHistoryOpen(false)}
