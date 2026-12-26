@@ -29,6 +29,7 @@ import {
   type ShareStatus,
 } from "./sharing";
 import type { NotesRepository } from "./repository";
+import { summarize } from "./history";
 import type { Note } from "./model";
 
 export function usePublication(
@@ -248,8 +249,15 @@ export function PublicLinkSheet({
     void (async () => {
       if (
         target.kind === "note" &&
-        !target.versionId &&
-        repository?.transferSummary().pending.includes(id)
+        repository &&
+        (repository.transferSummary().pending.includes(id) ||
+          (target.versionId &&
+            repository
+              .localHistory(id)
+              .some(
+                (entry) =>
+                  entry.id === target.versionId && summarize(entry).local,
+              )))
       ) {
         await repository.flush();
         await repository.sync();

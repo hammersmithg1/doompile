@@ -4,7 +4,7 @@ import {
   readJSON,
   RequestError,
 } from "../../../../../../lib/server/http";
-import { publicOrigin } from "../../../../../../lib/server/auth";
+import { sharingOrigin } from "../../../../../../lib/server/auth";
 import {
   publicationStatus,
   setPublication,
@@ -20,7 +20,7 @@ function handle(request: Request, context: Context) {
     const { kind, id } = await context.params;
     if (kind !== "note" && kind !== "file")
       throw new RequestError("Публикация не найдена.", 404);
-    const origin = publicOrigin(request);
+    const origin = sharingOrigin(request);
     return Response.json(
       request.method === "POST"
         ? setPublication(

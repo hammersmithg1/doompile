@@ -19,7 +19,7 @@ type Transition = {
 export interface MobilePageTransitionProps {
   page: AppPage;
   desktop?: boolean;
-  renderPage: (page: AppPage, active: boolean) => ReactNode;
+  renderPage: (page: AppPage, active: boolean, bodyPosition?: Animated.Value) => ReactNode;
   /** Search keeps the current scene alive while taking keyboard and touch focus. */
   interactive?: boolean;
 }
@@ -136,6 +136,11 @@ export function MobilePageTransition({
     };
   }, [scenes]);
 
+  // The two library views share a stationary selector. Move their lists
+  // independently while preserving the original full-page transition elsewhere.
+  const insideLibrary = !desktop &&
+    scenes.some((scene) => scene.page === "notes" && scene.visible) &&
+    scenes.some((scene) => scene.page === "files" && scene.visible);
   return (
     <View
       style={styles.viewport}
@@ -143,6 +148,7 @@ export function MobilePageTransition({
     >
       {scenes.map((scene) => {
         const active = scene.visible && scene.page === page && interactive;
+        const slideBody = insideLibrary && scene.visible;
         return (
           <Animated.View
             key={scene.page}
@@ -157,10 +163,10 @@ export function MobilePageTransition({
               !scene.visible && styles.hidden,
               Platform.OS === "web" && !scene.visible && webHidden,
               { zIndex: scene.visible ? 1 : 0 },
-              { transform: [{ translateX: scene.position }] },
+              !slideBody && { transform: [{ translateX: scene.position }] },
             ]}
           >
-            {renderPage(scene.page, active)}
+            {renderPage(scene.page, active, slideBody ? scene.position : undefined)}
           </Animated.View>
         );
       })}

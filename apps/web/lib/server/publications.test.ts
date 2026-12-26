@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { testEnvironment } from "./test-accounts";
 import { media } from "./media";
+import { publicOrigin, sameOrigin } from "./auth";
 import { files } from "./files";
 import { notes, parseNote, type Note } from "./notes";
 import {
@@ -93,6 +94,37 @@ function save(
   };
   return notes(owner).save(parseNote(note, note.id), previous.revision).note;
 }
+
+test("the publication host is independent of the authenticated application origin", async () => {
+  const fixture = testEnvironment();
+  const { user, token } = fixture.account("publication-host");
+  const before = process.env.DOOMPILE_SHARING_URL;
+  try {
+    process.env.DOOMPILE_SHARING_URL = "https://links.example.test/";
+    const note = save(user.id, newNote(), "Public", "Number one");
+    const published = await data(status(request(token), share(note.id)));
+    assert.equal(published.origin, "https://links.example.test");
+    assert.equal(
+      (await data(profile(request(token)))).origin,
+      published.origin,
+    );
+    assert.equal(
+      publicOrigin(request(token)),
+      new URL(process.env.DOOMPILE_PUBLIC_URL || origin).origin,
+    );
+    assert.equal(
+      sameOrigin(request("", "PUT", {}, { Origin: published.origin })),
+      false,
+    );
+    process.env.DOOMPILE_SHARING_URL = "https://links.example.test/unexpected";
+    assert.equal((await profile(request(token))).status, 500);
+  } finally {
+    if (before === undefined) delete process.env.DOOMPILE_SHARING_URL;
+    else process.env.DOOMPILE_SHARING_URL = before;
+    files(user.id).close();
+    fixture.cleanup();
+  }
+});
 
 test("the public pointer selects an exact snapshot, isolates media, tracks changes and never follows restoration", async () => {
   const fixture = testEnvironment(),

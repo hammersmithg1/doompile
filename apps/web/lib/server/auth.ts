@@ -49,6 +49,23 @@ export function expiredSessionCookie(secure: boolean): string {
 export function publicOrigin(request: Request): string {
   return new URL(process.env.DOOMPILE_PUBLIC_URL || request.url).origin;
 }
+/** A dedicated publication host never becomes an OAuth or trusted API origin. */
+export function sharingOrigin(request: Request): string {
+  const site = publicOrigin(request);
+  const configured = process.env.DOOMPILE_SHARING_URL?.trim();
+  if (!configured || configured === site) return site;
+  const target = new URL(configured);
+  if (
+    target.protocol !== "https:" ||
+    target.username ||
+    target.password ||
+    target.search ||
+    target.hash ||
+    target.pathname !== "/"
+  )
+    throw new Error("Invalid sharing origin.");
+  return target.origin;
+}
 export function sameOrigin(request: Request): boolean {
   if (request.headers.get("sec-fetch-site") === "cross-site") return false;
   const origin = request.headers.get("origin");

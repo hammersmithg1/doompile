@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
+  Animated,
   Appearance,
   ActivityIndicator,
   Keyboard,
@@ -478,7 +479,7 @@ export function DoompileApp(props: DoompileAppProps) {
           },
         })
       : null;
-  const renderPage = (which: AppPage, active = true) => {
+  const renderPage = (which: AppPage, active = true, bodyPosition?: Animated.Value) => {
     if (which === "files" || which === "notes") {
       if (desktop && which === "notes") return (
         props.renderSearch?.({
@@ -490,16 +491,7 @@ export function DoompileApp(props: DoompileAppProps) {
           onCreate: props.loading ? undefined : () => create(),
         })
       );
-      return <>
-        {!desktop && props.renderFiles && (
-          <View style={{ paddingHorizontal: 16, flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Choice label="Заметки" icon="file-text" colors={colors} selected={which === "notes"}
-              testID={active ? "library-notes" : undefined} onPress={() => changePage("notes")} />
-            <Choice label="Файлы" icon="folder" colors={colors} selected={which === "files"}
-              testID={active ? "nav-files" : undefined} onPress={() => changePage("files")} />
-          </View>
-        )}
-        {which === "files" ? props.renderFiles?.({ dark, active: active && !searchOpen }) : <Notes
+      const body = which === "files" ? props.renderFiles?.({ dark, active: active && !searchOpen }) : <Notes
           commands={commands}
           props={pageProps}
           colors={colors}
@@ -507,7 +499,23 @@ export function DoompileApp(props: DoompileAppProps) {
           setClosed={setClosedSections}
           expanded={expandedNotes}
           setExpanded={setExpandedNotes}
-        />}
+        />;
+      if (desktop || !props.renderFiles) return body;
+      return <>
+        <View style={{ paddingHorizontal: 16, flexDirection: "row", alignItems: "center", gap: 6,
+          opacity: bodyPosition && !active ? 0 : 1 }}>
+          <View style={{ minWidth: 106, flexShrink: 1 }}>
+            <Choice label="Заметки" icon="file-text" colors={colors} selected={which === "notes"}
+              testID={active ? "library-notes" : undefined} onPress={() => changePage("notes")} />
+          </View>
+          <View style={{ minWidth: 96, flexShrink: 1 }}>
+            <Choice label="Файлы" icon="folder" colors={colors} selected={which === "files"}
+              testID={active ? "nav-files" : undefined} onPress={() => changePage("files")} />
+          </View>
+        </View>
+        <Animated.View style={[{ flex: 1, minHeight: 0 }, bodyPosition && { transform: [{ translateX: bodyPosition }] }]}>
+          {body}
+        </Animated.View>
       </>;
     }
     if (which === "daily")
@@ -623,7 +631,7 @@ export function DoompileApp(props: DoompileAppProps) {
                 <MenuItem colors={colors} icon="tag" label="Добавить свойство" testID="note-add-property"
                   onPress={() => { setMenu(false); props.onAddToNote?.(selected.id, "property"); }} />
               )}
-              <MenuItem colors={colors} icon="link2" label="Скопировать ссылку" testID="copy-note-link"
+              <MenuItem colors={colors} icon="link2" label={props.onPublish ? "Скопировать личную ссылку" : "Скопировать ссылку"} testID="copy-note-link"
                 onPress={() => { setMenu(false); copy(selected.id); }} />
               {props.onPublish && (
                 <MenuItem colors={colors} icon="globe2" label={props.publication ? "Публичная ссылка" : "Опубликовать"}

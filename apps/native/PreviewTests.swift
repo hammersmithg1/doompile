@@ -2240,6 +2240,20 @@ final class PreviewTests: XCTestCase {
         }
         let menu = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "file-menu-")).firstMatch
         launch(dark: false, awaitDailyEditor: false)
+#if os(iOS)
+        control("nav-search").press(forDuration: 0.9)
+#else
+        tapControl("nav-profile")
+#endif
+        tapControl("public-login")
+        let login = control("login-field")
+        require(login, "public handle in the profile")
+        login.tap()
+        enter("guide", in: login)
+        capture("preview-files-login-light")
+        tapControl("login-save")
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !login.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed, "saved the public handle")
         openFiles()
         require(control("files-upload"), "file upload on the initially empty account")
         capture("preview-files-empty-light")

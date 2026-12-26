@@ -22,7 +22,7 @@ def managed_settings(settings, prefix, pinned=None):
         raise RuntimeError('Invalid managed bucket.')
     target = {key: values[key] for key in ('ENDPOINT', 'REGION', 'BUCKET')}
     target['PREFIX'] = prefix
-    if pinned and pinned != target:
+    if pinned is not None and pinned != target:
         raise RuntimeError('The configured object namespace differs from the active release.')
     return target, values
 
@@ -32,7 +32,7 @@ def app_settings(remote):
     return {'DOOMPILE_APP_S3_' + key: (remote or {}).get(key, '') for key in FIELDS}
 
 
-def transfer(settings, remote, prefix, image, *, reverse=False, evidence=None, snapshot=None):
+def transfer(settings, remote, prefix, image, *, reverse=False, evidence=None, snapshot=None, retire=False):
     """The image sees only service keys. Evidence never leaves the operator process."""
     if not re.fullmatch(r'sha256:[a-f0-9]{64}', image):
         raise RuntimeError('An immutable image ID is required for storage migration.')
@@ -50,13 +50,23 @@ def transfer(settings, remote, prefix, image, *, reverse=False, evidence=None, s
     args.extend([image, 'node', '/app/infra/migrate-s3.mjs'])
     if reverse:
         args.append('--to-local')
+    if retire:
+        if reverse or evidence is not None or not snapshot:
+            raise RuntimeError('A verified managed snapshot is required to retire local copies.')
+        manifest = json.loads((Path(snapshot) / 's3/managed.json').read_text())
+        if manifest['version'] != 1 or manifest['bucket'] != remote['BUCKET']:
+            raise RuntimeError('The verified snapshot belongs to another namespace.')
+        evidence = [[item['bucket'] + '/' + item['key'], {'size': item['size']}]
+                    for item in manifest['objects']]
+        args.append('--retire-local-copies')
+    client = {name: settings[name] for name in ('PATH', 'HOME', 'DOCKER_HOST') if name in settings}
     result = subprocess.run(args, text=True, input=json.dumps(evidence or []),
-                            env={**settings, **variables}, capture_output=True, timeout=3600)
+                            env={**client, **variables}, capture_output=True, timeout=3600)
     if result.returncode:
         raise RuntimeError('S3 migration failed. Check source, service permissions and object integrity.')
     rows = json.loads(result.stdout)
     verified = {name: entry['size'] for name, entry in rows}
-    if snapshot:
+    if snapshot and not retire:
         directory = Path(snapshot) / 's3'
         if reverse:
             objects = json.loads((directory / 'managed.json').read_text())['objects']
@@ -67,5 +77,6 @@ def transfer(settings, remote, prefix, image, *, reverse=False, evidence=None, s
         if any(verified.get(key) != size for key, size in expected.items()):
             raise RuntimeError('S3 transfer missed an object required by the verified backup.')
     print(json.dumps({'objectsVerified': len(verified), 'bytesVerified': sum(verified.values()),
-                      'destination': 'local' if reverse else 'managed'}), flush=True)
+                      'destination': 'local' if reverse else 'managed',
+                      'retiredLocalCopies': retire}), flush=True)
     return rows

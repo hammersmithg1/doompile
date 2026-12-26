@@ -4,7 +4,7 @@ import {
   readJSON,
   RequestError,
 } from "../../../../lib/server/http";
-import { publicOrigin } from "../../../../lib/server/auth";
+import { sharingOrigin } from "../../../../lib/server/auth";
 import { identities } from "../../../../lib/server/identity";
 import { validLogin } from "../../../../../../packages/app/src/sharing";
 
@@ -15,12 +15,13 @@ export function GET(request: Request) {
   return api(request, (user) =>
     Response.json({
       login: identities().publicLogin(user.id),
-      origin: publicOrigin(request),
+      origin: sharingOrigin(request),
     }),
   );
 }
 export function PUT(request: Request) {
   return api(request, async (user) => {
+    const origin = sharingOrigin(request);
     const body = (await readJSON(request, 1024)) as {
       login?: unknown;
       previous?: unknown;
@@ -39,6 +40,6 @@ export function PUT(request: Request) {
         "Логин занят или уже изменён. Проверь его и попробуй снова.",
         409,
       );
-    return Response.json({ login, origin: publicOrigin(request) });
+    return Response.json({ login, origin });
   });
 }

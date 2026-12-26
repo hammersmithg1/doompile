@@ -16,7 +16,10 @@ export type User = {
   lastLoginAt: string;
   lastSeenAt: string;
 };
-export type LoginProfile = Pick<User, "provider" | "subject" | "email" | "emailVerified" | "name"> & {
+export type LoginProfile = Pick<
+  User,
+  "provider" | "subject" | "email" | "emailVerified" | "name"
+> & {
   loginHint?: string;
 };
 export type Principal = {
@@ -87,33 +90,52 @@ export class IdentityStore {
   // Keep old handles reserved. A link sent before a rename must never lead
   // to somebody else's page, even if they choose exactly the same slug.
   publicLogin(userId: string): string {
-    const find = this.db.prepare("SELECT login FROM public_logins WHERE user_id=? AND active=1");
+    const find = this.db.prepare(
+      "SELECT login FROM public_logins WHERE user_id=? AND active=1",
+    );
     let row = find.get(userId);
     while (!row) {
-      this.db.prepare("INSERT OR IGNORE INTO public_logins VALUES (?,?,1)")
+      this.db
+        .prepare("INSERT OR IGNORE INTO public_logins VALUES (?,?,1)")
         .run("u-" + randomBytes(5).toString("hex"), userId);
       row = find.get(userId);
     }
     return row.login as string;
   }
   publicOwner(login: string): string | undefined {
-    return this.db.prepare("SELECT user_id FROM public_logins WHERE login=? AND active=1")
+    return this.db
+      .prepare("SELECT user_id FROM public_logins WHERE login=? AND active=1")
       .get(login)?.user_id as string | undefined;
   }
   renamePublicLogin(userId: string, previous: string, login: string): boolean {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const owner = this.db.prepare("SELECT user_id FROM public_logins WHERE login=?").get(login);
-      if (this.publicOwner(previous) !== userId || (owner && owner.user_id !== userId)) {
+      const owner = this.db
+        .prepare("SELECT user_id FROM public_logins WHERE login=?")
+        .get(login);
+      if (
+        this.publicOwner(previous) !== userId ||
+        (owner && owner.user_id !== userId)
+      ) {
         this.db.exec("ROLLBACK");
         return false;
       }
-      this.db.prepare("UPDATE public_logins SET active=0 WHERE user_id=? AND active=1").run(userId);
-      this.db.prepare("INSERT INTO public_logins VALUES (?,?,1) ON CONFLICT(login) DO UPDATE SET active=1")
+      this.db
+        .prepare(
+          "UPDATE public_logins SET active=0 WHERE user_id=? AND active=1",
+        )
+        .run(userId);
+      this.db
+        .prepare(
+          "INSERT INTO public_logins VALUES (?,?,1) ON CONFLICT(login) DO UPDATE SET active=1",
+        )
         .run(login, userId);
       this.db.exec("COMMIT");
       return true;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
   login(profile: LoginProfile): User {
     const now = new Date().toISOString();
@@ -146,7 +168,9 @@ export class IdentityStore {
     // an email, update a chosen login on sign-in or take a retired address.
     const suggested = profile.loginHint?.trim().toLowerCase();
     if (suggested && validLogin(suggested))
-      this.db.prepare("INSERT OR IGNORE INTO public_logins VALUES (?,?,1)").run(suggested, user.id);
+      this.db
+        .prepare("INSERT OR IGNORE INTO public_logins VALUES (?,?,1)")
+        .run(suggested, user.id);
     return user;
   }
   issue(userId: string, kind: Principal["kind"], label = "", now = Date.now()) {

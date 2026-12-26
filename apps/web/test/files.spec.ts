@@ -1,7 +1,12 @@
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { isolated as test } from "./isolated";
-import { noteAction, noteEditor, selectText } from "./editor-helpers";
+import {
+  editFirstLine,
+  noteAction,
+  noteEditor,
+  selectText,
+} from "./editor-helpers";
 import type { DriveItem } from "../../../packages/app/src/sharing";
 
 const capture = async (page: Page, info: TestInfo, name: string) => {
@@ -32,10 +37,12 @@ test("Файлы — папки, перенос, загрузка, публич�
   expect(await items(page)).toEqual([]);
   try {
     await page.goto("/doompile");
-    await expect(id("daily-composer")).toBeEditable({ timeout: info.timeout / 2 });
+    await expect(id("daily-composer")).toBeEditable({
+      timeout: info.timeout / 2,
+    });
     if (mobile) await id("nav-notes").click();
     await id("nav-files").click();
-    if (mobile) await capture(page,info,"files-motion");
+    if (mobile) await capture(page, info, "files-motion");
     await expect(id("files-empty")).toBeVisible();
     await capture(page, info, "files-empty");
     await id("files-new-folder").click();
@@ -144,6 +151,131 @@ test("Файлы — папки, перенос, загрузка, публич�
   }
 });
 
+test("Перетаскивание с компьютера и между папками", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "Управление мышью");
+  const id = (key: string) => page.getByTestId(key);
+  expect(await items(page)).toEqual([]);
+  const fileID = randomUUID();
+  try {
+    const response = await page.request.post("/api/v2/files", {
+      data: { action: "folder", name: "Оригиналы", parentId: null },
+    });
+    expect(response.ok()).toBe(true);
+    const folder = (await response.json()).item as DriveItem;
+    const longName = "Распечатать-" + "вид-на-горы-".repeat(8) + ".txt";
+    expect(
+      (
+        await page.request.put("/api/v2/files/" + fileID, {
+          data: Buffer.from("Список фотографий"),
+          headers: { "X-Doompile-Filename": encodeURIComponent(longName) },
+        })
+      ).ok(),
+    ).toBe(true);
+    await page.goto("/doompile");
+    await expect(id("daily-composer")).toBeEditable({
+      timeout: info.timeout / 2,
+    });
+    await id("nav-files").click();
+    const destination = id("file-" + folder.id);
+    const source = id("file-" + fileID);
+    await expect(source).toBeVisible();
+    const drop = await page.evaluateHandle(() => {
+      const data = new DataTransfer();
+      data.items.add(
+        new File(["Программа"], "Поездка.txt", { type: "text/plain" }),
+      );
+      return data;
+    });
+    try {
+      await destination.dispatchEvent("dragover", { dataTransfer: drop });
+      await capture(page, info, "files-external-drag");
+      await destination.dispatchEvent("drop", { dataTransfer: drop });
+    } finally {
+      await drop.dispose();
+    }
+    await expect
+      .poll(
+        async () =>
+          (await items(page)).find((item) => item.name === "Поездка.txt")
+            ?.parentId,
+      )
+      .toBe(folder.id);
+    await expect(source).toBeEnabled();
+    const a = await source.boundingBox(),
+      b = await destination.boundingBox();
+    if (!a || !b) throw new Error("Missing file row");
+    await page.mouse.move(a.x + 72, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + 92, b.y + b.height / 2, { steps: 10 });
+    await expect(id("drag-preview")).toContainText("Оригиналы");
+    await capture(page, info, "files-drag-motion");
+    await page.mouse.up();
+    await expect(source).toHaveCount(0);
+    await destination.click();
+    await expect(source).toBeVisible();
+    await expect(id("files-panel")).toContainText("Поездка.txt");
+    await capture(page, info, "files-long-name");
+    const wait = page.waitForEvent("download");
+    await id("file-menu-" + fileID).click();
+    await id("file-download").click();
+    const download = await wait;
+    expect(download.suggestedFilename()).toBe(longName);
+    expect(await download.failure()).toBeNull();
+    await download.delete();
+  } finally {
+    const roots = (await items(page))
+      .filter((item) => !item.trashedAt && !item.parentId)
+      .map((item) => item.id);
+    if (roots.length)
+      expect(
+        (
+          await page.request.post("/api/v2/files", {
+            data: { action: "trash", ids: roots },
+          })
+        ).ok(),
+      ).toBe(true);
+  }
+});
+
+test("Первая публикация из редактора дожидается сохранения новой заметки", async ({
+  page,
+  browser,
+}, info) => {
+  const guest = await browser.newContext();
+  const id = (key: string) => page.getByTestId(key);
+  try {
+    await page.goto("/doompile");
+    await expect(id("daily-composer")).toBeEditable({
+      timeout: info.timeout / 2,
+    });
+    if (info.project.name === "iphone") await id("nav-notes").click();
+    await id("create-note").click();
+    await editFirstLine(page, "Список покупок");
+    await page.keyboard.press("Enter");
+    await page.keyboard.insertText("Кофе и молоко");
+    await id("note-more").click();
+    await expect(id("copy-note-link")).toContainText("личную ссылку");
+    await capture(page, info, "note-menu");
+    await id("note-publish").click();
+    await expect(id("link-slug")).toHaveValue("список-покупок");
+    await id("link-publish").click();
+    await expect(id("link-active")).toContainText("Эта версия опубликована");
+    const url = (await id("public-url").innerText()).trim();
+    const reader = await guest.newPage();
+    await reader.goto(url);
+    await expect(reader.locator("article h1")).toHaveText("Список покупок");
+    await expect(reader.locator("article p").first()).toHaveText("Кофе и молоко");
+    await capture(reader, info, "published-from-editor");
+    await page.bringToFront();
+    await id("link-revoke").click();
+    await id("link-confirm-revoke").click();
+    await expect(id("link-slug")).toHaveCount(0);
+    expect((await guest.request.get(url)).status()).toBe(404);
+  } finally {
+    await guest.close();
+  }
+});
+
 test("Публичная версия заметки остаётся выбранной после правок и смены адреса", async ({
   page,
   browser,
@@ -172,7 +304,9 @@ test("Публичная версия заметки остаётся выбра
   try {
     await save("Увидимся в парке", 0);
     await page.goto("/doompile");
-    await expect(id("daily-composer")).toBeEditable({ timeout: info.timeout / 2 });
+    await expect(id("daily-composer")).toBeEditable({
+      timeout: info.timeout / 2,
+    });
     if (mobile) await id("nav-search").click({ delay: 620 });
     else await id("nav-profile").click();
     await id("public-login").click();
@@ -183,7 +317,9 @@ test("Публичная версия заметки остаётся выбра
     await id("login-save").click();
     await expect(id("public-login")).toContainText(login);
     if (mobile) await id("nav-notes").click();
-    await id("note-"+noteID).first().click();
+    await id("note-" + noteID)
+      .first()
+      .click();
     await expect(noteEditor(page)).toContainText("Увидимся в парке", {
       timeout: 30000,
     });
@@ -204,8 +340,12 @@ test("Публичная версия заметки остаётся выбра
     await expect(guest.locator("body")).toContainText("Увидимся в парке");
     await capture(guest, info, "published-note");
     await page.bringToFront();
-    const saved = page.waitForResponse(response=>response.request().method()==="PUT" && response.url().endsWith("/api/v2/notes/"+noteID));
-    await selectText(page,"Увидимся в парке");
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PUT" &&
+        response.url().endsWith("/api/v2/notes/" + noteID),
+    );
+    await selectText(page, "Увидимся в парке");
     await page.keyboard.insertText("Секретное место встречи");
     await expect(noteEditor(page)).toContainText("Секретное место встречи");
     expect((await saved).ok()).toBe(true);

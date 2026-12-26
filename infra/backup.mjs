@@ -40,8 +40,12 @@ for (const id of users) {
     const target = resolve(destination, "users", id, "media");
     await mkdir(target, { recursive: true, mode: 0o700 });
     for (const key of await readdir(media)) {
-      if (!/^[a-f0-9]{64}$/.test(key)) throw new Error("Unexpected audio object key.");
-      await cp(resolve(media, key), resolve(target, key), { errorOnExist: true, force: false });
+      if (!/^[a-f0-9]{64}$/.test(key))
+        throw new Error("Unexpected audio object key.");
+      await cp(resolve(media, key), resolve(target, key), {
+        errorOnExist: true,
+        force: false,
+      });
     }
   }
 }
@@ -77,27 +81,41 @@ if (process.env.DOOMPILE_S3_ENDPOINT || process.env.DOOMPILE_S3_BUCKET) {
     for (const id of users) {
       const bucket = accountBucket(id);
       if (physical) {
-        for (const entry of await archiveAccount(s3, bucket)) objects.push(entry);
+        for (const entry of await archiveAccount(s3, bucket))
+          objects.push(entry);
         continue;
       }
       try {
-        for await (const {key} of listObjects(s3, bucket)) {
+        for await (const { key } of listObjects(s3, bucket)) {
           if (!/^[a-f0-9]{64}$/.test(key))
             throw new Error("Unexpected object key in user bucket.");
           const directory = resolve(destination, "s3", bucket);
           await mkdir(directory, { recursive: true, mode: 0o700 });
-          const file = await s3.send(new GetObjectCommand({Bucket:bucket,Key:key}));
-          await pipeline(file.Body,createWriteStream(resolve(directory,key),{flags:"wx",mode:0o600}));
+          const file = await s3.send(
+            new GetObjectCommand({ Bucket: bucket, Key: key }),
+          );
+          await pipeline(
+            file.Body,
+            createWriteStream(resolve(directory, key), {
+              flags: "wx",
+              mode: 0o600,
+            }),
+          );
         }
-      } catch(error) {
+      } catch (error) {
         if (error.name !== "NoSuchBucket") throw error;
       }
     }
     if (physical) {
-      await mkdir(resolve(destination,"s3"), {mode:0o700});
-      await writeFile(resolve(destination,"s3","managed.json"),
-        JSON.stringify({version:1,bucket:physical,objects}), {mode:0o600,flag:"wx"});
+      await mkdir(resolve(destination, "s3"), { mode: 0o700 });
+      await writeFile(
+        resolve(destination, "s3", "managed.json"),
+        JSON.stringify({ version: 1, bucket: physical, objects }),
+        { mode: 0o600, flag: "wx" },
+      );
     }
-  } finally { s3.destroy(); }
+  } finally {
+    s3.destroy();
+  }
 }
 console.log("Backup complete.");
