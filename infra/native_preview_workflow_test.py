@@ -15,7 +15,7 @@ CASES = {
     ('ios', 'daily'): ['testDailyPreview', 'testDailyComposerPreview'],
     ('ios', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('ios', 'editor'): ['testEditorPreview', 'testMessageBoundaryPreview'],
-    ('ios', 'keyboard'): ['testKeyboardCommandsPreview'],
+    ('ios', 'keyboard'): ['testKeyboardCommandsPreview', 'testChecklistAfterRelaunchPreview'],
     ('ios', 'gestures'): ['testBlockGesturesPreview', 'testInboxSwipesPreview'],
     ('ios', 'history'): ['testHistoryPreview'],
     ('ios', 'navigation'): ['testNavigationPreview'],

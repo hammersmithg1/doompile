@@ -4,7 +4,6 @@ import { checklistItem, editorChecklist } from './task-items';
 import { attachmentBlock, fileInput } from './file-block';
 import { taskLists } from './task-board';
 import type { NoteAction } from './note-context';
-import Placeholder from '@tiptap/extension-placeholder';
 import { BlockDocument, inboxHint } from './blocks';
 import { TextSelection } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
@@ -142,6 +141,7 @@ const editor = new Editor({
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true } }),
     taskLists(noteCommand), checklistItem(noteCommand),
     BlockDocument.configure({
+      writingHint: readOnly ? false : options.placeholder,
       onLimit: explainLimit,
       onProtect: () => { document.getElementById('indent-feedback')!.textContent = inboxHint; },
     }),
@@ -149,26 +149,6 @@ const editor = new Editor({
     attachmentBlock(noteCommand),
     ...(!options.embedded ? [noteView(noteCommand)] : []),
     ...(!options.embedded && !readOnly && !options.collapseDraft ? [fileInput(noteCommand)] : []),
-    Placeholder.configure({
-      includeChildren: false,
-      showOnlyCurrent: false,
-      // A retained native editor can load while inactive (e.g. a background tab).
-      // Build decorations then too: setEditable alone does not rebuild the
-      // placeholder plugin's cached state. Read-only versions keep them hidden.
-      showOnlyWhenEditable: readOnly,
-      placeholder: ({ editor, node, pos }) => {
-        const { doc } = editor.state;
-        const title = doc.firstChild?.type.name === 'heading' && doc.firstChild.attrs.level === 1;
-        if (title && editor.isEmpty) return pos === 0 ? options.placeholder ?? 'Начни с мысли…' : '';
-        // Inbox messages form a separate section after the Daily body. Its
-        // final writing line still gets one hint when that line is focused.
-        if (node.attrs.captureId) return '';
-        const end = pos + node.nodeSize;
-        const last = end === doc.content.size || (doc.attrs.dailyDate &&
-          doc.content.content.slice(doc.resolve(end).index(0)).every(block => block.attrs.captureId));
-        return last ? options.placeholder ?? 'Текст или / для команд' : '';
-      },
-    }),
   ],
   autofocus: false,
   editable: !readOnly && active,

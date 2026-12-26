@@ -142,8 +142,28 @@ export function fitsDocumentTree(doc: DocumentNode): boolean {
   return visit(doc, 0);
 }
 
+// Use the very document being decorated. During a split editor.state may
+// still be one transaction behind. Inbox messages follow the Daily body.
+function writingHint(doc: DocumentNode, label?: string | false): Decoration | undefined {
+  if (label === false) return;
+  let end = doc.content.size;
+  for (let i = doc.childCount - 1; i >= 0; i--) {
+    const node = doc.child(i);
+    const start = end - node.nodeSize;
+    if (doc.attrs.dailyDate && node.attrs.captureId) {
+      end = start;
+      continue;
+    }
+    if (!node.isTextblock || node.content.size || node.attrs.captureId) return;
+    const title = i === 0 && node.type.name === 'heading' && node.attrs.level === 1;
+    return Decoration.node(start, end, {
+      class: 'is-empty', 'data-placeholder': label ?? (title ? 'Начни с мысли…' : 'Текст или / для команд'),
+    });
+  }
+}
+
 export const inboxHint = 'Удалить сообщение можно в инбоксе дня.';
-export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?: () => void }>({
+export const BlockDocument = Extension.create<{ writingHint?: string | false; onLimit?: () => void; onProtect?: () => void }>({
   name: 'blockDocument',
   priority: 1100,
   addProseMirrorPlugins() {
@@ -201,6 +221,8 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?
           const preview = previewKey.getState(state);
           const node = preview && state.doc.nodeAt(preview.pos);
           const decorations: Decoration[] = [];
+          const hint = writingHint(state.doc, this.options.writingHint);
+          if (hint) decorations.push(hint);
           if (state.doc.attrs.dailyDate) state.doc.forEach((block, pos) => {
             if (block.type.name === 'paragraph' && block.attrs.captureId)
               decorations.push(Decoration.node(pos, pos + block.nodeSize, {

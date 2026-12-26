@@ -364,6 +364,7 @@ jobs:
           fi
           if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = keyboard ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testKeyboardCommandsPreview")
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testChecklistAfterRelaunchPreview")
           fi
           if [ "$PREVIEW_PLATFORM" = ios ] && [ "$PREVIEW_SCENARIO" = gestures ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testBlockGesturesPreview")

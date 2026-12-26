@@ -113,6 +113,7 @@ function relatedWork(id: string, details: InlineDetails | undefined, send: Send)
 // so moving, indenting or duplicating a row retains its native list behavior.
 export function checklistItem(send: Send) {
   let details = window.__DOOMPILE_OPTIONS__?.initialContext?.inline;
+  let desktop = document.documentElement.dataset.desktop === "true";
   const collapsed = new Set<string>();
   const embedded = window.__DOOMPILE_OPTIONS__?.embedded;
   const readOnly = window.__DOOMPILE_READONLY__;
@@ -139,7 +140,9 @@ export function checklistItem(send: Send) {
                 class: "inline-task" + (folded ? " task-folded" : ""),
                 "data-status": checked ? "done" : inProgress ? "doing" : "todo",
               }));
-              if (readOnly || plain && embedded) return;
+              // A hidden inline button still appears as an object in WebKit's
+              // text value. Touch users promote rows from the block menu.
+              if (readOnly || plain && (embedded || !desktop)) return;
               const key = [pos, id, plain, folded, !!expandable, dueDate, title, !!node.firstChild.content.size].join(":");
               const widget = (at: number, key: string, side: number, render: () => HTMLElement) =>
                 decos.push(Decoration.widget(at, render, { key, side, stopEvent: () => true, ignoreSelection: true }));
@@ -192,7 +195,9 @@ export function checklistItem(send: Send) {
         view(view) {
           const refresh = () => {
             const next = window.__DOOMPILE_MEDIA_STATE__?.noteContext?.inline;
-            if (JSON.stringify(next) === JSON.stringify(details)) return;
+            const wide = document.documentElement.dataset.desktop === "true";
+            if (desktop === wide && JSON.stringify(next) === JSON.stringify(details)) return;
+            desktop = wide;
             details = next;
             view.dispatch(view.state.tr.setMeta("addToHistory", false));
           };

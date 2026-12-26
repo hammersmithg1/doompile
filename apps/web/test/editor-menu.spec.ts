@@ -104,6 +104,47 @@ test('a photo stays on its opening layer until the local image is ready, without
   await expect(caption).toBeFocused();
 });
 
+test('the writing hint follows the new line without moving the caret into an Inbox message', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const message = {
+    type: 'paragraph',
+    attrs: { captureId: '37c81691-5399-4bb8-975f-33cdce804007', capturedAt: '2026-03-16T12:00:00.000Z' },
+    content: [{ type: 'text', text: 'Встреча' }],
+  };
+  const blank = { type: 'paragraph' };
+  const editor = page.locator('.tiptap');
+  const lines = editor.locator(':scope > p');
+  const hints = editor.locator('[data-placeholder]');
+  for (const embedded of [false, true]) {
+    const content = embedded ? [blank] : [blank, blank, message];
+    await page.setContent(editorDocument({ type: 'doc', attrs: { dailyDate: '2026-03-16' }, content },
+      false, false, false, { embedded }));
+    await expect(hints).toHaveCount(1);
+    await expect(lines.nth(embedded ? 0 : 1)).toHaveAttribute('data-placeholder', 'Текст или / для команд');
+    await lines.last().click();
+    await page.keyboard.press('End');
+    if (embedded) await page.keyboard.insertText('Встреча');
+    for (let i = 1; i <= 2; i++) {
+      await page.keyboard.press('Enter');
+      await expect(lines).toHaveCount(content.length + i);
+      await expect(hints).toHaveCount(1);
+      await expect(lines.last()).toHaveAttribute('data-placeholder', 'Текст или / для команд');
+      expect(await lines.last().evaluate(el => el.contains(getSelection()?.focusNode ?? null))).toBe(true);
+    }
+    await page.keyboard.insertText('Я');
+    await expect(lines.last()).toHaveText('Я');
+    await expect(hints).toHaveCount(0);
+    await page.keyboard.press('Backspace');
+    await expect(hints).toHaveCount(1);
+    await page.keyboard.press('Backspace');
+    await expect(lines).toHaveCount(content.length + 1);
+    await expect(lines.last()).toHaveAttribute('data-placeholder', 'Текст или / для команд');
+    await expect(embedded ? lines.first() : editor.locator('.inbox-message')).toHaveText('Встреча');
+  }
+  expect(errors).toEqual([]);
+});
+
 test('an editor loaded inactive restores its placeholder without a document edit', async ({ page }, info) => {
   for (const dark of [false, true]) {
     const theme = dark ? 'dark' : 'light';

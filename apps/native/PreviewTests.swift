@@ -1388,7 +1388,6 @@ final class PreviewTests: XCTestCase {
     private func requireDocument(_ description: String,
                                  file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let field = document()
-        // Match the full suite's bound for cold WKWebView startup and its recovery.
         require(field, description, timeout: 45, file: file, line: line)
         return field
     }
@@ -1409,7 +1408,14 @@ final class PreviewTests: XCTestCase {
 #else
         require(control("nav-daily"), "Daily navigation")
 #endif
-        if awaitDailyEditor { requireDocument("the bundled daily editor") }
+        if awaitDailyEditor {
+#if os(iOS)
+            // Same recovery allowance as the initial document in NotesTests.
+            require(document(), "the bundled daily editor", timeout: 60)
+#else
+            requireDocument("the bundled daily editor")
+#endif
+        }
     }
 
     private func capture(_ name: String) {
@@ -4207,7 +4213,7 @@ final class PreviewTests: XCTestCase {
         }
         capture("preview-daily-draft-menu-return-light")
         tapControl("nav-profile")
-        switchToDarkAppearance()
+        toggleAppearance()
         tapControl("nav-daily")
         assertInput("daily-composer", equals: expanded)
         let darkBody = requireDocument("the inline editor after switching themes")
@@ -4787,6 +4793,47 @@ final class PreviewTests: XCTestCase {
         capture("preview-inbox-previous-day-dark")
     }
 
+    // Reproduce the cold Daily mount after a live theme change and the
+    // exact slash sequence used by the bundled app's checklist test.
+    func testChecklistAfterRelaunchPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        launch(dark: true, reset: true)
+        control("nav-search").press(forDuration: 0.9)
+        toggleAppearance()
+        capture("preview-before-checklist-relaunch-light")
+        app.terminate()
+        launch(dark: false, reset: true)
+        capture("preview-daily-before-checklist-light")
+        tapControl("nav-notes")
+        tapControl("create-note")
+        let field = requireDocument("the document for a plain checklist")
+        field.tap()
+        let title = "Документ из блоков"
+        enter(title, in: field)
+        assertDocumentValue(title, in: field)
+        app.typeText("\n/h2")
+        let heading = command("Заголовок 2")
+        require(heading, "the second-level heading")
+        heading.tap()
+        enter("Планы", in: field)
+        assertDocumentValue(title + "\nПланы", in: field)
+        app.typeText("\n/todo")
+        let checklist = command("Чек-лист")
+        require(checklist, "the checklist command for /todo")
+        checklist.tap()
+        let task = "Собрать идеи"
+        enter(task, in: field)
+        let content = title + "\nПланы\n" + task
+        assertDocumentValue(content, in: field, taskLabel: task)
+        capture("preview-checklist-input-light")
+        app.typeText("\n\n")
+        enter("Строка с отступом", in: field)
+        assertDocumentValue(content + "\nСтрока с отступом", in: field, taskLabel: task)
+        require(command("Блок: Строка с отступом"), "the paragraph after the list")
+        capture("preview-checklist-exit-light")
+    }
+
     /// Cover the full WebView and its software keyboard on a fresh workspace.
     /// No DOM calls, injected input or system keyboard preferences.
     func testKeyboardCommandsPreview() {
@@ -5052,7 +5099,7 @@ final class PreviewTests: XCTestCase {
                        "\(identifier) must stop accepting interaction")
     }
 
-    private func switchToDarkAppearance() {
+    private func toggleAppearance() {
         let toggle = control("theme-toggle")
         require(toggle, "the appearance switch")
         let previous = String(describing: toggle.value ?? "")
@@ -5061,7 +5108,7 @@ final class PreviewTests: XCTestCase {
             String(describing: self.control("theme-toggle").value ?? "") != previous
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 8), .completed,
-                       "The appearance switch must change to dark mode")
+                       "The appearance switch must change the active theme")
     }
 
 #if os(macOS)
@@ -5426,7 +5473,7 @@ final class PreviewTests: XCTestCase {
         require(control("desktop-tab-\(firstID)"), "the retained first document tab")
 
         control("nav-profile").tap()
-        switchToDarkAppearance()
+        toggleAppearance()
         control("desktop-tab-\(firstID)").tap()
         assertDocument(firstText + firstEdit)
         require(control("desktop-tab-\(secondID)"), "the second tab after changing appearance")
@@ -5492,7 +5539,7 @@ final class PreviewTests: XCTestCase {
         control("nav-profile").tap()
         require(control("theme-toggle"), "the revealed profile page")
         capture("preview-navigation-profile-light")
-        switchToDarkAppearance()
+        toggleAppearance()
         capture("preview-navigation-profile-dark")
         for attempt in 1...3 {
             tapControl("nav-search")

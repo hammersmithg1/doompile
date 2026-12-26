@@ -50,6 +50,7 @@ test("A checklist stays local until a keyboard or row command promotes it", asyn
   const rows = editor.locator('ul[data-type="taskList"] li');
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(1).locator("p")).toHaveText("Забронировать билеты");
+  await expect(rows.locator(".task-promote")).toHaveCount(info.project.name === "desktop" ? 2 : 0);
   await expect.poll(async () => JSON.stringify((await notes(page))[0].content), { timeout: 20000 }).toContain("Забронировать билеты");
   expect(library(await notes(page)).tasks).toHaveLength(0);
   await editor.press("ControlOrMeta+Enter");

@@ -39,7 +39,13 @@ final class NotesTests: XCTestCase {
         } else {
             // Native navigation paints before the embedded WebView is ready.
             // Capture Daily only after its real editor exposes the document.
+#if os(iOS)
+            // In 51935933182 the cold WebKit process recovered 47s after
+            // navigation appeared. Only the launch wait needs that headroom.
+            waitForInteraction(documentField(), existenceTimeout: 60)
+#else
             waitForInteraction(documentField())
+#endif
         }
     }
 
@@ -67,8 +73,9 @@ final class NotesTests: XCTestCase {
 #endif
     }
 
-    private func waitForInteraction(_ element: XCUIElement, readyTimeout: TimeInterval = 15) {
-        XCTAssertTrue(element.waitForExistence(timeout: 45))
+    private func waitForInteraction(_ element: XCUIElement, readyTimeout: TimeInterval = 15,
+                                    existenceTimeout: TimeInterval = 45) {
+        XCTAssertTrue(element.waitForExistence(timeout: existenceTimeout))
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: readyTimeout), .completed)
         XCTAssertFalse(app.staticTexts["redbox-error"].exists)
