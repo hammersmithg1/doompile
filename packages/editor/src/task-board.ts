@@ -116,9 +116,16 @@ function boardView({ node, getPos, editor }: NodeViewRendererProps, send: Send) 
     entry.setAttribute("aria-label", "Новая задача · " + columns[status]);
     entry.className = "note-card-entry";
     entry.maxLength = 500;
+    const finish = () => {
+      entry.blur();
+      form.remove();
+      // WebKit can hand input back to the contenteditable underneath the
+      // removed field. Use the same deferred blur as the keyboard action.
+      if (document.documentElement.dataset.desktop !== "true") editor.commands.blur();
+    };
     entry.onkeydown = event => {
       if (event.isComposing) return;
-      if (event.key === "Escape") { event.preventDefault(); form.remove(); return; }
+      if (event.key === "Escape") { event.preventDefault(); finish(); return; }
       if (event.key !== "Enter") return;
       event.preventDefault();
       submit();
@@ -133,15 +140,13 @@ function boardView({ node, getPos, editor }: NodeViewRendererProps, send: Send) 
       }, schema.nodes.paragraph.create(null, schema.text(title)));
       const rows = [...list.content.content];
       if (rows.length === 1 && !rows[0].firstChild?.content.size && rows[0].childCount === 1) rows.length = 0;
-      // End the native input session before detaching the field on WebKit.
-      entry.blur();
-      form.remove();
+      finish();
       const first = rows.findIndex(row => statusOf(row) === status);
       rows.splice(first < 0 ? rows.length : first, 0, item);
       replaceList(editor, pos, list, rows, true);
     };
     const ok = button("Сохранить задачу", "check", submit);
-    const cancel = button("Отменить ввод", "x", () => form.remove());
+    const cancel = button("Отменить ввод", "x", finish);
     form.append(entry, ok, cancel);
     form.addEventListener("focusout", event => {
       if (!entry.value.trim() && !form.contains((event as FocusEvent).relatedTarget as Node | null)) form.remove();

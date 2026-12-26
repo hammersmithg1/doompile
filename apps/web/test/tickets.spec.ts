@@ -198,7 +198,11 @@ test("A file picker, clipboard image and file drop use the note body and survive
   const id = await start(page, "Вложения", [paragraph("Документы"), paragraph(), paragraph("Ниже — выводы")]);
   const editor = noteEditor(page);
   await editor.locator("p").nth(1).click();
-  if (info.project.name === "iphone") await page.getByTestId("note-more").click();
+  if (info.project.name === "iphone") {
+    await page.getByTestId("note-add").click();
+    await expect(page.getByTestId("note-add-photo")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("note-attach")).toBeInViewport({ ratio: 1 });
+  }
   const picked = page.waitForEvent("filechooser");
   await page.getByTestId("note-attach").click();
   await (await picked).setFiles({ name: "budget.txt", mimeType: "text/plain", buffer: Buffer.from("124") });
@@ -206,8 +210,8 @@ test("A file picker, clipboard image and file drop use the note body and survive
   await editor.locator("p").last().click();
   await editor.evaluate(async node => {
     const canvas = node.ownerDocument.createElement("canvas");
-    canvas.width = 120;
-    canvas.height = 72;
+    canvas.width = 780;
+    canvas.height = 1260;
     const context = canvas.getContext("2d")!;
     context.fillStyle = "#bcd893";
     context.fillRect(0, 0, canvas.width, canvas.height);
@@ -219,6 +223,9 @@ test("A file picker, clipboard image and file drop use the note body and survive
     node.dispatchEvent(paste);
   });
   await expect(editor.locator(".photo-block img")).toBeVisible({ timeout: 20000 });
+  await expect(editor.locator(".photo-block textarea")).toBeInViewport({ ratio: 1 });
+  await expect(editor.locator("p").last()).toBeInViewport({ ratio: 1 });
+  await editor.locator("p").first().scrollIntoViewIfNeeded();
   await editor.locator("p").first().evaluate(node => {
     const transfer = new DataTransfer();
     transfer.items.add(new File(["123"], "review.pdf", { type: "application/pdf" }));

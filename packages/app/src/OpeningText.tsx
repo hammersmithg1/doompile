@@ -100,6 +100,7 @@ type OpeningProps = Pick<EditorMediaState, "photos" | "noteLinks"> & {
   continuing: boolean;
   revealPath?: readonly number[];
   recordingId?: string;
+  hasParent?: boolean;
 };
 
 function OpeningPhoto({ data, caption, colors, maxHeight }: {
@@ -239,7 +240,7 @@ function openingLines(props: OpeningProps, width: number, height: number, follow
                   {task ? (
                     <View style={{ width: 24, height: 29, marginRight: 10, alignItems: "center", justifyContent: "center" }}>
                       <View style={{
-                        width: 17, height: 17, borderRadius: 4, alignItems: "center", justifyContent: "center",
+                        width: 17, height: 17, borderRadius: item.attrs?.checkOnly ? 4 : 9, alignItems: "center", justifyContent: "center",
                         borderWidth: 1, borderColor: checked ? colors.accent : colors.muted,
                         backgroundColor: checked ? colors.accent : "transparent",
                       }}>{checked && <Icon name="check" size={13} color={colors.background} />}</View>
@@ -330,7 +331,10 @@ export function OpeningText(props: OpeningProps) {
     [content, continuing, dark, recordingId, photos, noteLinks, width, height, followEnd],
   );
   if (!lines) return null;
-  const tools = desktop ? 40 : width >= 800 ? 74 : 64;
+  // Match the live editor's stage exactly, including the space for a parent
+  // link. Only a touch editor reserves a toolbar below the document.
+  const tools = desktop ? 0 : width >= 800 ? 74 : 64;
+  const paddingTop = props.hasParent ? desktop ? 52 : 56 : desktop || phone ? 34 : width >= 800 ? 54 : 42;
   return (
     <View
       pointerEvents="none"
@@ -343,15 +347,15 @@ export function OpeningText(props: OpeningProps) {
         setArea((prev) => prev.width === area.width && prev.height === height ? prev : { width: area.width, height });
       }}
       style={[StyleSheet.absoluteFillObject, {
-        top: desktop ? tools : 0, bottom: desktop ? 0 : tools, overflow: "hidden", alignItems: "center",
+        bottom: tools, overflow: "hidden", alignItems: "center",
         justifyContent: followEnd ? "flex-end" : "flex-start",
       }]}
     >
       <View
         testID="opening-text"
         style={{
-          width: "100%", maxWidth: 820, paddingTop: phone ? 34 : width >= 800 ? 54 : 42,
-          paddingLeft: phone || touch ? 44 : 48, paddingRight: phone ? 20 : 34,
+          width: "100%", maxWidth: 820, paddingTop,
+          paddingLeft: desktop ? 64 : phone || touch ? 44 : 48, paddingRight: phone ? 20 : 34,
           paddingBottom: phone ? 56 : 120,
         }}
       >

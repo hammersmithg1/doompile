@@ -201,7 +201,10 @@
    beside a sidebar, while a touch editor often has much more room. */
 :root[data-desktop=true][data-theme=light] { --background: var(--surface) }
 :root[data-desktop=true] #editor-toolbar { display:none }
+:root[data-desktop=true] .editor-stage { --note-left:64px }
 :root[data-desktop=true][data-embedded=false][data-readonly=false] .tiptap { padding-left:64px; padding-top:34px }
+:root[data-desktop=true][data-embedded=false][data-readonly=false] .with-parent .tiptap { padding-top:52px }
+.editor-scroll:has(.note-card-entry:focus) ~ #editor-toolbar { display:none }
 .block-add { position:absolute; border:0; border-radius:5px; background:transparent; color:var(--muted);
   cursor:pointer; padding:0; display:grid; place-items:center; width:25px; height:30px; opacity:0 }
 .block-add svg { width:17px; height:17px }

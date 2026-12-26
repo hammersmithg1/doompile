@@ -3037,6 +3037,11 @@ final class PreviewTests: XCTestCase {
         save.tap()
         let open = command("Открыть задачу " + subject)
         require(open, "the new inline card")
+#if os(iOS)
+        let keyboard = app.keyboards.firstMatch
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !keyboard.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 8), .completed, "Saving must return the full board to the user")
+#endif
         waitForSaved()
         capture("preview-inline-board-light")
         open.tap()

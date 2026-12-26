@@ -70,8 +70,32 @@ export function fileInput(send: Send) {
 function installFileInput(editor: Editor, send: Send, scroller: HTMLElement) {
   const anchors = new Map<string, number>();
   const applied = new Set<string>();
+  const pendingImages = new Set<HTMLImageElement>();
+  let photoCaret: number | undefined;
   const eventListeners = new AbortController();
   const options = { signal: eventListeners.signal, capture: true };
+  // The host resolves the inserted photo by ID after the transaction.
+  // Its final height can push the typing line far below the initial scroll.
+  // Only follow this batch, while the user is still on the same line.
+  const stopFollowing = () => {
+    pendingImages.clear();
+    photoCaret = undefined;
+  };
+  for (const event of ["pointerdown", "wheel", "touchstart", "keydown"])
+    scroller.addEventListener(event, stopFollowing, options);
+  scroller.addEventListener("load", event => {
+    if (!(event.target instanceof HTMLImageElement) || !pendingImages.delete(event.target)) return;
+    const caret = photoCaret;
+    requestAnimationFrame(() => {
+      if (caret === undefined || caret !== photoCaret || editor.isDestroyed || !editor.isEditable) return;
+      const { selection } = editor.state;
+      if (!selection.empty || selection.head !== caret) return;
+      const line = editor.view.coordsAtPos(caret);
+      const overflow = line.bottom + 24 - scroller.getBoundingClientRect().bottom;
+      if (overflow > 0) scroller.scrollTop += overflow;
+      if (!pendingImages.size) stopFollowing();
+    });
+  }, options);
   const error = (text: string) => {
     const warning = document.createElement("div");
     warning.className = "editor-limit";
@@ -110,12 +134,24 @@ function installFileInput(editor: Editor, send: Send, scroller: HTMLElement) {
     if (!tr.doc.resolve(end).nodeAfter?.isTextblock) tr.insert(end, schema.nodes.paragraph.create());
     // If someone kept writing during the file read, keep their mapped
     // selection. Otherwise leave a usable next line below the attachment.
-    if (point() === at && state.selection.empty) {
+    const moveCaret = point() === at && state.selection.empty;
+    if (moveCaret) {
       tr.setSelection(TextSelection.create(tr.doc, end + 1));
       tr.scrollIntoView();
     }
     view.dispatch(closeHistory(tr));
     view.dispatch(closeHistory(view.state.tr));
+    stopFollowing();
+    if (moveCaret && view.state.doc !== state.doc) {
+      let pos = at;
+      for (const block of blocks) {
+        const dom = view.nodeDOM(pos);
+        const img = block.type.name === "photo" && dom instanceof HTMLElement && dom.querySelector("img");
+        if (img) pendingImages.add(img);
+        pos += block.nodeSize;
+      }
+      if (pendingImages.size) photoCaret = end + 1;
+    }
     return view.state.doc !== state.doc;
   }
   const receive = () => {
@@ -134,6 +170,7 @@ function installFileInput(editor: Editor, send: Send, scroller: HTMLElement) {
   };
   const reposition = ({ transaction }: { transaction: import("@tiptap/pm/state").Transaction }) => {
     for (const [id, at] of anchors) anchors.set(id, transaction.mapping.map(at));
+    if (transaction.docChanged || transaction.selectionSet) stopFollowing();
   };
   editor.on("transaction", reposition);
   window.addEventListener("doompile-media-state", receive, options);

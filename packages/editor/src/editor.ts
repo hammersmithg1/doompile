@@ -160,7 +160,13 @@ const editor = new Editor({
         const { doc } = editor.state;
         const title = doc.firstChild?.type.name === 'heading' && doc.firstChild.attrs.level === 1;
         if (title && editor.isEmpty) return pos === 0 ? options.placeholder ?? 'Начни с мысли…' : '';
-        return pos + node.nodeSize === doc.content.size ? options.placeholder ?? 'Текст или / для команд' : '';
+        // Inbox messages form a separate section after the Daily body. Its
+        // final writing line still gets one hint when that line is focused.
+        if (node.attrs.captureId) return '';
+        const end = pos + node.nodeSize;
+        const last = end === doc.content.size || (doc.attrs.dailyDate &&
+          doc.content.content.slice(doc.resolve(end).index(0)).every(block => block.attrs.captureId));
+        return last ? options.placeholder ?? 'Текст или / для команд' : '';
       },
     }),
   ],

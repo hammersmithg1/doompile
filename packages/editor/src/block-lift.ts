@@ -34,7 +34,7 @@ export function liftBlock(editor: Editor, at: number, x: number, y: number) {
   document.body.append(ghost);
   document.documentElement.dataset.lifting = "true";
   const height = Math.min(box.height + 5, innerHeight * .42);
-  const fades = node.animate([{ opacity: .15 }, { opacity: .15 }], { duration: 1, fill: "both" });
+  const hidden = node.animate([{ opacity: 0 }, { opacity: 0 }], { duration: 1, fill: "both" });
   const offsets = new Map<number, { animation: Animation; distance: number }>();
   let last = index;
   return {
@@ -68,7 +68,7 @@ export function liftBlock(editor: Editor, at: number, x: number, y: number) {
     remove() {
       ghost.remove();
       delete document.documentElement.dataset.lifting;
-      fades.cancel();
+      hidden.cancel();
       for (const { animation } of offsets.values()) animation.cancel();
     },
   };

@@ -88,12 +88,13 @@ function RichEditor({
   const recordingId = mediaState?.recording?.meetingId;
   const photos = mediaState?.photos;
   const noteLinks = mediaState?.noteLinks;
+  const hasParent = !!mediaState?.noteContext?.parent;
   const backdrop = useMemo(() => opening ? (
     <OpeningText
-      content={opening} dark={dark} continuing={autoFocus} revealPath={revealPath}
+      content={opening} dark={dark} continuing={autoFocus} revealPath={revealPath} hasParent={hasParent}
       recordingId={recordingId} photos={photos} noteLinks={noteLinks}
     />
-  ) : null, [opening, dark, autoFocus, revealPath, recordingId, photos, noteLinks]);
+  ) : null, [opening, dark, autoFocus, revealPath, recordingId, photos, noteLinks, hasParent]);
   return (
     <>
       {backdrop}

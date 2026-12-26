@@ -603,6 +603,21 @@ export function DoompileApp(props: DoompileAppProps) {
       />
     </>
   ) : null;
+  // Keep file and photo insertion together in the Add menu on phones.
+  // Daily documents do not have that menu, so retain their action entries.
+  const mediaInAddMenu = !desktop && !selected?.dailyDate && !!props.onAddToNote;
+  const addMedia = selected && (
+    <>
+      {!desktop && props.onAttach && (
+        <MenuItem colors={colors} icon="paperclip" label="Прикрепить файл" testID="note-attach"
+          onPress={() => { setMenu(false); props.onAttach?.(selected.id); }} />
+      )}
+      {props.onPhoto && (
+        <MenuItem colors={colors} icon="image-plus" label="Добавить фото" testID="note-add-photo"
+          onPress={() => { setMenu(false); props.onPhoto?.(selected.id); }} />
+      )}
+    </>
+  );
   const noteMenu =
     selected && menu ? (
       <View
@@ -619,6 +634,7 @@ export function DoompileApp(props: DoompileAppProps) {
           style={[{ maxHeight: 540 }, Platform.OS === "ios" && { flexShrink: 1, flexGrow: 0 }]}>
           {menu.add ? (
             <>
+              {mediaInAddMenu && addMedia}
               <MenuItem colors={colors} icon="tag" label="Свойство" testID="note-add-property"
                 onPress={() => { setMenu(false); props.onAddToNote?.(selected.id, "property"); }} />
               <MenuItem colors={colors} icon="circle-check" label="Новая задача" testID="note-add-task"
@@ -647,22 +663,7 @@ export function DoompileApp(props: DoompileAppProps) {
                 <MenuItem colors={colors} icon="user" label={selected.person ? "Карточка человека" : "Добавить в люди"}
                   testID="note-person" onPress={() => { setMenu(false); props.onPerson?.(selected.id); }} />
               )}
-              {!desktop && props.onAttach && (
-                <MenuItem colors={colors} icon="paperclip" label="Прикрепить файл" testID="note-attach"
-                  onPress={() => { setMenu(false); props.onAttach?.(selected.id); }} />
-              )}
-              {props.onPhoto && (
-                <MenuItem
-                  colors={colors}
-                  icon="image-plus"
-                  label="Добавить фото"
-                  testID="note-add-photo"
-                  onPress={() => {
-                    setMenu(false);
-                    props.onPhoto?.(selected.id);
-                  }}
-                />
-              )}
+              {!mediaInAddMenu && addMedia}
               {!selected.dailyDate && (
                 <>
                   {props.onMakeTask && !selected.task && (
