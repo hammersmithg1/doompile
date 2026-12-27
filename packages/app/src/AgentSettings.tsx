@@ -29,7 +29,7 @@ export type SettingsProps = {
   run: (work: () => Promise<void>) => void;
   refresh: () => Promise<void>;
   busy: boolean;
-  start: (id: string) => void;
+  start: (id: string, preview?: boolean) => void;
 };
 export const profileKinds = { agent: "Помощник", support: "Поддержка", mcp: "Доступ по MCP" };
 export const connectionState = (r: AgentRuntime) =>
@@ -523,7 +523,7 @@ export function AgentSettings(props: SettingsProps) {
         <Section plain title="Подключить Doompile к ChatGPT">
           <Hint>1. Создай профиль MCP и выбери заметки и действия, доступные этому подключению.</Hint>
           <Button label="Создать профиль MCP" icon="plus" testID="agent-new-mcp" press={() => create("mcp")} />
-          <Hint>2. В настройках приложений ChatGPT добавь удалённый сервер MCP с авторизацией OAuth.</Hint>
+          <Hint>2. На сайте ChatGPT открой плагины. Нажми «+», добавь свой MCP-сервер и выбери OAuth.</Hint>
           <Hint selectable emphasis>
             {url}
           </Hint>
@@ -539,6 +539,9 @@ export function AgentSettings(props: SettingsProps) {
       </>
     );
   const counts = data.runtimes.filter((r) => r.status === "ready").length;
+  const canTry = data.profiles.some(
+    (p) => p.channel === "agent" && p.enabled && !p.once && (!p.expires || p.expires > Date.now()),
+  );
   return (
     <>
       {!!data.exposures.length && (
@@ -636,10 +639,20 @@ export function AgentSettings(props: SettingsProps) {
           icon="file-text"
           testID="agent-global"
           press={() => open({ page: "global" })}
-          last
+          last={!canTry}
         />
+        {canTry && (
+          <Line
+            label="Проверить инструкции"
+            detail="На примере, без доступа к данным и командам"
+            icon="check"
+            testID="agent-try"
+            press={() => start("", true)}
+            last
+          />
+        )}
       </Section>
-      {!!Object.keys(agents.shortcuts).length && (
+      {(!!Object.keys(agents.shortcuts).length || !!agents.previousShortcuts) && (
         <Section title="Горячие клавиши этого устройства" plain>
           {Object.entries(agents.shortcuts).map(([k, v]) => (
             <Hint key={k}>
@@ -658,17 +671,36 @@ export function AgentSettings(props: SettingsProps) {
                 v}
             </Hint>
           ))}
-          <Button
-            label={clearKeys ? "Подтвердить сброс" : "Вернуть стандартные сочетания"}
-            press={() =>
-              clearKeys
-                ? run(async () => {
-                    await agents.updateShortcuts({});
-                    confirm(false);
-                  })
-                : confirm(true)
-            }
-          />
+          {agents.previousShortcuts && (
+            <Button
+              label="Отменить последнее изменение"
+              icon="undo2"
+              testID="agent-shortcut-undo"
+              disabled={props.busy}
+              press={() =>
+                run(async () => {
+                  if (!agents.previousShortcuts || !(await agents.updateShortcuts(agents.previousShortcuts, true)))
+                    throw Error("Не удалось вернуть сочетания клавиш.");
+                  confirm(false);
+                })
+              }
+            />
+          )}
+          {!!Object.keys(agents.shortcuts).length && (
+            <Button
+              label={clearKeys ? "Подтвердить сброс" : "Вернуть стандартные сочетания"}
+              disabled={props.busy}
+              press={() =>
+                clearKeys
+                  ? run(async () => {
+                      if (!(await agents.updateShortcuts({})))
+                        throw Error("Не удалось вернуть стандартные сочетания.");
+                      confirm(false);
+                    })
+                  : confirm(true)
+              }
+            />
+          )}
         </Section>
       )}
       {data.profiles.some((p) => p.channel === "agent" && p.enabled) && (

@@ -19,6 +19,7 @@ test("private support ticket, MCP scope, history and activity list", async ({ pa
   await expect(id("agent-create")).toBeVisible({ timeout: 30000 });
   await capture(page, info, "agent-empty");
   await id("agent-complaint").click();
+  await expect(id("agent-panel")).toContainText("Браузер");
   await id("agent-message").fill("После смены темы пропала вкладка встречи");
   await capture(page, info, "agent-report");
   await id("agent-send").click();
@@ -37,6 +38,7 @@ test("private support ticket, MCP scope, history and activity list", async ({ pa
   await id("agent-back").click();
   await id("agent-mcp").click();
   await expect(id("agent-panel")).toContainText("http://127.0.0.1:4191/mcp");
+  await capture(page, info, "agent-mcp");
   await id("agent-new-mcp").click();
   await id("agent-profile-name").fill("Исследователь");
   await id("agent-add-branch").click();
@@ -58,14 +60,40 @@ test("private support ticket, MCP scope, history and activity list", async ({ pa
   expect(errors).toEqual([]);
 });
 
+async function useAgentAccount(page: Page) {
+  const account = await page.request.post("/api/auth/development?agents=1&fixture=" + randomUUID());
+  expect(account.ok()).toBe(true);
+  expect((await (await page.request.get("/api/v2/notes")).json()).notes).toEqual([]);
+}
+async function configureAgent(page: Page, shortcut = false) {
+  const id = (key: string) => page.getByTestId(key);
+  const panel = id("agent-panel");
+  await id("open-agents").click();
+  await id("agent-settings").click();
+  await id("agent-accounts").click({ timeout: 30000 });
+  await id("agent-account-name").fill("Рабочий");
+  await id("agent-connect").click();
+  await expect(panel).toContainText("Подключён · сервисов 1", { timeout: 15000 });
+  await id("agent-back").click();
+  await id("agent-new-profile").click();
+  await id("agent-profile-name").fill("Редактор");
+  await panel.getByRole("button", { name: /^Рабочий/ }).click();
+  await panel.getByRole("button", { name: /это устройство/ }).click();
+  await button(page, "Тема · Авто").click();
+  if (shortcut) await button(page, "Сочетания клавиш · Авто").click();
+  await panel.getByRole("button", { name: /^Тестовые задачи/ }).click();
+  await button(page, "Тестовые задачи · Спросить").click();
+  await id("agent-instructions").fill("Предлагай правки рядом с оригиналом");
+  await id("agent-save-profile").click();
+  await expect(panel).toContainText("Редактор");
+}
+
 test("annotate a meeting, review an exact replacement, approve a service and control this device", async ({
   page,
 }, info) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const account = await page.request.post("/api/auth/development?agents=1&fixture=" + randomUUID());
-  expect(account.ok()).toBe(true);
-  expect((await (await page.request.get("/api/v2/notes")).json()).notes).toEqual([]);
+  await useAgentAccount(page);
   const noteId = randomUUID();
   const stamp = new Date().toISOString();
   const original = "Необходимо провести согласование макета";
@@ -92,23 +120,14 @@ test("annotate a meeting, review an exact replacement, approve a service and con
   const id = (key: string) => page.getByTestId(key);
   const panel = id("agent-panel");
   await expect(noteEditor(page)).toContainText(original, { timeout: 45000 });
-  await id("open-agents").click();
-  await id("agent-settings").click();
-  await id("agent-accounts").click({ timeout: 30000 });
-  await id("agent-account-name").fill("Рабочий");
-  await id("agent-connect").click();
-  await expect(panel).toContainText("Подключён · сервисов 1", { timeout: 15000 });
-  await id("agent-back").click();
-  await id("agent-new-profile").click();
-  await id("agent-profile-name").fill("Редактор");
-  await panel.getByRole("button", { name: /^Рабочий/ }).click();
-  await panel.getByRole("button", { name: /это устройство/ }).click();
-  await button(page, "Тема · Авто").click();
-  await panel.getByRole("button", { name: /^Тестовые задачи/ }).click();
-  await button(page, "Тестовые задачи · Спросить").click();
-  await id("agent-instructions").fill("Предлагай правки рядом с оригиналом");
-  await id("agent-save-profile").click();
-  await expect(panel).toContainText("Редактор");
+  await configureAgent(page);
+  await id("agent-try").click();
+  await expect(panel).toContainText("Проверка инструкций");
+  await expect(panel).not.toContainText("Управлять устройством");
+  await id("agent-message").fill("Делай");
+  await id("agent-send").click();
+  await expect(panel).toContainText("Ответ на пример без действий", { timeout: 15000 });
+  await capture(page, info, "agent-preview");
   await id("agent-close").click();
   await selectText(page, original);
   const annotate = editorFrame(page).getByRole("button", { name: "Поручить агенту" });
@@ -116,6 +135,8 @@ test("annotate a meeting, review an exact replacement, approve a service and con
   await capture(page, info, "agent-annotation");
   await annotate.click();
   await expect(panel).toContainText(original);
+  await button(page, "Без управления").click();
+  await panel.getByRole("button", { name: /Браузер.*это устройство/ }).click();
   await button(page, "Перепиши короче").click();
   await expect(id("agent-send")).toBeEnabled();
   await capture(page, info, "agent-composer");
@@ -139,5 +160,48 @@ test("annotate a meeting, review an exact replacement, approve a service and con
   await expect(noteEditor(page)).toContainText("Согласовать макет", { timeout: 15000 });
   await expect(noteEditor(page)).toContainText("Показ в пятницу");
   await expect(noteEditor(page)).not.toContainText(original);
+  expect(errors).toEqual([]);
+});
+
+test("desktop shortcut persists across restart and can be undone after a theme change", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const id = (key: string) => page.getByTestId(key);
+  const panel = id("agent-panel");
+  await useAgentAccount(page);
+  await page.goto("/doompile");
+  await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
+  await configureAgent(page, true);
+  await button(page, "Начать диалог").click();
+  await id("agent-message").fill("Тёмная тема");
+  await id("agent-send").click();
+  await expect(panel).toContainText("Получено подтверждение устройства", { timeout: 25000 });
+  await id("agent-message").fill("Сочетание");
+  await id("agent-send").click();
+  await expect(panel.getByText("Получено подтверждение устройства.")).toHaveCount(2, { timeout: 25000 });
+  await id("agent-back").click();
+  await id("agent-settings").click();
+  await expect(panel).toContainText("Shift + L");
+  await capture(page, info, "agent-shortcut");
+  await id("agent-close").click();
+  await page.reload();
+  await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
+  const verifyCapture = async (keys: string) => {
+    await page.keyboard.press("Control+k");
+    await expect(id("desktop-search-input")).toBeFocused();
+    await page.keyboard.press(keys);
+    await expect(id("daily-composer")).toBeFocused();
+  };
+  await verifyCapture("Control+Shift+KeyL");
+  await id("open-agents").click();
+  await id("agent-settings").click();
+  await expect(panel).toContainText("Shift + L");
+  await id("agent-shortcut-undo").click();
+  await expect(id("agent-global")).toBeVisible();
+  await expect(panel).not.toContainText("Shift + L");
+
+  await id("agent-close").click();
+  await verifyCapture("Control+Shift+Enter");
   expect(errors).toEqual([]);
 });

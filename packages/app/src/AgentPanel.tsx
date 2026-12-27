@@ -14,6 +14,7 @@ import { Selection, ThreadRow, Timeline } from "./AgentTimeline";
 import { AgentPalette, Button, Field, Heading, Hint, Line, Section, s, usePalette } from "./AgentUI";
 import {
   diagnosticLabels,
+  diagnosticSummary,
   inProgress,
   type AgentEvent,
   type AgentProfile,
@@ -94,7 +95,12 @@ export function AgentButton({
   );
 }
 
-type Page = Manage | { page: "threads" } | { page: "new" } | { page: "support" } | { page: "chat"; id: string };
+type Page =
+  | Manage
+  | { page: "threads" }
+  | { page: "new"; preview?: boolean }
+  | { page: "support" }
+  | { page: "chat"; id: string };
 const titles = {
   threads: "Агенты",
   new: "Новое поручение",
@@ -344,7 +350,7 @@ function Panel({ agents, notes, openNote }: Host) {
       connect("");
       renew(uuid());
     }
-    if (next.page !== "chat") agents.setAnchor(next.page === "new" ? initial.source : undefined);
+    if (next.page !== "chat") agents.setAnchor(next.page === "new" && !next.preview ? initial.source : undefined);
   };
   const back = () => {
     if (page.page === "settings" && returnTo.current) {
@@ -405,22 +411,24 @@ function Panel({ agents, notes, openNote }: Host) {
       await load();
       void agents.sync().catch(() => {});
     });
-  const start = (id = "") => {
+  const start = (id = "", preview = false) => {
     choose(id);
     connect("");
     selectDevice("");
     setMessage("");
     renew(uuid());
-    go({ page: "new" });
+    go({ page: "new", preview });
   };
   const view = data ?? empty;
   const thread = selected && view.threads.find((t) => t.id === selected);
   const profile = thread && view.profiles.find((p) => p.id === thread.profile);
   const support = page.page === "support";
+  const preview = page.page === "new" && page.preview;
   const profiles = view.profiles.filter(
     (p) =>
       p.channel === (support ? "support" : "agent") &&
       visible(p) &&
+      (!preview || !p.once) &&
       (!p.once || !view.threads.some((t) => t.profile === p.id && t.version === p.version)),
   );
   const agent = profiles.find((p) => p.id === profileId) ?? profiles[0];
@@ -428,9 +436,10 @@ function Panel({ agents, notes, openNote }: Host) {
   const session =
     agent?.runtime || (runtimeId === "queue" ? null : runtimeId || (ready.length === 1 ? ready[0].id : null));
   const account = view.runtimes.find((r) => r.id === session);
-  const devices = view.devices.filter((d) => agent?.devices.some((g) => g.device === d.id));
-  const device =
-    devices.find((d) => d.id === deviceId) ?? devices.find((d) => d.id === agents.device) ?? devices[0];
+  const devices = view.devices.filter((d) =>
+    agent?.devices.some((g) => g.device === d.id && d.actions.some((a) => g.actions[a] !== "deny")),
+  );
+  const device = devices.find((d) => d.id === (deviceId || agents.device));
   const running = !!thread && inProgress(thread.status);
   const canReply =
     thread &&
@@ -453,11 +462,21 @@ function Panel({ agents, notes, openNote }: Host) {
         }}
         busy={busy}
         disabled={!agents.online || (!continued && !canStart)}
-        placeholder={continued ? "Продолжить диалог" : support ? "Что произошло и чего ты ожидал?" : "Что сделать?"}
+        placeholder={
+          continued
+            ? "Продолжить диалог"
+            : preview
+              ? "Введи пример поручения"
+              : support
+                ? "Что произошло и чего ты ожидал?"
+                : "Что сделать?"
+        }
         send={() =>
           run(async () => {
             const source =
-              !continued && !support && initial.source ? await agents.prepare(initial.source) : undefined;
+              !continued && !support && !preview && initial.source
+                ? await agents.prepare(initial.source)
+                : undefined;
             const task = await agents.send<AgentThread>("send", {
               requestId,
               text: value.trim(),
@@ -467,7 +486,8 @@ function Panel({ agents, notes, openNote }: Host) {
                     profile: agent?.id,
                     version: agent?.version,
                     source,
-                    device: support ? undefined : device?.id,
+                    device: support || preview ? undefined : device?.id,
+                    preview: preview || undefined,
                     runtime: session || undefined,
                     support,
                     diagnostic: support && attach ? info : undefined,
@@ -516,7 +536,7 @@ function Panel({ agents, notes, openNote }: Host) {
             fontSize: desktop ? 16 : 18,
           }}
         >
-          {thread ? thread.title : titles[page.page]}
+          {thread ? thread.title : preview ? "Проверка инструкций" : titles[page.page]}
         </Text>
         {page.page === "threads" && (
           <IconButton
@@ -603,7 +623,13 @@ function Panel({ agents, notes, openNote }: Host) {
       ) : page.page === "new" || page.page === "support" ? (
         <>
           <ScrollView style={s.fill} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
-            {!support && initial.source && (
+            {preview && (
+              <Hint>
+                В этом диалоге агент получает твой пример и сохранённые инструкции. Заметки, сервисы и управление
+                устройствами отключены.
+              </Hint>
+            )}
+            {!support && !preview && initial.source && (
               <>
                 <Selection source={initial.source} notes={notes} />
                 <View style={s.wrap}>
@@ -633,11 +659,7 @@ function Panel({ agents, notes, openNote }: Host) {
                   />
                   {attach && info && (
                     <View style={[s.inset, { paddingTop: 0 }]}>
-                      <Hint selectable>
-                        {[info.platform, info.os === "unknown" ? "" : info.os, info.version, info.sync]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </Hint>
+                      <Hint selectable>{diagnosticSummary(info)}</Hint>
                       {!!info.recent.length && (
                         <Button
                           quiet
@@ -665,13 +687,15 @@ function Panel({ agents, notes, openNote }: Host) {
                     selected={p === agent}
                     last={i === profiles.length - 1}
                     detail={
-                      support
-                        ? p.runtime
-                          ? "С разбором Codex"
-                          : "Выбрать способ разбора"
-                        : p.rules.length
-                          ? "Правил доступа · " + p.rules.length
-                          : "Без доступа к библиотеке"
+                      preview
+                        ? "Только ответ на пример"
+                        : support
+                          ? p.runtime
+                            ? "С разбором Codex"
+                            : "Выбрать способ разбора"
+                          : p.rules.length
+                            ? "Правил доступа · " + p.rules.length
+                            : "Без доступа к библиотеке"
                     }
                     press={() => {
                       choose(p.id);
@@ -709,8 +733,9 @@ function Panel({ agents, notes, openNote }: Host) {
                   ))}
               </Section>
             )}
-            {!!devices.length && (
+            {!preview && !!devices.length && (
               <Section title="Управлять устройством">
+                <Line label="Без управления" selected={!device} press={() => selectDevice("none")} />
                 {devices.map((d) => (
                   <Line
                     key={d.id}
@@ -723,7 +748,7 @@ function Panel({ agents, notes, openNote }: Host) {
                 ))}
               </Section>
             )}
-            {!!agent?.services.length && (
+            {!preview && !!agent?.services.some((g) => g.mode !== "deny") && (
               <Hint>
                 {"Разрешённые сервисы · " +
                   agent.services

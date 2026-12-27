@@ -36,7 +36,7 @@ const tool = <T extends z.ZodRawShape>(label: string, description: string, shape
 export const notebookTools = {
   search: tool(
     "Поиск по заметкам",
-    "Search accessible notes. Use keywords, #tags, date filters (inclusive YYYY-MM-DD) or kind. Empty query lists recent notes. Returns matching snippets and citation URLs.",
+    "Search accessible notes. Use keywords, #tags, date filters (inclusive YYYY-MM-DD) or kind. Empty query lists recent notes. Returns snippets and citation URLs. Set withApproval to also request a single page from branches requiring owner review.",
     {
       query: z.string().max(400),
       root: id.optional(),
@@ -45,6 +45,7 @@ export const notebookTools = {
       until: date.optional(),
       offset: revision.optional(),
       limit: z.number().int().min(1).max(40).optional(),
+      withApproval: z.boolean().optional(),
     },
   ),
   fetch: tool(
@@ -56,14 +57,24 @@ export const notebookTools = {
       length: z.number().int().min(1).max(32000).optional(),
     },
   ),
-  backlinks: tool("Обратные ссылки", "Find visible notes linking to this note by mention, property or parent.", {
-    id,
-    offset: revision.optional(),
-  }),
-  list_notes: tool("Структура библиотеки", "List accessible roots or children of parentId in tree order.", {
-    parentId: id.optional(),
-    offset: revision.optional(),
-  }),
+  backlinks: tool(
+    "Обратные ссылки",
+    "Find visible notes linking to this note by mention, property or parent. Set withApproval to include branches requiring review.",
+    {
+      id,
+      offset: revision.optional(),
+      withApproval: z.boolean().optional(),
+    },
+  ),
+  list_notes: tool(
+    "Структура библиотеки",
+    "List accessible roots or children of parentId in tree order. Set withApproval to include branches requiring review.",
+    {
+      parentId: id.optional(),
+      offset: revision.optional(),
+      withApproval: z.boolean().optional(),
+    },
+  ),
   create_note: tool(
     "Создание заметки",
     "Create a child of parentId. Body accepts paragraphs, # headings, - [ ] tasks and links [name](https://...). Can create a task with status. Use a unique requestId for safe retries.",

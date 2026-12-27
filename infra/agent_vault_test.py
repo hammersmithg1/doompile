@@ -61,3 +61,13 @@ if __name__=="__main__":
             with patch.object(vault, "RUNNER", runner):
                 result=vault.handle("prod", {"action":"get", "id":self.ident})
             self.assertEqual(result, {"ok": True,"auth": self.session})
+
+    def test_expired_device_flow_is_offline_but_vault_outages_are_reported(self):
+        read = {"action": "get", "id": self.ident}
+        with patch.object(vault.subprocess, "run") as run:
+            run.return_value.returncode = 1
+            run.return_value.stderr = b"A requested secret is missing or inaccessible.\n"
+            self.assertEqual(vault.handle("prod", read), {"ok": True, "auth": None})
+            run.return_value.stderr = b"network unavailable\n"
+            with self.assertRaises(ValueError):
+                vault.handle("prod", read)

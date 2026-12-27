@@ -38,6 +38,8 @@ function intent(store: Notes, call: Invocation, plan: ToolPlan) {
       call,
       rev: rev(plan.noteId),
       detail: plan.detail,
+      snapshot: plan.snapshot,
+      parent: call.name === "create_note" ? rev(call.args.parentId) : undefined,
       ...(call.name === "move_note"
         ? { target: rev(call.args.targetId), profiles: agents(store.db).map((p) => [p.id, p.version]) }
         : {}),
@@ -146,7 +148,7 @@ export function serviceAccess(
 }
 function prepare(store: Notes, thread: AgentThread, call: Invocation, origin: string): ToolPlan {
   const p = threadAccess(store, thread);
-  if (p.channel === "support") throw denied();
+  if (p.channel === "support" || thread.preview) throw denied();
   if (call.name === "control_device") return control(store, thread, p, call);
   if (call.name === "service_call" || call.name === "service_tools") {
     const mode = serviceAccess(p, call);
@@ -268,6 +270,8 @@ export function perform(
     return result;
   });
 }
+const reviewedRead = (call: Invocation) =>
+  ["fetch", "read_attachment", "note_history", "search", "list_notes", "backlinks"].includes(call.name);
 export function decide(store: Notes, id: number, accept: boolean, origin: string) {
   return store.transaction(() => {
     const event = eventRow(store, id);
@@ -290,12 +294,7 @@ export function decide(store: Notes, id: number, accept: boolean, origin: string
     const plan = prepare(store, thread, call, origin);
     if (event.operation.fingerprint !== intent(store, call, plan)) throw stale();
     // External reads can be retrieved only by the original OAuth grant.
-    if (
-      profile.channel === "mcp" &&
-      call.name !== "suggest_edit" &&
-      !plan.before &&
-      ["fetch", "read_attachment", "note_history"].includes(call.name)
-    ) {
+    if (profile.channel === "mcp" && reviewedRead(call)) {
       setStatus(store, thread, "done");
       return;
     }
@@ -310,7 +309,7 @@ export function readDecision(store: Notes, threadId: string, id: number, origin:
   const thread = getThread(store, threadId);
   threadAccess(store, thread);
   if (row.status !== "accepted" || Number(row.expires) <= Date.now()) return { id, data: { status: row.status } };
-  if (["fetch", "read_attachment", "note_history"].includes(row.operation.call.name)) {
+  if (reviewedRead(row.operation.call)) {
     const plan = prepare(store, thread, row.operation.call, origin);
     if (intent(store, row.operation.call, plan) !== row.operation.fingerprint) throw stale();
     return { id, data: plan.run().data };

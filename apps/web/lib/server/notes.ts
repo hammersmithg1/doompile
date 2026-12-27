@@ -229,7 +229,9 @@ export class Notes {
     const current = this.get(id);
     if (!current) throw new RequestError("Заметка не найдена.", 404);
     this.record(current);
-    const rows = this.db.prepare("SELECT sequence, id, payload, recorded_at, kind, e.name author FROM note_versions v LEFT JOIN agent_edits e ON e.note=v.note_id AND e.fingerprint=v.fingerprint WHERE note_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT 21").all(id, before ?? Number.MAX_SAFE_INTEGER) as { sequence: number; id: string; payload: string; recorded_at: string; kind: NoteVersion["kind"]; author?: string }[];
+    const rows = this.db.prepare(`SELECT sequence, id, payload, recorded_at, kind,
+      (SELECT e.name FROM agent_edits e WHERE e.note=v.note_id AND e.fingerprint=v.fingerprint ORDER BY e.revision DESC LIMIT 1) author
+      FROM note_versions v WHERE note_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT 21`).all(id, before ?? Number.MAX_SAFE_INTEGER) as { sequence: number; id: string; payload: string; recorded_at: string; kind: NoteVersion["kind"]; author?: string }[];
     const page = rows.slice(0, 20);
     return { versions: page.map(row => {
       const note: Note = JSON.parse(row.payload);

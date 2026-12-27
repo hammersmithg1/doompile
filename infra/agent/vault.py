@@ -49,6 +49,10 @@ def handle(stage, data):
             [sys.executable, RUNNER, "--name", name, "--", sys.executable, "-c", READ_SESSION, RUNNER, name],
             capture_output=True, timeout=25,
         )
+        # A device flow can time out before any credential was issued. Return
+        # an offline account in that case, and fail closed on network errors.
+        if result.returncode == 1 and result.stderr.strip() == b"A requested secret is missing or inaccessible.":
+            return {"ok": True, "auth": None}
         if result.returncode or len(result.stdout) > LIMIT:
             raise ValueError()
         return {"ok": True, "auth": checked_login(result.stdout.decode()) if result.stdout != b"{}" else None}

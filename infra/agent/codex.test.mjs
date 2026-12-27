@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { tsImport } from "tsx/esm/api";
 import { work, callService, catalogSummary, services } from "./codex.mjs";
 
 test(
@@ -75,19 +76,18 @@ wire_api="responses"
 requires_openai_auth=false
 `,
     );
+    // Validate the actual generated schemas through the CLI and the model
+    // transport, including free-form connector arguments and optional fields.
+    const api = await tsImport("../../apps/web/lib/server/agent-tools.ts", import.meta.url);
+    const { definitions, allTools } = api.default ?? api;
+    const granted = definitions(Object.keys(allTools));
     const calls = [];
     const final = await work(
       home,
       {
         input: "List my notes.",
         instructions: "Use granted tools.",
-        tools: [
-          {
-            name: "list_notes",
-            description: "List accessible notes.",
-            inputSchema: { type: "object", properties: {}, additionalProperties: false },
-          },
-        ],
+        tools: granted,
       },
       () => {},
       async (p) => {
@@ -100,11 +100,13 @@ requires_openai_auth=false
     assert.deepEqual(calls, ["list_notes"]);
     assert.match(JSON.stringify(turns[1].input), /test-result/);
     const toolNames = turns[0].tools.map((t) => t.name ?? t.type);
-    assert.ok(toolNames.includes("list_notes"));
+    for (const { name } of granted) assert.ok(toolNames.includes(name), name);
     // The SDK exposes its built-in planning and UI request namespaces even
     // with no environments. The bridge denies all such server requests.
     assert.deepEqual(
-      toolNames.filter((name) => !/^(?:list_notes|update_plan|request_user_input|message_user)$/.test(name)),
+      toolNames.filter(
+        (name) => !Object.hasOwn(allTools, name) && !/^(?:update_plan|request_user_input|message_user)$/.test(name),
+      ),
       [],
     );
   },

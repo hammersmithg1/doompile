@@ -19,11 +19,15 @@ export function testAgentSocket(path) {
       if (req.method === "run") {
         const input = JSON.parse(req.input);
         const prompt = input.activity.filter((e) => e.kind === "user").at(-1)?.text;
-        if (input.continuation) write({ result: { final: "Готово. Изменения подтверждены." } });
+        if (input.preview && !req.tools.length && !input.device && !input.selection && !input.services.length)
+          write({ result: { final: "Ответ на пример без действий" } });
+        else if (input.continuation) write({ result: { final: "Готово. Изменения подтверждены." } });
         else if (input.activity.at(-1)?.kind === "result")
           write({ result: { final: "Получено подтверждение устройства." } });
         else if (prompt === "Тёмная тема")
           write({ ref: 1, tool: "control_device", args: { action: "theme", value: "dark" } });
+        else if (prompt === "Сочетание")
+          write({ ref: 1, tool: "control_device", args: { action: "shortcut", command: "capture", value: "l" } });
         else if (prompt === "Делай")
           write({
             ref: 1,

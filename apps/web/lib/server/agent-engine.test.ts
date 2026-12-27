@@ -9,7 +9,9 @@ import { POST } from "../../app/api/v2/agents/route";
 import { emptyProfile } from "../../../../packages/app/src/agents";
 import { notes, parseNote } from "./notes";
 import { testEnvironment } from "./test-accounts";
-import { events, getThread, saveProfile } from "./agent-store";
+import { events, expireWork, getThread, newThread, saveProfile, setStatus } from "./agent-store";
+import { pendingService, perform } from "./agent-commands";
+import { invocation } from "./agent-tools";
 import { repair } from "../../../../infra/agent/repair.mjs";
 import { submit, tickets } from "./agent-work";
 
@@ -48,6 +50,14 @@ async function fixture(t: TestContext) {
         if (input.continuation) {
           if (behavior === "service") assert.equal(input.continuation.result.draft, 37);
           send({ result: { final: "Готово" } });
+        } else if (behavior === "preview") {
+          assert.equal(input.preview, true);
+          assert.equal(input.selection, undefined);
+          assert.equal(input.device, undefined);
+          assert.deepEqual(input.services, []);
+          assert.deepEqual(msg.tools, []);
+          assert.match(msg.instructions, /Короткие ответы/);
+          send({ result: { final: "Пример ответа" } });
         } else if (behavior === "service") {
           send({ step: "Проверяю список" });
           send({ ref: 1, tool: "service_call", args: { service: "forbidden", tool: "send", args: {} } });
@@ -62,6 +72,9 @@ async function fixture(t: TestContext) {
           send({ ref: 1, tool: "control_device", args: { action: "theme", value: "dark" } });
           behavior = "finish";
         } else send({ result: { final: "Готово" } });
+      } else if (msg.ref === 1 && behavior === "selection") {
+        assert.equal(msg.ok, false);
+        send({ result: { final: "Сравни варианты." } });
       } else if (msg.ref === 1) {
         assert.equal(msg.ok, false);
         send({
@@ -148,6 +161,47 @@ test("an isolated account can pause, approve an exact call and deliver its resul
   await call("disconnect", profile.runtime);
   assert.equal((await call("snapshot")).profiles[0].enabled, false);
 });
+test("instruction previews have no tools even when the profile normally edits notes and uses services", async (t) => {
+  const { call, profile, store, mode, until, external } = await fixture(t);
+  mode("preview");
+  const p = await call("profile", {
+    ...profile,
+    instructions: "Короткие ответы",
+    rules: [
+      {
+        root: "*",
+        tree: true,
+        actions: {
+          read: "allow",
+          suggest: "allow",
+          create: "allow",
+          own: "allow",
+          edit: "allow",
+          move: "allow",
+          history: "allow",
+          media: "allow",
+          trash: "ask",
+        },
+      },
+    ],
+    services: [{ name: "mail", mode: "allow" }],
+  });
+  const request = {
+    profile: p.id,
+    version: p.version,
+    text: "Покажи пример",
+    preview: true,
+    requestId: randomUUID(),
+  };
+  await call("send", { ...request, source: { id: randomUUID(), revision: 1, text: "Text" } }, 403);
+  const thread = await call("send", request);
+  await until(thread.id, "done");
+  assert.throws(() => perform(store, thread.id, invocation("search", { query: "" }), origin));
+  assert.throws(() => perform(store, thread.id, invocation("service_tools", { service: "mail" }), origin));
+  await call("send", { thread: thread.id, text: "Продолжи", requestId: randomUUID() });
+  await until(thread.id, "done");
+  assert.equal(external(), 0);
+});
 test("fragment-only chat shares no surrounding text and review writes to the original document", async (t) => {
   const { call, store, profile, mode, until } = await fixture(t);
   mode("selection");
@@ -189,6 +243,20 @@ test("fragment-only chat shares no surrounding text and review writes to the ori
   assert.equal(store.get(id)?.revision, 2);
   assert.deepEqual(getThread(store, thread.id).source, { id, text: "Revised", revision: 2 });
   assert.match(JSON.stringify(store.get(id)?.content), /Revised/);
+  // The owner changed the quote before a second task reached the agent.
+  const conflicting = await call("send", {
+    profile: p.id,
+    version: p.version,
+    text: "Сократи ещё",
+    source: { id, text: "Original", revision: 1 },
+    requestId: randomUUID(),
+  });
+  const conflict = (await until(conflicting.id, "done")).find((e) => e.kind === "suggestion");
+  assert.equal(conflict?.status, "failed");
+  assert.equal(conflict?.before, "Original");
+  assert.equal(conflict?.after, "Revised");
+  assert.equal(store.get(id)?.revision, 2);
+  await call("decision", { id: conflict!.id, accept: true }, 403);
 });
 test("a device command requires the originating device session and resumes from acknowledgment", async (t) => {
   const { call, profile, mode, until } = await fixture(t);
@@ -227,6 +295,49 @@ test("stopping one turn releases the next queued turn without replay", async (t)
   await call("stop", first.id);
   await until(first.id, "stopped");
   await until(second.id, "done");
+  assert.equal(runCount(), 2);
+});
+test("a service request claimed before a crash cannot be replayed after recovery", async (t) => {
+  const { call, profile, external, store, runCount } = await fixture(t);
+  const p = await call("profile", { ...profile, services: [{ name: "mail", mode: "allow" }] });
+  const thread = newThread(store, p, "Draft", { runtime: p.runtime });
+  setStatus(store, thread, "running");
+  const operation = invocation("service_call", {
+    service: "mail",
+    tool: "create_draft",
+    args: { subject: "Draft" },
+  });
+  const receipt = perform(store, thread.id, operation, origin);
+  assert.equal(pendingService(store, thread.id)?.id, receipt.id);
+  assert.throws(() => pendingService(store, thread.id));
+  store.db.prepare("UPDATE agent_threads SET lease=?,expires=1 WHERE id=?").run(randomUUID(), thread.id);
+  expireWork(store);
+  assert.equal(getThread(store, thread.id).status, "failed");
+  assert.equal(events(store, thread.id).find((e) => e.id === receipt.id)?.status, "cancelled");
+  assert.equal(pendingService(store, thread.id), null);
+  await call("decision", { id: receipt.id, accept: true }, 403);
+  assert.equal(external(), 0);
+  assert.equal(runCount(), 0);
+});
+test("separate ChatGPT connections keep their own queues and cannot be substituted", async (t) => {
+  const { call, profile, mode, until, runCount } = await fixture(t);
+  const { id: work } = await call("connect", "Работа");
+  await call("status", work);
+  const personal = await call("profile", profile);
+  const other = await call("profile", { ...profile, name: "Рабочий", runtime: work });
+  const start = (p: typeof personal, runtime: string, status = 200) =>
+    call("send", { profile: p.id, version: p.version, runtime, text: "Сводка", requestId: randomUUID() }, status);
+  await start(personal, work, 403);
+  mode("hold");
+  const a = await start(personal, profile.runtime);
+  for (let i = 0; i < 100 && !runCount(); i++) await delay(10);
+  mode("finish");
+  const b = await start(other, work);
+  await until(b.id, "done");
+  await until(a.id, "running");
+  await call("disconnect", profile.runtime);
+  await until(a.id, "stopped");
+  await until(b.id, "done");
   assert.equal(runCount(), 2);
 });
 test("private complaints are deduplicated and telemetry rejects free text, URLs and notes", (t) => {

@@ -2,12 +2,24 @@ import { useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import { Button, Hint, Line, Section, State, s, usePalette } from "./AgentUI";
 import type { AgentEvent, AgentRuntime, AgentThread, Anchor, Ticket } from "./agents";
-import { inProgress, statusLabel } from "./agents";
+import { diagnosticLabels, diagnosticSummary, type Diagnostic, inProgress, statusLabel } from "./agents";
 import { Icon, useDesktop } from "./Ui";
 import type { NoteSummary } from "./types";
 
 const time = (at: number) => new Date(at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 const date = (at: number) => new Date(at).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+function eventDetail(event: AgentEvent) {
+  if (event.kind !== "ticket" || !event.detail?.startsWith("{")) return event.detail;
+  try {
+    const info = JSON.parse(event.detail) as Diagnostic;
+    return [
+      diagnosticSummary(info),
+      ...info.recent.map((e) => e.secondsAgo + " с назад · " + diagnosticLabels[e.name]),
+    ].join("\n");
+  } catch {
+    return event.detail;
+  }
+}
 export function threadTime(at: number) {
   return new Date(at).toDateString() === new Date().toDateString() ? time(at) : date(at);
 }
@@ -83,7 +95,7 @@ export function ThreadRow({
         </Text>
         <View style={s.wrap}>
           <State value={thread.status} label={ticketLabel(thread, ticket)} />
-          <Hint>{thread.ticket ? "№" + thread.ticket : thread.name}</Hint>
+          <Hint>{thread.ticket ? "№" + thread.ticket : (thread.preview ? "Проверка · " : "") + thread.name}</Hint>
         </View>
       </View>
       <Text style={{ fontSize: 12, lineHeight: 20, color: c.muted }}>{threadTime(thread.updated)}</Text>
@@ -149,7 +161,7 @@ const ticketStates: Record<string, string> = {
   needs_info: "Нужны подробности",
 };
 function TimelineEvent({ item, busy, open, decide, undo, notes }: ActionProps & { item: AgentEvent }) {
-  const [expanded, toggle] = useState(false);
+  const [expanded, toggle] = useState(item.kind === "suggestion" && item.status === "failed");
   const c = usePalette();
   const desktop = useDesktop();
   const question = item.kind === "approval" || item.kind === "suggestion";
@@ -285,7 +297,7 @@ function TimelineEvent({ item, busy, open, decide, undo, notes }: ActionProps & 
             padding: 10,
           }}
         >
-          {item.detail}
+          {eventDetail(item)}
         </Text>
       )}
       {show && item.before !== undefined && (
@@ -364,7 +376,7 @@ export function Timeline({
       >
         <View style={[s.fill, { gap: 3 }]}>
           <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: "600", color: c.text }}>
-            {[thread.name, account?.name].filter(Boolean).join(" · ")}
+            {[thread.preview && "Проверка", thread.name, account?.name].filter(Boolean).join(" · ")}
           </Text>
           <State value={thread.status} label={ticketLabel(thread, ticket)} />
         </View>

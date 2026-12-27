@@ -63,6 +63,9 @@ export function useAgents(
   const [badge, setBadge] = useState(emptyBadge);
   const [device, setDevice] = useState("");
   const [shortcuts, setShortcuts] = useState<Shortcuts>({});
+  const [previousShortcuts, setPreviousShortcuts] = useState<Shortcuts>();
+  const savingShortcuts = useRef(false);
+  const currentKeys = useRef<Shortcuts>({});
   const handle = useRef<(cmd: DeviceCommand) => boolean>(() => false);
   const opened = useRef(false);
   const [generation, wake] = useState(0);
@@ -132,11 +135,25 @@ export function useAgents(
     return { ...source, revision: source.revision || note.revision };
   };
   const updateShortcuts = useCallback(
-    async (next: Shortcuts) => {
-      if (platform === "macos" && !(await native.setWorkspaceShortcuts(next))) return false;
-      await repository.storage.setItem(prefs + ":keys", JSON.stringify(next));
-      setShortcuts(next);
-      return true;
+    async (next: Shortcuts, undo = false) => {
+      if (savingShortcuts.current) return false;
+      const current = currentKeys.current;
+      if (JSON.stringify(current) === JSON.stringify(next)) return true;
+      const previous = undo ? undefined : current;
+      savingShortcuts.current = true;
+      try {
+        if (platform === "macos" && !(await native.setWorkspaceShortcuts(next))) return false;
+        await repository.storage.setItem(prefs + ":keys", JSON.stringify({ current: next, previous }));
+        currentKeys.current = next;
+        setPreviousShortcuts(previous);
+        setShortcuts(next);
+        return true;
+      } catch {
+        if (platform === "macos") await native.setWorkspaceShortcuts(current);
+        return false;
+      } finally {
+        savingShortcuts.current = false;
+      }
     },
     [prefs, repository],
   );
@@ -153,16 +170,19 @@ export function useAgents(
       if (!id) await repository.storage.setItem(prefs + ":device", next);
       if (!active) return;
       setDevice(next);
-      const mappings = keys ? (JSON.parse(keys) as Shortcuts) : {};
+      const saved = keys ? JSON.parse(keys) : {};
+      const mappings: Shortcuts = saved.current ?? saved;
       if (platform === "macos") await native.setWorkspaceShortcuts(mappings);
-      if (active) setShortcuts(mappings);
+      if (active) {
+        currentKeys.current = mappings;
+        setPreviousShortcuts(saved.previous);
+        setShortcuts(mappings);
+      }
     })().catch(() => {});
     return () => {
       active = false;
     };
   }, [online, state.ready, prefs, repository]);
-  const currentKeys = useRef(shortcuts);
-  currentKeys.current = shortcuts;
   const actions = useMemo<DeviceAction[]>(
     () => ["open", "theme", "sync", "update", ...(desktop ? ["shortcut" as const] : [])],
     [desktop],
@@ -287,6 +307,7 @@ export function useAgents(
     diagnostic,
     record,
     shortcuts,
+    previousShortcuts,
     updateShortcuts,
     anchor,
     setAnchor,

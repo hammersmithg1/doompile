@@ -215,7 +215,7 @@ export function newThread(
   store: Notes,
   profile: AgentProfile,
   title: string,
-  fields: Pick<AgentThread, "runtime" | "source" | "device">,
+  fields: Pick<AgentThread, "runtime" | "source" | "device" | "preview">,
   status: AgentStatus = "queued",
   id = String(randomUUID()),
 ) {

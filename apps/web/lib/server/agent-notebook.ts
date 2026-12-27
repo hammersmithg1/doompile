@@ -46,6 +46,8 @@ export type ToolPlan = {
   after?: string;
   noteId?: string;
   recipients?: string[];
+  // Bind approvals to all pages that could affect this operation.
+  snapshot?: string;
   // Execute synchronously within the caller's notebook transaction.
   run: () => { data: unknown; changes?: Change[] };
 };
@@ -141,6 +143,7 @@ export function planNotebook(
       text,
       noteId: note.revision ? note.id : undefined,
       detail,
+      snapshot: others.length ? hash(JSON.stringify(others.map((n) => [n.id, n.revision]))) : undefined,
       run: () => {
         const changes = [note, ...others].map((item) => commitEdit(store, profile, item));
         return {
@@ -153,13 +156,43 @@ export function planNotebook(
   if (call.name === "search" || call.name === "list_notes" || call.name === "backlinks") {
     const root =
       call.name === "list_notes" ? call.args.parentId : call.name === "backlinks" ? call.args.id : call.args.root;
-    if (root && !canSee(root)) throw missing();
+    if (root && access(root).read === "deny") throw missing();
+    const hasReviewed = profile.rules.some((r) => r.actions.read === "ask");
+    const review =
+      hasReviewed &&
+      (call.args.withApproval ||
+        (!!root && !canSee(root)) ||
+        !profile.rules.some((r) => r.actions.read === "allow"));
+    const visible = review ? (id: string) => access(id).read !== "deny" : canSee;
+    const query = call.name === "search" ? call.args : undefined;
+    const description = [
+      query ? (query.query ? "Поиск · " + query.query : "Недавние заметки") : undefined,
+      query?.kind,
+      query?.since,
+      query?.until,
+      review
+        ? "Включая ветки с подтверждением. До " + (query?.limit ?? (query ? 15 : 40)) + " фрагментов."
+        : undefined,
+      call.args.offset ? "Пропустить · " + call.args.offset : undefined,
+    ]
+      .filter(Boolean)
+      .join("\n");
     return {
-      mode: "allow",
+      mode: review ? "ask" : "allow",
       text,
       noteId: root,
-      detail: call.name === "search" ? call.args.query : undefined,
-      run: () => search(store.db, profile, tree, canSee, read, call, root, origin),
+      detail: description || undefined,
+      snapshot: review
+        ? hash(JSON.stringify([...tree.values()].filter((n) => visible(n.id)).map((n) => [n.id, n.revision])))
+        : undefined,
+      run: () => {
+        const view = (n: Note) => ({
+          ...projectNote(n, visible, access(n.id).media !== "deny"),
+          url: url(n.id),
+        });
+        const result = search(store.db, profile, tree, visible, view, call, root, origin);
+        return hasReviewed && !review ? { data: { ...result.data, withApprovalAvailable: true } } : result;
+      },
     };
   }
   if (call.name === "fetch") {

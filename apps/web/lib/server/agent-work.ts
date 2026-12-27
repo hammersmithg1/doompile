@@ -55,6 +55,7 @@ const message = z.strictObject({
   source: anchor.optional(),
   diagnostic: diagnostic.optional(),
   support: z.boolean().optional(),
+  preview: z.boolean().optional(),
   runtime: uuidSchema.optional(),
 });
 export function tickets(store: Notes): Ticket[] {
@@ -93,7 +94,7 @@ export function submit(store: Notes, raw: unknown, canRun: boolean) {
     if (activeThreads(store).length >= 24)
       throw new RequestError("Заверши активные задачи перед запуском новой.", 429);
     if (data.device && !deviceList(store).some((d) => d.id === data.device)) throw denied();
-    if (data.thread && (data.source || data.profile || data.runtime || data.device)) throw denied();
+    if (data.thread && (data.source || data.profile || data.runtime || data.device || data.preview)) throw denied();
     let thread: AgentThread;
     if (data.thread) {
       thread = getThread(store, data.thread);
@@ -113,6 +114,7 @@ export function submit(store: Notes, raw: unknown, canRun: boolean) {
           ) ?? saveProfile(store, emptyProfile("support")))
         : getProfile(store, data.profile ?? "");
       if ((!autoSupport && p.version !== data.version) || p.channel === "mcp") throw denied();
+      if (data.preview && (p.channel !== "agent" || p.once || data.source || data.device)) throw denied();
       if ((p.channel === "support" && (data.source || data.device)) || (p.channel !== "support" && data.support))
         throw denied();
       const runtime = p.runtime ?? data.runtime ?? null;
@@ -130,7 +132,12 @@ export function submit(store: Notes, raw: unknown, canRun: boolean) {
           throw new RequestError("Дождись сохранения заметки и выбери текст ещё раз.", 409);
         }
       }
-      thread = newThread(store, p, data.text, { runtime, device: data.device, source: data.source });
+      thread = newThread(store, p, data.text, {
+        runtime,
+        device: data.device,
+        source: data.source,
+        preview: data.preview,
+      });
     }
     if (thread.runtime && (!canRun || runtimeById(store, thread.runtime).status !== "ready")) {
       throw new RequestError("Войди в ChatGPT в настройках агентов.", 409);

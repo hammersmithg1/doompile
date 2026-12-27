@@ -147,6 +147,7 @@ export type AgentThread = {
   updated: number;
   source?: Anchor;
   channel: AgentProfile["channel"];
+  preview?: boolean;
   ticket?: number;
   device?: string;
   unread?: boolean;
@@ -239,3 +240,18 @@ export const diagnosticLabels: Record<(typeof diagnosticEvents)[number], string>
   theme: "Смена темы",
   device_command: "Команда устройства",
 };
+const platforms: Record<string, string> = { macos: "macOS", ios: "iOS", web: "Браузер", android: "Android" };
+const syncStates: Record<string, string> = {
+  saved: "Сохранено",
+  pending: "Сохранение",
+  syncing: "Синхронизация",
+  offline: "Нет связи",
+  error: "Ошибка синхронизации",
+};
+export function diagnosticSummary(info: Diagnostic) {
+  const os = info.os === "unknown" ? "" : " " + info.os;
+  const build = info.version === "development" ? "Тестовая версия" : info.version === "unknown" ? "" : info.version;
+  return [(platforms[info.platform] ?? "Устройство") + os, build, syncStates[info.sync]]
+    .filter(Boolean)
+    .join(" · ");
+}

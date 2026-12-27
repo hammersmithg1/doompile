@@ -99,6 +99,17 @@ export async function POST(request: Request) {
   const store = notes(auth.user);
   try {
     const name = params.name;
+    // Keep an audit trail even if the first request on a connection is
+    // rejected. The separate transaction below can roll back all note writes.
+    if (!store.db.prepare("SELECT 1 FROM agent_threads WHERE id=?").get(auth.id))
+      newThread(
+        store,
+        auth.profile,
+        "MCP · " + auth.profile.name + " · " + auth.id.slice(0, 6),
+        { runtime: null },
+        "done",
+        auth.id,
+      );
     const receipt = store.transaction(() => {
       expireWork(store);
       if (name === "decision") {
@@ -107,10 +118,11 @@ export async function POST(request: Request) {
         return readDecision(store, auth.id, n, auth.origin);
       }
       const call = invocation(name, params.arguments ?? {}, true);
-      const thread = store.db.prepare("SELECT 1 FROM agent_threads WHERE id=?").get(auth.id)
-        ? getThread(store, auth.id)
-        : newThread(store, auth.profile, "MCP · " + auth.profile.name, { runtime: null }, "done", auth.id);
+      const thread = getThread(store, auth.id);
       if (inProgress(thread.status)) throw new RequestError("Предыдущий запрос ждёт решения в Doompile.");
+      // Stopping a particular pending action does not revoke the OAuth
+      // connection. Its token and profile were independently checked above.
+      if (thread.status === "stopped") setStatus(store, thread, "done");
       const result = perform(store, thread.id, call, auth.origin);
       if (!result.pending) setStatus(store, thread, "done");
       return result;
@@ -129,7 +141,15 @@ export async function POST(request: Request) {
     return reply({ content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result });
   } catch (e) {
     if (store.db.prepare("SELECT 1 FROM agent_threads WHERE id=?").get(auth.id)) {
-      addEvent(store, getThread(store, auth.id), { kind: "error", text: "Запрос MCP не выполнен." });
+      const name = params.name;
+      const label = Object.hasOwn(notebookTools, name)
+        ? notebookTools[name as keyof typeof notebookTools].label
+        : "Запрос MCP";
+      addEvent(store, getThread(store, auth.id), {
+        kind: "error",
+        status: "failed",
+        text: label + " · Действие не выполнено.",
+      });
     }
     return failure(e instanceof RequestError ? e.message : "Не удалось выполнить команду.");
   }

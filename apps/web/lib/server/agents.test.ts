@@ -23,6 +23,7 @@ import {
   decide,
   finishDevice,
   perform,
+  readDecision,
   registerDevice,
   undoEvent,
 } from "./agent-commands";
@@ -245,6 +246,101 @@ test("device commands bind to the selected device and live session, with approva
   assert.equal(events(store, thread.id).at(-1)?.kind, "result");
 });
 
+test("reviewed search binds one exact page to approval and never includes excluded branches", (t) => {
+  const { root, reviews, hidden, call, rules, profile, store, note } = setup(t);
+  const ask = saveProfile(store, {
+    ...profile,
+    rules: rules.map((rule) =>
+      rule.root === reviews.id ? { ...rule, actions: { ...rule.actions, read: "ask" } } : rule,
+    ),
+  });
+  const job = newThread(store, ask, "MCP", { runtime: null }, "done");
+  const query = { query: "", limit: 6 };
+  const safe = JSON.stringify(call("search", query, job.id).data);
+  assert.ok(safe.includes(root.id));
+  assert.ok(!safe.includes(reviews.id) && !safe.includes(hidden.id));
+  const first = call("search", { ...query, withApproval: true }, job.id);
+  assert.equal(first.pending, true);
+  assert.equal(first.data, undefined);
+  assert.match(events(store, job.id).at(-1)?.detail ?? "", /До 6/);
+  decide(store, first.id, true, origin);
+  const page = JSON.stringify(readDecision(store, job.id, first.id, origin).data);
+  assert.ok(page.includes(reviews.id) && !page.includes(hidden.id));
+  assert.ok(!JSON.stringify(call("search", query, job.id).data).includes(reviews.id));
+  assert.throws(() => call("search", { ...query, root: hidden.id, withApproval: true }, job.id));
+  const again = call("list_notes", { parentId: reviews.id }, job.id);
+  assert.equal(again.pending, true);
+  note("New page", reviews.id);
+  assert.throws(() => decide(store, again.id, true, origin));
+  assert.throws(() => readDecision(store, job.id, first.id, origin));
+});
+
+test("moving across scopes names the recipient and keeps the new disclosure closed until owner review", (t) => {
+  const { root, other, profile, store, call } = setup(t);
+  const editor = saveProfile(store, {
+    ...emptyProfile("agent"),
+    rules: [{ root: "*", tree: true, actions: accessPresets.editor.actions }],
+  });
+  const thread = newThread(store, editor, "Sort notes", { runtime: null });
+  const receipt = call(
+    "move_note",
+    {
+      id: other.id,
+      revision: other.revision,
+      targetId: root.id,
+      position: "inside",
+    },
+    thread.id,
+  );
+  assert.equal(receipt.pending, true);
+  assert.deepEqual(events(store, thread.id).at(-1)?.recipients, [profile.name]);
+  assert.equal(store.get(other.id)?.content.attrs?.parentId, undefined);
+  decide(store, receipt.id, true, origin);
+  const moved = store.get(other.id)!;
+  assert.equal(moved.content.attrs?.parentId, root.id);
+  assert.throws(() => call("fetch", { id: other.id }));
+  resolveExposure(store, {
+    note: other.id,
+    profile: profile.id,
+    revision: moved.revision,
+    version: profile.version,
+    allow: true,
+  });
+  assert.ok(call("fetch", { id: other.id }).data);
+});
+
+test("a shortcut preflight is read-only and a browser reload always waits for approval", (t) => {
+  const { store, call } = setup(t);
+  const device = randomUUID();
+  registerDevice(store, "here", {
+    id: device,
+    name: "Web",
+    platform: "web",
+    actions: ["open", "shortcut", "update"],
+  });
+  const profile = saveProfile(store, {
+    ...emptyProfile("agent"),
+    devices: [
+      { device, actions: { open: "allow", theme: "deny", sync: "deny", shortcut: "allow", update: "allow" } },
+    ],
+  });
+  const issue = (args: object) => {
+    const thread = newThread(store, profile, "Control", { runtime: null, device });
+    return call("control_device", args, thread.id);
+  };
+  issue({ action: "open", page: "daily", date: "2026-12-25" });
+  assert.equal(claimDevice(store, "here", device)[0].date, "2026-12-25");
+  assert.throws(() => issue({ action: "open", page: "notes", date: "2026-12-25" }));
+  issue({ action: "shortcut", command: "capture", value: "t", checkOnly: true });
+  const check = claimDevice(store, "here", device)[0];
+  assert.ok(check.checkOnly);
+  finishDevice(store, "here", { id: check.id, device, result: "available" });
+  const update = issue({ action: "update" });
+  assert.deepEqual(claimDevice(store, "here", device), []);
+  decide(store, update.id, true, origin);
+  assert.equal(claimDevice(store, "here", device)[0].action, "update");
+});
+
 test("separate consent, PKCE, refresh rotation, MCP calls, confirmations and revocation", async (t) => {
   const { store, user, profile, root, reviews, token: device } = setup(t);
   const redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect";
@@ -333,6 +429,18 @@ test("separate consent, PKCE, refresh rotation, MCP calls, confirmations and rev
   const invoke = async (name: string, args: unknown) =>
     (await (await rpc("tools/call", grant.access_token, name, args)).json()).result;
   assert.equal((await invoke("control_device", { action: "sync" })).isError, true);
+  const sessionId = connectedClients(user.id, [profile]).find((c) => events(store, c.id).length)?.id;
+  assert.ok(sessionId);
+  assert.equal(events(store, sessionId)[0].status, "failed");
+  assert.equal((await invoke("fetch", { id: root.id })).structuredContent.title, "Research");
+  const stopped = await invoke("suggest_edit", {
+    id: reviews.id,
+    revision: 1,
+    quote: "First",
+    replacement: "Discard this",
+  });
+  cancelThread(store, getThread(store, sessionId));
+  assert.throws(() => decide(store, stopped.structuredContent.request, true, origin));
   assert.equal((await invoke("fetch", { id: root.id })).structuredContent.title, "Research");
   const request = (
     await invoke("suggest_edit", { id: reviews.id, revision: 1, quote: "First", replacement: "Improved" })
