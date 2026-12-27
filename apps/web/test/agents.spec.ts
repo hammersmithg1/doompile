@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { expect, type Page, type TestInfo } from "@playwright/test";
+import { accessPresets, emptyProfile } from "../../../packages/app/src/agents";
 import { isolated as test } from "./isolated";
 import { editorFrame, noteEditor, selectText } from "./editor-helpers";
 
@@ -9,6 +10,82 @@ async function capture(page: Page, info: TestInfo, name: string) {
   await info.attach(name, { path, contentType: "image/png" });
 }
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+test("MCP consent shows the selected scope and requires an explicit profile", async ({
+  page,
+  baseURL,
+}, info) => {
+  const { user } = await (await page.request.get("/api/session")).json();
+  const headers = { origin: baseURL!, "X-Doompile-User-ID": user.id };
+  const value = {
+    ...emptyProfile("mcp"),
+    name: "Подготовка материалов к встрече",
+    rules: [{ root: "*", tree: true, actions: { ...accessPresets.author.actions, create: "ask" } }],
+  };
+  const saved = await page.request.post("/api/v2/agents", { headers, data: { action: "profile", value } });
+  expect(saved.ok()).toBe(true);
+  let profile = await saved.json();
+  const state = randomUUID();
+  const redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
+  const params = new URLSearchParams({
+    client_id: "https://chatgpt.com/oauth/client.json",
+    redirect_uri: redirect,
+    resource: baseURL + "/mcp",
+    response_type: "code",
+    scope: "notes offline_access",
+    code_challenge_method: "S256",
+    code_challenge: createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url"),
+    state,
+  });
+  await page.goto("/api/mcp/authorize?" + params);
+  const radio = page.getByRole("radio");
+  await expect(radio).toHaveAccessibleName(/Подготовка материалов/);
+  await expect(radio).not.toBeChecked();
+  expect(await page.locator("form").evaluate((form: HTMLFormElement) => form.checkValidity())).toBe(false);
+  await expect(page.locator("label")).toContainText("Создавать (с подтверждением)");
+  await expect(page.locator("label")).toContainText("Daily недоступен");
+  await radio.check();
+  await expect(button(page, "Подключить")).toBeInViewport({ ratio: 1 });
+  await capture(page, info, "agent-consent");
+  if (info.project.name === "iphone") {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    const renamed = await page.request.post("/api/v2/agents", {
+      headers,
+      data: { action: "profile", value: { ...profile, name: "ПодготовкаМатериалов".repeat(4).slice(0, 64) } },
+    });
+    expect(renamed.ok()).toBe(true);
+    profile = await renamed.json();
+    await page.reload();
+    await expect(radio).not.toBeChecked();
+    await expect(radio).toHaveValue(profile.id + "." + profile.version);
+    await radio.check();
+    await button(page, "Подключить").scrollIntoViewIfNeeded();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await capture(page, info, "agent-consent-narrow");
+  }
+  // Inspect the callback without sending the browser or a code to ChatGPT.
+  const consent = await page.request.post(page.url(), {
+    headers,
+    maxRedirects: 0,
+    form: {
+      choice: "yes",
+      profile: await radio.inputValue(),
+      binding: await page.locator('input[name="binding"]').inputValue(),
+    },
+  });
+  expect(consent.status()).toBe(303);
+  const callback = new URL(consent.headers().location);
+  expect(callback.origin + callback.pathname).toBe(redirect);
+  expect(callback.searchParams.get("state")).toBe(state);
+  expect(callback.searchParams.has("code")).toBe(true);
+  const disabled = await page.request.post("/api/v2/agents", {
+    headers,
+    data: { action: "profile", value: { ...profile, enabled: false } },
+  });
+  expect(disabled.ok()).toBe(true);
+});
+
 test("private support ticket, MCP scope, history and activity list", async ({ page }, info) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -115,7 +192,9 @@ test("annotate a meeting, review an exact replacement, approve a service and con
       ],
     },
   };
-  expect((await page.request.put("/api/v2/notes/" + noteId, { data: { note, baseRevision: 0 } })).ok()).toBe(true);
+  expect((await page.request.put("/api/v2/notes/" + noteId, { data: { note, baseRevision: 0 } })).ok()).toBe(
+    true,
+  );
   await page.goto("/notes/" + noteId);
   const id = (key: string) => page.getByTestId(key);
   const panel = id("agent-panel");
@@ -163,7 +242,9 @@ test("annotate a meeting, review an exact replacement, approve a service and con
   expect(errors).toEqual([]);
 });
 
-test("desktop shortcut persists across restart and can be undone after a theme change", async ({ page }, info) => {
+test("desktop shortcut persists across restart and can be undone after a theme change", async ({
+  page,
+}, info) => {
   test.skip(info.project.name !== "desktop");
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));

@@ -203,11 +203,14 @@ const page = (html: string) =>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Подключение к Doompile</title>
 <style>body{background:#f7f5f2;color:#191a23;font:16px/1.45 system-ui,sans-serif;margin:0}
-main{max-width:510px;margin:6vh auto;padding:24px}img{border-radius:16px}h1{font-size:29px;letter-spacing:-.7px;line-height:1.2}
-label{border-radius:15px;display:block;padding:18px;margin:14px 0;background:white;cursor:pointer}
-label:has(:checked){outline:2px solid #191a23}small{display:block;margin:6px 0 0 26px;color:#50505b;overflow-wrap:anywhere}
-a,button{display:inline-block;font:600 16px system-ui;border:none;border-radius:22px;background:#cff641;color:#191a23;padding:12px 18px;text-decoration:none;cursor:pointer;margin:8px 8px 8px 0}
-button+button{background:#e8e7e2}input{accent-color:#191a23}</style></head>
+main{max-width:510px;margin:6vh auto;padding:24px;overflow-wrap:anywhere}img{border-radius:16px}h1{font-size:29px;letter-spacing:-.7px;line-height:1.2}
+label{border-radius:15px;display:grid;grid-template-columns:18px minmax(0,1fr);column-gap:8px;align-items:start;padding:18px;margin:14px 0;background:white;cursor:pointer}
+label:has(:checked){outline:2px solid currentColor}small{grid-column:2;margin:6px 0 0;color:#50505b}
+a,button{display:inline-block;font:600 16px system-ui;border:none;border-radius:22px;background:#cff641;color:#191a23;padding:12px 18px;text-decoration:none;cursor:pointer;margin:8px 8px 8px 0;min-height:44px;box-sizing:border-box}
+button+button{background:#e8e7e2}input{accent-color:#191a23}
+@media(max-width:560px){main{margin:0 auto;padding:20px 16px}img{width:44px;border-radius:12px}h1{font-size:24px;margin:12px 0}label{padding:14px}p{margin:12px 0}button{padding:10px 14px}}
+@media(prefers-color-scheme:dark){body{color-scheme:dark;background:#161617;color:#f6f5f4}label{background:#222224}small{color:#c4c2c8}button+button{background:#353538;color:inherit}input{accent-color:#cff641}}
+</style></head>
 <body><main><img src="/brand/app-192.png" width="56" alt="Doompile">${html}</main></body></html>`,
     {
       headers: {
