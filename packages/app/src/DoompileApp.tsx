@@ -229,7 +229,11 @@ export function DoompileApp(props: DoompileAppProps) {
   const [override, setOverride] = useState<boolean | null>(null);
   const dark = props.dark ?? override ?? system === "dark";
   const colors = appColors(dark);
-  const { width } = useWindowDimensions();
+  // AppKit may initially report the monitor size. Measure the whole Fabric
+  // root, so the sidebar and the agent panel change width in one render.
+  const viewport = useWindowDimensions();
+  const [measured, setMeasured] = useState(0);
+  const width = Platform.OS === "macos" && measured ? measured : viewport.width;
   const desktop = Platform.OS === "macos" || (Platform.OS === "web" && width >= 900);
   const [page, setPage] = useState<AppPage>("daily");
   const [agenticSearchOpen, setAgenticSearchOpen] = useState(false);
@@ -879,7 +883,8 @@ export function DoompileApp(props: DoompileAppProps) {
       <WorkspaceShortcut.Provider value={desktop && props.shortcutsReady ? deviceAction : null}>
       <DismissPopover.Provider value={dismissPopover}>
       <SheetHost dismiss={dismissSheet}>
-        <View style={{ flex: 1, flexDirection: "row", minHeight: 0 }}>
+        <View style={{ flex: 1, flexDirection: "row", minHeight: 0 }}
+          onLayout={Platform.OS === "macos" ? e => setMeasured(e.nativeEvent.layout.width) : undefined}>
         <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}
           pointerEvents={agents?.panel && !pinned ? "none" : "auto"}
           accessibilityElementsHidden={!!agents?.panel && !pinned}
@@ -888,7 +893,7 @@ export function DoompileApp(props: DoompileAppProps) {
         {Platform.OS === "ios" ? workspace : (
           <DesktopShell
             agents={agents}
-            inset={agents?.panel ? panelWidth : 0}
+            width={width - (agents?.panel ? panelWidth : 0)}
             enabled={desktop && !immersive}
             commands={commands}
             colors={colors}

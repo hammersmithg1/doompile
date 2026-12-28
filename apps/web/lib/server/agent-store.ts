@@ -12,6 +12,7 @@ import {
   type AgentProfile,
   type AgentStatus,
   type AgentThread,
+  type ThreadFilter,
   type Exposure,
 } from "../../../../packages/app/src/agents";
 
@@ -280,11 +281,68 @@ export function events(store: Notes, id: string, before = Number.MAX_SAFE_INTEGE
     .reverse()
     .map(({ payload, ...row }) => ({ ...row, ...JSON.parse(String(payload)) }));
 }
-export function threads(store: Notes, limit = 80, offset = 0): AgentThread[] {
-  return store.db
-    .prepare(`SELECT payload,seen,updated FROM agent_threads ORDER BY updated DESC,rowid DESC LIMIT ? OFFSET ?`)
-    .all(limit, offset)
-    .map((r) => ({ ...JSON.parse(String(r.payload)), unread: !r.seen || Number(r.seen) < Number(r.updated) }));
+export function threads(store: Notes, limit = 80, offset = 0, criteria?: ThreadFilter): AgentThread[] {
+  const normalize = (s: string) => s.toLowerCase().replace(/ё/g, "е");
+  const words = normalize(criteria?.query.trim() ?? "")
+    .split(/\s+/)
+    .filter(Boolean);
+  const where =
+    criteria?.filter === "waiting"
+      ? "WHERE t.status='waiting'"
+      : criteria?.filter === "active"
+        ? "WHERE t.status IN ('waiting','running','device','queued')"
+        : "";
+  // Return the selected quote only when the owner opens that conversation.
+  // Search all matching rows before paginating, including Cyrillic names.
+  const rows = store.db
+    .prepare(
+      `
+    SELECT json_remove(t.payload,'$.source') payload,t.seen,t.updated,
+      substr(json_extract(n.payload,'$.title'),1,160) note,
+      json_extract(a.payload,'$.name') account, k.status ticketStatus,
+      (SELECT substr(json_extract(e.payload,'$.text'),1,160) FROM agent_events e
+        WHERE e.thread=t.id AND json_extract(e.payload,'$.kind') IN ('tool','approval','suggestion','step','result','error')
+        ORDER BY e.id DESC LIMIT 1) action
+    FROM agent_threads t
+    LEFT JOIN notes n ON n.id=json_extract(t.payload,'$.source.id')
+    LEFT JOIN agent_runtimes a ON a.id=json_extract(t.payload,'$.runtime')
+    LEFT JOIN agent_tickets k ON k.id=json_extract(t.payload,'$.ticket')
+    ${where}
+    ORDER BY t.updated DESC,t.rowid DESC`,
+    )
+    .iterate();
+  const list: AgentThread[] = [];
+  for (const row of rows) {
+    const thread = JSON.parse(String(row.payload)) as AgentThread;
+    if (words.length) {
+      const label = normalize(
+        [
+          thread.title,
+          thread.name,
+          thread.channel,
+          thread.ticket && "№" + thread.ticket,
+          row.note,
+          row.account,
+          row.action,
+        ].join(" "),
+      );
+      if (!words.every((word) => label.includes(word))) continue;
+    }
+    if (offset > 0) {
+      offset--;
+      continue;
+    }
+    thread.unread = !row.seen || Number(row.seen) < Number(row.updated);
+    thread.summary = {
+      note: row.note ? String(row.note) : undefined,
+      account: row.account ? String(row.account) : undefined,
+      action: row.action ? String(row.action) : undefined,
+      ticketStatus: row.ticketStatus ? String(row.ticketStatus) : undefined,
+    };
+    list.push(thread);
+    if (list.length >= limit) break;
+  }
+  return list;
 }
 export function activeThreads(store: Notes, profile?: string): AgentThread[] {
   return store.db
@@ -301,7 +359,9 @@ export function cancelThread(
   reason = "Остановлено владельцем.",
   status: AgentStatus = "stopped",
 ) {
-  store.db.prepare("UPDATE agent_events SET status='cancelled' WHERE thread=? AND status='pending'").run(thread.id);
+  store.db
+    .prepare("UPDATE agent_events SET status='cancelled' WHERE thread=? AND status='pending'")
+    .run(thread.id);
   store.db.prepare("UPDATE agent_threads SET lease=NULL,expires=NULL WHERE id=?").run(thread.id);
   setStatus(store, thread, status);
   addEvent(store, thread, { kind: status === "failed" ? "error" : "step", text: reason });

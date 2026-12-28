@@ -238,8 +238,29 @@ test("fragment-only chat shares no surrounding text and review writes to the ori
   const log = await until(thread.id, "waiting");
   assert.equal(log.at(-1)?.kind, "suggestion");
   assert.equal(store.get(id)?.revision, 1);
+  // The pending annotation is older than a full page of completed work.
+  store.transaction(() => {
+    for (let i = 0; i < 66; i++) newThread(store, p, "Отчёт " + i, { runtime: p.runtime }, "done");
+  });
+  const first = await call("snapshot");
+  assert.equal(first.threadCount, 67);
+  assert.equal(first.threads.length, 60);
+  assert.ok(first.threads.every((row: { id: string }) => row.id !== thread.id));
+  const list = { filter: "waiting", query: "ЛИЧНЫЙ context" };
+  const pending = await call("snapshot", { list });
+  assert.equal(pending.threads.length, 1);
+  assert.equal(pending.threads[0].summary.action, "Правка выделения");
+  assert.equal(pending.threads[0].summary.account, "Личный");
+  assert.equal(pending.threads[0].source, undefined);
+  assert.doesNotMatch(JSON.stringify(pending), /Original/);
+  const older = await call("threads", { list: { filter: "all", query: "отчет" }, offset: 60 });
+  assert.equal(older.length, 6);
+  assert.equal(older.at(-1).title, "Отчёт 0");
+  const opened = await call("snapshot", { selected: thread.id });
+  assert.equal(opened.threads.at(-1).source.text, "Original");
   await call("decision", { id: log.at(-1)?.id, accept: true });
   await until(thread.id, "done");
+  assert.equal((await call("snapshot", { list })).threads.length, 0);
   assert.equal(store.get(id)?.revision, 2);
   assert.deepEqual(getThread(store, thread.id).source, { id, text: "Revised", revision: 2 });
   assert.match(JSON.stringify(store.get(id)?.content), /Revised/);
@@ -265,7 +286,9 @@ test("a device command requires the originating device session and resumes from 
   await call("badge", { device, register: { id: device, name: "Mac", actions: ["theme"] } });
   const p = await call("profile", {
     ...profile,
-    devices: [{ device, actions: { open: "deny", theme: "allow", sync: "deny", shortcut: "deny", update: "ask" } }],
+    devices: [
+      { device, actions: { open: "deny", theme: "allow", sync: "deny", shortcut: "deny", update: "ask" } },
+    ],
   });
   const thread = await call("send", {
     profile: p.id,
@@ -286,7 +309,8 @@ test("stopping one turn releases the next queued turn without replay", async (t)
   const { call, profile, mode, until, runCount } = await fixture(t);
   mode("hold");
   const p = await call("profile", profile);
-  const start = () => call("send", { profile: p.id, version: p.version, text: "Задача", requestId: randomUUID() });
+  const start = () =>
+    call("send", { profile: p.id, version: p.version, text: "Задача", requestId: randomUUID() });
   const first = await start();
   for (let i = 0; i < 50 && !runCount(); i++) await delay(10);
   const second = await start();
@@ -358,7 +382,9 @@ test("private complaints are deduplicated and telemetry rejects free text, URLs 
   const send = (extra: object = {}) => submit(store, { ...report, ...extra, requestId: randomUUID() }, false);
   assert.throws(() => send({ diagnostic: { ...report.diagnostic, url: "https://private.test" } }));
   assert.throws(() => send({ diagnostic: { ...report.diagnostic, version: "private sentence" } }));
-  assert.throws(() => send({ diagnostic: { ...report.diagnostic, recent: [{ name: "secret", secondsAgo: 1 }] } }));
+  assert.throws(() =>
+    send({ diagnostic: { ...report.diagnostic, recent: [{ name: "secret", secondsAgo: 1 }] } }),
+  );
   assert.throws(() => send({ source: { id: randomUUID(), text: "private", revision: 1 } }));
   const complaint = send();
   assert.equal(complaint.ticket, send().ticket);

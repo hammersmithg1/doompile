@@ -286,7 +286,9 @@ export class EditorControls {
     popover.style.maxHeight = `${maxHeight}px`;
     const size = popover.getBoundingClientRect();
     const useAbove = preferAbove || mobileMenu ? above >= size.height + margin || above > below : below < size.height + margin && above > below;
-    const available = Math.max(Math.min(compact ? 44 : 80, maxHeight), useAbove ? above - margin : below - margin);
+    // On a small phone the annotation action wraps below the format buttons.
+    const minimum = popover === this.tools ? size.height : compact ? 44 : 80;
+    const available = Math.max(Math.min(minimum, maxHeight), useAbove ? above - margin : below - margin);
     popover.style.maxHeight = `${Math.min(maxHeight, available)}px`;
     const height = Math.min(size.height, available, maxHeight);
     popover.style.left = `${clamp(preferAbove ? (rect.left + rect.right - size.width) / 2 : rect.left, viewport.left + margin, viewport.left + viewport.width - size.width - margin)}px`;

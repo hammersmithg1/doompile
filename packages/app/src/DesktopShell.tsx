@@ -7,7 +7,6 @@ import {
   Text,
   TextInput,
   View,
-  useWindowDimensions,
   type ViewProps,
   type ViewStyle,
 } from "react-native";
@@ -26,7 +25,7 @@ import { Pressable, pointerStyle, commandKey, hint, Icon, IconButton, useHover, 
 export interface DesktopShellProps {
   enabled: boolean;
   agents?: import("./agent-client").AgentControls;
-  inset?: number;
+  width: number;
   sidebarCommand: { current: (() => void) | undefined };
   commands: NoteCommands;
   colors: AppColors;
@@ -287,7 +286,7 @@ function DocumentTabs({
 }
 
 export function DesktopShell({
-  agents, inset = 0,
+  agents, width,
   commands,
   colors,
   sidebarCommand,
@@ -313,12 +312,7 @@ export function DesktopShell({
   footerStatus,
   searchOverlay,
 }: DesktopShellProps) {
-  const viewport = useWindowDimensions();
-  // Dimensions can be the monitor size during macOS launch. Use the actual
-  // Fabric root for all subsequent sidebar and tab layout decisions.
-  const [measured, setMeasured] = useState(0);
   const mac = Platform.OS === "macos";
-  const width = mac && measured ? measured : viewport.width - inset;
   const compact = width < 710;
   const [collapsed, setCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(246);
@@ -545,7 +539,6 @@ export function DesktopShell({
       : {};
   return (
     <View testID={enabled ? "desktop-shell" : undefined}
-      onLayout={mac ? e => setMeasured(e.nativeEvent.layout.width) : undefined}
       style={[styles.root, enabled && { backgroundColor: desktopCanvas(colors) }]}>
       {sidebar}
       {shown && (

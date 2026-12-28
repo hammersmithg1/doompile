@@ -361,6 +361,11 @@
 .selection-tools button[data-command=annotate]:disabled { opacity:.55 }
 @media (max-width:400px) {
   .selection-tools button[data-command=annotate] span { display:none }
-  .selection-tools [role=toolbar] { overflow-x:auto }
-  .selection-tools button { min-width:min(44px,calc((100vw - 38px)/7)) }
+}
+/* Seven touch targets plus gaps and the popover margins take 344px. */
+@media (max-width:343px) {
+  :root[data-agents=true]:not([data-desktop=true]) .selection-tools { overflow-y:auto }
+  :root[data-agents=true]:not([data-desktop=true]) .selection-tools [role=toolbar] { display:grid; grid-template-columns:repeat(6, minmax(44px, 1fr)) }
+  :root[data-agents=true]:not([data-desktop=true]) .selection-tools [data-command=annotate] { grid-column:1 / -1 }
+  :root[data-agents=true]:not([data-desktop=true]) .selection-tools [data-command=annotate] span { display:inline }
 }

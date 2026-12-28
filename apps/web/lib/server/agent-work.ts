@@ -58,10 +58,10 @@ const message = z.strictObject({
   preview: z.boolean().optional(),
   runtime: uuidSchema.optional(),
 });
-export function tickets(store: Notes): Ticket[] {
+export function tickets(store: Notes, selected?: number): Ticket[] {
   return store.db
-    .prepare("SELECT id,title,status,thread,release FROM agent_tickets ORDER BY id DESC LIMIT 100")
-    .all() as unknown as Ticket[];
+    .prepare("SELECT id,title,status,thread,release FROM agent_tickets ORDER BY (id=?) DESC,id DESC LIMIT 100")
+    .all(selected ?? null) as unknown as Ticket[];
 }
 function supportTicket(store: Notes, thread: AgentThread, text: string, info?: Diagnostic) {
   const title = text.replace(/\s+/g, " ").slice(0, 100);
@@ -94,7 +94,8 @@ export function submit(store: Notes, raw: unknown, canRun: boolean) {
     if (activeThreads(store).length >= 24)
       throw new RequestError("Заверши активные задачи перед запуском новой.", 429);
     if (data.device && !deviceList(store).some((d) => d.id === data.device)) throw denied();
-    if (data.thread && (data.source || data.profile || data.runtime || data.device || data.preview)) throw denied();
+    if (data.thread && (data.source || data.profile || data.runtime || data.device || data.preview))
+      throw denied();
     let thread: AgentThread;
     if (data.thread) {
       thread = getThread(store, data.thread);

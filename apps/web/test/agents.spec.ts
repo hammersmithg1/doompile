@@ -11,10 +11,7 @@ async function capture(page: Page, info: TestInfo, name: string) {
 }
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
-test("MCP consent shows the selected scope and requires an explicit profile", async ({
-  page,
-  baseURL,
-}, info) => {
+test("MCP consent shows the selected scope and requires an explicit profile", async ({ page, baseURL }, info) => {
   const { user } = await (await page.request.get("/api/session")).json();
   const headers = { origin: baseURL!, "X-Doompile-User-ID": user.id };
   const value = {
@@ -218,10 +215,35 @@ test("annotate a meeting, review an exact replacement, approve a service and con
   await panel.getByRole("button", { name: /Браузер.*это устройство/ }).click();
   await button(page, "Перепиши короче").click();
   await expect(id("agent-send")).toBeEnabled();
+  if (info.project.name === "desktop") {
+    const originalSize = page.viewportSize()!;
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect(id("desktop-shell")).toHaveCSS("width", "666px");
+    await capture(page, info, "agent-pinned");
+    await page.setViewportSize({ width: 900, height: 670 });
+    await expect(panel).toHaveCSS("width", "900px");
+    await expect(id("agent-message")).toHaveValue("Перепиши короче");
+    await capture(page, info, "agent-overlay");
+    await page.setViewportSize(originalSize);
+    await expect(panel).toContainText(original);
+  }
   await capture(page, info, "agent-composer");
   await id("agent-send").click();
   await expect(id("agent-approve")).toBeVisible({ timeout: 15000 });
   await capture(page, info, "agent-suggestion");
+  await id("agent-back").click();
+  await button(page, "Решения").click();
+  await id("agent-thread-search").fill("ВСТРЕЧА рабочий");
+  const row = panel.getByRole("button", { name: /Встреча со студией.*Перепиши короче/ });
+  await expect(row).toContainText("Правка выделения");
+  await expect(row).toContainText("Редактор · Рабочий");
+  await id("agent-thread-search").fill("Другой аккаунт");
+  await expect(panel).toContainText("Нет диалогов по этому фильтру.");
+  await id("agent-thread-search").fill("Встреча");
+  await expect(row).toBeVisible();
+  await capture(page, info, "agent-waiting");
+  await row.click();
+  await expect(id("agent-approve")).toBeVisible();
   await id("agent-approve").click();
   await expect(panel).toContainText("Изменения подтверждены", { timeout: 15000 });
   await id("agent-message").fill("Делай");

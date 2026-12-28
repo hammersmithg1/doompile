@@ -47,6 +47,7 @@ export const dynamic = "force-dynamic";
 export const OPTIONS = options;
 const command = z.strictObject({ action: z.string().min(1).max(64), value: z.unknown().optional() });
 const count = z.number().int().positive().max(500);
+const threadFilter = z.strictObject({ filter: z.enum(["all", "active", "waiting"]), query: z.string().max(160) });
 const eventId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const yes = (value: unknown = true) => Response.json(value);
 function badge(store: Notes, session: string, raw: unknown): AgentBadge {
@@ -79,11 +80,13 @@ function badge(store: Notes, session: string, raw: unknown): AgentBadge {
 function snapshot(store: Notes, raw: unknown, canRun: boolean, userId: string): AgentSnapshot {
   const {
     selected,
+    list,
     limit = 60,
     history = 60,
   } = checked(
     z.strictObject({
       selected: uuidSchema.optional(),
+      list: threadFilter.optional(),
       limit: count.optional(),
       history: count.optional(),
     }),
@@ -91,15 +94,24 @@ function snapshot(store: Notes, raw: unknown, canRun: boolean, userId: string): 
   );
   const current = selected && getThread(store, selected);
   if (current) store.db.prepare("UPDATE agent_threads SET seen=? WHERE id=?").run(current.updated, current.id);
-  const rows = threads(store, limit + 1);
+  const rows = threads(store, limit + 1, 0, list);
   const page = rows.slice(0, limit);
-  if (current && !page.some((t) => t.id === current.id)) page.push(current);
+  if (current) {
+    const item = page.find((t) => t.id === current.id);
+    if (item) item.source = current.source;
+    else page.push(current);
+  }
   const log = selected ? events(store, selected, undefined, history + 1) : [];
   const profiles = agents(store.db);
   return {
     profiles,
+    usedProfiles: store.db
+      .prepare("SELECT id FROM agent_profiles WHERE used_by IS NOT NULL")
+      .all()
+      .map(({ id }) => String(id)),
     connections: connectedClients(userId, profiles),
     threads: page,
+    threadCount: Number(store.db.prepare("SELECT COUNT(*) n FROM agent_threads").get()?.n),
     moreThreads: rows.length > limit,
     moreEvents: log.length > history,
     selected,
@@ -108,7 +120,7 @@ function snapshot(store: Notes, raw: unknown, canRun: boolean, userId: string): 
     runtimes: runtimes(store),
     exposures: readExposures(store),
     canConnect: canRun,
-    tickets: tickets(store),
+    tickets: tickets(store, current ? current.ticket : undefined),
     ...getInstructions(store),
   };
 }
@@ -186,7 +198,13 @@ export function POST(request: Request) {
       const { id, before } = checked(z.strictObject({ id: uuidSchema, before: eventId }), value);
       return yes(events(store, id, before, 60));
     }
-    if (action === "threads") return yes(threads(store, 60, checked(z.number().int().nonnegative(), value)));
+    if (action === "threads") {
+      const offset = z.number().int().nonnegative();
+      const page = checked(z.union([offset, z.strictObject({ offset, list: threadFilter })]), value);
+      return yes(
+        typeof page === "number" ? threads(store, 60, page) : threads(store, 60, page.offset, page.list),
+      );
+    }
     let result: unknown = true;
     if (action === "send") result = submit(store, value, canRun);
     else if (action === "decision") {

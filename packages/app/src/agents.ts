@@ -163,6 +163,7 @@ export const statusLabel: Record<AgentStatus, string> = {
   stopped: "Остановлен",
 };
 export const inProgress = (status: AgentStatus) => ["queued", "running", "waiting", "device"].includes(status);
+export type ThreadFilter = { filter: "all" | "active" | "waiting"; query: string };
 export type AgentThread = {
   id: string;
   profile: string;
@@ -179,6 +180,7 @@ export type AgentThread = {
   ticket?: number;
   device?: string;
   unread?: boolean;
+  summary?: { note?: string; account?: string; action?: string; ticketStatus?: string };
 };
 export type AgentEvent = {
   id: number;
@@ -208,7 +210,9 @@ export type DeviceCommand = {
 export type Exposure = { profile: string; note: string; revision: number; name: string };
 export type AgentSnapshot = {
   profiles: AgentProfile[];
+  usedProfiles?: string[];
   threads: AgentThread[];
+  threadCount?: number;
   events: AgentEvent[];
   devices: AgentDevice[];
   runtimes: AgentRuntime[];

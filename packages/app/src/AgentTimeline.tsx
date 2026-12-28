@@ -25,7 +25,7 @@ export function threadTime(at: number) {
 }
 const ticketLabel = (thread: AgentThread, ticket?: Ticket) =>
   thread.status === "done" && thread.ticket
-    ? (ticket && ticketStates[ticket.status]) || "Заявка передана"
+    ? ticketStates[ticket?.status ?? thread.summary?.ticketStatus ?? ""] || "Заявка передана"
     : undefined;
 export function ThreadRow({
   thread,
@@ -41,11 +41,17 @@ export function ThreadRow({
   const c = usePalette();
   const desktop = useDesktop();
   const isMcp = thread.channel === "mcp";
+  const { note, account, action } = thread.summary ?? {};
+  const title = note ? note + " · " + thread.title : thread.title;
+  const activity = inProgress(thread.status) || thread.status === "failed" || isMcp ? action : undefined;
+  const by = [thread.ticket ? "№" + thread.ticket : (thread.preview ? "Проверка · " : "") + thread.name, account]
+    .filter(Boolean)
+    .join(" · ");
   const icon = isMcp
     ? "globe2"
     : thread.channel === "support"
       ? "circle-alert"
-      : thread.source
+      : thread.source || note
         ? "highlighter"
         : "users";
   return (
@@ -53,7 +59,9 @@ export function ThreadRow({
       onPress={press}
       accessibilityRole="button"
       testID={"agent-thread-" + thread.id}
-      accessibilityLabel={thread.title + " · " + (ticketLabel(thread, ticket) ?? statusLabel[thread.status])}
+      accessibilityLabel={[title, ticketLabel(thread, ticket) ?? statusLabel[thread.status], by, activity]
+        .filter(Boolean)
+        .join(" · ")}
       style={({ pressed }) => [
         s.line,
         {
@@ -91,11 +99,18 @@ export function ThreadRow({
             fontWeight: thread.unread ? "600" : "500",
           }}
         >
-          {thread.title}
+          {title}
         </Text>
+        {!!activity && (
+          <Text numberOfLines={1} style={{ color: c.muted, fontSize: 13, lineHeight: 18 }}>
+            {activity}
+          </Text>
+        )}
         <View style={s.wrap}>
           <State value={thread.status} label={ticketLabel(thread, ticket)} />
-          <Hint>{thread.ticket ? "№" + thread.ticket : (thread.preview ? "Проверка · " : "") + thread.name}</Hint>
+          <Text numberOfLines={1} style={{ flexShrink: 1, color: c.muted, fontSize: 13, lineHeight: 18 }}>
+            {by}
+          </Text>
         </View>
       </View>
       <Text style={{ fontSize: 12, lineHeight: 20, color: c.muted }}>{threadTime(thread.updated)}</Text>
@@ -195,7 +210,9 @@ function TimelineEvent({ item, busy, open, decide, undo, notes }: ActionProps & 
         >
           {item.text}
         </Text>
-        <Text style={{ fontSize: 11, color: c.muted, alignSelf: item.kind === "user" ? "flex-end" : "flex-start" }}>
+        <Text
+          style={{ fontSize: 11, color: c.muted, alignSelf: item.kind === "user" ? "flex-end" : "flex-start" }}
+        >
           {time(item.time)}
         </Text>
       </View>
@@ -372,7 +389,10 @@ export function Timeline({
   return (
     <>
       <View
-        style={[s.inline, { paddingHorizontal: 17, paddingVertical: 9, borderBottomWidth: 1, borderColor: c.line }]}
+        style={[
+          s.inline,
+          { paddingHorizontal: 17, paddingVertical: 9, borderBottomWidth: 1, borderColor: c.line },
+        ]}
       >
         <View style={[s.fill, { gap: 3 }]}>
           <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: "600", color: c.text }}>
@@ -428,7 +448,9 @@ export function Timeline({
           <View style={s.inline}>
             <ActivityIndicator size="small" color={c.accent} />
             <Hint>
-              {thread.status === "device" ? "Открой Doompile на выбранном устройстве" : statusLabel[thread.status]}
+              {thread.status === "device"
+                ? "Открой Doompile на выбранном устройстве"
+                : statusLabel[thread.status]}
             </Hint>
           </View>
         )}

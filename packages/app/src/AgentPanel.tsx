@@ -20,6 +20,7 @@ import {
   type AgentProfile,
   type AgentSnapshot,
   type AgentThread,
+  type ThreadFilter,
   type Diagnostic,
 } from "./agents";
 import type { AgentControls } from "./agent-client";
@@ -147,7 +148,13 @@ function Composer({
   const desktop = useDesktop();
   return (
     <View
-      style={{ padding: 13, paddingTop: 10, backgroundColor: c.background, borderTopWidth: 1, borderColor: c.line }}
+      style={{
+        padding: 13,
+        paddingTop: 10,
+        backgroundColor: c.background,
+        borderTopWidth: 1,
+        borderColor: c.line,
+      }}
     >
       <View style={{ backgroundColor: c.surface, borderRadius: 16, borderWidth: 1, borderColor: c.line, gap: 3 }}>
         <Field
@@ -160,7 +167,12 @@ function Composer({
           multiline
           style={{ minHeight: 64, maxHeight: 145, borderWidth: 0, borderRadius: 16 }}
           onKeyPress={(e) => {
-            const k = e.nativeEvent as { key: string; ctrlKey?: boolean; metaKey?: boolean; isComposing?: boolean };
+            const k = e.nativeEvent as {
+              key: string;
+              ctrlKey?: boolean;
+              metaKey?: boolean;
+              isComposing?: boolean;
+            };
             if (
               !disabled &&
               !busy &&
@@ -194,23 +206,30 @@ function visible(p: AgentProfile) {
 }
 function ThreadList({
   data,
+  criteria,
+  update,
   open,
   start,
   more,
 }: {
   data: AgentSnapshot;
+  criteria: ThreadFilter;
+  update: (next: ThreadFilter) => void;
   open: (p: Page) => void;
   start: () => void;
   more: () => void;
 }) {
   const c = usePalette();
-  const [filter, set] = useState<"all" | "active" | "waiting">("all");
-  const [query, search] = useState("");
-  const list = data.threads.filter(
-    (t) =>
-      (filter === "all" || (filter === "active" ? inProgress(t.status) : t.status === "waiting")) &&
-      [t.title, t.name, t.channel, t.ticket].join(" ").toLowerCase().includes(query.toLowerCase().trim()),
-  );
+  const { filter } = criteria;
+  const [query, search] = useState(criteria.query);
+  const set = (next: ThreadFilter["filter"]) => update({ filter: next, query });
+  useEffect(() => {
+    if (query === criteria.query) return;
+    const timer = setTimeout(() => update({ filter, query }), 220);
+    return () => clearTimeout(timer);
+  }, [criteria, query, update]);
+  const list = data.threads;
+  const total = data.threadCount ?? list.length;
   return (
     <ScrollView style={s.fill} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
       {!!data.exposures.length && (
@@ -224,7 +243,7 @@ function ThreadList({
           />
         </Section>
       )}
-      {!data.threads.length && (
+      {!total && (
         <View style={{ gap: 10, paddingTop: 9 }}>
           <View
             style={{
@@ -253,9 +272,9 @@ function ThreadList({
             icon="circle-alert"
             testID="agent-complaint"
             press={() => open({ page: "support" })}
-            last={!!data.threads.length}
+            last={!!total}
           />
-          {!data.threads.length && (
+          {!total && (
             <Line
               label="Настроить агентов"
               detail="ChatGPT, права и инструкции"
@@ -266,10 +285,17 @@ function ThreadList({
           )}
         </Section>
       </View>
-      {!!data.threads.length && (
+      {!!total && (
         <Section title="Диалоги" plain>
-          {data.threads.length > 3 && (
-            <Field label="Найти диалог" placeholder="Поиск по диалогам" value={query} onChangeText={search} />
+          {total > 1 && (
+            <Field
+              testID="agent-thread-search"
+              label="Найти диалог"
+              placeholder="Название, заметка или аккаунт"
+              maxLength={160}
+              value={query}
+              onChangeText={search}
+            />
           )}
           <View style={s.wrap}>
             <Button label="Все" selected={filter === "all"} press={() => set("all")} />
@@ -311,6 +337,8 @@ function Panel({ agents, notes, openNote }: Host) {
   const [page, setPage] = useState<Page>({ page: initial.view });
   const [data, setData] = useState<AgentSnapshot>();
   const [previousThreads, extend] = useState<AgentThread[]>([]);
+  const [criteria, setCriteria] = useState<ThreadFilter>({ filter: "all", query: "" });
+  const list = page.page === "threads" ? criteria : undefined;
   const [previousEvents, more] = useState<AgentEvent[]>([]);
   const [earlier, hasEarlier] = useState(true);
   const [older, hasOlder] = useState(true);
@@ -329,6 +357,11 @@ function Panel({ agents, notes, openNote }: Host) {
   const lock = useRef(false);
   const selected = page.page === "chat" ? page.id : undefined;
   const current = useRef(0);
+  const updateList = useCallback((next: ThreadFilter) => {
+    extend([]);
+    hasOlder(true);
+    setCriteria(next);
+  }, []);
   const returnTo = useRef<Page | undefined>(undefined);
   const go = (next: Page) => {
     if (next.page === "settings" && (page.page === "new" || page.page === "support")) returnTo.current = page;
@@ -364,7 +397,7 @@ function Panel({ agents, notes, openNote }: Host) {
   const load = useCallback(async () => {
     const seq = ++current.current;
     try {
-      const result = await agents.send<AgentSnapshot>("snapshot", { selected });
+      const result = await agents.send<AgentSnapshot>("snapshot", { selected, list });
       if (seq !== current.current) return;
       setData(result);
       disconnected(false);
@@ -372,7 +405,7 @@ function Panel({ agents, notes, openNote }: Host) {
     } catch {
       if (seq === current.current) disconnected(true);
     }
-  }, [agents.send, selected]);
+  }, [agents.send, selected, list]);
   const active = data?.threads.some((t) => inProgress(t.status));
   useEffect(() => {
     if (!agents.online) return;
@@ -429,7 +462,7 @@ function Panel({ agents, notes, openNote }: Host) {
       p.channel === (support ? "support" : "agent") &&
       visible(p) &&
       (!preview || !p.once) &&
-      (!p.once || !view.threads.some((t) => t.profile === p.id && t.version === p.version)),
+      (!p.once || !view.usedProfiles?.includes(p.id)),
   );
   const agent = profiles.find((p) => p.id === profileId) ?? profiles[0];
   const ready = view.runtimes.filter((r) => r.status === "ready");
@@ -574,11 +607,18 @@ function Panel({ agents, notes, openNote }: Host) {
       ) : page.page === "threads" ? (
         <ThreadList
           data={{ ...view, threads: records, moreThreads: view.moreThreads && older }}
+          criteria={criteria}
+          update={updateList}
           open={go}
           start={() => start()}
           more={() =>
             run(async () => {
-              const batch = await agents.send<AgentThread[]>("threads", records.length);
+              const seq = current.current;
+              const batch = await agents.send<AgentThread[]>("threads", {
+                offset: records.length,
+                list: criteria,
+              });
+              if (seq !== current.current) return;
               extend([...previousThreads, ...batch.filter((t) => !records.some((r) => r.id === t.id))]);
               hasOlder(batch.length === 60);
             })
@@ -602,7 +642,10 @@ function Panel({ agents, notes, openNote }: Host) {
               more={view.moreEvents && earlier}
               older={() =>
                 run(async () => {
-                  const items = await agents.send<AgentEvent[]>("older", { id: thread.id, before: history[0]?.id });
+                  const items = await agents.send<AgentEvent[]>("older", {
+                    id: thread.id,
+                    before: history[0]?.id,
+                  });
                   more([...items, ...previousEvents]);
                   hasEarlier(items.length === 60);
                 })
@@ -653,7 +696,9 @@ function Panel({ agents, notes, openNote }: Host) {
                     testID="agent-diagnostic"
                     press={() => include(!attach)}
                     detail={
-                      attach ? "Версия, устройство и синхронизация. Без текста заметок." : "Только текст обращения"
+                      attach
+                        ? "Версия, устройство и синхронизация. Без текста заметок."
+                        : "Только текст обращения"
                     }
                     last
                   />
