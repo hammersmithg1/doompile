@@ -3,8 +3,8 @@
 #import <React/UIView+React.h>
 #import <UIKit/UIKit.h>
 
-// The previous screen stays in the React tree. Move only this layer's one
-// non-flattened child, without snapshots or a JS round trip on every frame.
+// The previous screen stays in the React tree. Only move our own container,
+// without snapshots or a JS round trip on every frame.
 @interface DPBackLayerView : RCTView <UIGestureRecognizerDelegate>
 @property (nonatomic, assign) BOOL swipeEnabled;
 @property (nonatomic, copy) RCTDirectEventBlock onBackSwipe;
@@ -13,6 +13,7 @@
 @implementation DPBackLayerView {
   UIScreenEdgePanGestureRecognizer *_edge;
   UIView *_shade;
+  UIView *_page;
   CGFloat _width;
   BOOL _settling;
   BOOL _reduceMotion;
@@ -35,10 +36,23 @@
     _shade.backgroundColor = UIColor.blackColor;
     _shade.alpha = 0;
     [self addSubview:_shade];
+    // Fabric can recycle the child before this layer leaves the window. A
+    // transform on the child would shift an unrelated view (e.g. a menu)
+    // by a full screen the next time it was mounted.
+    _page = [[UIView alloc] initWithFrame:self.bounds];
+    _page.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self addSubview:_page];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(interrupt:)
                                                  name:UIApplicationWillResignActiveNotification object:nil];
   }
   return self;
+}
+
+- (void)didUpdateReactSubviews
+{
+  for (UIView *child in self.reactSubviews) {
+    if (child.superview != _page) [_page addSubview:child];
+  }
 }
 
 - (void)resetTransition
@@ -46,12 +60,11 @@
   ++_generation;
   _width = 0;
   _settling = NO;
-  UIView *page = self.reactSubviews.firstObject;
-  [page.layer removeAllAnimations];
-  page.transform = CGAffineTransformIdentity;
-  page.alpha = 1;
-  page.layer.shadowOpacity = 0;
-  page.layer.shadowPath = nil;
+  [_page.layer removeAllAnimations];
+  _page.transform = CGAffineTransformIdentity;
+  _page.alpha = 1;
+  _page.layer.shadowOpacity = 0;
+  _page.layer.shadowPath = nil;
   [_shade.layer removeAllAnimations];
   _shade.alpha = 0;
 }
@@ -113,11 +126,10 @@
 
 - (void)showProgress:(CGFloat)progress
 {
-  UIView *page = self.reactSubviews.firstObject;
   if (_reduceMotion) {
-    page.alpha = 1 - progress;
+    _page.alpha = 1 - progress;
   } else {
-    page.transform = CGAffineTransformMakeTranslation(progress * _width, 0);
+    _page.transform = CGAffineTransformMakeTranslation(progress * _width, 0);
     _shade.alpha = (1 - progress) * 0.13;
   }
 }
@@ -128,7 +140,7 @@
     _width = self.bounds.size.width;
     _reduceMotion = UIAccessibilityIsReduceMotionEnabled();
     if (!_reduceMotion) {
-      CALayer *layer = self.reactSubviews.firstObject.layer;
+      CALayer *layer = _page.layer;
       layer.shadowPath = [UIBezierPath bezierPathWithRect:self.bounds].CGPath;
       layer.shadowOffset = CGSizeMake(-3, 0);
       layer.shadowRadius = 9;
