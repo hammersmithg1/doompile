@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
-import { hint, Icon, webA11y } from "./Ui";
+import { Text, View } from "react-native";
+import { Pressable, pointerStyle, hint, Icon, webA11y } from "./Ui";
 import { useDragSurface } from "./DragSurface";
 import { libraryOutline } from "./library";
 import { NoteActions, type NoteCommands } from "./NoteActions";
@@ -97,7 +97,7 @@ export function useNoteRows({
         testID={"tree-" + section + "-" + note.id}
         style={{ opacity: source && active?.moving ? .46 : 1 }}>
         <NoteActions note={note} colors={colors} commands={commands} open={() => select(note.id)}
-          drag={commands.place ? surface.drag(note.id, title(note)) : undefined}>
+          drag={commands.place ? surface.drag(note.id, title(note), key) : undefined}>
           {(control, canTap) => (
             <View style={{ flexDirection: "row", alignItems: "center", borderRadius: 9, backgroundColor, paddingLeft: indent }}>
               {desktop && disclosure(canTap)}
@@ -113,6 +113,7 @@ export function useNoteRows({
                   flexDirection: "row", flex: 1, minWidth: 0, alignItems: "center", gap: desktop ? 7 : 12,
                   minHeight: desktop ? 34 : 48, paddingVertical: 6, paddingRight: desktop ? 6 : 0,
                   opacity: pressed && !source ? .55 : 1,
+                  ...(desktop && commands.place && pointerStyle(source && active?.moving ? "grabbing" : "grab")),
                 })}
               >
                 <Icon name={note.person ? "user" : branch ? "folder" : note.task ? "circle-check" :

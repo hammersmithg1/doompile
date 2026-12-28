@@ -319,7 +319,10 @@ async function mediaAssets(db, owner) {
       asset.size <= 0 ||
       asset.size > 512 * 1024 * 1024 ||
       (asset.mimeType?.startsWith("image/") && asset.size > 4 * 1024 * 1024) ||
+      (asset.mimeType === "application/octet-stream" &&
+        asset.size > 16 * 1024 * 1024) ||
       ![
+        "application/octet-stream",
         "image/jpeg",
         "image/png",
         "audio/mp4",
@@ -332,7 +335,7 @@ async function mediaAssets(db, owner) {
       !["filesystem", "s3"].includes(asset.storage) ||
       !Number.isFinite(Date.parse(asset.createdAt))
     )
-      throw new Error("Backup contains invalid audio metadata.");
+      throw new Error("Backup contains invalid media metadata.");
     await object(asset, owner);
   }
 }

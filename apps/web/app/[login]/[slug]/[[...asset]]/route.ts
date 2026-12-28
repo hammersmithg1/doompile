@@ -43,10 +43,16 @@ export async function GET(request: Request, context: Context) {
     } else if (
       entry.kind === "note" &&
       asset.length === 2 &&
-      asset[0] === "media" &&
-      attachments(entry.note.content).has(asset[1])
+      asset[0] === "media"
     ) {
-      response = await media(entry.owner).response(asset[1], request);
+      const attachment = attachments(entry.note.content).get(asset[1]);
+      if (!attachment || !media(entry.owner).has(asset[1], attachment.type))
+        throw new RequestError("", 404);
+      response = await media(entry.owner).response(
+        asset[1],
+        request,
+        attachment.name,
+      );
     } else throw new RequestError("", 404);
   } catch (error) {
     const status =

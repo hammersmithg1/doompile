@@ -94,7 +94,12 @@ isolated('Escape from the real draft iframe leaves the text in Daily without cre
   await page.getByTestId('expand-draft').click();
   const frame = editorFrame(page);
   await noteEditor(page).focus();
-  await frame.locator('[data-editor-action=insert]').click();
+  if (await frame.locator("html").getAttribute("data-desktop") === "true") {
+    await noteEditor(page).locator("p").last().hover();
+    await frame.getByRole("button", { name: "Добавить блок", exact: true }).click();
+  } else {
+    await frame.locator('[data-editor-action=insert]').click();
+  }
   await expect(frame.locator('#block-menu')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(frame.locator('#block-menu')).toBeHidden();

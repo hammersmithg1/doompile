@@ -13,7 +13,6 @@ import {
   Keyboard,
   PanResponder,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -22,7 +21,7 @@ import {
 } from "react-native";
 import type { AppPage } from "./navigation";
 import type { AppColors } from "./theme";
-import { Icon, haptic, webA11y } from "./Ui";
+import { Pressable, Icon, haptic, webA11y } from "./Ui";
 import { useReducedMotion } from "./useReducedMotion";
 
 export interface MobileNavigationProps {

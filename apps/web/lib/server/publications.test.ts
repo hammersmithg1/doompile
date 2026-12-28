@@ -76,13 +76,14 @@ function save(
   text: string,
   extra: Note["content"]["content"] = [],
   trash = false,
+  attrs?: Note["content"]["attrs"],
 ) {
   const note = {
     ...previous,
     title,
     content: {
       type: "doc",
-      attrs: trash ? { trashedAt: new Date().toISOString() } : undefined,
+      attrs: trash ? { trashedAt: new Date().toISOString() } : attrs,
       content: [
         {
           type: "paragraph",
@@ -147,10 +148,46 @@ test("the public pointer selects an exact snapshot, isolates media, tracks chang
         }),
       );
     }
-    const a = save(user.id, newNote(), "Кофе / 2026", "<script>test</script>", [
-      { type: "photo", attrs: { photoId: photo, caption: '" onerror="bad' } },
-      { type: "paragraph", attrs: { private: "never publish attrs" } },
-    ]);
+    const file = randomUUID(),
+      comment = randomUUID();
+    const bytes = "Only this snapshot";
+    for (const fileId of [file, comment]) {
+      await media(user.id).upload(
+        fileId,
+        new Request(origin, {
+          method: "PUT",
+          body: bytes,
+          headers: { "Content-Type": "application/octet-stream" },
+        }),
+      );
+    }
+    const a = save(
+      user.id,
+      newNote(),
+      "Кофе / 2026",
+      "<script>test</script>",
+      [
+        { type: "photo", attrs: { photoId: photo, caption: '" onerror="bad' } },
+        {
+          type: "attachment",
+          attrs: { fileId: file, name: "План & смета.txt", size: bytes.length },
+        },
+        { type: "paragraph", attrs: { private: "never publish attrs" } },
+      ],
+      false,
+      {
+        activity: [
+          {
+            id: randomUUID(),
+            at: new Date().toISOString(),
+            kind: "comment",
+            author: "me",
+            text: "private-discussion",
+            files: [{ fileId: comment, name: "memo.txt", size: bytes.length }],
+          },
+        ],
+      },
+    );
     const ctx = share(a.id);
     const first: ShareStatus = await data(status(request(token), ctx));
     assert.equal(first.suggested, "кофе-2026");
@@ -190,8 +227,32 @@ test("the public pointer selects an exact snapshot, isolates media, tracks chang
     const html = await page.text();
     assert.match(html, /<strong>&lt;script&gt;test&lt;\/script&gt;<\/strong>/);
     assert.doesNotMatch(html, /<script>|" onerror="|never publish attrs/);
-    for (const value of [user.email, user.id, a.id, privatePhoto])
+    for (const value of [
+      user.email,
+      user.id,
+      a.id,
+      privatePhoto,
+      comment,
+      "private-discussion",
+      "memo.txt",
+    ])
       assert.ok(!html.includes(value));
+    assert.match(html, /План &amp; смета.txt/);
+    const attachment = await open(first.login, first.suggested, "media", file);
+    assert.equal(await attachment.text(), bytes);
+    assert.match(
+      attachment.headers.get("content-disposition")!,
+      /^attachment;/,
+    );
+    assert.ok(
+      attachment.headers
+        .get("content-disposition")!
+        .endsWith(encodeURIComponent("План & смета.txt")),
+    );
+    assert.equal(
+      (await open(first.login, first.suggested, "media", comment)).status,
+      404,
+    );
     assert.equal(
       (await open(first.login, first.suggested, "media", photo)).status,
       200,
@@ -219,6 +280,10 @@ test("the public pointer selects an exact snapshot, isolates media, tracks chang
     );
     assert.equal(
       (await open(first.login, first.suggested, "media", photo)).status,
+      404,
+    );
+    assert.equal(
+      (await open(first.login, first.suggested, "media", file)).status,
       404,
     );
     const old = await data(

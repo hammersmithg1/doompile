@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { isolated as test } from "./isolated";
-import { editorFrame, enterParagraph, noteEditor } from "./editor-helpers";
+import { editorFrame, editorHistory, enterParagraph, noteEditor } from "./editor-helpers";
 import type { Note } from "../../../packages/app/src/model";
 
 test("People share aliases across assignments, note fields and editable @mentions", async ({ page }, info) => {
@@ -70,10 +70,10 @@ test("People share aliases across assignments, note fields and editable @mention
   const link = editor.locator('a[title="Упоминание"]');
   await expect(link).toHaveText("@" + name);
   await expect(link).toHaveAttribute("href", new URL(page.url()).origin + "/notes/" + person.id);
-  await frame.locator('[data-editor-action="undo"]').click();
+  await editorHistory(page, "undo");
   await expect(link).toHaveCount(0);
   await expect(editor).toContainText("@" + alias);
-  await frame.locator('[data-editor-action="redo"]').click();
+  await editorHistory(page, "redo");
   await expect(link).toHaveText("@" + name);
 
   await id("note-add").click();

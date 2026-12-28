@@ -25,14 +25,22 @@ const select =
 const hidden = () => new RequestError("Публикация недоступна.", 404);
 
 export function attachments(document: JSONContent) {
-  const result = new Map<string, "image" | "audio">();
+  // Only visible nodes in this snapshot grant access. In particular the
+  // separate discussion, including its uploaded files, lives in doc.attrs.
+  const result = new Map<
+    string,
+    { type: "image" | "audio" | "file"; name?: string }
+  >();
   const visit = (node: JSONContent) => {
-    if (node.type === "photo") result.set(node.attrs!.photoId, "image");
+    if (node.type === "photo")
+      result.set(node.attrs!.photoId, { type: "image" });
+    if (node.type === "attachment")
+      result.set(node.attrs!.fileId, { type: "file", name: node.attrs!.name });
     if (
       (node.type === "audio" || node.type === "meeting") &&
       node.attrs?.audioId
     )
-      result.set(node.attrs.audioId, "audio");
+      result.set(node.attrs.audioId, { type: "audio" });
     node.content?.forEach(visit);
   };
   visit(document);
@@ -158,10 +166,10 @@ export function setPublication(
         "Заметка изменилась. Дождись синхронизации и выбери версию заново.",
         409,
       );
-    for (const [asset, type] of attachments(version.note.content))
+    for (const [asset, { type }] of attachments(version.note.content))
       if (!media(user).has(asset, type))
         throw new RequestError(
-          "Дождись загрузки фотографий и аудио этой версии.",
+          "Дождись загрузки всех вложений этой версии.",
           409,
         );
   }

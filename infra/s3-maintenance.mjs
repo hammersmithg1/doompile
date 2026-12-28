@@ -2,10 +2,13 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  AbortMultipartUploadCommand,
   CopyObjectCommand,
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
+  ListMultipartUploadsCommand,
 } from "@aws-sdk/client-s3";
 import { copySource, objectTarget } from "./s3-target.mjs";
 
@@ -30,11 +33,67 @@ export async function* listObjects(client, bucket, prefix = "") {
         key: object.Key.slice(prefix.length),
         size: object.Size,
         etag: object.ETag,
+        modified: object.LastModified,
       };
     }
     token = page.IsTruncated ? page.NextContinuationToken : undefined;
     if (page.IsTruncated && !token) throw new Error("Incomplete S3 listing.");
   } while (token);
+}
+
+// A terminated worker or a client disappearing between requests may leave
+// an open multipart upload. Only sweep temporary keys owned by this instance.
+// Neither live objects nor backup content can match this exact namespace.
+export async function expireIncoming(client) {
+  const Bucket = process.env.DOOMPILE_S3_BUCKET;
+  const prefix = process.env.DOOMPILE_S3_BUCKET_PREFIX || "doompile";
+  if (!Bucket || !/^[a-z][a-z0-9-]{0,24}$/.test(prefix))
+    throw new Error("Missing storage prefix.");
+  const Prefix = prefix + "/incoming/";
+  const temporary =
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/[a-f0-9]{64}$/;
+  const cutoff = Date.now() - 48 * 60 * 60 * 1000;
+  let KeyMarker, UploadIdMarker;
+  do {
+    const page = await client.send(
+      new ListMultipartUploadsCommand({
+        Bucket,
+        Prefix,
+        KeyMarker,
+        UploadIdMarker,
+      }),
+    );
+    for (const { Key, UploadId, Initiated } of page.Uploads ?? []) {
+      if (
+        Key?.startsWith(Prefix) &&
+        temporary.test(Key.slice(Prefix.length)) &&
+        UploadId &&
+        Initiated?.getTime() < cutoff
+      )
+        await client.send(
+          new AbortMultipartUploadCommand({ Bucket, Key, UploadId }),
+        );
+    }
+    if (!page.IsTruncated) break;
+    if (
+      !page.NextKeyMarker ||
+      (page.NextKeyMarker === KeyMarker &&
+        page.NextUploadIdMarker === UploadIdMarker)
+    )
+      throw new Error("Incomplete multipart listing.");
+    KeyMarker = page.NextKeyMarker;
+    UploadIdMarker = page.NextUploadIdMarker;
+  } while (true);
+  for await (const { key, modified, etag } of listObjects(
+    client,
+    Bucket,
+    Prefix,
+  )) {
+    if (temporary.test(key) && modified?.getTime() < cutoff && etag)
+      await client.send(
+        new DeleteObjectCommand({ Bucket, Key: Prefix + key, IfMatch: etag }),
+      );
+  }
 }
 
 export async function verifyBytes(body, key, size) {

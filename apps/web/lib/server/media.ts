@@ -1,15 +1,28 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { objectResponse, storeObject, type StoredObject } from "./objects";
+import {
+  asDownload,
+  objectResponse,
+  storeObject,
+  type StoredObject,
+} from "./objects";
 import { dataDirectory } from "./identity";
 import { RequestError } from "./http";
 import { noteID } from "./notes";
+import type { Pending } from "./upload-parts";
+
+import {
+  fileMime,
+  maxFileBytes,
+  maxPhotoBytes,
+} from "../../../../packages/editor/src/attachments";
 
 export const maxAudioBytes = 512 * 1024 * 1024;
-export const maxImageBytes = 4 * 1024 * 1024;
+export const maxImageBytes = maxPhotoBytes;
 export type MediaAsset = Omit<StoredObject, "storage" | "bucket">;
 const mimeAliases: Record<string, string> = {
+  [fileMime]: fileMime,
   "image/jpeg": "image/jpeg",
   "image/png": "image/png",
   "audio/mp4": "audio/mp4",
@@ -25,6 +38,7 @@ const mimeAliases: Record<string, string> = {
   "audio/mp3": "audio/mpeg",
 };
 const extensions: Record<string, string> = {
+  [fileMime]: "bin",
   "image/jpeg": "jpg",
   "image/png": "png",
   "audio/mp4": "m4a",
@@ -43,6 +57,7 @@ export function mediaMimeType(value: string | null): string {
   return mimeType;
 }
 function mediaSignature(bytes: Buffer, mimeType: string): boolean {
+  if (mimeType === fileMime) return bytes.length > 0;
   if (mimeType === "image/jpeg")
     return (
       bytes.length >= 12 &&
@@ -107,14 +122,35 @@ export class MediaAssets {
       .get(id) as { payload: string } | undefined;
     return row ? (JSON.parse(row.payload) as StoredObject) : null;
   }
-  async upload(id: string, request: Request): Promise<MediaAsset> {
+  attachment(fileId: string, name: string) {
+    const asset = this.get(fileId);
+    if (
+      !asset ||
+      ![fileMime, "image/jpeg", "image/png"].includes(asset.mimeType)
+    )
+      throw new RequestError("Вложение не найдено.", 404);
+    return {
+      fileId,
+      name,
+      size: asset.size,
+      ...(asset.mimeType !== fileMime && { photo: true }),
+    };
+  }
+  async upload(id: string, request: Request): Promise<MediaAsset | Pending> {
     if (!noteID.test(id)) throw new RequestError("Некорректный адрес файла.");
     const mimeType = mediaMimeType(request.headers.get("content-type"));
-    const limit = mimeType.startsWith("image/") ? maxImageBytes : maxAudioBytes;
+    const limit =
+      mimeType === fileMime
+        ? maxFileBytes
+        : mimeType.startsWith("image/")
+          ? maxImageBytes
+          : maxAudioBytes;
     const tooLarge =
-      limit === maxImageBytes
-        ? "Фотография больше 4 МБ."
-        : "Запись больше 512 МБ. Она остаётся на устройстве.";
+      mimeType === fileMime
+        ? "Файл больше 16 МБ."
+        : limit === maxImageBytes
+          ? "Фотография больше 4 МБ."
+          : "Запись больше 512 МБ. Она остаётся на устройстве.";
     const metadata = await storeObject(
       this.directory,
       this.userId,
@@ -128,6 +164,7 @@ export class MediaAssets {
         previous: this.get(id),
       },
     );
+    if ("uploadId" in metadata) return metadata;
     this.db
       .prepare("INSERT OR IGNORE INTO audio_assets(id,payload) VALUES (?,?)")
       .run(id, JSON.stringify(metadata));
@@ -143,10 +180,17 @@ export class MediaAssets {
       );
     return publicAsset(saved);
   }
-  has(id: string, type: "audio" | "image") {
-    return this.get(id)?.mimeType.startsWith(type + "/") ?? false;
+  has(id: string, type: "audio" | "image" | "file") {
+    const asset = this.get(id);
+    return type === "file"
+      ? asset?.mimeType === fileMime
+      : (asset?.mimeType.startsWith(type + "/") ?? false);
   }
-  async response(id: string, request: Request): Promise<Response> {
+  async response(
+    id: string,
+    request: Request,
+    name?: string,
+  ): Promise<Response> {
     const asset = this.get(id);
     if (!asset) throw new RequestError("Файл не найден.", 404);
     return objectResponse(
@@ -154,7 +198,9 @@ export class MediaAssets {
       this.userId,
       asset,
       request,
-      `inline; filename="${asset.id}.${extensions[asset.mimeType]}"`,
+      asset.mimeType === fileMime
+        ? asDownload(name ?? asset.id + ".bin")
+        : `inline; filename="${asset.id}.${extensions[asset.mimeType]}"`,
     );
   }
   close() {

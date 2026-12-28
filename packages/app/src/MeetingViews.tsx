@@ -4,7 +4,7 @@ import { useDismissSwipe } from "./SwipeActions";
 import { LinkChoices } from "./LinkChoices";
 import { documentLinks, webLink } from "../../editor/src/external-links";
 import { calendarNote } from "./calendar-events";
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Keyboard, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Action, DialogActions, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import {
   allDay,
@@ -29,7 +29,7 @@ import { dayLabel, type OpenSource } from "./library";
 import type { Note } from "./model";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
-import { Icon, IconButton, useDesktop, webA11y } from "./Ui";
+import { Pressable, Icon, IconButton, useDesktop, webA11y } from "./Ui";
 
 function formattedTime(raw: string) {
   const digits = raw.trim().replace(/[.,]/g, ":");

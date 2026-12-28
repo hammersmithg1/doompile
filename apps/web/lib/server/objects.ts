@@ -18,6 +18,7 @@ import {
   storageClient,
 } from "../../../../infra/s3-target.mjs";
 import { RequestError } from "./http";
+import { partRange, uploadPart, type Pending } from "./upload-parts";
 import { parseByteRange } from "./range";
 
 export type StoredObject = {
@@ -170,7 +171,7 @@ export async function storeObject(
     valid?: (prefix: Buffer) => boolean;
     previous?: StoredObject | null;
   },
-): Promise<StoredObject> {
+): Promise<StoredObject | Pending> {
   const declared = request.headers.get("content-length");
   if (
     declared !== null &&
@@ -178,9 +179,6 @@ export async function storeObject(
   )
     throw new RequestError("Некорректный размер файла.");
   if (Number(declared) > limit) throw new RequestError(tooLarge, 413);
-  const reader = request.body?.getReader();
-  if (!reader && (valid || declared === null))
-    throw new RequestError("Файл пуст.");
   const filesystem = previous
     ? previous.storage === "filesystem"
     : process.env.DOOMPILE_STORAGE === "filesystem" ||
@@ -188,6 +186,62 @@ export async function storeObject(
         !process.env.DOOMPILE_S3_BUCKET &&
         process.env.DOOMPILE_STORAGE !== "s3");
   const bucket = filesystem ? null : accountBucket(userId);
+  const verify = (size: number, prefix: Buffer, sha256: string) => {
+    if (!size && valid) throw new RequestError("Файл пуст.");
+    if (valid && !valid(prefix))
+      throw new RequestError("Файл не соответствует формату файла.", 415);
+    if (
+      previous &&
+      (previous.sha256 !== sha256 ||
+        previous.size !== size ||
+        previous.mimeType !== mimeType)
+    )
+      throw new RequestError(
+        "Этот файл уже сохранён с другим содержимым.",
+        409,
+      );
+  };
+  const saved = (size: number, sha256: string): StoredObject =>
+    previous ?? {
+      id,
+      size,
+      mimeType,
+      sha256,
+      createdAt: new Date().toISOString(),
+      storage: filesystem ? "filesystem" : "s3",
+      bucket,
+    };
+  if (request.method === "POST") {
+    const range = partRange(request, limit, tooLarge);
+    // Older and local servers accept a single PUT. Never treat a partial
+    // request as a standalone file, even if a client retries out of order.
+    if (!bucket || !process.env.DOOMPILE_S3_BUCKET)
+      throw new RequestError("Загрузи файл целиком.", 405);
+    const client = s3Client();
+    try {
+      const part = await uploadPart(
+        client,
+        bucket,
+        id,
+        request,
+        range,
+        mimeType,
+        !!valid,
+        verify,
+      );
+      return "uploadId" in part ? part : saved(part.size, part.sha256);
+    } finally {
+      client.destroy();
+    }
+  }
+  if (
+    request.headers.has("content-range") ||
+    request.headers.has("X-Doompile-Upload-ID")
+  )
+    throw new RequestError("Неполный файл.");
+  const reader = request.body?.getReader();
+  if (!reader && (valid || declared === null))
+    throw new RequestError("Файл пуст.");
   let size = 0,
     sha256 = "";
   async function* checked() {
@@ -204,37 +258,15 @@ export async function storeObject(
       digest.update(value);
       yield Buffer.from(value.buffer, value.byteOffset, value.byteLength);
     }
-    if (!size && valid) throw new RequestError("Файл пуст.");
     if (declared !== null && Number(declared) !== size)
       throw new RequestError("Файл получен не полностью.");
-    if (valid && !valid(prefix))
-      throw new RequestError("Файл не соответствует формату файла.", 415);
     sha256 = digest.digest("hex");
-    if (
-      previous &&
-      (previous.sha256 !== sha256 ||
-        previous.size !== size ||
-        previous.mimeType !== mimeType)
-    )
-      throw new RequestError(
-        "Этот файл уже сохранён с другим содержимым.",
-        409,
-      );
+    verify(size, prefix, sha256);
   }
   try {
     if (bucket) await s3Write(bucket, checked(), () => sha256, mimeType);
     else await localWrite(directory, checked(), () => sha256);
-    return (
-      previous ?? {
-        id,
-        size,
-        mimeType,
-        sha256,
-        createdAt: new Date().toISOString(),
-        storage: filesystem ? "filesystem" : "s3",
-        bucket,
-      }
-    );
+    return saved(size, sha256);
   } finally {
     await reader?.cancel().catch(() => {});
     reader?.releaseLock();

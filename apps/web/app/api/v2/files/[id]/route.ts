@@ -17,9 +17,14 @@ export function GET(request: Request, context: Context) {
 export const HEAD = GET;
 
 export function PUT(request: Request, context: Context) {
-  return api(request, async (user) =>
-    Response.json({
-      item: await files(user.id).upload((await context.params).id, request),
-    }),
-  );
+  return api(request, async (user) => {
+    const item = await files(user.id).upload(
+      (await context.params).id,
+      request,
+    );
+    return "uploadId" in item
+      ? Response.json(item, { status: 202 })
+      : Response.json({ item });
+  });
 }
+export const POST = PUT;

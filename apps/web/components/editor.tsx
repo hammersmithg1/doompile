@@ -187,6 +187,7 @@ export function RichEditor({
         content={document.openingContent}
         dark={dark}
         continuing={autoFocus}
+        hasParent={!!mediaState?.noteContext?.parent}
         revealPath={mediaState?.reveal?.path}
         recordingId={mediaState?.recording?.meetingId}
         photos={mediaState?.photos}

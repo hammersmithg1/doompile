@@ -7,7 +7,7 @@ import { mediaBlockId } from './media';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
 export { maxIndent } from './content';
-export const blockTypes = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'bulletList', 'orderedList', 'taskList', 'meeting', 'audio', 'meetingLink', 'noteLink', 'photo'];
+export const blockTypes = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'bulletList', 'orderedList', 'taskList', 'meeting', 'audio', 'meetingLink', 'noteLink', 'photo', 'attachment'];
 type Preview = { pos: number; offset: number } | null;
 const previewKey = new PluginKey<Preview>('blockSwipePreview');
 
@@ -142,8 +142,28 @@ export function fitsDocumentTree(doc: DocumentNode): boolean {
   return visit(doc, 0);
 }
 
+// Use the very document being decorated. During a split editor.state may
+// still be one transaction behind. Inbox messages follow the Daily body.
+function writingHint(doc: DocumentNode, label?: string | false): Decoration | undefined {
+  if (label === false) return;
+  let end = doc.content.size;
+  for (let i = doc.childCount - 1; i >= 0; i--) {
+    const node = doc.child(i);
+    const start = end - node.nodeSize;
+    if (doc.attrs.dailyDate && node.attrs.captureId) {
+      end = start;
+      continue;
+    }
+    if (!node.isTextblock || node.content.size || node.attrs.captureId) return;
+    const title = i === 0 && node.type.name === 'heading' && node.attrs.level === 1;
+    return Decoration.node(start, end, {
+      class: 'is-empty', 'data-placeholder': label ?? (title ? 'Начни с мысли…' : 'Текст или / для команд'),
+    });
+  }
+}
+
 export const inboxHint = 'Удалить сообщение можно в инбоксе дня.';
-export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?: () => void }>({
+export const BlockDocument = Extension.create<{ writingHint?: string | false; onLimit?: () => void; onProtect?: () => void }>({
   name: 'blockDocument',
   priority: 1100,
   addProseMirrorPlugins() {
@@ -156,6 +176,7 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?
         state.doc.descendants((node, pos) => {
           if (node.type.name !== 'taskItem') return;
           let id = node.attrs.taskId;
+          if (node.attrs.checkOnly && !id) return;
           if (!id || seen.has(id)) {
             id = mediaBlockId();
             tr.setNodeMarkup(pos, undefined, { ...node.attrs, taskId: id });
@@ -200,6 +221,8 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?
           const preview = previewKey.getState(state);
           const node = preview && state.doc.nodeAt(preview.pos);
           const decorations: Decoration[] = [];
+          const hint = writingHint(state.doc, this.options.writingHint);
+          if (hint) decorations.push(hint);
           if (state.doc.attrs.dailyDate) state.doc.forEach((block, pos) => {
             if (block.type.name === 'paragraph' && block.attrs.captureId)
               decorations.push(Decoration.node(pos, pos + block.nodeSize, {
@@ -230,12 +253,17 @@ export const BlockDocument = Extension.create<{ onLimit?: () => void; onProtect?
         capturedAt: { default: null, rendered: false, keepOnSplit: false },
       } },
       { types: ['taskItem'], attributes: {
+        // Existing JSON is normalized on entry. New checkboxes from the
+        // toolbar, typed [] or a pasted list are local by default. Enter
+        // inherits only the kind, never the ID, state, deadline or priority.
+        checkOnly: { default: true, rendered: false, keepOnSplit: true, parseHTML: () => true },
         taskId: { default: null, rendered: false, keepOnSplit: false },
         dueDate: { default: null, rendered: false, keepOnSplit: false },
         priority: { default: false, rendered: false, keepOnSplit: false },
         inProgress: { default: false, rendered: false, keepOnSplit: false },
       } },
       { types: ['taskList'], attributes: {
+        board: { default: null, rendered: false, keepOnSplit: false },
         dailyTasks: { default: false, rendered: false, keepOnSplit: false },
       } },
       {

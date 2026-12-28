@@ -15,7 +15,7 @@ CASES = {
     ('ios', 'daily'): ['testDailyPreview', 'testDailyComposerPreview'],
     ('ios', 'both'): ['testDailyPreview', 'testEditorPreview'],
     ('ios', 'editor'): ['testEditorPreview', 'testMessageBoundaryPreview'],
-    ('ios', 'keyboard'): ['testKeyboardCommandsPreview'],
+    ('ios', 'keyboard'): ['testKeyboardCommandsPreview', 'testChecklistAfterRelaunchPreview'],
     ('ios', 'gestures'): ['testBlockGesturesPreview', 'testInboxSwipesPreview'],
     ('ios', 'history'): ['testHistoryPreview'],
     ('ios', 'navigation'): ['testNavigationPreview'],
@@ -24,6 +24,7 @@ CASES = {
     ('ios', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
     ('ios', 'agenda'): ['testAgendaPreview', 'testPlanActionsPreview'],
     ('ios', 'library'): ['testLibraryPreview', 'testOutlinePreview'],
+    ('ios', 'tickets'): ['testTicketPreview'],
     ('ios', 'organize'): ['testTreeDragPreview', 'testBoardPreview'],
     ('ios', 'integrations'): ['testCalendarPreview', 'testPeoplePreview'],
     ('ios', 'links'): ['testLinksPreview'],
@@ -41,6 +42,7 @@ CASES = {
     ('macos', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],
     ('macos', 'agenda'): ['testAgendaPreview', 'testPlanActionsPreview'],
     ('macos', 'library'): ['testLibraryPreview', 'testOutlinePreview', 'testWindowResizePreview'],
+    ('macos', 'tickets'): ['testTicketPreview'],
     ('macos', 'organize'): ['testTreeDragPreview', 'testBoardPreview'],
     ('macos', 'integrations'): ['testCalendarPreview', 'testPeoplePreview'],
     ('macos', 'links'): ['testLinksPreview'],
@@ -228,7 +230,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
                 result = self.check_options(platform, platform, scenario)
                 self.assertEqual(result.returncode, 0, result.stderr)
         for platform in ('ios', 'macos'):
-            for scenario in ('daily', 'both', 'meeting', 'context', 'agenda', 'library', 'organize', 'integrations', 'links', 'photo'):
+            for scenario in ('daily', 'both', 'meeting', 'context', 'agenda', 'library', 'organize', 'tickets', 'integrations', 'links', 'photo'):
                 with self.subTest(requested='both', platform=platform, scenario=scenario):
                     result = self.check_options('both', platform, scenario)
                     self.assertEqual(result.returncode, 0, result.stderr)

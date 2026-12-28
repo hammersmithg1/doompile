@@ -249,6 +249,7 @@ export class Files {
         previous: previous?.asset && JSON.parse(previous.asset),
       },
     );
+    if ("uploadId" in asset) return asset;
     return this.write(() => {
       const existing = this.find(fileId);
       if (existing) {

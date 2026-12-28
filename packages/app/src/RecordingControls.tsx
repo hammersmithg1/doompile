@@ -3,14 +3,13 @@ import {
   Animated,
   Keyboard,
   Platform,
-  Pressable,
   StyleSheet,
   useWindowDimensions,
   Text,
   View,
 } from "react-native";
 import type { AppColors } from "./theme";
-import { haptic, hint, Icon, IconButton, useDesktop, webA11y } from "./Ui";
+import { Pressable, haptic, hint, Icon, IconButton, useDesktop, webA11y } from "./Ui";
 import { audioTime } from "./recording-types";
 import { minimumVoiceDuration, type RecordingController, type RecordingSnapshot } from "./recordings";
 import { Action, Sheet } from "./Controls";

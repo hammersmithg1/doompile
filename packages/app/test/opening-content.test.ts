@@ -7,6 +7,18 @@ import { documentText } from "../../editor/src/content";
 const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
 const day = (content: JSONContent[]) => ({ type: "doc", content });
 
+test("the loading backdrop stops at a board or file instead of reflowing the text around it", () => {
+  for (const block of [
+    { type: "taskList", attrs: { board: true }, content: [{ type: "taskItem", content: [paragraph("Строка")] }] },
+    { type: "attachment" },
+  ]) {
+    const doc = day([paragraph("Название"), block, paragraph("Продолжение")]);
+    assert.deepEqual(openingBlocks(doc, false).blocks.map(documentText), ["Название"]);
+    assert.deepEqual(openingBlocks(doc, true).blocks.map(documentText), ["Продолжение"]);
+    assert.equal(doc.content.length, 3);
+  }
+});
+
 test("a swipe or link to a single photo starts at the top, a filed message at the bottom", () => {
   const picture = { type: "photo", attrs: { photoId: "image", captureId: "saved" } };
   const blank = { type: "paragraph" };

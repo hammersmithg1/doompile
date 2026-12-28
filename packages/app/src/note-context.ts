@@ -1,4 +1,6 @@
-import type { NoteContext, PropertyRow, RelatedRow } from "../../editor/src/note-context";
+import { activity } from "./activity";
+import { documentText } from "./model";
+import type { InlineDetails, NoteContext, PropertyRow, RelatedRow } from "../../editor/src/note-context";
 import { mentionId, mentionTitle } from "../../editor/src/note-context";
 import { noteParentId } from "./daily";
 import { dayLabel, propertyText, sourceLabel, taskOrder, type IndexedNote, type Task } from "./library";
@@ -10,8 +12,23 @@ import { noteProperties } from "./properties";
 export function noteRelations({ rows, tasks }: { rows: IndexedNote[]; tasks: Task[] }, origin?: string) {
   const notes = new Map(rows.map(({ note }) => [note.id, note]));
   const pages = new Map<string, Task>();
+  const inlinePages = new Map<string, Task[]>();
+  const subtasks = new Map<string, Task[]>();
   const incoming = new Map<string, Map<string, string[]>>();
-  for (const task of tasks) if (task.pageId) pages.set(task.pageId, task);
+  for (const task of tasks) {
+    if (task.pageId) pages.set(task.pageId, task);
+    if (task.path && task.taskId && task.pageId) {
+      const group = inlinePages.get(task.noteId) ?? [];
+      group.push(task);
+      inlinePages.set(task.noteId, group);
+    }
+    const parent = task.path ? task.noteId : notes.get(task.noteId)?.content.attrs?.parentId;
+    if (parent && (task.taskId || task.pageId)) {
+      const group = subtasks.get(parent) ?? [];
+      group.push(task);
+      subtasks.set(parent, group);
+    }
+  }
   for (const { note, mentions } of rows) {
     const link = (target: string, reason?: string) => {
       if (target === note.id || !notes.has(target)) return;
@@ -30,7 +47,7 @@ export function noteRelations({ rows, tasks }: { rows: IndexedNote[]; tasks: Tas
       if (id) link(id, mentionTitle);
     }
   }
-  return { notes, pages, incoming };
+  return { notes, pages, incoming, inlinePages, subtasks };
 }
 
 export function fieldRows(note: Note, notes: ReadonlyMap<string, Note>): PropertyRow[] {
@@ -47,7 +64,7 @@ export function fieldRows(note: Note, notes: ReadonlyMap<string, Note>): Propert
 }
 
 export function noteContext(
-  note: Note, { notes, pages, incoming }: ReturnType<typeof noteRelations>, today: string,
+  note: Note, { notes, pages, incoming, inlinePages, subtasks }: ReturnType<typeof noteRelations>, today: string,
 ): NoteContext | undefined {
   const parent = notes.get(noteParentId(note) ?? "");
   const children: RelatedRow[] = [], backlinks: RelatedRow[] = [];
@@ -75,6 +92,21 @@ export function noteContext(
     });
   }
   const fields = fieldRows(note, notes);
-  if (!parent && !fields.length && !children.length && !backlinks.length) return;
-  return { parent: parent ? { id: parent.id, title: sourceLabel(parent) } : undefined, fields, children, backlinks };
+  const inline: Record<string, InlineDetails> = {};
+  for (const task of inlinePages.get(note.id) ?? []) {
+    const page = notes.get(task.pageId!)!;
+    const preview = page.content.content?.slice(1)
+      .filter(node => node.type !== "taskList").map(documentText)
+      .join(" ").replace(/\s+/g, " ").trim().slice(0, 220);
+    inline[task.taskId!] = {
+      preview,
+      activity: activity(page.content).length,
+      subtasks: (subtasks.get(page.id) ?? []).map(item => ({
+        id: item.taskId ?? item.pageId!, title: item.text, checked: item.checked,
+      })),
+    };
+  }
+  const hasInline = !!Object.keys(inline).length;
+  if (!hasInline && !parent && !fields.length && !children.length && !backlinks.length) return;
+  return { ...(hasInline && { inline }), parent: parent ? { id: parent.id, title: sourceLabel(parent) } : undefined, fields, children, backlinks };
 }

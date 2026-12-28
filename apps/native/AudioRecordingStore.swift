@@ -904,7 +904,7 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         request.httpMethod = "PUT"
         headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
         request.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
-        network.uploadTask(with: request, fromFile: fileURL(id)) { data, response, error in
+        let reply: (Data?, URLResponse?, Error?) -> Void = { data, response, error in
             DispatchQueue.main.async {
                 if let error {
                     completion(.failure((error as? URLError)?.code == .notConnectedToInternet ? .offline : .connection))
@@ -918,7 +918,18 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
                 }
                 completion(.success(receipt))
             }
-        }.resume()
+        }
+        let source = fileURL(id)
+        let transport = network
+        Task {
+            do {
+                let (data, response) = try await AppUpload.send(source, size: bytes.intValue,
+                                                               request: request, transport: transport)
+                reply(data, response, nil)
+            } catch {
+                reply(nil, nil, error)
+            }
+        }
     }
     #endif
     private func deactivate() {
@@ -955,6 +966,50 @@ final class AudioRecordingStore: NSObject, AVAudioRecorderDelegate, AVAudioPlaye
         #endif
     }
 }
+
+#if !os(watchOS)
+/// Transfer large documents and recordings in order. A partial receipt never
+/// marks a recording as saved. Only one part is held in memory at a time.
+enum AppUpload {
+    private struct Receipt: Decodable { let uploadId: String; let received: Int }
+    private static let partSize = 8 * 1024 * 1024
+
+    static func send(_ file: URL, size: Int, request: URLRequest,
+                     transport: URLSession) async throws -> (Data, URLResponse) {
+        guard size > partSize else { return try await transport.upload(for: request, fromFile: file) }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var uploadId: String?
+        for start in stride(from: 0, to: size, by: partSize) {
+            let end = min(start + partSize, size)
+            var part = request
+            part.httpMethod = "POST"
+            part.setValue("bytes \(start)-\(end - 1)/\(size)", forHTTPHeaderField: "Content-Range")
+            part.setValue(uploadId, forHTTPHeaderField: "X-Doompile-Upload-ID")
+            guard let bytes = try handle.read(upToCount: end - start), bytes.count == end - start else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            if end == size, let more = try handle.read(upToCount: 1), !more.isEmpty {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let (data, reply) = try await transport.upload(for: part, from: bytes)
+            guard let response = reply as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            if start == 0 && response.statusCode == 405 {
+                return try await transport.upload(for: request, fromFile: file)
+            }
+            if !(200...299).contains(response.statusCode) || (end == size && response.statusCode == 200) {
+                return (data, reply)
+            }
+            guard end < size, response.statusCode == 202,
+                  let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
+                  receipt.received == end, !receipt.uploadId.isEmpty,
+                  uploadId == nil || receipt.uploadId == uploadId else { throw URLError(.badServerResponse) }
+            uploadId = receipt.uploadId
+        }
+        throw URLError(.badServerResponse)
+    }
+}
+#endif
 
 /// Credentials may follow same-origin redirects only; they never leave the API
 /// origin selected by the authenticated application.

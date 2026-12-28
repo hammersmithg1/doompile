@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { newNote } from "../packages/app/src/model";
 import { testEnvironment } from "../apps/web/lib/server/test-accounts";
+import { multipartFixture } from "../apps/web/test/fixture-s3";
 import { files } from "../apps/web/lib/server/files";
 import { notes, parseNote } from "../apps/web/lib/server/notes";
 import {
@@ -26,11 +27,13 @@ async function start() {
   const origin = "http://127.0.0.1:4217";
   process.env.DOOMPILE_PUBLIC_URL = origin;
   const fixture = testEnvironment();
+  const storage = await multipartFixture();
   const { user, token } = fixture.account("files-preview");
   const owner = user.id;
   const store = files(owner);
   function cleanup() {
     store.close();
+    storage.close();
     fixture.cleanup();
   }
   process.once("exit", cleanup);
@@ -72,7 +75,10 @@ async function start() {
     first.revision,
     "Встречаемся в восемь. Купить билеты и уточнить прогноз.",
   );
-  let uploaded = false,
+  const firstPart = Buffer.alloc(8 * 1024 * 1024, 65);
+  const lastPart = Buffer.from("Doompile native file preview");
+  let started = false,
+    uploaded = false,
     downloaded = false,
     published = false;
   async function handle(request: Request) {
@@ -106,7 +112,10 @@ async function start() {
     }
     if (kind === "publications") {
       const params = Promise.resolve({ kind: id, id: part });
-      const result = await publication.GET(request, { params });
+      const result = await publication[method === "POST" ? "POST" : "GET"](
+        request,
+        { params },
+      );
       if (method === "POST" && id === "file" && result.ok) {
         const status = publicationStatus(owner, "file", part, origin);
         if (status.publication) {
@@ -117,18 +126,23 @@ async function start() {
       return result;
     }
     if (kind === "files") {
-      if (method === "PUT") {
-        const bytes = await request.clone().text();
-        if (bytes !== "Doompile native file preview")
+      if (method === "POST") {
+        const bytes = Buffer.from(await request.clone().arrayBuffer());
+        if (!bytes.equals(started ? lastPart : firstPart))
           return new Response(null, { status: 400 });
-        const result = await file.PUT(request, context);
-        uploaded = result.ok;
+        const result = await file.POST(request, context);
+        if (started)
+          uploaded = result.status === 200 && storage.transfers.size === 0;
+        else started = result.status === 202 && storage.transfers.size === 1;
         return result;
       }
+      if (method !== "GET") return new Response(null, { status: 400 });
       const result = await file.GET(request, context);
       downloaded =
         result.ok &&
-        (await result.clone().text()) === "Doompile native file preview";
+        Buffer.from(await result.clone().arrayBuffer()).equals(
+          Buffer.concat([firstPart, lastPart]),
+        );
       return result;
     }
     return new Response(null, { status: 404 });
@@ -151,7 +165,7 @@ async function start() {
       const chunks: Buffer[] = [];
       for await (const chunk of req) {
         size += chunk.length;
-        if (size > 2 * 1024 * 1024)
+        if (size > firstPart.length)
           throw new Error("Oversized preview fixture");
         chunks.push(chunk);
       }

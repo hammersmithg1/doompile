@@ -232,8 +232,9 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   await expect(noteEditor(page)).toContainText('Сохранить мысль без переключения экрана.');
   await expect(noteEditor(page).locator('li[data-checked="true"]')).toHaveCount(2);
   const toolbar = page.frameLocator('iframe[title="Редактор заметки"]:visible').getByRole('toolbar', { name: 'Инструменты редактора' });
-  await expect(toolbar).toBeInViewport();
-  await capture(page, info, 'daily-full-editor-toolbar');
+  if (mobile) await expect(toolbar).toBeInViewport();
+  else await expect(toolbar).toBeHidden();
+  await capture(page, info, mobile ? 'daily-full-editor-toolbar' : 'daily-full-editor');
   await page.getByTestId(mobile ? 'back-to-notes' : 'nav-daily').click();
   await expect(composer).toHaveValue('Черновик сегодняшней мысли');
   if (mobile) await revealProfile(page, info);

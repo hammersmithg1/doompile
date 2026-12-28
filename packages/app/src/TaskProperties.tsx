@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Keyboard, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Keyboard, Platform, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Action, DialogActions, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import { LinkChoices } from "./LinkChoices";
 import { PersonPicker } from "./People";
@@ -8,7 +8,7 @@ import { assignedField, isPerson } from "./person-model";
 import { dayLabel, sourceLabel, type OpenSource, type Task, type TaskPatch } from "./library";
 import { addDays, localDateKey } from "./daily";
 import { taskStates, type TaskStatus } from "./task-pages";
-import { haptic, Icon, useDesktop, useHover, webA11y } from "./Ui";
+import { Pressable, haptic, Icon, useDesktop, useHover, webA11y } from "./Ui";
 import type { AppColors } from "./theme";
 import type { NotesRepository } from "./repository";
 import { webLink } from "../../editor/src/external-links";
@@ -125,19 +125,28 @@ export function TaskCheck({
       }}
       style={({ pressed }) => [styles.check, { opacity: pressed ? 0.6 : 1 }]}
     >
-      <View
-        style={[
-          styles.box,
-          desktop && { width: 17, height: 17, borderRadius: 5, borderWidth: 1.25 },
-          {
-            backgroundColor: task.checked ? colors.lime : hovered ? colors.limeSoft : "transparent",
-            borderColor: task.checked ? colors.lime : hovered ? colors.accent : colors.muted,
-          },
-        ]}
-      >
-        {task.checked && <Icon name="check" color={colors.onLime} size={desktop ? 13 : 16} />}
-      </View>
+      <TaskIndicator checked={task.checked} colors={colors} hovered={hovered} />
     </Pressable>
+  );
+}
+
+export function TaskIndicator({ checked, colors, hovered = false }: {
+  checked: boolean; colors: AppColors; hovered?: boolean;
+}) {
+  const desktop = useDesktop();
+  return (
+    <View
+      style={[
+        styles.box,
+        desktop && { width: 17, height: 17, borderRadius: 5, borderWidth: 1.25 },
+        {
+          backgroundColor: checked ? colors.lime : hovered ? colors.limeSoft : "transparent",
+          borderColor: checked ? colors.lime : hovered ? colors.accent : colors.muted,
+        },
+      ]}
+    >
+      {checked && <Icon name="check" color={colors.onLime} size={desktop ? 13 : 16} />}
+    </View>
   );
 }
 
@@ -402,9 +411,10 @@ export function TaskContext({
   onOpen: OpenSource;
 }) {
   const [editing, setEditing] = useState<Task>();
+  const desktop = useDesktop();
   const overdue = task.date && task.date < localDateKey() && !task.checked;
   return (
-    <View testID="task-properties" style={[styles.context, { borderColor: colors.line }]}>
+    <View testID="task-properties" style={[styles.context, desktop && { paddingHorizontal: 40 }]}>
       <Pressable
         testID="task-properties-edit"
         accessibilityRole="button"
@@ -499,7 +509,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     paddingHorizontal: 18,
     columnGap: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   status: {
     flexDirection: "row",

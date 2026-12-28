@@ -5,7 +5,11 @@ import { resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { accountBucket, storageClient } from "./s3-target.mjs";
-import { archiveAccount, listObjects } from "./s3-maintenance.mjs";
+import {
+  archiveAccount,
+  expireIncoming,
+  listObjects,
+} from "./s3-maintenance.mjs";
 const root = process.env.DOOMPILE_DATA_DIR || "/data";
 const destination = process.argv[2];
 if (!destination?.startsWith("/"))
@@ -113,6 +117,11 @@ if (process.env.DOOMPILE_S3_ENDPOINT || process.env.DOOMPILE_S3_BUCKET) {
         JSON.stringify({ version: 1, bucket: physical, objects }),
         { mode: 0o600, flag: "wx" },
       );
+      await expireIncoming(s3).catch(() => {
+        console.warn(
+          "Temporary upload cleanup was incomplete. Check multipart permissions.",
+        );
+      });
     }
   } finally {
     s3.destroy();

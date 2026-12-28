@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from "./network";
+import { uploadBlob } from "./upload-blob";
 import { uuid, type Note } from "./model";
 import type { RecordingEnvironment } from "./recording-types";
 import {
@@ -106,20 +107,15 @@ export class CloudClient {
   }
   async upload(file: File, parent: string | null, fileId = uuid()) {
     if (file.size > maxFileBytes) throw new CloudError("Файл больше 512 МБ.");
-    const response = await fetchWithTimeout(
+    const response = await uploadBlob(
       this.session.apiOrigin + "/api/v2/files/" + fileId,
       {
-        method: "PUT",
-        body: file,
-        credentials: "same-origin",
-        cache: "no-store",
-        headers: {
-          ...this.headers,
-          "Content-Type": "application/octet-stream",
-          "X-Doompile-Filename": encodeURIComponent(file.name),
-          ...(parent && { "X-Doompile-Folder": parent }),
-        },
+        ...this.headers,
+        "Content-Type": "application/octet-stream",
+        "X-Doompile-Filename": encodeURIComponent(file.name),
+        ...(parent && { "X-Doompile-Folder": parent }),
       },
+      file,
       30 * 60 * 1000,
     );
     return (await result<{ item: DriveItem }>(response)).item;

@@ -84,6 +84,8 @@ function block(node: JSONContent, path: string): string {
       return `<section><h2>${escape(attrs.title)}</h2>${audio()}${inside()}</section>`;
     case "audio":
       return audio();
+    case "attachment":
+      return `<p><a download href="${path}/media/${escape(attrs.fileId)}">${escape(attrs.name)}</a> <span class="sub">${formatFileSize(attrs.size)}</span></p>`;
     case "photo":
       return `<figure><img alt="${escape(attrs.caption)}" loading="lazy" src="${path}/media/${escape(attrs.photoId)}">
       ${attrs.caption ? "<figcaption>" + escape(attrs.caption) + "</figcaption>" : ""}</figure>`;

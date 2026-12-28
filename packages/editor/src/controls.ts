@@ -3,6 +3,9 @@ import { NodeSelection, TextSelection, type Selection } from '@tiptap/pm/state';
 import type { Node as DocumentNode } from '@tiptap/pm/model';
 import { indentBlocks, selectBlock, previewBlock, moveBlock, movableBlock, selectedListItem, inboxHint } from './blocks';
 import { createMeetingBlock, duplicateBlock } from './media';
+import { currentItem, taskShortcut, toggleTask } from './task-items';
+import { asBoard } from './task-board';
+import { liftBlock } from './block-lift';
 import { editorIcon } from './icons';
 
 type Range = { from: number; to: number };
@@ -15,12 +18,23 @@ const commands: BlockCommand[] = [
   { id: 'h3', label: 'Заголовок 3', detail: 'Небольшой заголовок', icon: 'H₃', aliases: 'heading h3 заголовок' },
   { id: 'bulletList', label: 'Маркированный список', detail: 'Пункты с маркерами', icon: '•', aliases: 'bullet list ul список маркеры' },
   { id: 'orderedList', label: 'Нумерованный список', detail: 'Пункты по порядку', icon: '1.', aliases: 'number ordered list ol список номера' },
-  { id: 'taskList', label: 'Чек-лист', detail: 'Задачи с галочками', icon: '☑', aliases: 'todo task check checklist задачи чек лист' },
+  { id: 'taskList', label: 'Чек-лист', detail: 'Пункты с галочками', icon: '☑', aliases: 'todo to-do task check checklist checkbox box туду ту-ду тодо чеклист чекбокс задачи чек лист галочки' },
   { id: 'meeting', label: 'Встреча', detail: 'Голосовая запись с заметками', icon: 'calendar', aliases: 'meeting record audio voice встреча совещание запись голосовое диктофон' },
   { id: 'blockquote', label: 'Цитата', detail: 'Выделить важную мысль', icon: '❝', aliases: 'quote blockquote цитата' },
   { id: 'codeBlock', label: 'Блок кода', detail: 'Моноширинный текст', icon: '</>', aliases: 'code pre код' },
+  { id: 'board', label: 'Доска задач', detail: 'Канбан внутри заметки', icon: 'kanban', aliases: 'board kanban trello канбан канбан-доска доска' },
   { id: 'horizontalRule', label: 'Разделитель', detail: 'Горизонтальная линия', icon: '—', aliases: 'divider rule hr разделитель линия' },
 ];
+// Accept the physical keys of both the Russian and English layouts.
+const english = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`";
+const russian = "йцукенгшщзхъфывапролджэячсмитьбюё";
+function matchesCommand(command: BlockCommand, query: string) {
+  const aliases = (command.label + " " + command.aliases).toLowerCase();
+  if (aliases.includes(query)) return true;
+  const swap = (from: string, to: string) => [...query].map(c => to[from.indexOf(c)] ?? c).join("");
+  return aliases.includes(swap(english, russian)) || aliases.includes(swap(russian, english));
+}
+
 const blockActions: BlockCommand[] = [
   { id: 'moveUp', label: 'Переместить выше', detail: 'Вместе с вложенными пунктами', icon: '↑', aliases: '' },
   { id: 'moveDown', label: 'Переместить ниже', detail: 'Вместе с вложенными пунктами', icon: '↓', aliases: '' },
@@ -37,6 +51,7 @@ export class EditorControls {
   private tools = element<HTMLDivElement>('selection-tools');
   private menu = element<HTMLDivElement>('block-menu');
   private options = element<HTMLDivElement>('block-options');
+  private add = document.createElement('button');
   private handles = element<HTMLDivElement>('block-handles');
   private scroll = document.querySelector<HTMLElement>('.editor-scroll')!;
   private stage = document.querySelector<HTMLElement>('.editor-stage')!;
@@ -62,25 +77,41 @@ export class EditorControls {
   private selectedRange: Range | null = null;
   private dismissedSelection?: Selection;
   private gesture: { pointerId: number; x: number; y: number; dx: number; dy: number; pos: number; handle: HTMLButtonElement;
-    doc: DocumentNode; initialScroll: number; axis?: 'horizontal' | 'vertical'; destination?: number } | null = null;
+    doc: DocumentNode; initialScroll: number; axis?: 'horizontal' | 'vertical'; destination?: number; lift?: ReturnType<typeof liftBlock> } | null = null;
 
   private handlesByBlock = new WeakMap<HTMLElement, HTMLButtonElement>();
   private hoveredHandle?: HTMLButtonElement;
 
   constructor(private editor: Editor) {
+    window.addEventListener('blur', () => this.cancelGesture());
     this.drop.className = 'block-drop';
     this.drop.hidden = true;
-    this.stage.append(this.drop);
+    this.add.className = 'block-add';
+    this.add.type = 'button';
+    this.add.hidden = true;
+    this.add.title = 'Добавить блок';
+    this.add.setAttribute('aria-label', this.add.title);
+    this.add.innerHTML = editorIcon('plus');
+    this.add.onmousedown = e => e.preventDefault();
+    this.add.onclick = () => {
+      if (!editor.isEditable || this.add.hidden) return;
+      selectBlock(editor, Number(this.add.dataset.pos));
+      editor.view.focus();
+      this.toolbarAction('insert');
+    };
+    this.stage.append(this.drop, this.add);
     const hover = (handle?: HTMLButtonElement) => {
       if (this.hoveredHandle === handle) return;
       if (this.hoveredHandle) delete this.hoveredHandle.dataset.over;
       if (handle) handle.dataset.over = 'true';
       this.hoveredHandle = handle;
+      this.placeAdd();
     };
     this.stage.addEventListener('pointerover', event => {
       if (document.documentElement.dataset.desktop !== 'true' || event.pointerType !== 'mouse') return;
+      if ((event.target as Element).closest('.block-add')) return;
       for (let node = event.target as HTMLElement | null; node && node !== this.stage; node = node.parentElement) {
-        const handle = this.handlesByBlock.get(node);
+        const handle = node instanceof HTMLButtonElement && node.className === 'block-handle' ? node : this.handlesByBlock.get(node);
         if (handle?.isConnected) return hover(handle);
       }
       hover();
@@ -264,7 +295,7 @@ export class EditorControls {
 
   private placeToolbarMenu(popover: HTMLElement, action: 'format' | 'insert') {
     const desktop = document.documentElement.dataset.desktop === 'true';
-    const target = desktop ? this.toolbar.querySelector(`[data-editor-action=${action}]`)! : this.toolbar;
+    const target = desktop && action === 'insert' ? this.add : this.toolbar;
     this.place(popover, target.getBoundingClientRect(), !desktop);
   }
 
@@ -362,7 +393,8 @@ export class EditorControls {
     // this paragraph with another block would detach its capture ID.
     if ($from.doc.attrs.dailyDate && $from.parent.attrs.captureId) return null;
     const text = $from.parent.textBetween(0, $from.parentOffset, '\n');
-    const match = /^\/([^/\n]{0,50})$/.exec(text);
+    const match = /^[/.]([^/\n]{0,50})$/.exec(text);
+    if (text.startsWith('.') && (!match?.[1] || !commands.some(c => matchesCommand(c, match[1].toLowerCase())))) return null;
     return match ? { from: $from.start(), to: $from.pos, query: match[1] } : null;
   }
 
@@ -406,7 +438,7 @@ export class EditorControls {
     if (!this.mode || this.gesture) { this.menu.hidden = true; return; }
     const query = this.mode === 'slash' ? this.slash!.query.toLocaleLowerCase().trim() : '';
     const selection = this.editor.state.selection;
-    const entity = this.mode === 'block' && selection instanceof NodeSelection && ['meeting', 'audio', 'meetingLink', 'noteLink', 'photo'].includes(selection.node.type.name);
+    const entity = this.mode === 'block' && selection instanceof NodeSelection && ['meeting', 'audio', 'meetingLink', 'noteLink', 'photo', 'attachment'].includes(selection.node.type.name);
     const signature = `${this.mode}:${query}`;
     const opening = this.menu.hidden || signature !== this.signature;
     if (opening) {
@@ -415,7 +447,21 @@ export class EditorControls {
       const inbox = this.mode === 'block' && this.editor.state.doc.attrs.dailyDate &&
         this.editor.state.doc.nodeAt(this.blockPos)?.attrs.captureId;
       const actions = inbox ? blockActions.filter(action => ['moveUp', 'moveDown', 'indent', 'outdent'].includes(action.id)) : blockActions;
-      this.filtered = this.mode === 'slash' ? commands.filter(command => `${command.label} ${command.aliases}`.toLocaleLowerCase().includes(query)) : this.mode === 'insert' ? commands : [...(entity || inbox ? [] : commands), ...actions];
+      const row = currentItem(this.editor);
+      const types = commands.filter(command => command.id !== 'board' ||
+        (!window.__DOOMPILE_OPTIONS__?.embedded && !row && this.editor.state.selection.$from.depth === 1));
+      const rowActions: BlockCommand[] = [];
+      if (row && this.mode === 'block') {
+        rowActions.push({ id: 'toggleTask', label: row.item.attrs.checkOnly ? 'Сделать задачей' : 'Вернуть в чек-лист',
+          detail: taskShortcut(), icon: 'circle-check', aliases: '' });
+        if (!window.__DOOMPILE_OPTIONS__?.embedded && !row.list.attrs.dailyTasks && row.listPos === this.editor.state.selection.$from.before(1)) {
+          const promote = row.list.content.content.some(item => item.attrs.checkOnly);
+          rowActions.push({ id: 'asBoard', label: promote ? 'Все пункты на доску' : 'Открыть как доску',
+            detail: promote ? 'Превратить пункты в задачи' : 'Показать задачи по статусам', icon: 'kanban', aliases: '' });
+        }
+      }
+      this.filtered = this.mode === 'slash' ? types.filter(command => matchesCommand(command, query))
+        : this.mode === 'insert' ? types : [...rowActions, ...(entity || inbox ? [] : types), ...actions];
       this.options.replaceChildren();
       if (inbox) {
         const hint = document.createElement('p');
@@ -440,7 +486,7 @@ export class EditorControls {
         if (command.id === 'delete') button.classList.add('danger');
         const icon = document.createElement('span');
         icon.className = 'command-icon';
-        if (command.id === 'meeting') icon.innerHTML = editorIcon('calendar');
+        if (command.icon === 'calendar' || command.icon === 'kanban' || command.icon === 'circle-check') icon.innerHTML = editorIcon(command.icon);
         else icon.textContent = command.icon;
         icon.setAttribute('aria-hidden', 'true');
         const copy = document.createElement('span'); copy.className = 'command-copy';
@@ -525,6 +571,12 @@ export class EditorControls {
     if (this.mode === 'block') selectBlock(this.editor, this.blockPos);
     this.closeMenu();
     this.tools.hidden = true;
+    if (id === 'toggleTask') { toggleTask(this.editor); return; }
+    if (id === 'asBoard') {
+      const row = currentItem(this.editor);
+      if (row) asBoard(this.editor, row.listPos);
+      return;
+    }
     if (id === 'moveUp' || id === 'moveDown') {
       const { index } = movableBlock(this.editor.state.doc, this.blockPos);
       moveBlock(this.editor, this.blockPos, index + (id === 'moveUp' ? -1 : 1));
@@ -569,6 +621,28 @@ export class EditorControls {
       return;
     }
     const selection = this.editor.state.selection;
+    if (id === 'board') {
+      chain.command(({ tr }) => {
+        const { $from } = tr.selection;
+        if ($from.depth !== 1 || !$from.parent.isTextblock || $from.parent.attrs.captureId) return false;
+        const { nodes } = tr.doc.type.schema;
+        const item = nodes.taskItem.create({ checkOnly: false }, nodes.paragraph.create(null, $from.parent.content));
+        const board = nodes.taskList.create({ board: true }, item);
+        const start = $from.before(1);
+        tr.replaceWith(start, $from.after(1), board);
+        const end = start + board.nodeSize;
+        if (end === tr.doc.content.size) tr.insert(end, nodes.paragraph.create());
+        tr.setSelection(TextSelection.near(tr.doc.resolve(end), 1));
+        return true;
+      }).run();
+      const position = this.editor.state.selection.$from;
+      const previous = position.depth && position.index(0) ? this.editor.state.doc.child(position.index(0) - 1) : null;
+      if (previous?.attrs.board && !previous.textContent.trim()) {
+        const dom = this.editor.view.nodeDOM(position.before(1) - previous.nodeSize);
+        if (dom instanceof HTMLElement) dom.querySelector<HTMLButtonElement>('.lane-heading button')?.click();
+      }
+      return;
+    }
     if (id === 'meeting') {
       const meeting = createMeetingBlock();
       if (sibling !== null) chain.insertContentAt(sibling, meeting);
@@ -624,11 +698,12 @@ export class EditorControls {
     const existing = new Map([...this.handles.querySelectorAll<HTMLButtonElement>('button')].map(button => [Number(button.dataset.pos), button]));
     const grips: { handle: HTMLButtonElement; center: number; half: number }[] = [];
     this.editor.state.doc.descendants((node, pos) => {
-      if (!node.isTextblock && !['horizontalRule', 'meeting', 'audio', 'meetingLink', 'noteLink', 'photo'].includes(node.type.name)) return;
+      if (node.type.name === 'taskList' && node.attrs.board) return false;
+      if (!node.isTextblock && !['horizontalRule', 'meeting', 'audio', 'meetingLink', 'noteLink', 'photo', 'attachment'].includes(node.type.name)) return;
       const dom = this.editor.view.nodeDOM(pos);
       if (!(dom instanceof HTMLElement)) return false;
       const rect = dom.getBoundingClientRect();
-      if (rect.top > scrollRect.bottom || rect.bottom < scrollRect.top) return false;
+      if (!rect.height || rect.top > scrollRect.bottom || rect.bottom < scrollRect.top) return false;
       let handle = existing.get(pos);
       existing.delete(pos);
       if (!handle) {
@@ -647,7 +722,7 @@ export class EditorControls {
         handle.addEventListener('click', event => { if (event.detail === 0) this.openBlock(Number(handle!.dataset.pos)); });
         this.handles.append(handle);
       }
-      const label = node.type.name === 'meeting' || node.type.name === 'meetingLink' || node.type.name === 'noteLink' ? String(node.attrs.title ?? 'Встреча') : node.type.name === 'photo' ? 'Фотография' : node.type.name === 'audio' ? 'Голосовое сообщение' : node.textContent.slice(0, 45) || (node.type.name === 'horizontalRule' ? 'разделитель' : 'пустая строка');
+      const label = node.type.name === 'meeting' || node.type.name === 'meetingLink' || node.type.name === 'noteLink' ? String(node.attrs.title ?? 'Встреча') : node.type.name === 'attachment' ? String(node.attrs.name) : node.type.name === 'photo' ? 'Фотография' : node.type.name === 'audio' ? 'Голосовое сообщение' : node.textContent.slice(0, 45) || (node.type.name === 'horizontalRule' ? 'разделитель' : 'пустая строка');
       handle.setAttribute('aria-label', `Блок: ${label}`);
       const item = dom.closest('li');
       const quote = dom.closest('blockquote');
@@ -676,6 +751,19 @@ export class EditorControls {
       handle.style.clipPath = above || below ? `inset(${above}px 0 ${below}px)` : '';
     }
     for (const handle of existing.values()) handle.remove();
+    this.placeAdd();
+  }
+
+  private placeAdd() {
+    const target = this.hoveredHandle?.isConnected ? this.hoveredHandle :
+      this.handles.querySelector<HTMLButtonElement>('[data-active=true]');
+    this.add.hidden = !target || window.__DOOMPILE_OPTIONS__?.embedded === true ||
+      document.documentElement.dataset.desktop !== 'true' || target.offsetLeft < 25;
+    if (this.add.hidden || !target) return;
+    this.add.dataset.pos = target.dataset.pos;
+    this.add.style.top = target.style.top;
+    this.add.style.left = (target.offsetLeft - 25) + 'px';
+    this.add.dataset.active = String(target.dataset.over === 'true');
   }
 
   private openBlock(pos: number) {
@@ -726,24 +814,19 @@ export class EditorControls {
     if (!gesture || gesture.axis !== 'vertical' || gesture.doc !== this.editor.state.doc) return;
     cancelAnimationFrame(this.autoScroll);
     const y = gesture.y + gesture.dy;
-    const { siblings, index } = movableBlock(gesture.doc, gesture.pos);
     const stage = this.stage.getBoundingClientRect();
     const bounds = this.scroll.getBoundingClientRect();
-    let destination = 0;
-    let edge = 0;
-    for (let i = 0; i < siblings.length; i++) {
-      const node = this.editor.view.nodeDOM(siblings[i]);
-      if (!(node instanceof HTMLElement)) continue;
-      const rect = node.getBoundingClientRect();
-      if (i === index) continue;
-      if (y < (rect.top + rect.bottom) / 2) { edge = rect.top; break; }
-      destination++;
-      edge = rect.bottom;
-    }
-    gesture.destination = destination;
-    this.drop.hidden = index === destination;
-    this.drop.style.top = `${edge - stage.top - 1}px`;
-    gesture.handle.style.transform = `translateY(${gesture.dy + this.scroll.scrollTop - gesture.initialScroll}px)`;
+    gesture.lift ??= liftBlock(this.editor, gesture.pos, gesture.x, gesture.y);
+    if (!gesture.lift) return this.cancelGesture();
+    const scrolled = this.scroll.scrollTop - gesture.initialScroll;
+    const slot = gesture.lift.move(gesture.dx, gesture.dy, scrolled);
+    gesture.destination = slot.destination;
+    this.drop.hidden = !slot.changed;
+    this.drop.style.top = (slot.top - stage.top) + 'px';
+    this.drop.style.left = (slot.left - stage.left) + 'px';
+    this.drop.style.width = slot.width + 'px';
+    this.drop.style.height = slot.height + 'px';
+    gesture.handle.style.transform = 'translate(' + gesture.dx + 'px,' + (gesture.dy + scrolled) + 'px)';
     const speed = y < bounds.top + 44 ? -1 : y > bounds.bottom - 44 ? 1 : 0;
     if (speed && !window.__DOOMPILE_OPTIONS__?.embedded) {
       this.autoScroll = requestAnimationFrame(() => {
@@ -759,6 +842,7 @@ export class EditorControls {
     if (!gesture) return;
     cancelAnimationFrame(this.autoScroll);
     this.drop.hidden = true;
+    gesture.lift?.remove();
     if (gesture.axis === 'horizontal') previewBlock(this.editor, null);
     gesture.handle.style.transform = ''; delete gesture.handle.dataset.dragging;
     this.gesture = null;

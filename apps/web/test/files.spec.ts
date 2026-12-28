@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { isolated as test } from "./isolated";
 import {
   editFirstLine,
+  enterParagraph,
   noteAction,
   noteEditor,
   selectText,
@@ -251,7 +252,7 @@ test("Первая публикация из редактора дожидает
     if (info.project.name === "iphone") await id("nav-notes").click();
     await id("create-note").click();
     await editFirstLine(page, "Список покупок");
-    await page.keyboard.press("Enter");
+    await enterParagraph(page);
     await page.keyboard.insertText("Кофе и молоко");
     await id("note-more").click();
     await expect(id("copy-note-link")).toContainText("личную ссылку");

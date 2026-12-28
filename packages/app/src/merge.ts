@@ -5,6 +5,7 @@ import { documentText, type Note } from "./model";
 import { dailyNoteDate, emptyDailyDocument, isCaptureNode, isDailyTaskList, uuidPattern } from "./daily";
 import { documentTitle, documentPreview, isBlockDocument, noteDocument } from "../../editor/src/content";
 import { isTaskNote, taskOriginKey } from "./task-pages";
+import { activity, type ActivityEntry } from "./activity";
 import type { NoteProperty } from "./properties";
 
 export const canonical = (value: unknown): string =>
@@ -289,6 +290,19 @@ function mergeDocument(
     ...Object.keys(a.attrs ?? {}),
     ...Object.keys(b.attrs ?? {}),
   ])) {
+    if (key === "activity" && node.type === "doc") {
+      // Both devices may append to the same ticket while offline. Keep the
+      // stable entry ID through retries, history restoration and first use.
+      const byId = (doc: JSONContent) => new Map(activity(doc).map(entry => [entry.id, entry]));
+      const original = byId(base), left = byId(a), right = byId(b);
+      const entries: ActivityEntry[] = [];
+      for (const id of new Set([...original.keys(), ...left.keys(), ...right.keys()])) {
+        const entry = pick(original.get(id), left.get(id), right.get(id));
+        if (entry) entries.push(entry);
+      }
+      if (entries.length) attrs.activity = entries.sort((x, y) => x.at.localeCompare(y.at) || x.id.localeCompare(y.id));
+      continue;
+    }
     // Field identities survive a rename. Resolve concurrent edits per field,
     // including deletion, without replacing an entire peer's list.
     if (key === "properties" && node.type === "doc") {

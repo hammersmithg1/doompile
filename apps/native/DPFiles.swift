@@ -71,6 +71,9 @@ final class DPFiles: NSObject {
         return env["DOOMPILE_UI_TESTING"] == "1" &&
             env["DOOMPILE_REVIEW_STORAGE_KEY"]?.hasPrefix("doompile:v2:https://preview.invalid:files:") == true
     }
+    private var previewContents: Data {
+        Data(repeating: 65, count: 8 * 1024 * 1024) + Data("Doompile native file preview".utf8)
+    }
     #endif
     #if os(iOS)
     private var presented: UIDocumentPickerViewController?
@@ -122,17 +125,17 @@ final class DPFiles: NSObject {
         let scoped = file.startAccessingSecurityScopedResource()
         defer { if scoped { file.stopAccessingSecurityScopedResource() } }
         let info = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
-        guard file.isFileURL, info.isRegularFile == true, info.isSymbolicLink != true,
+        guard file.isFileURL, info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize,
               let name = file.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
             throw CocoaError(.fileReadUnknown)
         }
-        if let size = info.fileSize, size > 512 * 1024 * 1024 { return false }
+        if size > 512 * 1024 * 1024 { return false }
         var request = try account.request(UUID())
         request.httpMethod = "PUT"
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue(name, forHTTPHeaderField: "X-Doompile-Filename")
         request.setValue(account.folder, forHTTPHeaderField: "X-Doompile-Folder")
-        let (_, response) = try await Self.transport.upload(for: request, fromFile: file)
+        let (_, response) = try await AppUpload.send(file, size: size, request: request, transport: Self.transport)
         if (response as? HTTPURLResponse)?.statusCode == 413 { return false }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return true
@@ -156,7 +159,7 @@ final class DPFiles: NSObject {
                 if preview {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
                     let file = directory.appendingPathComponent("Маршрут.txt")
-                    try Data("Doompile native file preview".utf8).write(to: file)
+                    try previewContents.write(to: file)
                     urls = [file]
                 } else { urls = try await choose() }
                 #else
@@ -176,7 +179,7 @@ final class DPFiles: NSObject {
     @MainActor private func save(_ source: URL, name: String) async throws {
         #if DEBUG
         if preview {
-            guard try Data(contentsOf: source) == Data("Doompile native file preview".utf8) else {
+            guard try Data(contentsOf: source) == previewContents else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             return
