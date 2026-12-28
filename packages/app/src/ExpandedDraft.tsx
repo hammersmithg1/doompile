@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Image, Platform, Text, View } from "react-native";
 import { Action, DialogActions, Sheet } from "./Controls";
+import { BackLayer } from "./BackLayer";
 import { draftDocument, updateDraft, type DailySessionStore } from "./drafts";
 import { newNote } from "./model";
 import type { EditorMediaAction } from "./recording-types";
@@ -76,7 +77,7 @@ export function ExpandedDraft({
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [active, sending, confirm]);
-  return (
+  const draft = (
     <View testID="expanded-draft" onAccessibilityEscape={canCollapse ? collapse : undefined}
       style={{ flex: 1, minHeight: 0, backgroundColor: colors.background }}>
       <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingVertical: 4 }}>
@@ -137,4 +138,5 @@ export function ExpandedDraft({
       )}
     </View>
   );
+  return <BackLayer background={colors.background} onBack={collapse} disabled={!canCollapse}>{draft}</BackLayer>;
 }

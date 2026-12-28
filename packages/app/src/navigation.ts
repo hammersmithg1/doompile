@@ -1,5 +1,34 @@
 export type AppPage = "notes" | "daily" | "tasks" | "profile";
 
+export type NoteTrail = {
+  current?: string;
+  ancestors: string[];
+  search: boolean;
+};
+
+export const emptyTrail: NoteTrail = { ancestors: [], search: false };
+
+// Observe the selection itself so links, newly-created children, task sources
+// and direct native opens all follow the same path. A link to an earlier
+// document unwinds the path instead of creating a loop.
+export function visitDocument(trail: NoteTrail, id: string | undefined, search: boolean): NoteTrail {
+  if (!id) return !trail.current && trail.search === search ? trail : { ancestors: [], search };
+  if (id === trail.current) return trail;
+  const previous = trail.ancestors.indexOf(id);
+  const ancestors = previous >= 0 ? trail.ancestors.slice(0, previous)
+    : trail.current ? [...trail.ancestors, trail.current] : [];
+  return { current: id, ancestors, search: trail.search };
+}
+
+// Resolve the live predecessor for both the gesture preview and the button.
+// An intermediate note may have been deleted on a different device.
+export function previousDocument<T extends { id: string }>(trail: NoteTrail, notes: readonly T[]): T | undefined {
+  for (let i = trail.ancestors.length - 1; i >= 0; i--) {
+    const note = notes.find(item => item.id === trail.ancestors[i]);
+    if (note) return note;
+  }
+}
+
 export interface OpenDocumentTab {
   noteId: string;
   title: string;

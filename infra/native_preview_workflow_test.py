@@ -18,7 +18,7 @@ CASES = {
     ('ios', 'keyboard'): ['testKeyboardCommandsPreview', 'testChecklistAfterRelaunchPreview'],
     ('ios', 'gestures'): ['testBlockGesturesPreview', 'testInboxSwipesPreview'],
     ('ios', 'history'): ['testHistoryPreview'],
-    ('ios', 'navigation'): ['testNavigationPreview'],
+    ('ios', 'navigation'): ['testNavigationPreview', 'testBackSwipePreview'],
     ('ios', 'task'): ['testNativeTaskInputPreview'],
     ('ios', 'meeting'): ['testMeetingRecordingPreview'],
     ('ios', 'context'): ['testPlanningPreview', 'testTaskSearchPreview'],

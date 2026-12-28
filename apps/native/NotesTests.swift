@@ -1092,6 +1092,14 @@ final class NotesTests: XCTestCase {
         let locallySaved = app.descendants(matching: .any).matching(identifier: "save-status")
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Сохранено", "Сохранено")).firstMatch
         XCTAssertTrue(locallySaved.waitForExistence(timeout: 15))
+#if os(iOS)
+        // The child's edge return must reveal its originating note before
+        // the ordinary Back button can return to the tree.
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.006, dy: 0.38))
+        let destination = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.38))
+        edge.press(forDuration: 0.05, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.2)
+        assertBodyEquals(parentTitle)
+#endif
         returnToPage("notes")
         // Select tree rows explicitly. The compact library has no duplicate
         // Recent section until the sixth document. Desktop tabs and results

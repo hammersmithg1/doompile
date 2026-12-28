@@ -101,6 +101,7 @@ def generate(platform):
         shared_inbox = file('Share/SharedInbox.swift', 'sourcecode.swift')
         sources.extend([shared_inbox, file('Doompile/DPSharedInbox.swift', 'sourcecode.swift'),
                         file('Doompile/DPSharedInbox.mm', 'sourcecode.cpp.objcpp')])
+        sources.append(file('Doompile/DPBackLayer.mm', 'sourcecode.cpp.objcpp'))
         sources.append(file('Doompile/DoompileWatchTransport.swift', 'sourcecode.swift'))
         sources.append(file('../native/DPAgenticSearch.mm', 'sourcecode.cpp.objcpp'))
     resources = [file('Doompile/Assets.xcassets', 'folder.assetcatalog'),

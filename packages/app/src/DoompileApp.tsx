@@ -21,7 +21,8 @@ import { SwipeGroup, SwipeScrollView } from "./SwipeActions";
 import { CollapsingRows, RemovedRows } from "./CollapsingRows";
 import { Pressable, DesktopMode, DismissPopover, dismissArea, Icon, IconButton, useDesktop, useHover, useListAction, webA11y } from "./Ui";
 import type { DoompileAppProps, NoteSummary, SaveStatus } from "./types";
-import type { AppPage } from "./navigation";
+import { emptyTrail, previousDocument, visitDocument, type AppPage } from "./navigation";
+import { BackLayer } from "./BackLayer";
 import { DesktopShell } from "./DesktopShell";
 import { NewTabPage, newTab } from "./NewTabPage";
 import { MobileNavigation } from "./MobileNavigation";
@@ -234,7 +235,8 @@ export function DoompileApp(props: DoompileAppProps) {
   const [agenticSearchOpen, setAgenticSearchOpen] = useState(false);
   const [menu, setMenu] = useState<false | { requestDelete: () => void; add?: boolean }>(false);
   const [menuViewport, setMenuViewport] = useState<number>();
-  const noteTrail = useRef<string[]>([]);
+  const ios = Platform.OS === "ios";
+  const [trail, setTrail] = useState(emptyTrail);
   const [deletion, setDeletion] = useState<{ note: NoteSummary; sourceId?: string; remove: DoompileAppProps["onDelete"] }>();
   const [move, setMove] = useState<string | false>(false);
   const { copy, receipt } = useCopyNoteLink(colors);
@@ -253,6 +255,10 @@ export function DoompileApp(props: DoompileAppProps) {
   const [expandedNotes, setExpandedNotes] = useState<Map<string, boolean>>(new Map());
   const routeSelect = useRef(props.onSelect);
   const selected = props.selectedNote;
+  const path = visitDocument(trail, desktop ? undefined : selected?.id, ios && searchOpen);
+  if (path !== trail) setTrail(path);
+  const previous = previousDocument(path, props.notes);
+  const showingSearch = searchOpen || path.search;
   // undefined means closed, null means the section that opened the page.
   const [returnTab, setReturnTab] = useState<string | null>();
   const starting = desktop && !selected && returnTab !== undefined;
@@ -266,7 +272,6 @@ export function DoompileApp(props: DoompileAppProps) {
   useEffect(() => {
     setMenu(false);
     setMove(false);
-    if (!selected || desktop) noteTrail.current = [];
   }, [selected?.id, desktop]);
   useEffect(() => {
     const known = new Set(props.notes.map((note) => note.id));
@@ -286,7 +291,6 @@ export function DoompileApp(props: DoompileAppProps) {
   };
   const changePage = (next: AppPage) => {
     setReturnTab(undefined);
-    noteTrail.current = [];
     Keyboard.dismiss();
     props.onSelect(null);
     setPage(next);
@@ -316,10 +320,9 @@ export function DoompileApp(props: DoompileAppProps) {
     const subscription = Linking.addEventListener("url", ({ url }) => openAgenticSearch(url));
     return () => subscription.remove();
   }, []);
-  const select = (id: string | null, followLink = false) => {
+  const select = (id: string | null) => {
     if (id === newTab.noteId) return;
     setReturnTab(undefined);
-    if (!followLink) noteTrail.current = [];
     Keyboard.dismiss();
     setFresh(false);
     setMenu(false);
@@ -342,22 +345,17 @@ export function DoompileApp(props: DoompileAppProps) {
     setMenu(false);
     props.onCreate(parentId);
   };
-  // Only in-document navigation pushes a mobile back step. Opening a note
-  // from search, the library or Daily still goes straight back to that page.
   const follow = (id?: string) => {
     if (!selected) return;
-    if (!desktop) {
-      const trail = noteTrail.current;
-      const previous = id ? trail.indexOf(id) : -1;
-      noteTrail.current = previous >= 0 ? trail.slice(0, previous) : [...trail, selected.id];
-    }
-    if (id) select(id, true);
+    if (id) select(id);
     else create(selected.id);
   };
   const goBack = () => {
-    while (noteTrail.current.length) {
-      const id = noteTrail.current.pop()!;
-      if (id !== selected?.id && props.notes.some((item) => item.id === id)) return select(id, true);
+    if (previous) return select(previous.id);
+    if (path.search) {
+      select(null);
+      setSearchOpen(true);
+      return;
     }
     changePage(page);
   };
@@ -500,12 +498,13 @@ export function DoompileApp(props: DoompileAppProps) {
     prepareDelete, pin: pinRow, child, asTask: props.onMakeTask ? makeTask : undefined,
   }), [copy, place, prepareDelete, pinRow, child, makeTask, Boolean(props.onMakeTask), Boolean(props.onMoveNote)]);
   const pageProps = { ...props, onSelect: select, onCreate: create };
-  const searchResults = searchOpen
+  const searchResults = showingSearch
     ? props.renderSearch?.({ dark, query: searchQuery, onOpen: select, commands })
     : null;
-  const noteContext =
-    selected && !props.renderHistory
+  const noteContext = (noteId: string) =>
+    ios || (noteId === selected?.id && !props.renderHistory)
       ? props.renderNoteContext?.({
+          noteId,
           dark,
           onOpen: select,
           onDay: (date) => {
@@ -549,22 +548,25 @@ export function DoompileApp(props: DoompileAppProps) {
       });
     if (which === "tasks")
       return props.renderTasks?.({ dark, active: active && !searchOpen, onOpen: select });
-    if (agenticSearchOpen && props.agenticSearch)
-      return (
-        <AgenticSearchSettings
-          controls={props.agenticSearch}
-          colors={colors}
-          onBack={() => setAgenticSearchOpen(false)}
-        />
-      );
-    return (
+    const profile = (
       <SettingsPage app={props} colors={colors} dark={dark}
         automatic={props.dark == null && override == null} changeTheme={changeTheme}
         openSearchSettings={() => setAgenticSearchOpen(true)} select={select} />
     );
+    const back = () => setAgenticSearchOpen(false);
+    const settings = agenticSearchOpen && props.agenticSearch &&
+      <AgenticSearchSettings controls={props.agenticSearch} colors={colors} onBack={back} />;
+    if (!ios) return settings || profile;
+    return (
+      <>
+        <View style={s.page} collapsable={false} pointerEvents={settings ? "none" : "auto"}
+          accessibilityElementsHidden={!!settings}>{profile}</View>
+        {settings && <BackLayer background={colors.background} onBack={back} disabled={!active}>{settings}</BackLayer>}
+      </>
+    );
   };
   const moving = props.notes.find(note => note.id === move);
-  const noteActions = selected ? (
+  const noteActions = (selected: NoteSummary) => (
     <>
       <Status
         colors={colors}
@@ -602,7 +604,7 @@ export function DoompileApp(props: DoompileAppProps) {
         }}
       />
     </>
-  ) : null;
+  );
   // Keep file and photo insertion together in the Add menu on phones.
   // Daily documents do not have that menu, so retain their action entries.
   const mediaInAddMenu = !desktop && !selected?.dailyDate && !!props.onAddToNote;
@@ -734,7 +736,7 @@ export function DoompileApp(props: DoompileAppProps) {
         </ScrollView>
       </View>
     ) : null;
-  const mobileBar = !desktop && selected && !props.renderHistory && (
+  const mobileBar = (selected: NoteSummary) => !desktop && (ios || !props.renderHistory) && (
     <View style={[s.editorBar, { paddingHorizontal: width < 600 ? 14 : 28 }]}>
       <IconButton
         colors={colors}
@@ -749,21 +751,76 @@ export function DoompileApp(props: DoompileAppProps) {
           {title(selected)}
         </Text>
       )}
-      <View style={s.editorStatus}>{noteActions}</View>
+      <View style={s.editorStatus}>{noteActions(selected)}</View>
     </View>
   );
   const immersive = !selected && page === "daily" && expandedDraft && !searchOpen;
+  // Keep just the immediate predecessor live, even on a long chain of links.
+  // Its editor still owns its document, but only the top route accepts input.
+  const visibleNotes = desktop ? openNotes : !selected ? [] : ios && previous ? [previous, selected] : [selected];
+  const documents = visibleNotes.map((note) => {
+    const active = selected?.id === note.id;
+    const history = active && props.renderHistory;
+    const interactive = active && !searchOpen && !history;
+    const pane = (
+      <View
+        key={note.id}
+        testID={desktop ? `document-pane-${note.id}` : undefined}
+        style={[s.documentPane, !ios && !active && s.hiddenPane]}
+        pointerEvents={active && !searchOpen ? "auto" : "none"}
+        accessibilityElementsHidden={!active || searchOpen}
+        importantForAccessibility={active && !searchOpen ? "auto" : "no-hide-descendants"}
+        {...webA11y({ hidden: !active || searchOpen })}
+        {...(Platform.OS === "web" && { inert: !active || searchOpen })}
+      >
+        {(ios || desktop || !history) && (
+          <View
+            style={[s.document, !ios && history && s.hiddenPane]}
+            pointerEvents={history ? "none" : "auto"}
+            accessibilityElementsHidden={Boolean(history)}
+            importantForAccessibility={history ? "no-hide-descendants" : "auto"}
+            {...webA11y({ hidden: Boolean(history) })}
+          >
+            {mobileBar(note)}
+            {noteContext(note.id)}
+            <View style={s.document}>
+              {props.renderEditor({
+                noteId: note.id,
+                onRelated: follow,
+                onChild: () => follow(),
+                dark,
+                autoFocus: fresh && active,
+                // Keyboard.dismiss() cannot resign the editor inside WKWebView.
+                // Pause it behind a menu without reloading or losing selection.
+                active: interactive && (desktop || !menu),
+                desktop,
+              })}
+            </View>
+          </View>
+        )}
+        {!ios && history ? props.renderHistory!({ dark }) : null}
+      </View>
+    );
+    if (!ios) return pane;
+    return (
+      <BackLayer key={note.id} background={colors.background} onBack={goBack} covered={!interactive}
+        disabled={!!menu || !!moving || !!deletion}>
+        {pane}
+      </BackLayer>
+    );
+  });
   // Keep the text controls, iframe and scroll view in the same React tree as a
   // browser window crosses 900 px. Only the surrounding navigation changes.
-  const workspace = (
-    <View style={s.page}>
-      {!desktop && !immersive && (!selected || searchOpen) && (
+  const covered = ios && !!selected;
+  const section = (
+    <View style={s.page} collapsable={!ios} pointerEvents={covered ? "none" : "auto"} accessibilityElementsHidden={covered}>
+      {!desktop && !immersive && (ios || !selected || searchOpen) && (
         <View style={s.headerWidth}>
           <MobileNavigation
             page={page}
             onChange={changePage}
             colors={colors}
-            searchOpen={searchOpen}
+            searchOpen={showingSearch}
             searchQuery={searchQuery}
             onSearchOpen={openSearch}
             onSearchClose={closeSearch}
@@ -772,65 +829,30 @@ export function DoompileApp(props: DoompileAppProps) {
         </View>
       )}
       <View style={s.document}>
-        {(desktop ? openNotes : selected ? [selected] : []).map((note) => {
-          const active = selected?.id === note.id;
-          const history = active && props.renderHistory;
-          const interactive = active && !searchOpen;
-          return (
-            <View
-              key={note.id}
-              testID={desktop ? `document-pane-${note.id}` : undefined}
-              style={[s.documentPane, !active && s.hiddenPane]}
-              pointerEvents={interactive ? "auto" : "none"}
-              accessibilityElementsHidden={!interactive}
-              importantForAccessibility={interactive ? "auto" : "no-hide-descendants"}
-              {...webA11y({ hidden: !interactive })}
-              {...(Platform.OS === "web" && { inert: !interactive })}
-            >
-              {(desktop || !history) && (
-                <View
-                  style={[s.document, history && s.hiddenPane]}
-                  pointerEvents={history ? "none" : "auto"}
-                  accessibilityElementsHidden={Boolean(history)}
-                  importantForAccessibility={history ? "no-hide-descendants" : "auto"}
-                  {...webA11y({ hidden: Boolean(history) })}
-                >
-                  {mobileBar}
-                  {active && noteContext}
-                  <View style={s.document}>
-                    {props.renderEditor({
-                      noteId: note.id,
-                      onRelated: follow,
-                      onChild: () => follow(),
-                      dark,
-                      autoFocus: fresh && active,
-                      // Keyboard.dismiss() cannot resign the editor inside WKWebView.
-                      // Pause that document while its menu is open so the lower
-                      // actions fit without losing selection or reloading the note.
-                      active: interactive && !history && (desktop || !menu),
-                      desktop,
-                    })}
-                  </View>
-                </View>
-              )}
-              {history ? props.renderHistory!({ dark }) : null}
-            </View>
-          );
-        })}
+        {!ios && documents}
         {starting && (
           <NewTabPage notes={props.notes} colors={colors} create={() => create()} select={select} search={openSearch} />
         )}
-        {!selected && !starting && (
-          <MobilePageTransition page={page} desktop={desktop} interactive={!searchOpen} renderPage={renderPage} />
+        {(ios || !selected) && !starting && (
+          <MobilePageTransition page={page} desktop={desktop} interactive={!showingSearch && !covered} renderPage={renderPage} />
         )}
-        {!desktop && searchOpen && (
-          <View testID="search-page" style={[s.searchOverlay, { backgroundColor: colors.background }]}>
-            {searchResults}
-          </View>
+        {!desktop && showingSearch && (
+          <BackLayer background={colors.background} onBack={closeSearch} covered={covered}>
+            <View testID="search-page" style={[s.searchOverlay, { backgroundColor: colors.background }]}>
+              {searchResults}
+            </View>
+          </BackLayer>
         )}
       </View>
     </View>
   );
+  const workspace = ios ? (
+    <View style={s.page}>
+      {section}
+      {documents}
+      {selected && props.renderHistory?.({ dark })}
+    </View>
+  ) : section;
   const feedback = !!props.error && (
     <View style={[s.banners, desktop && s.desktopBanners]} pointerEvents="box-none">
         <View
@@ -875,7 +897,7 @@ export function DoompileApp(props: DoompileAppProps) {
             onSearchOpen={openSearch}
             onSearchClose={closeSearch}
             onSearchChange={setSearchQuery}
-            headerActions={noteActions}
+            headerActions={selected && noteActions(selected)}
             recording={desktop && props.renderRecording?.({ dark })}
             footerStatus={!selected && <Status compact colors={colors} status={props.saveStatus} label={props.statusLabel} />}
             searchOverlay={searchResults}

@@ -417,7 +417,9 @@ jobs:
           fi
           if [ "$PREVIEW_SCENARIO" = navigation ]; then
             filters+=("-only-testing:DoompileUITests/PreviewTests/testNavigationPreview")
-            if [ "$PREVIEW_PLATFORM" = macos ]; then
+            if [ "$PREVIEW_PLATFORM" = ios ]; then
+              filters+=("-only-testing:DoompileUITests/PreviewTests/testBackSwipePreview")
+            else
               filters+=("-only-testing:DoompileUITests/PreviewTests/testDesktopKeysPreview")
             fi
           fi

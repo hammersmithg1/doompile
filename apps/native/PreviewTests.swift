@@ -2739,7 +2739,7 @@ final class PreviewTests: XCTestCase {
 #if os(macOS)
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
 #else
-        tapControl("collapse-draft")
+        swipeBack()
 #endif
         checkComposer(text)
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-capture-'"))
@@ -3187,6 +3187,13 @@ final class PreviewTests: XCTestCase {
         require(card, "saved card in dark mode")
         capture("preview-board-restored-dark")
 #if os(iOS)
+        let columnX = card.frame.midX
+        card.tap()
+        require(control("task-body-tab"), "the card's document")
+        swipeBack()
+        require(card, "the original board column after returning from the task")
+        XCTAssertEqual(card.frame.midX, columnX, accuracy: 3)
+        capture("preview-back-board-dark")
         card.press(forDuration: 1.2)
 #else
         card.rightClick()
@@ -3542,6 +3549,14 @@ final class PreviewTests: XCTestCase {
         requireDocument("the original document from search")
         require(control("task-properties-edit"), "editable status and deadline in the task document")
         capture("preview-search-original-dark")
+#if os(iOS)
+        swipeBack()
+        require(result, "the same search result after returning from the task")
+        assertInput(search, equals: "маршрут")
+        capture("preview-back-results-dark")
+        swipeBack()
+        require(control("daily-composer"), "Daily after leaving the restored search")
+#endif
         app.terminate()
         launch(dark: false, reset: true, awaitDailyEditor: false)
         tapControl("nav-tasks")
@@ -5295,6 +5310,68 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
+#if os(iOS)
+    private func swipeBack(distance: CGFloat = 0.73, startX: CGFloat = 2, flick: Bool = false) {
+        // Start on the WKWebView or list, above the keyboard and below the bars.
+        let frame = app.frame
+        let start = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: startX, dy: frame.height * 0.38))
+        let end = start.withOffset(CGVector(dx: frame.width * distance, dy: 2))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: flick ? .fast : .slow,
+                    thenHoldForDuration: flick ? 0 : 0.4)
+    }
+
+    func testBackSwipePreview() {
+        executionTimeAllowance = 210
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-notes")
+        tapControl("create-note")
+        let field = requireDocument("the parent note")
+        field.tap()
+        let title = "Маяк"
+        enter(title, in: field)
+        assertDocument(title)
+        swipeBack(distance: 0.46, startX: app.frame.width * 0.32)
+        assertDocument(title)
+        swipeBack(distance: 0.19)
+        assertDocument(title)
+        // No tap to refocus after cancellation.
+        app.typeText("!")
+        assertDocument(title + "!")
+        capture("preview-back-cancel-light")
+
+        tapControl("note-add")
+        tapControl("note-add-child")
+        let child = requireDocument("the new child")
+        child.tap()
+        enter("Этап", in: child)
+        assertDocument("Этап")
+        capture("preview-back-child-light")
+        swipeBack()
+        assertDocument(title + "!")
+        capture("preview-back-parent-light")
+
+        tapControl("note-more")
+        require(control("note-history"), "note actions over the editor")
+        swipeBack()
+        assertHidden("create-note")
+        if !control("note-history").isHittable { tapControl("note-more") }
+        tapControl("note-history")
+        tapControl("history-current")
+        require(control("history-back"), "a single version in the preview")
+        swipeBack()
+        require(control("history-current"), "the versions list, one step back")
+        capture("preview-back-versions-light")
+        swipeBack()
+        assertDocument(title + "!")
+        swipeBack(flick: true)
+        require(control("create-note"), "the original section")
+        assertHidden("back-to-notes")
+        capture("preview-back-library-light")
+    }
+#endif
+
     func testNavigationPreview() {
         resetWorkspaceAfterTest = true
 #if os(iOS)
@@ -5570,7 +5647,7 @@ final class PreviewTests: XCTestCase {
         assertHidden("nav-notes")
         require(control("search-close"), "the expanded search Close button")
         capture("preview-navigation-search-dark")
-        control("search-close").tap()
+        swipeBack()
         assertHidden("search-input")
         require(control("create-note"), "the previous Notes page after closing search")
         capture("preview-navigation-search-closed-dark")

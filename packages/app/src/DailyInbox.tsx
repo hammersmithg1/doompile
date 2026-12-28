@@ -2177,7 +2177,7 @@ export function DailyInbox(props: DailyInboxProps) {
         (day === localDateKey() && task.pinned && !task.date && !task.checked),
       ).sort(taskOrder);
       return {
-        date: day, note, colors, repository, onOpen, desktop, active, disabled: !!loading, wide,
+        date: day, note, colors, repository, onOpen, desktop, active: active && !expanded, disabled: !!loading, wide,
         task: session.taskDrafts[day] ?? "", taskInput: session.taskInputs[day] ?? false,
         tasks: dayTasks, allTasks: tasks, agenda, onTasks, onEditTask: setEditingTask,
         onEditEvent: setEditingEvent, onDay: select,
@@ -2349,7 +2349,7 @@ export function DailyInbox(props: DailyInboxProps) {
                 visibleViewport={editorViewport?.date === day ? editorViewport.viewport : undefined}
                 disabled={Boolean(loading)}
                 desktop={desktop}
-                active={active}
+                active={active && !expanded}
                 recordings={recordings}
                 recordingState={recordingState}
                 allNotes={notes}
@@ -2427,14 +2427,15 @@ export function DailyInbox(props: DailyInboxProps) {
       setSession,
     ],
   );
-  if (expandedDay === date) return (
+  const fullDraft = expandedDay === date && (
     <ExpandedDraft key={date} {...{ date, store, colors, dark, desktop, active, sending, error, recordings, discard }}
       render={props.renderDraft}
       collapse={() => { if (!inFlight.current) setExpandedDay(undefined); }}
       create={(record) => void send("note", undefined, record)}
     />
   );
-  return (
+  if (fullDraft && Platform.OS !== "ios") return fullDraft;
+  const inbox = (
     <View
       ref={inboxFrame}
       {...(Platform.OS === "web" && !desktop ? { dataSet: { mobileInbox: "true" } } : {})}
@@ -2443,10 +2444,10 @@ export function DailyInbox(props: DailyInboxProps) {
         const height = event.nativeEvent.layout.height;
         if (height > 0) setAvailableHeight(Math.round(height));
       }}
-      pointerEvents={active ? "auto" : "none"}
-      accessibilityElementsHidden={!active}
-      importantForAccessibility={active ? "auto" : "no-hide-descendants"}
-      {...webA11y({ hidden: !active })}
+      pointerEvents={active && !expanded ? "auto" : "none"}
+      accessibilityElementsHidden={!active || expanded}
+      importantForAccessibility={active && !expanded ? "auto" : "no-hide-descendants"}
+      {...webA11y({ hidden: !active || expanded })}
     >
       {header}
       <View testID="daily-columns" style={s.columns}
@@ -2609,7 +2610,7 @@ export function DailyInbox(props: DailyInboxProps) {
                       }
                 }
                 value={draft}
-                editable={!loading && active && !sending}
+                editable={!loading && active && !expanded && !sending}
                 onChangeText={setDraft}
                 {...(Platform.OS === "macos"
                   ? {
@@ -2882,6 +2883,7 @@ export function DailyInbox(props: DailyInboxProps) {
       )}
     </View>
   );
+  return Platform.OS === "ios" ? <>{inbox}{fullDraft}</> : inbox;
 }
 const s = StyleSheet.create({
   root: {

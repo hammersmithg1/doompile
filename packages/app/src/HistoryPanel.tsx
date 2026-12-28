@@ -1,4 +1,5 @@
 import { Pressable } from "./Ui";
+import { BackLayer } from "./BackLayer";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
@@ -193,7 +194,9 @@ export function HistoryPanel({
       : [];
   const textChanged = changes.some((line) => line.kind !== "same");
   const formattingChanged = !equal(current.content, selectedNote.content);
-  return (
+  const viewingVersion = !split && previewOpen;
+  const backToVersions = () => setPreviewOpen(false);
+  const panel = (
     <View
       style={styles.root}
       testID="note-history-panel"
@@ -212,8 +215,10 @@ export function HistoryPanel({
       <View
         style={[styles.content, { flexDirection: split ? "row" : "column" }]}
       >
-        {(split || !previewOpen) && (
+        {(!viewingVersion || Platform.OS === "ios") && (
           <View
+            pointerEvents={viewingVersion ? "none" : "auto"}
+            accessibilityElementsHidden={viewingVersion}
             style={[
               styles.list,
               split ? styles.listSplit : styles.listFull,
@@ -345,6 +350,7 @@ export function HistoryPanel({
           </View>
         )}
         {(split || previewOpen) && (
+          <BackLayer background={colors.background} onBack={backToVersions} inline={split}>
           <View style={styles.preview} testID="history-preview">
             <View
               style={[styles.previewHeader, { borderBottomColor: colors.line }]}
@@ -352,9 +358,7 @@ export function HistoryPanel({
               {!split &&
                 button(
                   "Все версии",
-                  () => {
-                    setPreviewOpen(false);
-                  },
+                  backToVersions,
                   "history-back",
                 )}
               <Text
@@ -388,7 +392,7 @@ export function HistoryPanel({
                 </Text>
                 {button(
                   "Все версии",
-                  () => setPreviewOpen(false),
+                  backToVersions,
                   "history-selection-back",
                 )}
               </View>
@@ -529,10 +533,12 @@ export function HistoryPanel({
               </>
             )}
           </View>
+          </BackLayer>
         )}
       </View>
     </View>
   );
+  return <BackLayer background={colors.background} onBack={onClose} disabled={viewingVersion}>{panel}</BackLayer>;
 }
 
 const styles = StyleSheet.create({

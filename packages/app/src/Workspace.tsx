@@ -393,7 +393,6 @@ export function Workspace({
     />
   );
   const selected = state.notes.find((n) => n.id === selectedId) ?? null;
-  const selectedTask = selected && isTaskNote(selected) ? index.tasks.find((task) => task.pageId === selected.id) : null;
   useEffect(() => {
     if (selectedId && selectedId === audio.recentNoteId) recordings?.viewed(selectedId);
   }, [recordings, audio.recentNoteId, selectedId]);
@@ -560,8 +559,11 @@ export function Workspace({
       )}
       renderNoteContext={
         selected
-          ? ({ dark, onOpen, onDay }) => (
-              <>
+          ? ({ noteId, dark, onOpen, onDay }) => {
+              const selected = state.notes.find(note => note.id === noteId);
+              if (!selected) return null;
+              const selectedTask = isTaskNote(selected) && index.tasks.find(task => task.pageId === noteId);
+              return <>
               {personId === selected.id && <PersonSheet key={selected.id} note={selected}
                 edit={field => { setPersonId(undefined); setAdding({ id: selected.id, type: "property", field }); }}
                 colors={appColors(dark)} close={() => setPersonId(undefined)} />}
@@ -592,8 +594,8 @@ export function Workspace({
                 onDay={onDay}
                 edit={setEditing}
               />
-              </>
-            )
+              </>;
+            }
           : undefined
       }
       onScheduleNote={selected && !eventForNote(selected) ? () => setScheduleSelected(selected) : undefined}
