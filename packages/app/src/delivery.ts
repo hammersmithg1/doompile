@@ -1,4 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
+import { activity } from "./activity";
 import { isCaptureNode, uuidPattern } from "./daily";
 import { documentKey } from "../../editor/src/document-key";
 import type { Note, SaveStatus } from "./model";
@@ -24,7 +25,9 @@ export const deliveryIcons = {
   confirmed: "check",
   failed: "circle-alert",
 } as const;
-export type Asset = { kind: "audio" | "photo"; id: string };
+// Opaque files share the durable media queue with photos. The distinction
+// matters on a second device when checking the type of the remote receipt.
+export type Asset = { kind: "audio" | "photo"; id: string; file?: true };
 export type RowPart = { id: string; fragment?: boolean };
 
 const rows = new WeakMap<Note, Map<string, JSONContent>>();
@@ -63,6 +66,12 @@ export function assets(node: JSONContent) {
       for (const kind of ["photo", "audio"] as const) {
         const id = n.attrs?.[kind + "Id"];
         if (typeof id === "string" && uuidPattern.test(id)) result!.push({ kind, id });
+      }
+      if (n.type === "attachment" && typeof n.attrs?.fileId === "string" && uuidPattern.test(n.attrs.fileId))
+        result!.push({ kind: "photo", id: n.attrs.fileId, file: true });
+      if (n.type === "doc") for (const entry of activity(n)) {
+        if (entry.kind === "status") continue;
+        for (const file of entry.files ?? []) result!.push({ kind: "photo", id: file.fileId, ...(!file.photo && { file: true as const }) });
       }
       n.content?.forEach(visit);
     };

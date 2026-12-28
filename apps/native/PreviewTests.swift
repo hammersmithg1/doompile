@@ -1388,7 +1388,6 @@ final class PreviewTests: XCTestCase {
     private func requireDocument(_ description: String,
                                  file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let field = document()
-        // Match the full suite's bound for cold WKWebView startup and its recovery.
         require(field, description, timeout: 45, file: file, line: line)
         return field
     }
@@ -1409,7 +1408,14 @@ final class PreviewTests: XCTestCase {
 #else
         require(control("nav-daily"), "Daily navigation")
 #endif
-        if awaitDailyEditor { requireDocument("the bundled daily editor") }
+        if awaitDailyEditor {
+#if os(iOS)
+            // Same recovery allowance as the initial document in NotesTests.
+            require(document(), "the bundled daily editor", timeout: 60)
+#else
+            requireDocument("the bundled daily editor")
+#endif
+        }
     }
 
     private func capture(_ name: String) {
@@ -1625,7 +1631,7 @@ final class PreviewTests: XCTestCase {
         require(command("Скрыть клавиатуру"), "the editor keyboard-dismiss control")
         command("Скрыть клавиатуру").tap()
 #else
-        require(command("Добавить блок"), "the Mac editor toolbar")
+        require(control("note-attach"), "the document attachment command")
         XCTAssertFalse(command("Скрыть клавиатуру").exists)
 #endif
         let meetingTitle = app.webViews.descendants(matching: .any).matching(NSPredicate(
@@ -3008,6 +3014,118 @@ final class PreviewTests: XCTestCase {
 #endif
     }
 
+    /// Exercise the ordinary slash menu, the board inside the real WebView
+    /// and the task page it links to. No seeded notes or network fixtures.
+    func testTicketPreview() {
+#if os(iOS)
+        // 51846491321 completed the interaction at 109 s and the same-owner
+        // cleanup at 156 s. Include both in the existing 180 s job limit.
+        executionTimeAllowance = 180
+#endif
+        resetWorkspaceAfterTest = true
+        launch(dark: false, reset: true, awaitDailyEditor: false)
+        tapControl("nav-notes")
+        tapControl("create-note")
+        let field = requireDocument("the ticket's parent note")
+        field.tap()
+        let title = "Запуск"
+        enter(title + "\n/kanban", in: field)
+        let insert = command("Доска задач")
+        require(insert, "the slash menu's board action")
+        insert.tap()
+        let name = command("Новая задача · К выполнению")
+        require(name, "the empty board focuses its first input")
+        name.tap()
+        let subject = "Согласовать бюджет"
+        enter(subject, in: name)
+        let save = command("Сохранить задачу")
+        require(save, "the board's add action")
+        save.tap()
+        let open = command("Открыть задачу " + subject)
+        require(open, "the new inline card")
+#if os(iOS)
+        let keyboard = app.keyboards.firstMatch
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !keyboard.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 8), .completed, "Saving must return the full board to the user")
+#endif
+        waitForSaved()
+        capture("preview-inline-board-light")
+        open.tap()
+        require(control("task-activity-tab"), "the card's own task page")
+        capture("preview-ticket-light")
+        tapControl("task-activity-tab")
+        let activity = control("activity-input")
+        require(activity, "a separate log composer")
+        activity.tap()
+        let question = "Какой срок?"
+        enter(question, in: activity)
+#if os(macOS)
+        let filled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", question),
+                                               object: activity)
+        XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: 8), .completed, "Pasting text into the comment field")
+        NSPasteboard.general.clearContents()
+        XCTAssertTrue(NSPasteboard.general.setData(app.screenshot().pngRepresentation, forType: .png))
+        app.typeKey("v", modifierFlags: .command)
+        require(app.buttons.matching(NSPredicate(format: "label == %@", "Убрать Изображение.jpg")).firstMatch, "a pasted image in the comment draft")
+        capture("preview-comment-draft-light")
+#endif
+        tapControl("activity-send")
+        func requirePosted(_ description: String) {
+#if os(macOS)
+            // AppKit exposes a selectable answer as a read-only TextView.
+            // Verify its displayed value independently of the editable draft.
+            let posted = app.textViews.matching(NSPredicate(
+                format: "value == %@ AND identifier != %@", question, "activity-input"
+            )).firstMatch
+            XCTAssertTrue(posted.waitForExistence(timeout: 15), description)
+            XCTAssertTrue(posted.frame.intersects(app.windows.firstMatch.frame), description)
+            XCTAssertEqual(posted.value as? String, question)
+#else
+            let posted = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", question)).firstMatch
+            require(posted, description)
+#endif
+        }
+        requirePosted("the question in the ticket")
+#if os(macOS)
+        require(app.buttons.matching(NSPredicate(format: "label == %@", "Скачать Изображение.jpg")).firstMatch, "the attachment in the saved log")
+#endif
+        waitForSaved()
+        capture("preview-activity-light")
+        tapControl("task-body-tab")
+        _ = requireDocument("the task note after commenting")
+        XCTAssertFalse(command(question).exists, "A comment must never replace the note text")
+        tapControl("task-activity-tab")
+        requirePosted("the comment after changing tabs")
+#if os(macOS)
+        tapControl("task-body-tab")
+        let body = requireDocument("the editable task body")
+        body.tap()
+        app.typeKey(.downArrow, modifierFlags: .command)
+        app.typeKey(.return, modifierFlags: [])
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("budget-\(UUID().uuidString.prefix(6)).csv")
+        defer {
+            pasteboard.clearContents()
+            try? FileManager.default.removeItem(at: file)
+        }
+        do {
+            try Data("month,total\nMarch,5000\n".utf8).write(to: file)
+        } catch { XCTFail("Could not prepare the isolated clipboard fixture"); return }
+        XCTAssertTrue(pasteboard.writeObjects([file as NSURL]))
+        app.typeKey("v", modifierFlags: .command)
+        require(command("Скачать " + file.lastPathComponent), "the pasted Finder file")
+        waitForSaved()
+        capture("preview-ticket-file-light")
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setData(app.screenshot().pngRepresentation, forType: .png))
+        app.typeKey("v", modifierFlags: .command)
+        require(command("Подпись к фото"), "the pasted screenshot")
+        waitForSaved()
+        capture("preview-ticket-image-light")
+#endif
+    }
+
     func testBoardPreview() {
 #if os(iOS)
         // 50952102635 reached the restored card at 121 s. The remaining
@@ -4095,7 +4213,7 @@ final class PreviewTests: XCTestCase {
         }
         capture("preview-daily-draft-menu-return-light")
         tapControl("nav-profile")
-        switchToDarkAppearance()
+        toggleAppearance()
         tapControl("nav-daily")
         assertInput("daily-composer", equals: expanded)
         let darkBody = requireDocument("the inline editor after switching themes")
@@ -4321,7 +4439,11 @@ final class PreviewTests: XCTestCase {
         dailyHeader.tap()
         let document = requireDocument("the complete Daily note")
         assertDocumentValue([task, bodyText, thought].joined(separator: "\n"), in: document, taskLabel: task)
+#if os(macOS)
+        require(control("note-attach"), "the document's attachment command")
+#else
         require(command("Добавить блок"), "the full note toolbar")
+#endif
         waitForSaved()
         capture("preview-daily-document-light")
 
@@ -4671,6 +4793,47 @@ final class PreviewTests: XCTestCase {
         capture("preview-inbox-previous-day-dark")
     }
 
+    // Reproduce the cold Daily mount after a live theme change and the
+    // exact slash sequence used by the bundled app's checklist test.
+    func testChecklistAfterRelaunchPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        launch(dark: true, reset: true)
+        control("nav-search").press(forDuration: 0.9)
+        toggleAppearance()
+        capture("preview-before-checklist-relaunch-light")
+        app.terminate()
+        launch(dark: false, reset: true)
+        capture("preview-daily-before-checklist-light")
+        tapControl("nav-notes")
+        tapControl("create-note")
+        let field = requireDocument("the document for a plain checklist")
+        field.tap()
+        let title = "Документ из блоков"
+        enter(title, in: field)
+        assertDocumentValue(title, in: field)
+        app.typeText("\n/h2")
+        let heading = command("Заголовок 2")
+        require(heading, "the second-level heading")
+        heading.tap()
+        enter("Планы", in: field)
+        assertDocumentValue(title + "\nПланы", in: field)
+        app.typeText("\n/todo")
+        let checklist = command("Чек-лист")
+        require(checklist, "the checklist command for /todo")
+        checklist.tap()
+        let task = "Собрать идеи"
+        enter(task, in: field)
+        let content = title + "\nПланы\n" + task
+        assertDocumentValue(content, in: field, taskLabel: task)
+        capture("preview-checklist-input-light")
+        app.typeText("\n\n")
+        enter("Строка с отступом", in: field)
+        assertDocumentValue(content + "\nСтрока с отступом", in: field, taskLabel: task)
+        require(command("Блок: Строка с отступом"), "the paragraph after the list")
+        capture("preview-checklist-exit-light")
+    }
+
     /// Cover the full WebView and its software keyboard on a fresh workspace.
     /// No DOM calls, injected input or system keyboard preferences.
     func testKeyboardCommandsPreview() {
@@ -4827,7 +4990,11 @@ final class PreviewTests: XCTestCase {
         field.tap()
         enter(text, in: field)
         assertDocument(text)
+#if os(macOS)
+        require(control("note-attach"), "the document's attachment command")
+#else
         require(command("Добавить блок"), "the sticky editor toolbar")
+#endif
         waitForSaved()
         capture("preview-editor-light")
 
@@ -4839,7 +5006,11 @@ final class PreviewTests: XCTestCase {
         capture("preview-notes-dark")
         note.tap()
         assertDocument(text)
+#if os(macOS)
+        require(control("note-attach"), "the document's attachment command")
+#else
         require(command("Добавить блок"), "the restored editor toolbar")
+#endif
         capture("preview-editor-dark")
         captureSavedInterruptedMeeting()
     }
@@ -4928,7 +5099,7 @@ final class PreviewTests: XCTestCase {
                        "\(identifier) must stop accepting interaction")
     }
 
-    private func switchToDarkAppearance() {
+    private func toggleAppearance() {
         let toggle = control("theme-toggle")
         require(toggle, "the appearance switch")
         let previous = String(describing: toggle.value ?? "")
@@ -4937,7 +5108,7 @@ final class PreviewTests: XCTestCase {
             String(describing: self.control("theme-toggle").value ?? "") != previous
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 8), .completed,
-                       "The appearance switch must change to dark mode")
+                       "The appearance switch must change the active theme")
     }
 
 #if os(macOS)
@@ -5048,7 +5219,10 @@ final class PreviewTests: XCTestCase {
         require(control("desktop-new-tab"), "the desktop document tab bar")
         func writeNote(_ title: String) -> String {
             app.typeKey("t", modifierFlags: .command)
-            require(control("note-more"), "a new document opened with Command-T")
+            require(control("start-create"), "an empty tab opened with Command-T")
+            assertHidden("note-more")
+            tapControl("start-create")
+            require(control("note-more"), "the new document")
             assertDocument("")
             enter(title, in: document())
             assertDocument(title)
@@ -5205,6 +5379,10 @@ final class PreviewTests: XCTestCase {
         let secondEdit = "\nПравка только второй заметки."
         require(control("desktop-new-tab"), "the new document tab button")
         control("desktop-new-tab").tap()
+        require(control("start-create"), "a new tab without an unsaved note")
+        assertHidden("note-more")
+        capture("preview-start-tab-light")
+        tapControl("start-create")
         requireDocument("the second desktop note")
         document().tap()
         enter(secondText, in: document())
@@ -5344,7 +5522,7 @@ final class PreviewTests: XCTestCase {
         require(control("desktop-tab-\(firstID)"), "the retained first document tab")
 
         control("nav-profile").tap()
-        switchToDarkAppearance()
+        toggleAppearance()
         control("desktop-tab-\(firstID)").tap()
         assertDocument(firstText + firstEdit)
         require(control("desktop-tab-\(secondID)"), "the second tab after changing appearance")
@@ -5410,7 +5588,7 @@ final class PreviewTests: XCTestCase {
         control("nav-profile").tap()
         require(control("theme-toggle"), "the revealed profile page")
         capture("preview-navigation-profile-light")
-        switchToDarkAppearance()
+        toggleAppearance()
         capture("preview-navigation-profile-dark")
         for attempt in 1...3 {
             tapControl("nav-search")

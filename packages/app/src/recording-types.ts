@@ -40,6 +40,7 @@ export type AudioPlayback = {
   positionMs: number;
 };
 export type EditorMediaState = Pick<import("../../editor/src/media").EditorMediaState,"agents"|"annotation"|"shortcuts"> & {
+  attachments?: import("../../editor/src/attachments").AttachmentPlacement[];
   previewHeight?: number;
   mentionOrigin?: string;
   mention?: import("../../editor/src/note-context").MentionResult;

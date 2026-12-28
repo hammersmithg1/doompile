@@ -57,7 +57,7 @@ export function sameProperty(a: NoteProperty, b: NoteProperty) {
 /** Properties are rendered alongside the editor, outside its text undo stack.
  * The repository always folds editor writes into the latest document. */
 export function editorBody(doc: JSONContent): JSONContent {
-  if (!doc.attrs || !("properties" in doc.attrs || "person" in doc.attrs || "treeOrder" in doc.attrs)) return doc;
-  const { properties: _properties, person: _person, treeOrder: _treeOrder, ...attrs } = doc.attrs;
+  if (!doc.attrs || !("properties" in doc.attrs || "person" in doc.attrs || "treeOrder" in doc.attrs || "boardRank" in doc.attrs || "activity" in doc.attrs)) return doc;
+  const { properties: _properties, person: _person, treeOrder: _treeOrder, boardRank: _boardRank, activity: _activity, ...attrs } = doc.attrs;
   return { ...doc, attrs };
 }

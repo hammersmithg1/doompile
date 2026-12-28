@@ -6,7 +6,19 @@ import type { RecordingEnvironment } from "./recording-types";
 import { deviceOffline, fetchWithTimeout } from "./network";
 import { changeUpload, emptyUploads, interruptedUpload, isUploadIssue, uploadIssue, uploadList, verifyUpload, type Uploads } from "./uploads";
 
-const maxBytes = 4 * 1024 * 1024;
+import { fileMime, fileName, maxFileBytes, maxPhotoBytes as maxBytes, type Attachment, type LocalAttachment } from "../../editor/src/attachments";
+import { browserPhoto, readData } from "../../editor/src/browser-files";
+export { browserPhoto };
+const filePrefix = "data:" + fileMime + ";base64,";
+export function attachmentMime(data: string) {
+  if (!data.startsWith(filePrefix)) return photoMime(data);
+  const encoded = data.slice(filePrefix.length);
+  if (!encoded || encoded.length > Math.ceil(maxFileBytes / 3) * 4 || encoded.length % 4 ||
+      /[^A-Za-z0-9+/=]/.test(encoded) || encoded.slice(0, -2).includes("=") ||
+      byteLength(encoded) > maxFileBytes) throw new Error("Выбери непустой файл до 16 МБ.");
+  return fileMime;
+}
+
 export const photoMime = (data: string) => {
   const match = /^data:(image\/(?:jpeg|png));base64,/.exec(data);
   if (!match || data.length > Math.ceil(maxBytes / 3) * 4 + 30 || data.length <= match[0].length)
@@ -33,48 +45,6 @@ export function photoIds(content: JSONContent) {
   };
   visit(content);
   return [...ids];
-}
-
-function readImage(file: Blob) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Не удалось прочитать файл."));
-    reader.onload = () => resolve(String(reader.result));
-    reader.readAsDataURL(file);
-  });
-}
-
-// Re-encode user-selected images before storage. Do not copy GPS/EXIF or external URLs.
-export async function browserPhoto(file: File): Promise<string> {
-  if (!/^image\/(jpeg|png|webp|gif|heic|heif)$/i.test(file.type) || file.size > 40 * 1024 * 1024)
-    throw new Error("Выбери фотографию до 40 МБ.");
-  const url = URL.createObjectURL(file);
-  try {
-    const image = new Image();
-    image.src = url;
-    await image.decode();
-    const scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("Не удалось подготовить фотографию.");
-    if (file.type === "image/png") {
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      const png = canvas.toDataURL("image/png");
-      if (png.length < 2100000) return png;
-    }
-    context.fillStyle = "#fff";
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const data = canvas.toDataURL("image/jpeg", 0.87);
-    if (data.length < 5000000) return data;
-    const compact = canvas.toDataURL("image/jpeg", 0.68);
-    photoMime(compact);
-    return compact;
-  } finally {
-    URL.revokeObjectURL(url);
-  }
 }
 
 export function chooseBrowserPhoto(): Promise<string | null> {
@@ -159,6 +129,18 @@ export class Photos {
   }
   async store(data: string, sharedId?: string) {
     photoMime(data);
+    return this.persist(data, sharedId);
+  }
+  async storeAttachment({ name, data }: LocalAttachment): Promise<Attachment> {
+    const mime = attachmentMime(data);
+    const fileId = await this.persist(data);
+    const size = byteLength(data.slice(data.indexOf(",") + 1));
+    const photo = mime !== fileMime;
+    // A re-encoded image may no longer have its original extension.
+    const normalized = photo ? name.replace(/\.[a-z0-9]+$/i, "") + (mime === "image/png" ? ".png" : ".jpg") : name;
+    return { fileId, size, name: fileName(normalized), ...(photo && { photo: true }) };
+  }
+  private async persist(data: string, sharedId?: string) {
     const id = sharedId ?? uuid();
     if (!uuidPattern.test(id)) throw new Error("Проверь адрес фотографии.");
     const previous = sharedId ? await this.storage.getItem(this.prefix + id) : null;
@@ -170,7 +152,7 @@ export class Photos {
   private request(id: string, method: "PUT" | "GET", data?: string) {
     const headers: Record<string, string> = { "X-Doompile-User-ID": this.env.userId };
     if (this.env.token) headers.Authorization = "Bearer " + this.env.token;
-    if (data) headers["Content-Type"] = photoMime(data);
+    if (data) headers["Content-Type"] = attachmentMime(data);
     const content = data ? toByteArray(data.slice(data.indexOf(",") + 1)) : undefined;
     return fetchWithTimeout(
       this.env.apiOrigin + "/api/v2/media/" + id,
@@ -184,30 +166,42 @@ export class Photos {
       45000,
     );
   }
-  async get(id: string): Promise<string> {
-    if (!uuidPattern.test(id)) throw new Error("Некорректный адрес фотографии.");
-    const pending = this.requests.get(id);
+  async get(id: string) {
+    return this.fetchAsset(id, false);
+  }
+  async attachment(file: Attachment) {
+    const data = await this.fetchAsset(file.fileId, !file.photo);
+    if (byteLength(data.slice(data.indexOf(",") + 1)) !== file.size) throw new Error("Проверь размер файла.");
+    return data;
+  }
+  private async fetchAsset(id: string, file: boolean): Promise<string> {
+    if (!uuidPattern.test(id)) throw new Error("Некорректный адрес файла.");
+    const key = (file ? "file:" : "photo:") + id;
+    const validate = (data: string) => {
+      if ((attachmentMime(data) === fileMime) !== file) throw new Error("Некорректный формат файла.");
+    };
+    const pending = this.requests.get(key);
     if (pending) return pending;
     const work = (async () => {
       const local = await this.storage.getItem(this.prefix + id);
       if (local) {
-        photoMime(local);
+        validate(local);
         return local;
       }
       if (this.env.offline) throw new Error("Нет фото на устройстве.");
       const result = await this.request(id, "GET");
       if (
         !result.ok ||
-        !["image/jpeg", "image/png"].includes(result.headers.get("content-type") || "") ||
-        Number(result.headers.get("content-length")) > maxBytes
+        !(file ? [fileMime] : ["image/jpeg", "image/png"]).includes(result.headers.get("content-type") || "") ||
+        Number(result.headers.get("content-length")) > (file ? maxFileBytes : maxBytes)
       )
-        throw new Error("Фотография пока недоступна.");
-      const data = await readImage(await result.blob());
-      photoMime(data);
+        throw new Error("Вложение пока недоступно.");
+      const data = await readData(await result.blob());
+      validate(data);
       await this.storage.setItem(this.prefix + id, data).catch(() => {});
       return data;
-    })().finally(() => this.requests.delete(id));
-    this.requests.set(id, work);
+    })().finally(() => this.requests.delete(key));
+    this.requests.set(key, work);
     return work;
   }
 
@@ -242,7 +236,7 @@ export class Photos {
             if (response.status === 401 || response.status === 403) return;
             continue;
           }
-          verifyUpload(await response.json(), id, photoMime(data), byteLength(data.slice(data.indexOf(",") + 1)));
+          verifyUpload(await response.json(), id, attachmentMime(data), byteLength(data.slice(data.indexOf(",") + 1)));
         } catch (error) {
           const issue = interruptedUpload(error);
           this.set(changeUpload(this.state.uploads, id, issue));

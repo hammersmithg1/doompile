@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import type { JSONContent } from "@tiptap/core";
 import { Action, Choice } from "./Controls";
 import { SettingsRow } from "./SettingsRow";
-import { deliveryIcons, deliveryLabels, type Delivery, type DeliveryContext } from "./delivery";
+import { assets, deliveryIcons, deliveryLabels, type Delivery, type DeliveryContext } from "./delivery";
 import { sourceLabel, type OpenSource } from "./library";
 import type { Note } from "./model";
 import { audioTime, type AudioRecording } from "./recording-types";
@@ -11,7 +11,7 @@ import type { RecordingController } from "./recordings";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
 import { inTrash } from "./trash";
-import { Icon, IconButton } from "./Ui";
+import { Pressable, Icon, IconButton } from "./Ui";
 import { uploadIssue, type UploadIssue, type UploadState } from "./uploads";
 
 const time = new Intl.DateTimeFormat("ru", {
@@ -100,7 +100,7 @@ function media(context: DeliveryContext | undefined, kind: "photo" | "audio", ta
     const started = typeof at === "string" ? Date.parse(at) : NaN;
     const duration = file?.durationMs ?? target?.durationMs;
     const source = trashed ? "В корзине" : note ? sourceLabel(note) :
-      kind === "photo" ? "Фото" : file?.kind === "voice" ? "Голосовое" : file ? "Встреча" : "Аудио";
+      kind === "photo" ? "Вложение" : file?.kind === "voice" ? "Голосовое" : file ? "Встреча" : "Аудио";
     const title = [
       Number.isFinite(started) && (note && !trashed ? clock : time).format(started),
       kind === "audio" && duration && Number.isFinite(duration) && audioTime(duration),
@@ -125,7 +125,7 @@ function media(context: DeliveryContext | undefined, kind: "photo" | "audio", ta
     ...(sending ? ["Отправляется · " + sending] : []),
     ...(archived ? ["В корзине · " + archived + ". Можно восстановить."] : []),
   ].join("\n");
-  return { kind, label: kind === "photo" ? "Фото" : "Аудио", state, detail, items, lastConfirmed: queue?.lastConfirmed };
+  return { kind, label: kind === "photo" ? "Фото и файлы" : "Аудио", state, detail, items, lastConfirmed: queue?.lastConfirmed };
 }
 
 type Actions = { colors: AppColors; onOpen: OpenSource; recordings?: RecordingController | null };
@@ -214,7 +214,13 @@ export function SyncProfile({ repository, context, colors, onRetry, retrying, on
       }
       node.content?.forEach(child => visit(child, note));
     }
-    if (needsLinks) for (const note of [...notes, ...trash]) visit(note.content, note);
+    if (needsLinks) for (const note of [...notes, ...trash]) {
+      visit(note.content, note);
+      for (const { id, kind } of assets(note.content)) {
+        const key = kind + ":" + id;
+        if (!index.has(key)) index.set(key, { note });
+      }
+    }
     return index;
   }, [needsLinks, notes, trash]);
   const archived = trash.filter(note => pending.has(note.id)).length;

@@ -54,6 +54,7 @@ export function documentText(node: JSONContent): string {
   if (node.type === 'hardBreak') return '\n';
   if (typeof node.text === 'string') return node.text;
   if (node.type === 'audio') return 'Голосовое сообщение';
+  if (node.type === 'attachment') return String(node.attrs?.name || 'Вложение');
   if (node.type === 'photo') return String(node.attrs?.caption || 'Фотография');
   if (node.type === 'noteLink') return String(node.attrs?.title || 'Заметка');
   if (node.type === 'meetingLink') return String(node.attrs?.title || 'Встреча');

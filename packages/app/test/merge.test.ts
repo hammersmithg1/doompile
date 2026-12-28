@@ -298,3 +298,18 @@ test("filing messages from two devices preserves both blocks, shared suffixes an
   const result = mergeNotes(original, paragraph("Один", 4), paragraph("Два", 5));
   assert.equal(documentText(result.content), documentText(original.content) + "\nОдин\nДва");
 });
+
+test("concurrent discussion and agent result survive in time order beside an independent body edit", () => {
+  const base = { ...newNote(), content: pageDocument("План") };
+  const entry = (index: number) => ({ id: newNote().id, at: at(index), kind: "comment", author: "me", text: "Запись " + index });
+  const a = entry(1), b = { ...entry(2), kind: "result", author: "agent" };
+  const left = { ...base, content: { ...base.content, attrs: { ...base.content.attrs, activity: [a] } }, updatedAt: at(4) };
+  const right = { ...base, content: { ...base.content, attrs: { ...base.content.attrs, activity: [b] }, content: [
+    base.content.content![0], { type: "paragraph", content: [{ type: "text", text: "Описание" }] },
+  ] }, updatedAt: at(3) };
+  for (const merged of [mergeNotes(base, left, right), mergeNotes(base, right, left)]) {
+    assert.deepEqual(merged.content.attrs?.activity, [a, b]);
+    assert.equal(merged.preview, "Описание");
+    assert.deepEqual(mergeNotes(base, left, merged).content.attrs?.activity, [a, b]);
+  }
+});

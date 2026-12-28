@@ -5,6 +5,8 @@ import { testEnvironment } from "./test-accounts";
 import { notes, parseNote } from "./notes";
 import { GET as list } from "../../app/api/v2/notes/route";
 import { GET as get, PUT as put } from "../../app/api/v2/notes/[id]/route";
+import { POST as append } from "../../app/api/v2/notes/[id]/activity/route";
+import { PUT as uploadFile } from "../../app/api/v2/media/[id]/route";
 import { GET as history } from "../../app/api/v2/notes/[id]/history/route";
 import { GET as version, PUT as archive } from "../../app/api/v2/notes/[id]/history/[version]/route";
 import { dailyNoteId, dailyTasks, emptyDailyDocument } from "../../../../packages/app/src/daily";
@@ -520,5 +522,115 @@ test("daily tasks created offline converge in either request order and retries n
       const invalid = task("Ошибка", 4, "bad-id");
       assert.throws(() => parseNote(invalid, day.id));
     }
+  } finally { fixture.cleanup(); }
+});
+
+test("2.5 task, activity and attachment data is validated and protected against older edits", async () => {
+  const fixture = testEnvironment(), account = fixture.account("activity");
+  try {
+    const device = (message: Request, version: string) => {
+      message.headers.set("X-Doompile-User-ID", account.user.id);
+      message.headers.set("X-Doompile-API-Version", version);
+      return message;
+    };
+    const file = { fileId: randomUUID(), name: "Результат.txt", size: 13 };
+    const entry = { id: randomUUID(), at: time(1), kind: "result", author: "agent", name: "Помощник", text: "Готово", files: [file] };
+    const note = draft();
+    const activity = (value: unknown) => ({ ...note, content: pageDocument("Протокол", { activity: value }) });
+    for (const invalid of [[entry, entry], [null], [{ ...entry, author: "unknown" }],
+      [{ ...entry, files: [{ ...file, name: "../file" }] }], [{ ...entry, text: "", files: [] }]])
+      assert.throws(() => parseNote(activity(invalid), note.id));
+    const blocks = [{ type: "attachment", attrs: file }, { type: "taskList", attrs: { board: true }, content: [
+      { type: "taskItem", attrs: { taskId: randomUUID() }, content: lines("Отчёт").content },
+    ] }, { type: "taskList", content: [
+      { type: "taskItem", attrs: { checkOnly: true }, content: lines("Строка").content },
+    ] }];
+    for (const invalid of [{ ...file, size: -1 }, { ...file, name: "a/b" }, { ...file, data: "bytes" }])
+      assert.throws(() => parseNote({ ...note, content: { type: "doc", content: [{ type: "attachment", attrs: invalid }] } }, note.id));
+    for (const content of [activity([entry]).content, ...blocks.map(block => ({ type: "doc", content: [block] }))]) {
+      const plain = draft(), ctx = context(plain.id);
+      assert.equal((await put(device(request(account.token, plain, 0), "2.4"), ctx)).status, 200);
+      assert.equal((await put(device(request(account.token, { ...plain, content }, 1), noteApiVersion), ctx)).status, 200);
+      assert.equal((await put(device(request(account.token, plain, 2), "2.4"), ctx)).status, 426);
+      assert.deepEqual(notes(account.user.id).get(plain.id)?.content, content);
+    }
+  } finally { fixture.cleanup(); }
+});
+
+test("An authorized client appends a result once, preserving body edits and isolating uploaded files", async () => {
+  const fixture = testEnvironment(), user = fixture.account("timeline"), other = fixture.account("other");
+  const task = { ...draft(), content: pageDocument("Протокол") };
+  const ctx = context(task.id);
+  const post = (body: object, token = user.token, id = task.id) => append(new Request(origin + "/api/v2/notes/" + id + "/activity", {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body: JSON.stringify(body),
+  }), context(id));
+  const result = { id: randomUUID(), kind: "result", text: "Готов анализ", name: "Исследователь" };
+  try {
+    assert.equal((await put(request(user.token, task, 0), ctx)).status, 200);
+    const store = notes(user.user.id);
+    const plain = draft();
+    assert.equal((await put(request(user.token, plain, 0), context(plain.id))).status, 200);
+    assert.equal((await post(result, user.token, plain.id)).status, 404);
+    assert.equal((await post(result, other.token)).status, 404);
+    assert.equal((await post(result, "no-session")).status, 401);
+    assert.equal((await post({ ...result, author: "me" })).status, 400);
+    assert.equal((await post({ ...result, kind: "status" })).status, 400);
+    const file = { fileId: randomUUID(), name: "Расчёт.csv" };
+    const upload = (token: string) => uploadFile(new Request(origin + "/api/v2/media/" + file.fileId, {
+      method: "PUT", headers: { "Content-Type": "application/octet-stream", Authorization: "Bearer " + token }, body: "1,23\n",
+    }), context(file.fileId));
+    assert.equal((await upload(other.token)).status, 200);
+    const input = { ...result, files: [file] };
+    assert.equal((await post(input)).status, 404);
+    assert.equal((await upload(user.token)).status, 200);
+    assert.equal((await post({ ...input, files: [{ ...file, name: "../a" }] })).status, 400);
+    assert.equal((await post({ ...input, files: [file, file] })).status, 400);
+    const before = store.get(task.id)!;
+    assert.equal(before.revision, 1);
+    const response = await post(input);
+    assert.equal(response.status, 201);
+    const first = (await response.json()).entry;
+    assert.equal(first.author, "agent");
+    assert.equal(first.files[0].size, 5);
+    assert.equal((await post(input)).status, 200);
+    assert.equal((await post({ ...input, text: "Другое" })).status, 409);
+    assert.equal(store.get(task.id)!.revision, 2);
+    const modified = { ...task, content: { ...task.content, content: [
+      task.content.content![0], { type: "paragraph", content: [{ type: "text", text: "Рабочий черновик" }] },
+    ] } };
+    assert.equal((await put(request(user.token, modified, before.revision), ctx)).status, 200);
+    const updated = store.get(task.id)!;
+    assert.deepEqual(updated.content.content, modified.content.content);
+    assert.deepEqual(updated.content.attrs?.activity, [first]);
+    assert.throws(() => store.save(parseNote(before, task.id), 1, undefined, false, { exact: true }));
+    assert.equal(store.get(task.id)?.revision, updated.revision);
+    assert.equal((await post({ ...result, id: randomUUID(), kind: "comment", text: "Обновлён отчёт" })).status, 201);
+    assert.equal(store.get(task.id)!.content.attrs!.activity.length, 2);
+    const source = draft();
+    const card = randomUUID();
+    const check = randomUUID();
+    const initial = { ...source, content: { type: "doc", attrs: { editorVersion: 2 }, content: [
+      ...lines("Спринт").content!,
+      { type: "taskList", attrs: { board: true }, content: [
+        { type: "taskItem", attrs: { taskId: card, inProgress: true }, content: lines("Отчёт").content },
+      ] },
+      { type: "taskList", content: [
+        { type: "taskItem", attrs: { taskId: check, checkOnly: true }, content: lines("Бумага").content },
+      ] },
+    ] } };
+    assert.equal((await put(request(user.token, initial, 0), context(source.id))).status, 200);
+    const inline = { ...result, sourceId: source.id };
+    assert.equal((await post(inline, user.token, check)).status, 404);
+    assert.equal((await post(inline, user.token, task.id)).status, 404);
+    assert.equal((await post(inline, other.token, card)).status, 404);
+    assert.equal((await post(inline, user.token, card)).status, 201);
+    assert.equal((await post(inline, user.token, card)).status, 200);
+    assert.equal(store.get(card)!.content.attrs!.taskSourceId, source.id);
+    assert.equal(store.get(card)!.content.attrs!.taskStatus, "doing");
+    assert.equal(store.get(card)!.title, "Отчёт");
+    assert.equal(store.get(card)!.content.attrs!.activity.length, 1);
+    assert.equal(store.get(source.id)!.revision, 1);
+    assert.throws(() => store.save(parseNote(initial, source.id), 1, undefined, false,
+      { exact: true, source: { id: task.id, revision: 1 } }));
   } finally { fixture.cleanup(); }
 });

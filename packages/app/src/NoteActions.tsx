@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { Pressable, Text, View, type PressableProps } from "react-native";
+import { Text, View, type PressableProps } from "react-native";
 import { Action, controls, DialogActions, Field, Sheet } from "./Controls";
-import { haptic, Icon } from "./Ui";
+import { Pressable, haptic, Icon } from "./Ui";
 import type { RowDrag } from "./horizontal";
 import { SwipeActions, useRowMenu } from "./SwipeActions";
 import { SettingsRow } from "./SettingsRow";

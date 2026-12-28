@@ -1,9 +1,9 @@
 import { createContext, createElement, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Image, NativeModules, Platform, Pressable, Text, View } from "react-native";
+import { Image, NativeModules, Platform, Text, View } from "react-native";
 import { chooseBrowserPhoto, photoIds, photoMime, type Photos } from "./photos";
 import type { EditorProps } from "./Workspace";
 import type { AppColors } from "./theme";
-import { Icon } from "./Ui";
+import { Pressable, Icon } from "./Ui";
 
 export async function choosePhoto() {
   const value =

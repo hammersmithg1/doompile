@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { KeyboardAvoidingView, useWindowDimensions, Linking, NativeModules, Platform, SafeAreaView, StatusBar, TurboModuleRegistry, View, useColorScheme, requireNativeComponent, type ViewProps, type NativeSyntheticEvent, type TurboModule } from 'react-native';
+import { KeyboardAvoidingView, Linking, NativeModules, Platform, SafeAreaView, StatusBar, TurboModuleRegistry, View, useColorScheme, requireNativeComponent, type ViewProps, type NativeSyntheticEvent, type TurboModule } from 'react-native';
 import type { JSONContent } from '@tiptap/core';
 import { Workspace, type EditorProps, type EditorCaret } from './src/Workspace';
 import { NotesRepository } from './src/repository';
-import { photoIds, Photos } from "./src/photos";
+import { Photos } from "./src/photos";
+import { assets } from "./src/delivery";
 import { readCache } from "./src/cache";
 import { clearDeviceAlerts } from "./src/useDeviceActions";
 import { clearSharedDestination } from "./src/useSharedInbox";
 import { InboxInset } from './src/inbox-inset';
-import { DragWindowInset } from './src/DragSurface';
 import { draftPrefix } from './src/drafts';
 import type { Storage } from './src/model';
 import { apiRemote } from './src/remote';
@@ -88,12 +88,13 @@ function RichEditor({
   const recordingId = mediaState?.recording?.meetingId;
   const photos = mediaState?.photos;
   const noteLinks = mediaState?.noteLinks;
+  const hasParent = !!mediaState?.noteContext?.parent;
   const backdrop = useMemo(() => opening ? (
     <OpeningText
-      content={opening} dark={dark} continuing={autoFocus} revealPath={revealPath}
+      content={opening} dark={dark} continuing={autoFocus} revealPath={revealPath} hasParent={hasParent}
       recordingId={recordingId} photos={photos} noteLinks={noteLinks}
     />
-  ) : null, [opening, dark, autoFocus, revealPath, recordingId, photos, noteLinks]);
+  ) : null, [opening, dark, autoFocus, revealPath, recordingId, photos, noteLinks, hasParent]);
   return (
     <>
       {backdrop}
@@ -181,7 +182,9 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
             if(reviewStorageKey.startsWith("doompile:v2:https://preview.invalid:")){
               const cache=readCache(await storage.getItem(reviewStorageKey));
               const photos=new Photos(storage,{apiOrigin,userId:reviewRecordingOwner(reviewStorageKey),offline:true});
-              await photos.clearReview(cache.notes.flatMap(note=>photoIds(note.content)));
+              const ids = cache.notes.flatMap(note => assets(note.content)
+                .filter(asset => asset.kind === "photo").map(asset => asset.id));
+              await photos.clearReview([...new Set(ids)]);
             }
             if (reviewStorageKey.startsWith('doompile:v2:https://preview.invalid:calendar:')) await NativeModules.DPCalendar?.disconnect?.();
             await storage.setItem('doompile:calendar:' + reviewStorageKey, '');
@@ -260,8 +263,6 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
   const Container = Platform.OS === 'ios' ? SafeAreaView : View;
   const [docked, setDocked] = useState(false);
   const [height, setHeight] = useState(0);
-  const { height: windowHeight } = useWindowDimensions();
-  const titleBar = Platform.OS === 'macos' && height ? Math.max(0, windowHeight - height) : 0;
   const [safeEnd, setSafeEnd] = useState(0);
   // A zero-height sibling measures the real lower safe edge even on devices
   // with no home indicator. Extend the keyboard-avoiding frame itself, so the
@@ -274,7 +275,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
       <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
       <KeyboardAvoidingView style={{ flex: 1, marginBottom: -extra }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <InboxInset.Provider value={Platform.OS === 'ios' ? setDocked : null}>
-          <DragWindowInset.Provider value={titleBar}>{content}</DragWindowInset.Provider>
+          {content}
           {ready && !session && !reviewMode ? <DetachedRecordingStatus dark={dark} /> : null}
         </InboxInset.Provider>
       </KeyboardAvoidingView>

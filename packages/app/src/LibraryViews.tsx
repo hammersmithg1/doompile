@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, Pressable, StyleSheet, Text, View, useWindowDimensions, ScrollView } from "react-native";
+import { Keyboard, StyleSheet, Text, View, useWindowDimensions, ScrollView } from "react-native";
 import { addDays, dailyNoteDate, localDateKey } from "./daily";
 import { useSearchCursor } from "./SearchCursor";
 import { SwipeScrollView } from "./SwipeActions";
@@ -7,7 +7,7 @@ import { TaskActions, taskCheckInset } from "./PlanActions";
 import { CollapsingRows } from "./CollapsingRows";
 import { deadline, Segment, TaskCheck, TaskSheet } from "./TaskProperties";
 import { Action, Choice, controls, Field, Sheet } from "./Controls";
-import { CreateButton, haptic, Icon, IconButton, useDesktop, useListAction, webA11y } from "./Ui";
+import { Pressable, CreateButton, haptic, Icon, IconButton, useDesktop, useListAction, webA11y } from "./Ui";
 import { desktopCanvas, type AppColors } from "./theme";
 import {
   dayLabel,

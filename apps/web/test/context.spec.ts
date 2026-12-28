@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { strToU8, strFromU8, unzipSync, zipSync } from "fflate";
 import type { Note } from "../../../packages/app/src/model";
 import { setBrowserDate } from "./browser-date";
-import { noteEditor, editorFrame, observeOpening, selectText, setAppTheme, expectSettledMobilePage, restoreFromTrash } from "./editor-helpers";
+import { noteEditor, editorFrame, editorHistory, observeOpening, selectText, setAppTheme, expectSettledMobilePage, restoreFromTrash } from "./editor-helpers";
 
 const day = "2030-05-15";
 const notes = async (page: Page): Promise<Note[]> =>
@@ -816,11 +816,11 @@ test("Multiline paste in a blank document keeps the title, caret and single undo
   await expect(editor.locator("p").first()).toHaveText("Одна заметка. Одна хорошая идея. Ещё одна.");
   await capture(page, info, "plain-paste-light");
   const undo = frame.locator('[data-editor-action="undo"]');
-  await undo.click();
+  await editorHistory(page, "undo");
   await expect(editor.locator("p").first()).toHaveText("Одна заметка. Одна хорошая идея.");
-  await undo.click();
+  await editorHistory(page, "undo");
   await expect(editor).toHaveText("");
-  await frame.locator('[data-editor-action="redo"]').click();
+  await editorHistory(page, "redo");
   await expect(editor.locator("h1")).toHaveText("Следующий шаг");
   await selectText(page, "Одна хорошая идея.");
   await setAppTheme(page, "dark");
@@ -828,7 +828,7 @@ test("Multiline paste in a blank document keeps the title, caret and single undo
   expect(await editor.evaluate(() => window.getSelection()?.toString())).toBe("Одна хорошая идея.");
   await expect(editor.locator("h1[data-placeholder='Начни с мысли…']")).toHaveCount(0);
   await capture(page, info, "plain-paste-dark");
-  await undo.click();
+  await editorHistory(page, "undo");
   const body = "Длинный первый абзац остаётся обычным текстом. ".repeat(5);
   await paste(body);
   await expect(editor.locator("h1")).toHaveCount(0);

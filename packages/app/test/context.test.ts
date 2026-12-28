@@ -6,8 +6,10 @@ import StarterKit from "@tiptap/starter-kit";
 import { TaskList, TaskItem } from "@tiptap/extension-list";
 import { BlockDocument, fitsDocumentTree } from "../../editor/src/blocks";
 import { Audio, Meeting, MeetingLink, NoteLink } from "../../editor/src/media";
+import { editorChecklist } from "../../editor/src/task-items";
 import { documentKey } from "../../editor/src/document-key";
 import { deletionFor, fragmentText, resolveCapture } from "../src/trash";
+import { checkpoint } from "../src/history";
 import { NotesRepository } from "../src/repository";
 import { noteContext, noteRelations } from "../src/note-context";
 import { editorBody, noteProperties, type NoteProperty } from "../src/properties";
@@ -372,7 +374,10 @@ test("standalone tasks are rich notes with optional properties and never create 
   assert.equal(restored.sourceUrl, "https://example.org/a");
   assert.equal(restored.date, date);
   assert.equal(original.preview, "Подробности");
-  assert.equal(documentKey(schema.nodeFromJSON(original.content).toJSON()), documentKey(original.content));
+  const body = editorBody(original.content);
+  const reopened = schema.nodeFromJSON(editorChecklist(body)).toJSON();
+  assert.equal(documentKey(reopened), documentKey(body));
+  assert.equal(documentKey({ ...reopened, attrs: { ...original.content.attrs, ...reopened.attrs } }), documentKey(original.content));
 });
 
 test("offline devices opening an old checklist independently agree on the item, including identical titles", async () => {
@@ -821,7 +826,10 @@ test("all task lists share the original node, including nested tasks inside a me
   assert.equal(updated.pinned, true);
   assert.equal(patchTask(original, updated, { date: "2026-02-29" }), null);
   assert.equal(patchTask(original, { ...updated, text: "Другая" }, { checked: false }), null);
-  assert.equal(documentKey(schema.nodeFromJSON(original.content).toJSON()), documentKey(original.content));
+  const body = editorBody(original.content);
+  const reopened = schema.nodeFromJSON(editorChecklist(body)).toJSON();
+  assert.equal(documentKey(reopened), documentKey(body));
+  assert.equal(documentKey({ ...reopened, attrs: { ...original.content.attrs, ...reopened.attrs } }), documentKey(original.content));
 });
 
 test("search uses full content, normalizes ё, filters and omits deleted notes", () => {
@@ -1199,4 +1207,131 @@ test("a task can lose its due date, keep its source and be renamed without flatt
   assert.equal(edited.text, "Ответить Анне");
   assert.equal(edited.date, next);
   assert.equal(edited.noteId, task.noteId);
+});
+
+test("Only promoted items enter the board, and a change of kind preserves the whole task page", async () => {
+  const { repo, notes, find, load } = await fixture();
+  const id = repo.createFromDraft(date, "Список");
+  const taskId = uuid();
+  const toggle = (checkOnly: boolean) => repo.update(id, { content: {
+    ...find(id).content, content: [find(id).content.content![0], { type: "taskList", content: [
+      { type: "taskItem", attrs: { checkOnly: true }, content: [paragraph("Молоко")] },
+      { type: "taskItem", attrs: { checkOnly, taskId }, content: [paragraph("Проверить срок")] },
+    ] }],
+  } });
+  toggle(true);
+  assert.equal(library(notes()).tasks.length, 0);
+  toggle(false);
+  const [task] = library(notes()).tasks;
+  assert.equal(task.text, "Проверить срок");
+  const page = repo.openTask(task);
+  const file = { fileId: uuid(), name: "План.pdf", size: 125 };
+  const editor = editorBody(find(page).content);
+  assert.ok(repo.addActivity(page, "Подтвердили", [file], "result"));
+  repo.update(page, { content: { ...editor, content: [editor.content![0], paragraph("Описание")] } });
+  const entries = () => find(page).content.attrs!.activity;
+  assert.equal(entries()[0].files[0].name, file.name);
+  assert.equal(editorBody(find(page).content).attrs?.activity, undefined);
+  assert.equal(repo.patchTask(library(notes()).tasks[0], { status: "doing" }), true);
+  assert.equal(entries()[1].to, "doing");
+  assert.equal(entries().length, 2);
+  assert.equal(repo.addActivity(id, "Посторонняя запись"), false);
+  assert.equal(repo.addActivity(page, "  "), false);
+  toggle(true);
+  assert.equal(library(notes()).tasks.length, 0);
+  assert.equal(patchTask(find(id), task, { checked: true }), null);
+  toggle(false);
+  const sub = repo.createTask("Согласовать", {}, page);
+  const info = noteContext(find(id), noteRelations(library(notes())), date)?.inline?.[taskId];
+  assert.equal(info?.preview, "Описание");
+  assert.equal(info?.subtasks[0].id, sub);
+  await repo.flush();
+  const restored = (await load()).getSnapshot().notes;
+  const again = library(restored);
+  assert.equal(again.tasks.length, 2);
+  assert.equal(again.tasks.find(t => t.taskId === taskId)?.pageId, page);
+  assert.equal(restored.find(n => n.id === page)?.content.attrs?.activity[0].files[0].fileId, file.fileId);
+});
+
+test("Restoring a ticket's body keeps later comments and records the restored status", async () => {
+  const { repo, notes, find } = await fixture();
+  const id = repo.createTask("Черновик", {});
+  const original = checkpoint(find(id));
+  assert.ok(repo.patchTask(library(notes()).tasks[0], { text: "Финал", status: "done" }));
+  const file = { fileId: uuid(), name: "Оценка.csv", size: 15 };
+  assert.ok(repo.addActivity(id, "Уточнение", [file]));
+  repo.restoreVersion(id, original);
+  const restored = find(id);
+  assert.equal(restored.title, "Черновик");
+  assert.equal(restored.content.attrs?.taskStatus, "todo");
+  const entries = restored.content.attrs!.activity;
+  assert.equal(entries.length, 3);
+  assert.equal(entries[0].to, "done");
+  assert.equal(entries[1].text, "Уточнение");
+  assert.equal(entries[1].files[0].fileId, file.fileId);
+  assert.equal(entries[2].from, "done");
+  assert.equal(entries[2].to, "todo");
+});
+
+test("Board order survives filtering and reload without moving the inline source or changing the task list", async () => {
+  const { betweenCards, compareCards, validRank } = await import("../src/board-order");
+  const { repo, notes, find, load } = await fixture();
+  const id = repo.createFromDraft(date, "Отчёт");
+  const taskId = uuid();
+  repo.update(id, { content: { ...find(id).content, content: [find(id).content.content![0], {
+    type: "taskList", content: [{ type: "taskItem", attrs: { taskId }, content: [paragraph("Бюджет")] }],
+  }] } });
+  const a = repo.createTask("Смета", { date: "2030-01-11", status: "doing" });
+  const b = repo.createTask("Расходы", { date: "2030-01-12", status: "doing" });
+  const tasks = () => library(notes()).tasks;
+  const left = tasks().find(t => t.key === a)!;
+  let right = tasks().find(t => t.key === b)!;
+  const inline = tasks().find(t => t.taskId === taskId)!;
+  const rank = betweenCards(left, right);
+  assert.ok(validRank(rank));
+  assert.equal(repo.patchTask(inline, { status: "doing", boardRank: rank }), true);
+  let ordered = tasks().sort(compareCards);
+  assert.deepEqual(ordered.map(t => t.text), ["Смета", "Бюджет", "Расходы"]);
+  const page = ordered[1].pageId!;
+  assert.ok(page);
+  assert.equal(find(page).content.attrs!.activity[0].to, "doing");
+  const before = find(id);
+  assert.equal(repo.patchTask(ordered[1], { boardRank: betweenCards(undefined, left) }), true);
+  assert.equal(find(id), before);
+  assert.equal(find(page).content.attrs!.activity.length, 1);
+  assert.equal(repo.patchTask(left, { boardRank: "invalid!" }), false);
+  await repo.flush();
+  ordered = library((await load()).getSnapshot().notes).tasks.sort(compareCards);
+  assert.deepEqual(ordered.map(t => t.text), ["Бюджет", "Смета", "Расходы"]);
+  for (let i = 0; i < 150; i++) {
+    const rank = betweenCards(left, right);
+    assert.ok(validRank(rank));
+    const between = { ...inline, boardRank: rank };
+    assert.ok(compareCards(left, between) < 0 && compareCards(between, right) < 0);
+    right = between;
+  }
+});
+
+test("The first change to an unopened board card already belongs to that card's timeline", async () => {
+  const { repo, notes, find, load } = await fixture();
+  const id = repo.createFromDraft(date, "Спринт"), taskId = uuid(), secondId = uuid();
+  const board = (doing: boolean) => repo.update(id, { content: {
+    ...find(id).content, content: [find(id).content.content![0], { type: "taskList", attrs: { board: true }, content: [
+      { type: "taskItem", attrs: { taskId, inProgress: doing }, content: [paragraph("Обновить макет")] },
+      { type: "taskItem", attrs: { taskId: secondId }, content: [paragraph("Выпустить сборку")] },
+    ] }],
+  } });
+  board(false);
+  assert.equal(library(notes()).tasks.filter(t => t.pageId).length, 0);
+  board(true);
+  board(true);
+  const inline = library(notes()).tasks.find(t => t.taskId === taskId)!;
+  assert.equal(repo.openTask(inline), taskId);
+  const first = find(taskId).content.attrs!.activity;
+  assert.deepEqual(first.map(({from,to}: {from: string; to: string}) => [from,to]), [["todo","doing"]]);
+  const second = library(notes()).tasks.find(t => t.taskId === secondId)!;
+  assert.ok(repo.patchTask(second, { checked: true }));
+  assert.equal(find(secondId).content.attrs!.activity[0].to, "done");
+  await repo.flush();
+  assert.equal(library((await load()).getSnapshot().notes).tasks.length, 2);
 });

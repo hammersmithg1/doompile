@@ -24,8 +24,10 @@ import { RequestError } from "./http";
 import { noteID } from "./notes";
 import { parseByteRange, type ByteRange } from "./range";
 
+import { fileMime, maxFileBytes, maxPhotoBytes } from "../../../../packages/editor/src/attachments";
+
 export const maxAudioBytes = 512 * 1024 * 1024;
-export const maxImageBytes = 4 * 1024 * 1024;
+export const maxImageBytes = maxPhotoBytes;
 export type MediaAsset = {
   id: string;
   mimeType: string;
@@ -38,6 +40,7 @@ type StoredMedia = MediaAsset & {
   bucket: string | null;
 };
 const mimeAliases: Record<string, string> = {
+  [fileMime]: fileMime,
   "image/jpeg": "image/jpeg",
   "image/png": "image/png",
   "audio/mp4": "audio/mp4",
@@ -53,6 +56,7 @@ const mimeAliases: Record<string, string> = {
   "audio/mp3": "audio/mpeg",
 };
 const extensions: Record<string, string> = {
+  [fileMime]: "bin",
   "image/jpeg": "jpg",
   "image/png": "png",
   "audio/mp4": "m4a",
@@ -70,6 +74,9 @@ export function mediaMimeType(value: string | null): string {
   return mimeType;
 }
 function mediaSignature(bytes: Buffer, mimeType: string): boolean {
+  // Generic files are opaque. They are never streamed inline as their
+  // original type or interpreted by either the browser or the editor.
+  if (mimeType === fileMime) return bytes.length > 0;
   if (mimeType === "image/jpeg") return bytes.length >= 12 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
   if (mimeType === "image/png")
     return bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
@@ -145,11 +152,17 @@ export class MediaAssets {
       .get(id) as { payload: string } | undefined;
     return row ? (JSON.parse(row.payload) as StoredMedia) : null;
   }
+  attachment(fileId: string, name: string) {
+    const asset = this.get(fileId);
+    if (!asset || ![fileMime, "image/jpeg", "image/png"].includes(asset.mimeType))
+      throw new RequestError("Вложение не найдено.", 404);
+    return { fileId, name, size: asset.size, ...(asset.mimeType !== fileMime && { photo: true }) };
+  }
   async upload(id: string, request: Request): Promise<MediaAsset> {
     if (!noteID.test(id)) throw new RequestError("Некорректный адрес файла.");
     const mimeType = mediaMimeType(request.headers.get("content-type"));
-    const limit = mimeType.startsWith("image/") ? maxImageBytes : maxAudioBytes;
-    const tooLarge = limit === maxImageBytes ? "Фотография больше 4 МБ." : "Запись больше 512 МБ. Она остаётся на устройстве.";
+    const limit = mimeType === fileMime ? maxFileBytes : mimeType.startsWith("image/") ? maxImageBytes : maxAudioBytes;
+    const tooLarge = mimeType === fileMime ? "Файл больше 16 МБ." : limit === maxImageBytes ? "Фотография больше 4 МБ." : "Запись больше 512 МБ. Она остаётся на устройстве.";
     const declared = request.headers.get("content-length");
     if (
       declared !== null &&
@@ -323,7 +336,8 @@ export class MediaAssets {
       "Content-Type": asset.mimeType,
       "Accept-Ranges": "bytes",
       ETag: etag,
-      "Content-Disposition": `inline; filename="${asset.id}.${extensions[asset.mimeType]}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Disposition": `${asset.mimeType === fileMime ? "attachment" : "inline"}; filename="${asset.id}.${extensions[asset.mimeType]}"`,
     });
     if (range === false) {
       headers.set("Content-Range", `bytes */${asset.size}`);

@@ -15,6 +15,7 @@ export type EditorMediaState = {
   annotation?: { text: string; from?: number; to?: number };
   agents?: boolean;
   shortcuts?: import('./workspace-shortcuts').Shortcuts;
+  attachments?: import('./attachments').AttachmentPlacement[];
   mentionOrigin?: string;
   mention?: import('./note-context').MentionResult;
   noteContext?: import('./note-context').NoteContext;

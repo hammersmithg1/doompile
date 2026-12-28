@@ -45,7 +45,7 @@ def generate(platform):
         entitlements.update({'com.apple.security.device.audio-input': True, 'com.apple.security.network.client': True, 'com.apple.security.temporary-exception.mach-lookup.global-name': ['$(PRODUCT_BUNDLE_IDENTIFIER)-spks', '$(PRODUCT_BUNDLE_IDENTIFIER)-spki']})
         if os.environ.get('DOOMPILE_MACOS_HOST_SANDBOX', '1') != '0':
             entitlements['com.apple.security.app-sandbox'] = True
-            entitlements['com.apple.security.files.user-selected.read-only'] = True
+            entitlements['com.apple.security.files.user-selected.read-write'] = True
     else:
         info['NSContactsUsageDescription'] = 'Выбирайте людей для заметок и задач. Контакты остаются на iPhone, пока вы не добавите их в заметку.'
         info['UIApplicationShortcutItems'] = [

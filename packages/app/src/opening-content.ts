@@ -49,7 +49,11 @@ export function openingBlocks(doc: JSONContent, fromEnd: boolean) {
     const content: JSONContent[] = [];
     const children = node.content ?? [];
     for (let i = 0; i < children.length && remaining && nodes && rows && depth < 12; ++i) {
-      content.push(clip(children[fromEnd ? children.length - i - 1 : i], depth + 1));
+      const child = children[fromEnd ? children.length - i - 1 : i];
+      // Stop at blocks rendered only by the live editor. A board must
+      // never flash as an unrelated vertical list while WebKit starts.
+      if (child.type === "attachment" || child.type === "taskList" && child.attrs?.board) break;
+      content.push(clip(child, depth + 1));
     }
     if (node.type === "paragraph" || node.type === "heading" || node.type === "codeBlock") --rows;
     if (fromEnd) content.reverse();

@@ -1,9 +1,9 @@
+import { Pressable } from "./Ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   FlatList,
   Platform,
-  Pressable,
   StyleSheet,
   Text as NativeText,
   View,

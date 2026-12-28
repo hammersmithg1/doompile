@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Keyboard, Pressable, Text, View } from "react-native";
+import { Keyboard, Text, View } from "react-native";
 import { Action, DialogActions, Choice, controls, Field, Sheet } from "./Controls";
 import { canReadContacts, type PhoneContact } from "./contacts";
 import {
@@ -11,7 +11,7 @@ import { normalize, sourceLabel } from "./library";
 import { uuid, type Note } from "./model";
 import { noteProperties, propertyNameLimit, propertyTextLimit, type NoteProperty } from "./properties";
 import type { AppColors } from "./theme";
-import { Icon, IconButton } from "./Ui";
+import { Pressable, Icon, IconButton } from "./Ui";
 import { SettingsRow } from "./SettingsRow";
 
 export { ContactSettingsRow, PeopleProvider } from "./ContactViews";

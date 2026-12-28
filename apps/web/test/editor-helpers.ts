@@ -150,3 +150,14 @@ export async function setAppTheme(page: Page, theme: 'light' | 'dark') {
   await page.emulateMedia({ colorScheme: theme });
   await expectAppTheme(page, theme);
 }
+
+/** The phone uses the editing bar. A desktop uses the document's own undo stack. */
+export async function editorHistory(page: Page, action: "undo" | "redo") {
+  const frame = editorFrame(page);
+  if (await frame.locator("html").getAttribute("data-desktop") === "true") {
+    await expect(frame.locator("#editor-toolbar")).toBeHidden();
+    await noteEditor(page).press(action === "undo" ? "ControlOrMeta+z" : "ControlOrMeta+Shift+z");
+  } else {
+    await frame.locator('[data-editor-action="' + action + '"]').click();
+  }
+}

@@ -19,11 +19,13 @@ import {
   type Event,
   type MeetingDraft,
 } from "./agenda";
+import { activity, logStatus, withActivity } from "./activity";
+import { validAttachment, type Attachment } from "../../editor/src/attachments";
 import { planMove, type NoteDrop } from "./note-order";
 import { library, patchTask, type Task, type TaskPatch } from "./library";
 import { noteProperties, propertyNameKey, sameProperty, type NoteProperty } from "./properties";
 import { isPerson, personDraft, withAssignment, type Assignment, type PersonTarget } from "./person-model";
-import { currentTask, isTaskNote, legacyItemId, pageChanges, pageDocument, pageTask, taskOriginKey } from "./task-pages";
+import { currentTask, inlineDocument, isTaskNote, legacyItemId, pageChanges, pageDocument, pageTask, statusAfter, taskOriginKey } from "./task-pages";
 import { RemoteError, SyncUnavailable } from "./network";
 import { samePart, type Delivery, type RowPart } from "./delivery";
 import {
@@ -532,6 +534,20 @@ export class NotesRepository {
     }));
   }
 
+  // A file picker can outlive its originating editor. Never insert into the
+  // newly selected note when a user changes tabs while a file is being read.
+  appendAttachments(id: string, files: Attachment[]) {
+    const note = this.notes.get(id);
+    if (!note || note.deletedAt || inTrash(note) || !files.length || !files.every(validAttachment)) return false;
+    const doc = noteDocument(note);
+    const blocks = files.map(file => file.photo
+      ? { type: "photo", attrs: { photoId: file.fileId, caption: "" } }
+      : { type: "attachment", attrs: { ...file } });
+    return this.saveDraftNotes(this.changedDocument(note, {
+      ...doc, content: [...(doc.content ?? []), ...blocks, paragraph()],
+    }));
+  }
+
   private noteLink(target: Note, captureId: string, capturedAt: string): JSONContent {
     return {
       type: "noteLink",
@@ -879,6 +895,16 @@ export class NotesRepository {
     return doc && this.saveTaskChanges([this.changedDocument(page, doc)], patch.assignment) ? page.id : "";
   }
 
+  addActivity(id: string, text: string, files: Attachment[] = [], kind: "comment" | "result" = "comment") {
+    const note = this.notes.get(id);
+    if (!note || note.deletedAt || inTrash(note) || (!isTaskNote(note) && !activity(note.content).length)) return false;
+    const doc = withActivity(note.content, {
+      id: uuid(), at: new Date().toISOString(), kind, author: "me", text: text.trim(),
+      ...(files.length ? { files } : {}),
+    });
+    return !!doc && this.saveDraftNotes(this.changedDocument(note, doc));
+  }
+
   makeTask(id: string) {
     const note = this.notes.get(id);
     if (!note || note.deletedAt || inTrash(note) || dailyNoteDate(note)) return false;
@@ -895,7 +921,7 @@ export class NotesRepository {
     const task = pageTask(note);
     if (!task || (expected && (expected.key !== task.key || !currentTask(task, expected)))) return false;
     const attrs = { ...note.content.attrs };
-    for (const field of ["taskOnly", "taskPinned", "taskStatus", "taskDeadline", "taskUrl"]) delete attrs[field];
+    for (const field of ["taskOnly", "taskPinned", "taskStatus", "taskDeadline", "taskUrl", "boardRank"]) delete attrs[field];
     return this.saveDraftNotes(this.changedDocument(note, { ...note.content, attrs }));
   }
 
@@ -921,21 +947,22 @@ export class NotesRepository {
 
   private taskDocument(task: Task, id: string) {
     const page = { ...newNote(), id: this.notes.has(id) ? uuid() : id };
-    return this.changedDocument(page, pageDocument(task.text.slice(0, 500).replace(/\s*\n\s*/g, " "), {
-      taskStatus: task.status, taskDeadline: task.date, taskPinned: task.pinned, taskOnly: true,
-      taskSourceId: task.noteId, taskSourceItem: id,
-    }));
+    return this.changedDocument(page, inlineDocument(task, id));
   }
 
   patchTask(task: Task, patch: TaskPatch) {
     const note = this.notes.get(task.noteId);
-    // An assigned checklist item needs a rich page for its properties.
-    // Give the original item and that page the same ID in a single save.
-    const proposed = task.path && !task.pageId && patch.assignment ? task.taskId ?? legacyItemId(task) : undefined;
+    // A card can move before its first open. Its first status change
+    // materializes the same page that an Open or Assign would have created.
+    const logTransition = !task.daily && statusAfter(task, patch) !== task.status &&
+      !!task.taskId && !this.notes.has(task.taskId);
+    const proposed = task.path && !task.pageId && (patch.assignment || patch.boardRank || logTransition)
+      ? task.taskId ?? legacyItemId(task) : undefined;
     const item = proposed && !task.taskId && this.notes.has(proposed) ? uuid() : proposed;
     const content = note && patchTask(note, task, patch, item);
     if (!note || !content) return false;
-    const edits = [this.changedDocument(note, content)];
+    const edits = task.path && task.taskId && patch.boardRank && Object.keys(patch).length === 1 ? [] :
+      [this.changedDocument(note, logStatus(note.content.attrs?.taskStatus, content))];
     if (task.path) {
       const page = task.pageId ? this.notes.get(task.pageId)
         : task.taskId ? this.currentIndex().taskPagesBySource.get(task.noteId)?.find((n) => taskOriginKey(n) === task.key) : undefined;
@@ -944,13 +971,13 @@ export class NotesRepository {
             (page.content.attrs?.taskUrl ?? undefined) !== task.sourceUrl) return false;
         const changed = pageChanges(page, { ...patch, ...(!pageTask(page)?.canRename ? { text: undefined } : {}) });
         if (!changed) return false;
-        edits.push(this.changedDocument(page, changed));
+        edits.push(this.changedDocument(page, logStatus(page.content.attrs?.taskStatus, changed)));
       } else if (task.pageId || patch.sourceUrl) return false;
       else if (item) {
         const draft = this.taskDocument(task, item);
         const changed = pageChanges(draft, patch);
         if (!changed) return false;
-        edits.push(this.changedDocument(draft, changed));
+        edits.push(this.changedDocument(draft, logStatus(draft.content.attrs?.taskStatus, changed)));
       }
     }
     return this.saveTaskChanges(edits, patch.assignment);
@@ -996,21 +1023,52 @@ export class NotesRepository {
       }
     }
     const links = this.currentIndex().taskPagesBySource.get(after.id);
-    if (!links?.length) return edits;
+    if (!links?.length && !before.content.content?.some(node =>
+      node.type === "taskList" && !node.attrs?.dailyTasks)) return edits;
     const old = new Map(library([before]).tasks.map((item) => [item.key, item]));
     const tasks = new Map(library([after]).tasks.map((item) => [item.key, item]));
+    const linked = new Set(links?.map(taskOriginKey));
+    for (const [key, task] of tasks) {
+      const previous = old.get(key);
+      // A linked page may be in Trash. Leave that link recoverable instead
+      // of creating another page for a transition on its original row.
+      if (!task.path || task.daily || !task.taskId || !previous || previous.status === task.status ||
+          linked.has(key) || this.notes.has(task.taskId)) continue;
+      const page = this.taskDocument(task, task.taskId);
+      edits.push(this.changedDocument(page, logStatus(previous.status, page.content)));
+    }
+    if (!links?.length) return edits;
+    const plain = new Set<string>();
+    const visit = (node: JSONContent) => {
+      if (node.type === "taskItem" && node.attrs?.checkOnly && node.attrs.taskId)
+        plain.add(after.id + "/" + node.attrs.taskId);
+      node.content?.forEach(visit);
+    };
+    visit(after.content);
     for (const page of links) {
       const key = taskOriginKey(page);
       if (!key || edits.some((n) => n.id === page.id)) continue;
       const task = tasks.get(key);
       const previous = old.get(key);
+      if (!task && plain.has(key) && isTaskNote(page)) {
+        // Keep the full page and its identity. Converting the row back to a
+        // task can reconnect its body, files and activity, including on undo.
+        const attrs = { ...page.content.attrs };
+        delete attrs.taskStatus;
+        delete attrs.taskOnly;
+        edits.push(this.changedDocument(page, { ...page.content, attrs }));
+        continue;
+      }
       if (!task || (previous && currentTask(previous, task))) continue;
-      const doc = pageChanges(page, {
+      const target = isTaskNote(page) ? page : { ...page, content: {
+        ...page.content, attrs: { ...page.content.attrs, taskStatus: task.status, taskOnly: true },
+      } };
+      const doc = pageChanges(target, {
         date: task.date, pinned: task.pinned, status: task.status,
-        ...(task.text !== previous?.text && pageTask(page)?.canRename && task.text.length <= 500 && !task.text.includes("\n")
+        ...(task.text !== previous?.text && pageTask(target)?.canRename && task.text.length <= 500 && !task.text.includes("\n")
           ? { text: task.text } : {}),
       });
-      if (doc) edits.push(this.changedDocument(page, doc));
+      if (doc) edits.push(this.changedDocument(page, logStatus(page.content.attrs?.taskStatus, doc)));
     }
     return edits;
   }
@@ -1678,10 +1736,17 @@ export class NotesRepository {
     const current = this.notes.get(id);
     if (!current || current.deletedAt || inTrash(current) || version.note.id !== id || !validVersion(version) || inTrash(version.note)) return;
     this.versions = mergeHistory(this.versions, [checkpoint(current)]);
+    // A version restores the note body and its fields. It must not roll
+    // back comments or attachments posted since that version was written.
+    const restored = version.note.content;
+    const entries = activity(current.content);
+    const content = entries.length
+      ? { ...restored, attrs: { ...restored.attrs, activity: entries } }
+      : restored;
     this.mutateMany(this.taskEdits(current, {
       ...current,
       title: version.note.title,
-      content: version.note.content,
+      content: logStatus(current.content.attrs?.taskStatus, content),
       preview: documentText(version.note.content).slice(0, 280),
       updatedAt: new Date().toISOString(),
       deletedAt: null,

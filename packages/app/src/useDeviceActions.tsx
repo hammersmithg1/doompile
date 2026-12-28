@@ -1,7 +1,7 @@
 import { createContext, useEffect, useRef, useState } from "react";
-import { AppState, Linking, NativeEventEmitter, NativeModules, Platform, Pressable, Text, View } from "react-native";
+import { AppState, Linking, NativeEventEmitter, NativeModules, Platform, Text, View } from "react-native";
 import { Action, DialogActions, controls, Sheet } from "./Controls";
-import { Icon } from "./Ui";
+import { Pressable, Icon } from "./Ui";
 import { SettingsRow } from "./SettingsRow";
 import { captureLink, meetingAlerts, type AlertTime, type MeetingAlert } from "./reminders";
 import type { Storage } from "./model";
