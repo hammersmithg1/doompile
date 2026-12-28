@@ -7,10 +7,10 @@ import {
   Text,
   TextInput,
   View,
-  useWindowDimensions,
   type ViewProps,
   type ViewStyle,
 } from "react-native";
+import { AgentButton } from "./AgentPanel";
 import { desktopCanvas, type AppColors } from "./theme";
 import type { NoteSummary } from "./types";
 import { tabLayout, type AppPage, type OpenDocumentTab } from "./navigation";
@@ -24,6 +24,8 @@ import { Pressable, pointerStyle, commandKey, hint, Icon, IconButton, useHover, 
 
 export interface DesktopShellProps {
   enabled: boolean;
+  agents?: import("./agent-client").AgentControls;
+  width: number;
   sidebarCommand: { current: (() => void) | undefined };
   commands: NoteCommands;
   colors: AppColors;
@@ -284,6 +286,7 @@ function DocumentTabs({
 }
 
 export function DesktopShell({
+  agents, width,
   commands,
   colors,
   sidebarCommand,
@@ -309,12 +312,7 @@ export function DesktopShell({
   footerStatus,
   searchOverlay,
 }: DesktopShellProps) {
-  const viewport = useWindowDimensions();
-  // Dimensions can be the monitor size during macOS launch. Use the actual
-  // Fabric root for all subsequent sidebar and tab layout decisions.
-  const [measured, setMeasured] = useState(0);
   const mac = Platform.OS === "macos";
-  const width = mac && measured ? measured : viewport.width;
   const compact = width < 710;
   const [collapsed, setCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(246);
@@ -465,7 +463,7 @@ export function DesktopShell({
           onPress={closeSearch} />
       ) : (
         <Text pointerEvents="none" style={{ fontSize: 11, paddingRight: 4, color: colors.muted }}>
-          {commandKey} K
+          {commandKey} {agents?.shortcuts.search ? "⇧ " + agents.shortcuts.search : "K"}
         </Text>
       )}
     </View>
@@ -510,6 +508,7 @@ export function DesktopShell({
         />
       ) : <View style={{ flex: 1 }} />}
       <View style={[styles.sidebarFooter, { borderTopColor: colors.line }, !shown && { paddingHorizontal: 5 }]}>
+        {agents && <AgentButton compact={!shown} control={agents} colors={colors} />}
         <Destination page="profile" label="Настройки" icon="settings" colors={colors} select={selectPage}
           current={!searchOpen && !selectedNoteId && activePage === "profile"} rail={!shown} />
         {shown && footerStatus && <View pointerEvents="none" style={styles.footerStatus}>{footerStatus}</View>}
@@ -540,7 +539,6 @@ export function DesktopShell({
       : {};
   return (
     <View testID={enabled ? "desktop-shell" : undefined}
-      onLayout={mac ? e => setMeasured(e.nativeEvent.layout.width) : undefined}
       style={[styles.root, enabled && { backgroundColor: desktopCanvas(colors) }]}>
       {sidebar}
       {shown && (

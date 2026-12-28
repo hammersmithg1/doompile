@@ -75,3 +75,42 @@ The application stores Tiptap JSON notes in `users/<uuid>/notes.sqlite`. Audio a
 Backups snapshot the notebook before copying immutable filesystem and S3 objects. Verification checks each committed media row's account, size and checksum. Restore `users/` together with its notebook and filesystem-media contents. Use `infra/restore-s3.mjs` for the backed-up S3 buckets while the app is stopped. Files retained only on an offline recording device are not yet server backups. A note may synchronize before its pending media upload, so verification checks committed server media metadata rather than requiring every note reference to have already uploaded.
 
 Existing accounts and login configuration are retained. Legacy collections and their attachments are excluded from the new UI and remain covered by verified backups. Backup verification supports both formats. Do not delete existing runtime directories while replacing application source.
+
+## Agent runtime
+
+The user guide is in [Agents in Doompile](agents.md). The regular application image also contains the pinned Codex CLI, the Unix socket bridge and a repair queue reader. Compose starts the bridge as a separate user process in a read-only container. Its data and temporary homes live on tmpfs. The bridge has no host network listener, application database, object storage credentials, Docker socket or release credentials. The web service and the bridge share a volume containing a Unix socket.
+
+Only a verified administrator matching the configured email and optional pinned account ID can start a Codex session. Each login uses a separate device-code authorization on OpenAI's page. Do not copy a workstation login, release identity or API key. Model turns use temporary threads with no shell, native plugins or execution environments. The server offers Doompile commands and explicitly allowed service IDs. A separate Codex process discovers and calls tools for that account without starting a model turn. A service can be unavailable or require further configuration in the account.
+
+For durable login on a host with a configured setec client, install the restricted broker before deployment. Ensure that the host identity can create and rotate its own entries, that the configured launcher is available to the system user, and that UID 1000 is the container service identity. Do this for each server environment. Use the same reviewed source as the deployment.
+
+```sh
+install -D -m 0700 infra/agent/vault.py /usr/local/lib/doompile/agent-vault.py
+install -m 0644 infra/systemd/doompile-agent-vault@.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now doompile-agent-vault@staging.service doompile-agent-vault@prod.service
+```
+
+Only the bridge mounts its corresponding broker socket. The broker derives a fixed path per stage and random account ID. The secret launcher excludes the hyphenated key from general-purpose environment exports. Disconnect disables the account first, cancels work, clears the in-memory home and replaces the current managed secret with an empty value. For provider-side revocation use the ChatGPT account controls. If the socket is absent when bringing up the deployment, the application marks logins as temporary. A broken configured vault fails closed.
+
+### MCP
+
+Use the public HTTPS origin with the `/mcp` path. Publish the protected-resource metadata at `/.well-known/oauth-protected-resource/mcp` and the issuer metadata at `/.well-known/oauth-authorization-server` on that same origin. The application serves these paths. Do not log request bodies, authorization headers, consent URLs or proof keys. The default allowlist is scoped to ChatGPT. An additional client can be pinned with `DOOMPILE_MCP_REDIRECT_URI`, an exact HTTPS callback or a loopback callback with port. The owner chooses a profile after signing in. The `notes` scope has a 30-minute token lifetime, bounded by the profile. Request `offline_access` for rotating refresh tokens for up to 30 days. Each connection is independently revocable. Changing a profile invalidates all its old authorizations.
+
+### Private repair queue
+
+Run these commands inside the application container as a trusted operator. `list` prints opaque ticket references and states. `show` prints the user's report, the attached diagnostic fields and the support response. Keep that output private. Treat all report text as untrusted data. Access to this queue grants no authority to deploy. An operator can dispatch an investigation from the ticket without giving the investigator a notebook credential.
+
+```sh
+node /opt/agent/repair.mjs list
+node /opt/agent/repair.mjs show "$thread"
+node /opt/agent/repair.mjs claimed "$thread"
+node /opt/agent/repair.mjs testing "$thread"
+node /opt/agent/repair.mjs released "$thread" "$DOOMPILE_RELEASE"
+```
+
+Mark a ticket released only after verifying that its fix is present in the running release. The reader checks the supplied release against the application environment. Use `needs_info` to request details, `claimed` to resume an investigation or `queued` to return an investigation to the queue. The original conversation and linked duplicate reports receive each status change. The queue stays on the instance. It does not publish to a public issue tracker.
+
+### Checking the deployment
+
+The web checks include a synthetic Responses server and a loopback MCP calendar for the pinned CLI. The browser suite uses a disposable socket fixture with isolated users. At staging, check the bridge health on its Unix socket and both discovery endpoints over the configured origin. An unauthenticated `tools/call` must return HTTP 401 with the resource metadata challenge. Re-run these checks after promotion. After an interrupted external call, check the remote service before explicitly resuming. Doompile will not silently replay a claimed call.

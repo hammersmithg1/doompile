@@ -7,7 +7,7 @@ import { captureLink, meetingAlerts, type AlertTime, type MeetingAlert } from ".
 import type { Storage } from "./model";
 import type { AgendaIndex } from "./agenda";
 import type { AppColors } from "./theme";
-import { webShortcut, type WebShortcut } from "../../editor/src/workspace-shortcuts";
+import { webShortcut, type Shortcuts, type WebShortcut } from "../../editor/src/workspace-shortcuts";
 
 export const WorkspaceShortcut = createContext<((action: WebShortcut) => void) | null>(null);
 
@@ -26,15 +26,17 @@ export function clearDeviceAlerts() {
 }
 
 /** Don't attach a second event observer while the navigation bar animates. */
-export function useDeviceActions(ready: boolean, open: (action: string, text?: string) => void) {
+export function useDeviceActions(ready: boolean, open: (action: string, text?: string) => void, shortcuts?: Shortcuts) {
   const navigate = useRef(open);
   navigate.current = open;
+  const keys = useRef(shortcuts);
+  keys.current = shortcuts;
   const [incoming, setIncoming] = useState("");
   useEffect(() => {
     if (!ready) return;
     if (Platform.OS === "web") {
       const shortcut = (event: KeyboardEvent) => {
-        const action = webShortcut(event, window.innerWidth >= 900);
+        const action = webShortcut(event, window.innerWidth >= 900, keys.current);
         if (!action || document.querySelector('[aria-modal="true"]')) return;
         event.preventDefault();
         event.stopPropagation();

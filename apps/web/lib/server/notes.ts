@@ -1,3 +1,4 @@
+import { initializeAgents, protectMoves } from "./agent-access";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -177,7 +178,7 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
 }
 
 export class Notes {
-  private db: DatabaseSync;
+  readonly db: DatabaseSync;
   constructor(directory: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(resolve(directory, "notes.sqlite"));
@@ -208,6 +209,7 @@ export class Notes {
         WHEN NEW.seq % 1024 = 0 BEGIN
         DELETE FROM note_changes WHERE seq <= NEW.seq - 10000;
       END;`);
+    initializeAgents(this.db);
   }
   /** Opaque markers belong to one account and one database history. A restored
    * backup or expired marker falls back to the full snapshot. Read both the
@@ -242,11 +244,13 @@ export class Notes {
     const current = this.get(id);
     if (!current) throw new RequestError("Заметка не найдена.", 404);
     this.record(current);
-    const rows = this.db.prepare("SELECT sequence, id, payload, recorded_at, kind FROM note_versions WHERE note_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT 21").all(id, before ?? Number.MAX_SAFE_INTEGER) as { sequence: number; id: string; payload: string; recorded_at: string; kind: NoteVersion["kind"] }[];
+    const rows = this.db.prepare(`SELECT sequence, id, payload, recorded_at, kind,
+      (SELECT e.name FROM agent_edits e WHERE e.note=v.note_id AND e.fingerprint=v.fingerprint ORDER BY e.revision DESC LIMIT 1) author
+      FROM note_versions v WHERE note_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT 21`).all(id, before ?? Number.MAX_SAFE_INTEGER) as { sequence: number; id: string; payload: string; recorded_at: string; kind: NoteVersion["kind"]; author?: string }[];
     const page = rows.slice(0, 20);
     return { versions: page.map(row => {
       const note: Note = JSON.parse(row.payload);
-      return { ...summarize({ id: row.id, note, recordedAt: row.recorded_at, kind: row.kind }), current: versionKey(note) === versionKey(current) };
+      return { ...summarize({ id: row.id, note, recordedAt: row.recorded_at, kind: row.kind }), ...(row.author ? {agent:row.author} : {}), current: versionKey(note) === versionKey(current) };
     }), before: rows.length > 20 ? page.at(-1)!.sequence : null };
   }
   version(id: string, versionID: string): NoteVersion {
@@ -259,8 +263,7 @@ export class Notes {
     return this.record(note, "edit", id);
   }
   save(incoming: Omit<Note, "revision">, baseRevision: number, suppliedBase?: Note, legacy: Legacy = false, options?: { exact: true; source?: Pick<Note, "id" | "revision"> | null }): { ok: true; note: Note } {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    return this.transaction(() => {
       const current = this.get(incoming.id);
       if (options?.exact && ((current?.revision ?? 0) !== baseRevision ||
           (options.source && this.get(options.source.id)?.revision !== options.source.revision)))
@@ -270,7 +273,7 @@ export class Notes {
       const draft: Note = { ...incoming, createdAt: current?.createdAt ?? incoming.createdAt, revision: baseRevision };
       const fingerprint = createHash("sha256").update(versionKey(draft)).digest("hex");
       if (current && this.db.prepare("SELECT 1 FROM note_mutations WHERE note_id = ? AND fingerprint = ? AND base_revision = ?").get(draft.id, fingerprint, baseRevision)) {
-        this.db.exec("COMMIT"); return { ok: true, note: current };
+        return { ok: true, note: current };
       }
       const processed = () => this.db.prepare("INSERT OR IGNORE INTO note_mutations(note_id, fingerprint, base_revision) VALUES (?, ?, ?)").run(draft.id, fingerprint, baseRevision);
       // A file's first save is insert-only. An offline reimport must never
@@ -278,12 +281,11 @@ export class Notes {
       // made before that first save carry a base and use normal merging.
       if (current && !suppliedBase && baseRevision === 0 && draft.content.attrs?.importKey === draft.id) {
         processed();
-        this.db.exec("COMMIT");
         return {ok:true,note:current};
       }
       this.record(draft);
       // Retry after a lost response must not create a conflict or extra revision.
-      if (current && versionKey(current) === versionKey(draft)) { processed(); this.db.exec("COMMIT"); return { ok: true, note: current }; }
+      if (current && versionKey(current) === versionKey(draft)) { processed(); return { ok: true, note: current }; }
       if (baseRevision > (current?.revision ?? 0)) throw new RequestError("Некорректная исходная версия заметки.");
       let note = draft;
       const stale = current && current.revision !== baseRevision;
@@ -293,14 +295,25 @@ export class Notes {
         note = mergeNotes(base, draft, current);
         parseNote(note, note.id);
         if (Buffer.byteLength(JSON.stringify(note)) > 2 * 1024 * 1024) throw new RequestError("Слишком большая заметка.", 413);
-        if (versionKey(note) === versionKey(current)) { processed(); this.db.exec("COMMIT"); return { ok: true, note: current }; }
+        if (versionKey(note) === versionKey(current)) { processed(); return { ok: true, note: current }; }
       }
       note = { ...note, revision: (current?.revision ?? 0) + 1 };
+      protectMoves(this.db, current, note);
       this.db.prepare("INSERT INTO notes VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at").run(note.id, JSON.stringify(note), note.updatedAt);
       this.db.prepare("INSERT INTO note_revisions(note_id, revision, payload) VALUES (?, ?, ?)").run(note.id, note.revision, JSON.stringify(note));
       this.record(note, stale ? "merge" : "edit");
       processed();
-      this.db.exec("COMMIT"); return { ok: true, note };
+      return { ok: true, note };
+    });
+  }
+  transaction<T>(work: () => T): T {
+    // All nested note saves participate in the same synchronous transaction.
+    if (this.db.isTransaction) return work();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = work();
+      this.db.exec("COMMIT");
+      return result;
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
   close() { this.db.close(); }

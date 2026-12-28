@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useLayoutEffect, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   Appearance,
   ActivityIndicator,
@@ -14,6 +14,7 @@ import {
 import { appColors, useAppColorScheme, type AppColors } from "./theme";
 import { useDeviceActions, WorkspaceShortcut } from "./useDeviceActions";
 import { localDateKey, validDateKey } from "./daily";
+import { AgentButton, AgentPanel } from "./AgentPanel";
 import { SettingsPage } from "./SettingsPage";
 import { ConfirmNoteDeletion, type NoteCommands } from "./NoteActions";
 import { PrepareTaskDeletion } from "./PlanActions";
@@ -229,7 +230,11 @@ export function DoompileApp(props: DoompileAppProps) {
   const [override, setOverride] = useState<boolean | null>(null);
   const dark = props.dark ?? override ?? system === "dark";
   const colors = appColors(dark);
-  const { width } = useWindowDimensions();
+  // AppKit may initially report the monitor size. Measure the whole Fabric
+  // root, so the sidebar and the agent panel change width in one render.
+  const viewport = useWindowDimensions();
+  const [measured, setMeasured] = useState(0);
+  const width = Platform.OS === "macos" && measured ? measured : viewport.width;
   const desktop = Platform.OS === "macos" || (Platform.OS === "web" && width >= 900);
   const [page, setPage] = useState<AppPage>("daily");
   const [agenticSearchOpen, setAgenticSearchOpen] = useState(false);
@@ -430,6 +435,7 @@ export function DoompileApp(props: DoompileAppProps) {
     if (dismissSheet.current) dismissSheet.current();
     else if (menu) setMenu(false);
     else if (move) setMove(false);
+    else if (props.agents?.panel) props.agents.close();
     else if (searchOpen) closeSearch();
     else if (starting) closeDocument(newTab.noteId);
     else dismissPopover.current?.();
@@ -488,7 +494,29 @@ export function DoompileApp(props: DoompileAppProps) {
       props.onShortcut?.({ kind: action, date, text });
     }
   });
-  const capturePrompt = useDeviceActions(Boolean(props.shortcutsReady), deviceAction);
+  const { agents } = props;
+  const pinned = desktop && width >= 940;
+  const panelWidth = pinned ? Math.min(436, Math.max(358, Math.round(width * .32))) : 0;
+  useLayoutEffect(() => {
+    if (!agents) return;
+    agents.handle.current = cmd => {
+      if (cmd.action === "theme") {
+        changeTheme(cmd.value === "system" ? null : cmd.value === "dark");
+        return true;
+      }
+      if (cmd.action !== "open" || dismissSheet.current || deletion || expandedDraft) return false;
+      if (cmd.noteId) select(cmd.noteId);
+      else if (cmd.page==="daily" && cmd.date && validDateKey(cmd.date)) deviceAction("day:"+cmd.date);
+      else if (cmd.page === "search") openSearch();
+      else if (cmd.page === "daily" || cmd.page === "tasks" || cmd.page === "notes" || cmd.page === "profile")
+        changePage(cmd.page);
+      else return false;
+      if (!pinned) agents.close();
+      return true;
+    };
+    return () => { agents.handle.current = () => false; };
+  });
+  const capturePrompt = useDeviceActions(Boolean(props.shortcutsReady), deviceAction, agents?.shortcuts);
   const pinRow = useListAction((id: string, favorite: boolean) => props.onMetadata?.(id, { favorite }));
   const child = useListAction((id: string) => create(id));
   const makeTask = useListAction((id: string) => props.onMakeTask?.(id));
@@ -575,6 +603,7 @@ export function DoompileApp(props: DoompileAppProps) {
         compact
         testID="save-status"
       />
+      {!desktop && agents && <AgentButton control={agents} colors={colors} compact />}
       {!selected.dailyDate && (
         <IconButton name="pin" label={selected.favorite ? "Открепить" : "Закрепить"} colors={colors}
           active={selected.favorite} iconColor={selected.favorite ? colors.accent : colors.muted}
@@ -876,8 +905,17 @@ export function DoompileApp(props: DoompileAppProps) {
       <WorkspaceShortcut.Provider value={desktop && props.shortcutsReady ? deviceAction : null}>
       <DismissPopover.Provider value={dismissPopover}>
       <SheetHost dismiss={dismissSheet}>
+        <View style={{ flex: 1, flexDirection: "row", minHeight: 0 }}
+          onLayout={Platform.OS === "macos" ? e => setMeasured(e.nativeEvent.layout.width) : undefined}>
+        <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}
+          pointerEvents={agents?.panel && !pinned ? "none" : "auto"}
+          accessibilityElementsHidden={!!agents?.panel && !pinned}
+          importantForAccessibility={agents?.panel && !pinned ? "no-hide-descendants" : "auto"}
+          {...(Platform.OS === "web" && { inert: !!agents?.panel && !pinned })}>
         {Platform.OS === "ios" ? workspace : (
           <DesktopShell
+            agents={agents}
+            width={width - (agents?.panel ? panelWidth : 0)}
             enabled={desktop && !immersive}
             commands={commands}
             colors={colors}
@@ -906,7 +944,15 @@ export function DoompileApp(props: DoompileAppProps) {
             {workspace}
           </DesktopShell>
         )}
-        {!desktop && props.renderRecording?.({ dark })}
+        </View>
+        {agents?.panel && (
+          <View style={pinned ? { width: panelWidth } : [StyleSheet.absoluteFill, { zIndex: 5 }]}>
+            <AgentPanel key={agents.panel.key} agents={agents} notes={props.notes} colors={colors}
+              openNote={id => { select(id); if (!pinned) agents.close(); }} />
+          </View>
+        )}
+        </View>
+        {!desktop && !agents?.panel && props.renderRecording?.({ dark })}
         {feedback}
         {noteMenu && (
           <Pressable
