@@ -5338,8 +5338,28 @@ final class PreviewTests: XCTestCase {
         require(assign, "the selection toolbar action")
         capture("preview-agents-selection-dark")
         assign.tap()
-        require(control("agent-message"), "the annotation composer")
+        let message = control("agent-message")
+        require(message, "the annotation composer")
         capture("preview-agents-annotation-dark")
+#if os(iOS)
+        // Move from the WKWebView keyboard to the native composer. A nested
+        // keyboard inset used to reserve space twice during this transition.
+        let keyboard = app.keyboards.firstMatch
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !keyboard.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 8), .completed)
+        message.tap()
+        let draft = "Make a list"
+        enter(draft, in: message)
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        assertNativeDraftValue("agent-message", equals: draft, "Annotation draft", in: message)
+        let send = control("agent-send")
+        XCTAssertTrue(send.waitForExistence(timeout: 8))
+        let gap = keyboard.frame.minY - send.frame.maxY
+        capture("preview-agents-keyboard-dark")
+        XCTAssertGreaterThanOrEqual(gap, -1, "The software keyboard covered the send button")
+        XCTAssertLessThan(gap, 80, "Extra space above the software keyboard")
+        XCTAssertLessThanOrEqual(message.frame.maxY, send.frame.minY + 1)
+#endif
         control("agent-close").tap()
         assertDocument(text)
     }

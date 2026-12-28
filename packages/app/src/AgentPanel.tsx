@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Keyboard,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -542,10 +541,10 @@ function Panel({ agents, notes, openNote }: Host) {
   const errorLabel = error || (unavailable ? "Нет связи с сервером агентов." : "");
   const records = [...view.threads, ...previousThreads.filter((t) => !view.threads.some((r) => r.id === t.id))];
   const history = previousEvents.filter((e) => e.id < (view.events[0]?.id ?? Infinity)).concat(view.events);
+  // The native root already follows the keyboard. A second inset here moves
+  // the composer twice when focus transfers from the editor to the panel.
   return (
-    <KeyboardAvoidingView
-      enabled={Platform.OS === "ios"}
-      behavior="padding"
+    <View
       testID="agent-panel"
       style={[s.fill, { backgroundColor: c.background, borderLeftWidth: desktop ? 1 : 0, borderColor: c.line }]}
     >
@@ -834,6 +833,6 @@ function Panel({ agents, notes, openNote }: Host) {
           />
         </ScrollView>
       )}
-    </KeyboardAvoidingView>
+    </View>
   );
 }
