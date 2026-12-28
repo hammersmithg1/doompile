@@ -1,4 +1,5 @@
 import { UploadError, uploadIssue } from "./uploads";
+import { uploadBlob } from "./upload-blob";
 import type {
   AudioPlayback,
   AudioRecording,
@@ -822,13 +823,8 @@ export class BrowserRecordingDriver implements RecordingDriver {
     if (!saved || saved.cancelled) throw new UploadError("missing");
     const blob = await this.audioBlob(saved);
     if (!blob.size || blob.size !== saved.recording.bytes) throw new UploadError("missing");
-    const response = await fetch(url, {
-      method: "PUT",
-      headers: { ...headers, "Content-Type": saved.recording.mimeType },
-      body: blob,
-      credentials: "same-origin",
-      signal: AbortSignal.timeout(300000),
-    });
+    const response = await uploadBlob(url,
+      { ...headers, "Content-Type": saved.recording.mimeType }, blob, 300000);
     if (!response.ok) throw new UploadError(uploadIssue(response.status));
     return await response.json() as unknown;
   }

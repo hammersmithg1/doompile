@@ -17,6 +17,7 @@ import time
 import urllib.request
 
 from instance import instance_environment, site_origin
+from object_storage import app_settings, managed_settings, transfer
 
 SOURCE = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ.get('DOOMPILE_PROJECT_ROOT') or SOURCE).resolve()
@@ -57,10 +58,12 @@ def release(release_id):
         raise RuntimeError('Invalid release ID')
     return json.loads((ROOT/'releases'/release_id/'manifest.json').read_text())
 
-def compose_env(environment, current):
+def compose_env(environment, current, remote=None):
     cfg = CONFIG['environments'][environment]
     settings = instance_environment(ROOT)
     origin = site_origin(settings, environment)
+    sharing = (site_origin(settings, 'sharing')
+               if environment == 'prod' and settings.get('DOOMPILE_SHARING_URL') else origin)
     base = RUNTIME/environment
     vault = Path('/run/doompile-vault-'+environment)
     for name in ['data','s3','downloads/macos','backups']:
@@ -68,10 +71,12 @@ def compose_env(environment, current):
         p.mkdir(parents=True,exist_ok=True,mode=0o750)
         os.chown(p,1000,1000)
     return {**settings,
+        **app_settings(remote if environment == 'prod' else None),
         'DOOMPILE_COMPOSE_PROJECT':f'doompile-{environment}',
         'DOOMPILE_APP_IMAGE':current['image'], 'DOOMPILE_MINIO_IMAGE':current['minio_image'],
         'DOOMPILE_BUILD_COMMIT':current['release'],
         'DOOMPILE_PUBLIC_URL':origin,
+        'DOOMPILE_SHARING_URL':sharing,
         'DOOMPILE_PORT':str(cfg['port']), 'DOOMPILE_S3_PORT':str(cfg['s3_port']),
         'DOOMPILE_DATA_PATH':str(base/'data'), 'DOOMPILE_S3_DATA_PATH':str(base/'s3'),
         'DOOMPILE_MACOS_RELEASES_PATH':str(base/'downloads/macos'),
@@ -80,8 +85,8 @@ def compose_env(environment, current):
         'DOOMPILE_S3_BUCKET_PREFIX':cfg['bucket_prefix'],
     }
 
-def compose(environment, current):
-    env = compose_env(environment,current)
+def compose(environment, current, remote=None):
+    env = compose_env(environment,current,remote)
     # Older release images may predate the agent sidecar. Roll back their
     # matching service topology together with the application image.
     config = Path(current['source'])/'infra/compose.yml'
@@ -132,26 +137,97 @@ def build(source):
          '-f',destination/'source/infra/Dockerfile','-t',image,destination/'source'])
     digest=run(['docker','image','inspect','--format','{{.Id}}',image],capture=True)
     current={'release':release_id,'image':image,'image_id':digest,'minio_image':minio_image,'git_commit':commit,
+             's3_layout':2,
              'created':dt.datetime.now(dt.timezone.utc).isoformat(),'source':str(destination/'source')}
     atomic(destination/'manifest.json',current)
     atomic(RUNTIME/'last-build.json',current)
     dump(current)
     return current
 
-def deploy(environment,current):
-    origin = site_origin(instance_environment(ROOT), environment)
+def deploy(environment,current,*,rollback=False):
+    settings = instance_environment(ROOT)
+    origin = site_origin(settings, environment)
     previous=state(environment)
-    if previous and environment=='prod':backup(environment)
+    prefix = CONFIG['environments'][environment]['bucket_prefix']
+    marker = RUNTIME/environment/'managed-s3.json'
+    pinned = json.loads(marker.read_text()) if environment == 'prod' and marker.exists() else None
+    requested = environment == 'prod' and settings.get('DOOMPILE_MIGRATE_S3') == '1'
+    remote = target = None
+    if pinned or requested:
+        target, remote = managed_settings(settings, prefix, pinned)
+    # Older images assume a physical bucket per user. A rollback to one of
+    # them must first bring MinIO up to date using the managed image.
+    compatible = current.get('s3_layout') == 2
+    if not compatible and (requested or (pinned and not rollback)):
+        raise RuntimeError('The selected release does not support managed storage.')
+    managed = bool(remote and compatible)
+    switching = bool(pinned) != managed
+    snapshot = backup(environment) if previous and environment == 'prod' else None
+    if snapshot and (snapshot / 's3/managed.json').is_file() != bool(pinned):
+        raise RuntimeError('The verified snapshot and active storage configuration disagree.')
+    if switching:
+        if not previous or not snapshot:
+            raise RuntimeError('Storage migration requires a verified production snapshot.')
+        image = (current if managed else previous)['image_id']
+        evidence = transfer(settings, remote, prefix, image, reverse=not managed, snapshot=snapshot)
+        old_app = container(environment)
+        run(['docker', 'stop', '--time', '60', old_app], capture=True)
+        try:
+            # The second pass covers writes that committed during the first.
+            transfer(settings, remote, prefix, image, reverse=not managed, evidence=evidence, snapshot=snapshot)
+            atomic(marker, target if managed else None)
+        except Exception:
+            run(['docker', 'start', old_app], capture=True)
+            raise
     try:
-        compose(environment,current)
+        compose(environment,current,remote if managed else None)
     except Exception:
         if previous:
-            compose(environment,previous)
+            if switching:
+                # The new process may already have accepted an upload while
+                # Compose was waiting for health. Preserve it across rollback.
+                active = run(['docker','ps','--filter','label=com.docker.compose.project=doompile-prod',
+                              '--filter','label=com.docker.compose.service=app','--format','{{.ID}}'],capture=True)
+                if active:
+                    run(['docker','stop','--time','60',active],capture=True)
+                # Even an already exited container could have committed data.
+                transfer(settings, remote, prefix, image, reverse=managed)
+                atomic(marker,pinned)
+            compose(environment,previous,remote if pinned else None)
             print('Restored previous application image; database was not automatically reverted.',file=sys.stderr)
         raise
     if previous:atomic(RUNTIME/environment/'previous-release.json',previous)
     atomic(RUNTIME/environment/'release.json',current)
     dump({'environment':environment,'release':current['release'],'url':origin+'/doompile','healthy':True})
+
+def retire_local_copies(release_id):
+    """Reclaim only redundant MinIO objects after a verified managed deployment."""
+    current = state('prod')
+    if (not current or current['release'] != release_id or current.get('s3_layout') != 2
+            or release(release_id) != current):
+        raise RuntimeError('Select the exact running managed release.')
+    settings = instance_environment(ROOT)
+    prefix = CONFIG['environments']['prod']['bucket_prefix']
+    pinned = json.loads((RUNTIME/'prod/managed-s3.json').read_text())
+    if not pinned:
+        raise RuntimeError('Production still uses local storage.')
+    target, remote = managed_settings(settings, prefix, pinned)
+    app = container('prod')
+
+    def check_active():
+        health = run(['docker', 'inspect', '--format', '{{.Image}} {{.State.Health.Status}}', app], capture=True)
+        if health != current['image_id'] + ' healthy' or container('prod') != app:
+            raise RuntimeError('The production app or image changed.')
+        query = ('const e=process.env; console.log(JSON.stringify({ENDPOINT:e.DOOMPILE_S3_ENDPOINT,'
+                 'REGION:e.DOOMPILE_S3_REGION,BUCKET:e.DOOMPILE_S3_BUCKET,PREFIX:e.DOOMPILE_S3_BUCKET_PREFIX}))')
+        active = json.loads(run(['docker', 'exec', app, 'node', '-e', query], capture=True))
+        if active != target:
+            raise RuntimeError('Production is not serving from the pinned managed namespace.')
+
+    check_active()
+    snapshot = backup('prod')
+    check_active()
+    transfer(settings, remote, prefix, current['image_id'], snapshot=snapshot, retire=True)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -165,6 +241,7 @@ def main():
             p.add_argument('--release');p.add_argument('--source',type=Path,default=ROOT)
         if action=='traces':p.add_argument('--trace');p.add_argument('--limit',type=int,default=100)
     sub.add_parser('promote')
+    sub.add_parser('retire-local-copies').add_argument('--release', required=True)
     sub.add_parser('edge')
     args=parser.parse_args()
     RUNTIME.mkdir(exist_ok=True)
@@ -206,6 +283,7 @@ def main():
         with (RUNTIME/'operations.lock').open('w') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             if args.action=='build':build(args.source)
+            elif args.action=='retire-local-copies':retire_local_copies(args.release)
             elif args.action=='backup':backup(args.environment)
             elif args.action=='deploy':
                 site_origin(instance_environment(ROOT), args.environment)
@@ -221,7 +299,7 @@ def main():
                 deploy('prod',current)
             elif args.action=='rollback':
                 previous=json.loads((RUNTIME/args.environment/'previous-release.json').read_text())
-                deploy(args.environment,previous)
+                deploy(args.environment,previous,rollback=True)
 
 if __name__=='__main__':
     try:main()

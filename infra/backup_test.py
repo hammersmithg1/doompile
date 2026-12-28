@@ -7,9 +7,70 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 class BackupVerificationTests(unittest.TestCase):
+    def test_drive_backup_validates_publication_owner_tree_trash_and_objects(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            notebook, asset, target = self.audio_fixture(directory, 's3')
+            self.addCleanup(notebook.close)
+            owner = asset['bucket'][-36:]
+            with sqlite3.connect(directory / 'identity.sqlite') as identity:
+                identity.execute('CREATE TABLE public_logins(login TEXT,user_id TEXT,active INTEGER)')
+                identity.execute('INSERT INTO public_logins VALUES (?,?,1)', ('writer', owner))
+            identity.close()
+            notebook.executescript('''DROP TABLE audio_assets;
+                CREATE TABLE drive_entries(id TEXT PRIMARY KEY, parent TEXT, name TEXT, asset TEXT,
+                                           updated TEXT, trashed TEXT, trash_root TEXT);
+                CREATE TABLE publications(kind TEXT,target TEXT,slug TEXT,version TEXT,published_at TEXT,
+                                          token TEXT,filename TEXT);''')
+            folder = 'fa8220ed-c950-4725-9dba-29b47debd8a4'
+            asset['mimeType'] = 'application/octet-stream'
+            notebook.executemany('INSERT INTO drive_entries VALUES (?,?,?,?,?,NULL,NULL)', [
+                (folder, None, 'Отчёты', None, asset['createdAt']),
+                (asset['id'], folder, 'file.bin', json.dumps(asset), asset['createdAt']),
+            ])
+            notebook.execute("INSERT INTO publications VALUES ('file',?,'report',NULL,?,?,'file.bin')",
+                             (asset['id'], asset['createdAt'], '6c6429cd-9360-4924-8526-604bbb5f2d2e'))
+            notebook.commit()
+            initial = self.verify(directory)
+            self.assertEqual(initial.returncode, 0, initial.stderr)
+            notebook.execute('UPDATE drive_entries SET parent=? WHERE id=?', (folder, folder))
+            notebook.commit()
+            self.assertIn('Folder cycle', self.verify(directory).stderr)
+            notebook.execute('UPDATE drive_entries SET parent=NULL WHERE id=?', (folder,))
+            notebook.execute('UPDATE drive_entries SET trashed=?,trash_root=?', (asset['createdAt'], folder))
+            notebook.commit()
+            self.assertIn('Unresolvable file publication', self.verify(directory).stderr)
+            notebook.execute('DELETE FROM publications')
+            notebook.commit()
+            self.assertEqual(self.verify(directory).returncode, 0)
+            target.write_bytes(b'X' * asset['size'])
+            self.assertIn('checksum mismatch', self.verify(directory).stderr)
+
+    def test_managed_manifest_cannot_replace_or_skip_objects(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            notebook, asset, target = self.audio_fixture(directory, 's3')
+            notebook.close()
+            target.unlink()
+            target.parent.rmdir()
+            manifest = directory / 's3/managed.json'
+            with patch.dict(os.environ, DOOMPILE_S3_BUCKET='drive-test',
+                                         DOOMPILE_S3_BUCKET_PREFIX='doompile'):
+                data = {'version': 1, 'bucket': 'wrong-bucket', 'objects': []}
+                manifest.write_text(json.dumps(data))
+                self.assertIn('managed backup bucket', self.verify(directory).stderr)
+                data['bucket'] = 'drive-test'
+                manifest.write_text(json.dumps(data))
+                self.assertIn('incomplete managed backup entry', self.verify(directory).stderr)
+                entry = {'bucket': asset['bucket'], 'key': asset['sha256'], 'size': asset['size']}
+                data['objects'] = [entry, entry]
+                manifest.write_text(json.dumps(data))
+                self.assertIn('Invalid S3 backup entry', self.verify(directory).stderr)
+
     def audio_fixture(self, directory, storage):
         owner = 'c2b23054-e742-4cd7-96c9-0149c41d453b'
         asset_id = '613e83a9-92e2-4cd7-8477-9b9395b503c0'

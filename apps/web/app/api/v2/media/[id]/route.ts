@@ -7,9 +7,13 @@ type Context = { params: Promise<{ id: string }> };
 export function PUT(request: Request, context: Context) {
   return api(request, async (user) => {
     const { id } = await context.params;
-    return Response.json({ asset: await media(user.id).upload(id, request) });
+    const asset = await media(user.id).upload(id, request);
+    return "uploadId" in asset
+      ? Response.json(asset, { status: 202 })
+      : Response.json({ asset });
   });
 }
+export const POST = PUT;
 export function GET(request: Request, context: Context) {
   return api(request, async (user) => {
     // HTMLAudio cannot send the account-binding header; each streamed range

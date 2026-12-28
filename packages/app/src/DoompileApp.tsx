@@ -1,5 +1,6 @@
 import { useLayoutEffect, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
+  Animated,
   Appearance,
   ActivityIndicator,
   Keyboard,
@@ -34,6 +35,7 @@ import { useNoteRows } from "./NoteRows";
 import { MoveNoteSheet, useCopyNoteLink } from "./NoteTools";
 import type { NoteDrop } from "./note-order";
 import { Choice, SheetHost } from "./Controls";
+import { newerVersions } from "./sharing";
 
 const title = (note: NoteSummary) => note.dailyDate ? dayLabel(note.dailyDate) : note.title.trim() || "Без названия";
 function statusText(status?: SaveStatus, label?: string) {
@@ -146,8 +148,8 @@ function Notes({
       section.id === "all" || (section.notes.length > 0 && (section.id !== "recent" || ordinary.length > 5)),
   );
   const empty = props.loading || ordinary.length === 0;
-  // Each pair is a sticky heading and a group of rows. The single create
-  // button stays in its own hit area as one heading pushes the next into place.
+  // Each pair is a sticky heading and a group of rows. With Files enabled
+  // the create button lives above the list, in the library selector.
   const headings = empty ? [] : sections.map((_, index) => 2 * index);
   return (
     <View style={s.notesPage}>
@@ -157,7 +159,7 @@ function Notes({
         stickyHeaderIndices={headings} contentContainerStyle={s.noteContent}>
         {empty ? (
           <View>
-            <Text accessibilityRole="header" style={{ lineHeight: 44, color: colors.text, fontSize: 17, fontWeight: "600", marginRight: 52 }}>
+            <Text accessibilityRole="header" style={{ lineHeight: 44, color: colors.text, fontSize: 17, fontWeight: "600", marginRight: props.renderFiles ? 0 : 52 }}>
               Мои заметки
             </Text>
             {props.loading ? (
@@ -172,7 +174,7 @@ function Notes({
           </View>
         ) : (
           sections.flatMap(section => [
-            <View key={section.id + "-heading"} style={{ backgroundColor: colors.background, paddingRight: 52 }}>
+            <View key={section.id + "-heading"} style={{ backgroundColor: colors.background, paddingRight: props.renderFiles ? 0 : 52 }}>
               <Pressable
                 {...(section.id === "all" ? root : {})}
                 accessibilityRole="button"
@@ -217,9 +219,9 @@ function Notes({
           <Text style={[s.offline, { color: colors.muted }]}>{statusText(props.saveStatus, props.statusLabel)}</Text>
         )}
       </SwipeScrollView>
-      <IconButton name="plus" label="Новая заметка" testID="create-note" colors={colors}
+      {!props.renderFiles && <IconButton name="plus" label="Новая заметка" testID="create-note" colors={colors}
         disabled={props.loading} onPress={() => props.onCreate()} iconColor={colors.onLime}
-        style={{ position: "absolute", right: inset, top: 0, backgroundColor: colors.lime }} />
+        style={{ position: "absolute", right: inset, top: 0, backgroundColor: colors.lime }} />}
       {surface.overlay}
       </View>
     </View>
@@ -545,9 +547,9 @@ export function DoompileApp(props: DoompileAppProps) {
           },
         })
       : null;
-  const renderPage = (which: AppPage, active = true) => {
-    if (which === "notes") {
-      return desktop ? (
+  const renderPage = (which: AppPage, active = true, bodyPosition?: Animated.Value, hideSelector = false) => {
+    if (which === "files" || which === "notes") {
+      if (desktop && which === "notes") return (
         props.renderSearch?.({
           dark,
           query: "",
@@ -556,8 +558,8 @@ export function DoompileApp(props: DoompileAppProps) {
           commands,
           onCreate: props.loading ? undefined : () => create(),
         })
-      ) : (
-        <Notes
+      );
+      const body = which === "files" ? props.renderFiles?.({ dark, active: active && !searchOpen }) : <Notes
           commands={commands}
           props={pageProps}
           colors={colors}
@@ -565,8 +567,29 @@ export function DoompileApp(props: DoompileAppProps) {
           setClosed={setClosedSections}
           expanded={expandedNotes}
           setExpanded={setExpandedNotes}
-        />
-      );
+        />;
+      if (desktop || !props.renderFiles) return body;
+      return <>
+        <View style={{ paddingLeft: 16, paddingRight: width < 400 * Math.max(viewport.fontScale, 1) ? 12 : 17,
+          width: "100%", maxWidth: 800, alignSelf: "center", marginTop: 8, minHeight: 44,
+          flexDirection: "row", alignItems: "center", gap: 6,
+          opacity: hideSelector ? 0 : 1 }}>
+          <View style={{ minWidth: 106, flexShrink: 1 }}>
+            <Choice label="Заметки" icon="file-text" colors={colors} selected={which === "notes"}
+              testID={active ? "library-notes" : undefined} onPress={() => changePage("notes")} />
+          </View>
+          <View style={{ minWidth: 96, flexShrink: 1 }}>
+            <Choice label="Файлы" icon="folder" colors={colors} selected={which === "files"}
+              testID={active ? "nav-files" : undefined} onPress={() => changePage("files")} />
+          </View>
+          {which === "notes" && <IconButton name="plus" label="Новая заметка" testID="create-note" colors={colors}
+            disabled={props.loading} onPress={() => create()} iconColor={colors.onLime}
+            style={{ marginLeft: "auto", backgroundColor: colors.lime }} />}
+        </View>
+        <Animated.View style={[{ flex: 1, minHeight: 0 }, bodyPosition && { transform: [{ translateX: bodyPosition }] }]}>
+          {body}
+        </Animated.View>
+      </>;
     }
     if (which === "daily")
       return props.renderDaily?.({
@@ -608,6 +631,19 @@ export function DoompileApp(props: DoompileAppProps) {
         compact
         testID="save-status"
       />
+      {selected.id === props.selectedNote?.id && props.publication && props.onPublish && (
+        <Pressable testID="note-public-status" accessibilityRole="button"
+          accessibilityLabel={props.publication.ahead ? newerVersions(props.publication.ahead) : "Версия опубликована"}
+          onPress={props.onPublish} style={({ pressed }) => ({
+            gap: 3, minHeight: desktop ? 32 : 44, minWidth: desktop ? 32 : 44, marginHorizontal: desktop ? 5 : 0,
+            justifyContent: "center", flexDirection: "row", alignItems: "center", opacity: pressed ? 0.6 : 1,
+          })}>
+          <Icon name="globe2" color={colors.accent} size={19} />
+          {props.publication.ahead > 0 && <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "600" }}>
+            +{props.publication.ahead}
+          </Text>}
+        </Pressable>
+      )}
       {!desktop && agents && <AgentButton control={agents} colors={colors} compact />}
       {!selected.dailyDate && (
         <IconButton name="pin" label={selected.favorite ? "Открепить" : "Закрепить"} colors={colors}
@@ -693,8 +729,12 @@ export function DoompileApp(props: DoompileAppProps) {
                 <MenuItem colors={colors} icon="tag" label="Добавить свойство" testID="note-add-property"
                   onPress={() => { setMenu(false); props.onAddToNote?.(selected.id, "property"); }} />
               )}
-              <MenuItem colors={colors} icon="link2" label="Скопировать ссылку" testID="copy-note-link"
+              <MenuItem colors={colors} icon="link2" label={props.onPublish ? "Скопировать личную ссылку" : "Скопировать ссылку"} testID="copy-note-link"
                 onPress={() => { setMenu(false); copy(selected.id); }} />
+              {props.onPublish && (
+                <MenuItem colors={colors} icon="globe2" label={props.publication ? "Публичная ссылка" : "Опубликовать"}
+                  testID="note-publish" onPress={() => { setMenu(false); props.onPublish?.(); }} />
+              )}
               {!selected.dailyDate && props.onPerson && (
                 <MenuItem colors={colors} icon="user" label={selected.person ? "Карточка человека" : "Добавить в люди"}
                   testID="note-person" onPress={() => { setMenu(false); props.onPerson?.(selected.id); }} />
@@ -770,8 +810,11 @@ export function DoompileApp(props: DoompileAppProps) {
         </ScrollView>
       </View>
     ) : null;
+  // Keep the 44 pt targets when both sharing and agents occupy the note bar.
+  const tightBar = !!props.publication && !!agents && width < 380;
   const mobileBar = (selected: NoteSummary, activity: boolean) => !desktop && (ios || !props.renderHistory) && (
-    <View style={[s.editorBar, { paddingHorizontal: width < 600 ? 14 : 28 }]}>
+    <View style={[s.editorBar, { paddingHorizontal: width < 600 ? 14 : 28 },
+      tightBar && { paddingHorizontal: 6, gap: 2 }]}>
       <IconButton
         colors={colors}
         name="arrow-left"
@@ -785,7 +828,7 @@ export function DoompileApp(props: DoompileAppProps) {
           {title(selected)}
         </Text>
       )}
-      <View style={s.editorStatus}>{noteActions(selected)}</View>
+      <View style={[s.editorStatus, tightBar && { gap: width < 350 ? 0 : 4, marginRight: 0 }]}>{noteActions(selected)}</View>
     </View>
   );
   const immersive = !selected && page === "daily" && expandedDraft && !searchOpen;
@@ -852,7 +895,7 @@ export function DoompileApp(props: DoompileAppProps) {
   const mobileHeader = !desktop && (ios || !selected || searchOpen) && (
     <View style={s.headerWidth}>
       <MobileNavigation
-        page={page}
+        page={page === "files" ? "notes" : page}
         onChange={changePage}
         colors={colors}
         searchOpen={showingSearch}

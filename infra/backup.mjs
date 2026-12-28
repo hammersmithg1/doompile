@@ -1,13 +1,15 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdir, readdir, cp } from "node:fs/promises";
+import { mkdir, readdir, cp, writeFile } from "node:fs/promises";
 import { existsSync, createWriteStream } from "node:fs";
 import { resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { GetObjectCommand } from "@aws-sdk/client-s3";
+import { accountBucket, storageClient } from "./s3-target.mjs";
 import {
-  S3Client,
-  GetObjectCommand,
-  ListObjectsV2Command,
-} from "@aws-sdk/client-s3";
+  archiveAccount,
+  expireIncoming,
+  listObjects,
+} from "./s3-maintenance.mjs";
 const root = process.env.DOOMPILE_DATA_DIR || "/data";
 const destination = process.argv[2];
 if (!destination?.startsWith("/"))
@@ -42,8 +44,12 @@ for (const id of users) {
     const target = resolve(destination, "users", id, "media");
     await mkdir(target, { recursive: true, mode: 0o700 });
     for (const key of await readdir(media)) {
-      if (!/^[a-f0-9]{64}$/.test(key)) throw new Error("Unexpected audio object key.");
-      await cp(resolve(media, key), resolve(target, key), { errorOnExist: true, force: false });
+      if (!/^[a-f0-9]{64}$/.test(key))
+        throw new Error("Unexpected audio object key.");
+      await cp(resolve(media, key), resolve(target, key), {
+        errorOnExist: true,
+        force: false,
+      });
     }
   }
 }
@@ -69,48 +75,56 @@ if (existsSync(resolve(root, "doompile.sqlite"))) {
       { recursive: true },
     );
 }
-const s3 = new S3Client({
-  endpoint: process.env.DOOMPILE_S3_ENDPOINT,
-  region: process.env.DOOMPILE_S3_REGION || "us-east-1",
-  forcePathStyle: true,
-  credentials: {
-    accessKeyId: process.env.DOOMPILE_S3_ACCESS_KEY,
-    secretAccessKey: process.env.DOOMPILE_S3_SECRET_KEY,
-  },
-  responseChecksumValidation: "WHEN_REQUIRED",
-});
-// Objects are immutable and never removed while this backup runs. Copy after SQLite snapshots.
-for (const id of process.env.DOOMPILE_S3_ENDPOINT ? users : []) {
-  const bucket =
-    (process.env.DOOMPILE_S3_BUCKET_PREFIX || "doompile") + "-" + id;
-  let token;
-  do {
-    let page;
-    try {
-      page = await s3.send(
-        new ListObjectsV2Command({ Bucket: bucket, ContinuationToken: token }),
-      );
-    } catch (error) {
-      if (error.name === "NoSuchBucket") break;
-      throw error;
+// Objects are immutable. Archive after the database snapshots so the
+// manifest includes every committed reference, including trashed items.
+if (process.env.DOOMPILE_S3_ENDPOINT || process.env.DOOMPILE_S3_BUCKET) {
+  const s3 = storageClient();
+  const physical = process.env.DOOMPILE_S3_BUCKET;
+  const objects = [];
+  try {
+    for (const id of users) {
+      const bucket = accountBucket(id);
+      if (physical) {
+        for (const entry of await archiveAccount(s3, bucket))
+          objects.push(entry);
+        continue;
+      }
+      try {
+        for await (const { key } of listObjects(s3, bucket)) {
+          if (!/^[a-f0-9]{64}$/.test(key))
+            throw new Error("Unexpected object key in user bucket.");
+          const directory = resolve(destination, "s3", bucket);
+          await mkdir(directory, { recursive: true, mode: 0o700 });
+          const file = await s3.send(
+            new GetObjectCommand({ Bucket: bucket, Key: key }),
+          );
+          await pipeline(
+            file.Body,
+            createWriteStream(resolve(directory, key), {
+              flags: "wx",
+              mode: 0o600,
+            }),
+          );
+        }
+      } catch (error) {
+        if (error.name !== "NoSuchBucket") throw error;
+      }
     }
-    for (const object of page.Contents || []) {
-      if (!/^[a-f0-9]{64}$/.test(object.Key))
-        throw new Error("Unexpected object key in user bucket.");
-      const directory = resolve(destination, "s3", bucket);
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      const file = await s3.send(
-        new GetObjectCommand({ Bucket: bucket, Key: object.Key }),
+    if (physical) {
+      await mkdir(resolve(destination, "s3"), { mode: 0o700 });
+      await writeFile(
+        resolve(destination, "s3", "managed.json"),
+        JSON.stringify({ version: 1, bucket: physical, objects }),
+        { mode: 0o600, flag: "wx" },
       );
-      await pipeline(
-        file.Body,
-        createWriteStream(resolve(directory, object.Key), {
-          flags: "wx",
-          mode: 0o600,
-        }),
-      );
+      await expireIncoming(s3).catch(() => {
+        console.warn(
+          "Temporary upload cleanup was incomplete. Check multipart permissions.",
+        );
+      });
     }
-    token = page.IsTruncated ? page.NextContinuationToken : undefined;
-  } while (token);
+  } finally {
+    s3.destroy();
+  }
 }
 console.log("Backup complete.");

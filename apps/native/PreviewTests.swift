@@ -2230,6 +2230,92 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
+    /// A disposable account on runner loopback. Only the file panel selection
+    /// is deterministic. The transfer, folder and publication APIs are real.
+    func testFilesPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] =
+            "doompile:v2:https://preview.invalid:files:" + UUID().uuidString.lowercased()
+        let note = "00000000-0000-4000-8000-000000000209"
+        func openFiles() {
+#if os(iOS)
+            tapControl("nav-notes")
+#endif
+            tapControl("nav-files")
+        }
+        let menu = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "file-menu-")).firstMatch
+        launch(dark: false, awaitDailyEditor: false)
+#if os(iOS)
+        control("nav-search").press(forDuration: 0.9)
+        // The connected profile also includes contacts, meetings and agents.
+        // On iPhone the sharing row is below the first screen of settings.
+        let publicLogin = control("public-login")
+        XCTAssertTrue(publicLogin.waitForExistence(timeout: 12))
+        if !publicLogin.isHittable { app.swipeUp() }
+#else
+        tapControl("nav-profile")
+#endif
+        tapControl("public-login")
+        let login = control("login-field")
+        require(login, "public handle in the profile")
+        login.tap()
+        enter("guide", in: login)
+        capture("preview-files-login-light")
+        tapControl("login-save")
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !login.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed, "saved the public handle")
+        openFiles()
+        require(control("files-upload"), "file upload on the initially empty account")
+        capture("preview-files-empty-light")
+        tapControl("files-new-folder")
+        let name = control("file-name")
+        require(name, "new folder name")
+        name.tap()
+        enter("Travel", in: name)
+        tapControl("file-name-save")
+        let folder = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Travel.")).firstMatch
+        require(folder, "new folder")
+        folder.tap()
+        require(control("files-up"), "breadcrumb in the new folder")
+        tapControl("files-upload")
+        require(menu, "the native file upload")
+        capture("preview-files-folder-light")
+        menu.tap()
+        tapControl("file-download")
+        require(menu, "the authenticated native download")
+        menu.tap()
+        tapControl("file-share")
+        require(control("link-publish"), "private file link editor")
+        capture("preview-files-share-light")
+        tapControl("link-publish")
+        require(control("link-copy"), "published file link")
+        capture("preview-files-link-light")
+
+        app.terminate()
+        launch(dark: true, awaitDailyEditor: false)
+        openFiles()
+        require(folder, "saved folder after relaunch")
+        folder.tap()
+        require(menu, "shared file after relaunch")
+        capture("preview-files-folder-dark")
+#if os(iOS)
+        tapControl("library-notes")
+#endif
+        tapControl("note-" + note)
+        require(control("note-public-status"), "ahead indicator on the edited note")
+        capture("preview-files-note-dark")
+        tapControl("note-more")
+        tapControl("note-history")
+        require(control("history-public"), "jump to the published version")
+        capture("preview-files-history-dark")
+        tapControl("history-public")
+        require(control("history-restore"), "historical snapshot")
+        tapControl("history-publish")
+        require(control("link-copy"), "published note controls")
+        capture("preview-files-note-link-dark")
+    }
+
     private func tapControl(_ identifier: String) {
         let target = control(identifier)
         require(target, identifier)
