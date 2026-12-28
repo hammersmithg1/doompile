@@ -671,7 +671,12 @@ test("separate consent, PKCE, refresh rotation, MCP calls, confirmations and rev
     catalog.result.tools.some((x: { name: string }) => x.name === "control_device"),
     false,
   );
-  assert.equal((await rpc("tools/call", undefined, "fetch", { id: root.id })).status, 401);
+  const challenge = await rpc("tools/call", undefined, "fetch", { id: root.id });
+  assert.equal(challenge.status, 401);
+  assert.equal(
+    challenge.headers.get("www-authenticate"),
+    `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="notes offline_access"`,
+  );
   assert.equal((await rpc("tools/call", device, "fetch", { id: root.id })).status, 401);
   assert.equal(
     principal(new Request(origin, { headers: { authorization: "Bearer " + grant.access_token, cookie } })),

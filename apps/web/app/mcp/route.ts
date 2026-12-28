@@ -1,6 +1,6 @@
-import { sameOrigin, publicOrigin } from "../../lib/server/auth";
+import { sameOrigin } from "../../lib/server/auth";
 import { readJSON, RequestError } from "../../lib/server/http";
-import { mcpPrincipal } from "../../lib/server/mcp-oauth";
+import { mcpChallenge, mcpPrincipal } from "../../lib/server/mcp-oauth";
 import { notes } from "../../lib/server/notes";
 import { definitions, invocation, notebookTools } from "../../lib/server/agent-tools";
 import { addEvent, expireWork, getThread, newThread, setStatus } from "../../lib/server/agent-store";
@@ -90,7 +90,7 @@ export async function POST(request: Request) {
         status: 401,
         headers: {
           ...headers,
-          "www-authenticate": `Bearer resource_metadata="${publicOrigin(request)}/.well-known/oauth-protected-resource/mcp", scope="notes"`,
+          "www-authenticate": mcpChallenge(request),
         },
       },
     );

@@ -16,6 +16,10 @@ import {
 const callback = "https://chatgpt.com/connector_platform_oauth_redirect";
 const clientDocument = "https://chatgpt.com/oauth/client.json";
 const scopes = ["notes", "offline_access"];
+// MCP clients prefer the challenge over the discovery document. Advertise
+// renewal here too. A client may still request a short, notes-only grant.
+export const mcpChallenge = (request: Request) =>
+  `Bearer resource_metadata="${secureOrigin(request)}/.well-known/oauth-protected-resource/mcp", scope="${scopes.join(" ")}"`;
 const headers = {
   "cache-control": "private, no-store",
   "referrer-policy": "no-referrer",
