@@ -263,13 +263,16 @@ function Drive({
         )
           continue;
         const id = key === "up" ? (path[path.length - 2]?.id ?? null) : key;
+        // All rows are lift anchors. Only folders and the parent accept a drop.
+        const destination = id ? items.find((item) => item.id === id) : null;
+        if (id && destination?.kind !== "folder") return;
         const selected = selection.includes(source) ? selection : [source];
         if (
           id &&
           drivePath(items, id).some((item) => selected.includes(item.id))
         )
           return;
-        const name = items.find((item) => item.id === id)?.name ?? "Мои файлы";
+        const name = destination?.name ?? "Мои файлы";
         return { key, caption: "В «" + name + "»", value: id };
       }
     },
@@ -743,9 +746,7 @@ function Drive({
               <View
                 key={item.id}
                 collapsable={false}
-                ref={
-                  item.kind === "folder" ? surface.anchor(item.id) : undefined
-                }
+                ref={surface.anchor(item.id)}
                 {...(Platform.OS === "web" && item.kind === "folder" && !trash
                   ? { dataSet: { folder: item.id } }
                   : {})}
