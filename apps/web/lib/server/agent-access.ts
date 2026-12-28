@@ -55,27 +55,58 @@ export function scopeNode(n: Note): ScopeNode {
     dailyDate: dailyNoteDate(n),
   };
 }
-const trees = new WeakMap<DatabaseSync, { token: string; tree: Map<string, ScopeNode> }>();
+type TreeIndex = {
+  token: string;
+  tree: Map<string, ScopeNode>;
+  children: Map<string, Set<string>>;
+};
+const trees = new WeakMap<DatabaseSync, TreeIndex>();
+const columns = `SELECT id,json_extract(payload,'$.revision') revision,json_extract(payload,'$.content.attrs.parentId') parentId,
+    json_extract(payload,'$.content.attrs.taskSourceId') taskSourceId,
+    json_extract(payload,'$.content.attrs.dailyDate') dailyDate,
+    (json_extract(payload,'$.deletedAt') IS NULL AND json_extract(payload,'$.content.attrs.trashedAt') IS NULL) live
+    FROM notes`;
+// Reuse sync's transactional change log. An expired marker, restored database
+// or rolled-back write invalidates the cursor, even if a sequence is reused.
 function notebookTree(db: DatabaseSync) {
   const token = String(db.prepare("SELECT token FROM note_changes ORDER BY seq DESC LIMIT 1").get()?.token);
   const cache = trees.get(db);
-  if (cache && token === cache.token) return cache.tree;
-  const tree = new Map<string, ScopeNode>();
-  for (const row of db
-    .prepare(
-      `SELECT id,json_extract(payload,'$.revision') revision,json_extract(payload,'$.content.attrs.parentId') parentId,
-    json_extract(payload,'$.content.attrs.taskSourceId') taskSourceId,
-    json_extract(payload,'$.content.attrs.dailyDate') dailyDate FROM notes
-    WHERE json_extract(payload,'$.deletedAt') IS NULL AND json_extract(payload,'$.content.attrs.trashedAt') IS NULL`,
-    )
-    .iterate()) {
-    tree.set(String(row.id), row as unknown as ScopeNode);
+  if (cache && token === cache.token) return cache;
+  const marker = cache && db.prepare("SELECT seq FROM note_changes WHERE token=?").get(cache.token);
+  const tree = marker && cache ? cache.tree : new Map<string, ScopeNode>();
+  const children = marker && cache ? cache.children : new Map<string, Set<string>>();
+  const rows = marker
+    ? db.prepare(columns + " WHERE id IN (SELECT note_id FROM note_changes WHERE seq>?)").iterate(marker.seq)
+    : db.prepare(columns).iterate();
+  // Never reuse a partially refreshed index if reading the database fails.
+  trees.delete(db);
+  for (const row of rows) {
+    const node = row as unknown as ScopeNode;
+    const old = tree.get(node.id);
+    for (const link of [old?.parentId, old?.taskSourceId]) {
+      if (!link) continue;
+      const set = children.get(link);
+      set?.delete(node.id);
+      if (set?.size === 0) children.delete(link);
+    }
+    if (!row.live) {
+      tree.delete(node.id);
+      continue;
+    }
+    tree.set(node.id, node);
+    for (const link of [node.parentId, node.taskSourceId]) {
+      if (!link) continue;
+      const set = children.get(link) ?? new Set<string>();
+      set.add(node.id);
+      children.set(link, set);
+    }
   }
-  trees.set(db, { token, tree });
-  return tree;
+  const index = { token, tree, children };
+  trees.set(db, index);
+  return index;
 }
 export function scopeTree(db: DatabaseSync, profile?: string) {
-  const tree = new Map(notebookTree(db));
+  const tree = new Map(notebookTree(db).tree);
   if (profile)
     for (const block of db.prepare("SELECT note FROM agent_blocks WHERE profile=?").iterate(profile)) {
       tree.delete(String(block.note));
@@ -106,18 +137,13 @@ export function protectMoves(db: DatabaseSync, old: Note | null, next: Note) {
     .filter((p) => p.rules.length)
     .map((p) => ({ ...p, enabled: true, expires: null }));
   if (!profiles.length) return;
-  const before = scopeTree(db);
+  const { tree: before, children } = notebookTree(db);
+  // A new leaf inherits its scope. Only an existing child waiting for its
+  // parent or task source can gain access as the result of an insertion.
+  if (!old && !children.has(next.id)) return;
   const after = new Map(before);
   if (live(next)) after.set(next.id, scopeNode(next));
   else after.delete(next.id);
-  const children = new Map<string, string[]>();
-  for (const item of before.values())
-    for (const parent of [item.parentId, item.taskSourceId]) {
-      if (!parent) continue;
-      const list = children.get(parent) ?? [];
-      list.push(item.id);
-      children.set(parent, list);
-    }
   const affected = new Set([next.id]);
   for (const id of affected) for (const child of children.get(id) ?? []) affected.add(child);
   for (const profile of profiles) {

@@ -193,11 +193,7 @@ export function planNotebook(
         : undefined,
       run: () => {
         const media = (id: string) => access(id).media;
-        const view = (n: Note) => ({
-          ...projectNote(n, visible, media(n.id)),
-          url: url(n.id),
-        });
-        const result = search(store.db, profile, tree, visible, media, view, call, root, origin);
+        const result = search(store.db, profile, tree, visible, media, call, root, origin);
         return hasReviewed && !review ? { data: { ...result.data, withApprovalAvailable: true } } : result;
       },
     };
@@ -348,7 +344,11 @@ export function planNotebook(
       undefined,
       changed ? undefined : source.from,
     );
-    return { ...write(changed ? "ask" : suggestion, draft), before: source.text, after: call.args.replacement };
+    return {
+      ...write(changed ? "ask" : suggestion, draft),
+      before: source.text,
+      after: call.args.replacement,
+    };
   }
   if (!("id" in call.args && "revision" in call.args)) throw denied();
   const note = get(call.args.id);
@@ -361,7 +361,10 @@ export function planNotebook(
         edit(note.id),
         {
           ...note,
-          content: { ...content, content: [...(content.content ?? []), ...bodyBlocks(call.args.body, canSee)] },
+          content: {
+            ...content,
+            content: [...(content.content ?? []), ...bodyBlocks(call.args.body, canSee)],
+          },
         },
         call.args.body,
       );

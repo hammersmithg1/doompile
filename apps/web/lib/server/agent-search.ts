@@ -3,14 +3,15 @@ import type { AgentProfile, Mode, ScopeNode } from "../../../../packages/app/src
 import { compareTree } from "../../../../packages/app/src/note-order";
 import { normalize, termsFor } from "../../../../packages/app/src/library";
 import { inTrash } from "../../../../packages/app/src/trash";
-import { hash } from "./identity";
 import type { Note } from "./notes";
 import type { Invocation } from "./agent-tools";
-import type { projectNote } from "./agent-text";
+import { projectNote } from "./agent-text";
 
-type View = ReturnType<typeof projectNote> & { url: string };
 type RecordView = {
   id: string;
+  node: ScopeNode;
+  media: Mode;
+  references: Map<string, boolean>;
   revision: number;
   title: string;
   heading: string;
@@ -22,26 +23,46 @@ type RecordView = {
   related: Set<string>;
   kinds: Record<"task" | "meeting" | "daily" | "person" | "favorite", boolean>;
 };
-const cap = 6 * 1024 * 1024;
+// Keep enough projected text for a large personal library. Bound the total
+// number of projections across accounts, even when SQLite handles stay open.
+const cap = 24 * 1024 * 1024;
+const maxAccounts = 2;
 type Index = { key: string; rows: Map<string, RecordView>; size: number };
-const cache = new WeakMap<DatabaseSync, Index>();
+const cache = new Map<DatabaseSync, Index>();
 
-/** One bounded, disposable projection for the most recent profile. Neither
- * full previews nor a global vector index can leak titles from another
- * branch. Moving an ancestor can hide a file name or caption without
- * changing the page revision or the set of visible pages. */
-function indexFor(db: DatabaseSync, p: AgentProfile, visible: string[], media: (id: string) => Mode) {
-  const key = hash([p.id, p.version, ...visible.map((id) => id + ":" + media(id))].join(":"));
-  let index = cache.get(db);
-  if (!index || key !== index.key) {
-    index = { key, rows: new Map(), size: 0 };
-    cache.set(db, index);
-  }
+/** One bounded, disposable projection per recently used account. */
+function indexFor(db: DatabaseSync, p: AgentProfile) {
+  const key = p.id + ":" + p.version;
+  const prior = cache.get(db);
+  const index = prior?.key === key ? prior : { key, rows: new Map<string, RecordView>(), size: 0 };
+  cache.delete(db);
+  if (cache.size >= maxAccounts) cache.delete(cache.keys().next().value!);
+  cache.set(db, index);
   return index;
 }
 const estimatedSize = (row: RecordView) =>
-  2 * (row.content.length + row.heading.length + row.body.length + row.title.length) + 1024;
-function build(note: Note, view: View): RecordView {
+  2 * (row.content.length + row.heading.length + row.body.length + row.title.length) +
+  128 * (row.references.size + row.related.size) +
+  1024;
+// The tree index replaces a node on every update and after a rollback.
+// Inherited media access and the visibility of referenced notes may change
+// independently of this node. Recheck both before reusing any projected text.
+function matches(row: RecordView, node: ScopeNode, media: Mode, visible: Set<string>) {
+  if (row.node !== node || row.media !== media) return false;
+  for (const [id, allowed] of row.references) if (visible.has(id) !== allowed) return false;
+  return true;
+}
+function build(note: Note, node: ScopeNode, media: Mode, visible: Set<string>): RecordView {
+  const references = new Map<string, boolean>();
+  const view = projectNote(
+    note,
+    (id) => {
+      const allowed = visible.has(id);
+      references.set(id, allowed);
+      return allowed;
+    },
+    media,
+  );
   const attrs = note.content.attrs ?? {};
   const fields = view.properties.map((f) => f.name + " " + f.value).join(" ");
   const related = new Set(view.links);
@@ -50,6 +71,9 @@ function build(note: Note, view: View): RecordView {
   const body = view.text.replace(/\s+/g, " ").trim();
   return {
     id: note.id,
+    node,
+    media,
+    references,
     revision: note.revision,
     title: view.title,
     body,
@@ -75,7 +99,6 @@ export function search(
   tree: Map<string, ScopeNode>,
   canSee: (id: string) => boolean,
   media: (id: string) => Mode,
-  read: (n: Note) => View,
   call: Search,
   root: string | undefined,
   origin: string,
@@ -84,8 +107,13 @@ export function search(
   const terms = termsFor(query?.query ?? "");
   const offset = call.args.offset ?? 0;
   const limit = query?.limit ?? (query ? 15 : 40);
-  const visible = [...tree.keys()].filter(canSee);
-  const index = indexFor(db, profile, visible, media);
+  const visible = new Set([...tree.keys()].filter(canSee));
+  const index = indexFor(db, profile);
+  for (const [id, row] of index.rows) {
+    if (visible.has(id) && matches(row, tree.get(id)!, media(id), visible)) continue;
+    index.size -= estimatedSize(row);
+    index.rows.delete(id);
+  }
   const get = db.prepare("SELECT payload FROM notes WHERE id=?");
   const results: (Pick<RecordView, "id" | "title" | "revision" | "updatedAt" | "createdAt" | "treeOrder"> & {
     snippet: string;
@@ -103,14 +131,10 @@ export function search(
     const parentId = node.parentId ?? node.taskSourceId;
     if (call.name === "list_notes" && (parentId && canSee(parentId) ? parentId : undefined) !== root) continue;
     let row = index.rows.get(id);
-    if (!row || row.revision !== node.revision) {
-      if (row) {
-        index.size -= estimatedSize(row);
-        index.rows.delete(id);
-      }
+    if (!row) {
       const note = JSON.parse(String(get.get(id)!.payload)) as Note;
       if (note.deletedAt || inTrash(note)) continue;
-      row = build(note, read(note));
+      row = build(note, node, media(id), visible);
       const size = estimatedSize(row);
       if (index.size + size <= cap) {
         index.rows.set(id, row);

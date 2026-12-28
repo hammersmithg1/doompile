@@ -291,7 +291,11 @@ test("moving an ancestor immediately hides cached file names and pauses in-fligh
   t.after(() => files.close());
   await files.upload(
     file.fileId,
-    new Request(origin, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: "draft" }),
+    new Request(origin, {
+      method: "PUT",
+      headers: { "content-type": "application/octet-stream" },
+      body: "draft",
+    }),
   );
   const profile = saveProfile(store, {
     ...emptyProfile("mcp"),
@@ -309,16 +313,102 @@ test("moving an ancestor immediately hides cached file names and pauses in-fligh
   assert.equal(store.get(page.id)?.revision, page.revision);
   assert.doesNotMatch(JSON.stringify(call("fetch", { id: page.id }, job).data), /unpublished/);
   const [delivery] = await Promise.allSettled([inFlight]);
-  assert.deepEqual({ search: query(), download: delivery.status }, {
-    search: { results: [], next: null },
-    download: "rejected",
-  });
+  assert.deepEqual(
+    { search: query(), download: delivery.status },
+    {
+      search: { results: [], next: null },
+      download: "rejected",
+    },
+  );
   const request = open();
   assert.ok(request.pending);
   decide(store, request.id, true, origin);
   const receipt = readDecision(store, job, request.id, origin);
   const result = await attachmentChunk(user.id, store, receipt, origin);
   assert.equal(Buffer.from(result.data, "base64").toString(), "draft");
+});
+
+test("syncing a missing parent before or after a child does not open existing orphans", (t) => {
+  const { call, root, note, store, write, profile } = setup(t);
+  const id = randomUUID();
+  const earlier = note("Earlier", id);
+  const nested = note("Nested", earlier.id);
+  assert.throws(() => call("fetch", { id: earlier.id }));
+  write({
+    ...root,
+    id,
+    revision: 0,
+    content: { ...root.content, attrs: { editorVersion: 2, parentId: root.id } },
+  });
+  const later = note("Later", id);
+  assert.ok(call("fetch", { id: later.id }).data);
+  assert.deepEqual(new Set(readExposures(store).map((e) => e.note)), new Set([earlier.id, nested.id]));
+  for (const n of [earlier, nested]) {
+    assert.throws(() => call("fetch", { id: n.id }));
+    resolveExposure(store, {
+      profile: profile.id,
+      version: profile.version,
+      note: n.id,
+      revision: n.revision,
+      allow: true,
+    });
+    assert.ok(call("fetch", { id: n.id }).data);
+  }
+});
+
+test("a rolled-back revision cannot remain in search when the next write reuses its number", (t) => {
+  const { call, root, note, store, write } = setup(t);
+  const page = note("Original", root.id);
+  const setTitle = (text: string) => {
+    page.content.content![0].content![0].text = text;
+    return write({ ...page, title: text });
+  };
+  const search = (query: string) => JSON.stringify(call("search", { query }).data);
+  assert.throws(
+    () =>
+      store.transaction(() => {
+        assert.equal(setTitle("Unsaved").revision, 2);
+        assert.match(search("unsaved"), /Unsaved/);
+        throw new Error("cancel");
+      }),
+    /cancel/,
+  );
+  assert.equal(setTitle("Saved").revision, 2);
+  assert.doesNotMatch(search("unsaved"), /Unsaved/);
+  assert.match(search("saved"), /Saved/);
+});
+
+test("search rechecks linked labels when only the target moves in or out of a visible branch", (t) => {
+  const { call, root, hidden, note, store, write, profile } = setup(t);
+  const target = note("Target", root.id);
+  const ref = note("Source", root.id);
+  ref.content.content!.push({
+    type: "paragraph",
+    content: [
+      {
+        type: "text",
+        text: "MentionLabel",
+        marks: [{ type: "link", attrs: { href: origin + "/notes/" + target.id } }],
+      },
+    ],
+  });
+  write(ref);
+  const search = () => call("search", { query: "MentionLabel" }).data;
+  assert.match(JSON.stringify(search()), /MentionLabel/);
+  const update = (item: Note, parentId: string) =>
+    write({ ...item, content: { ...item.content, attrs: { ...item.content.attrs, parentId } } });
+  const moved = update(target, hidden.id);
+  assert.deepEqual(search(), { results: [], next: null });
+  const back = update(moved, root.id);
+  assert.deepEqual(search(), { results: [], next: null });
+  resolveExposure(store, {
+    profile: profile.id,
+    version: profile.version,
+    note: back.id,
+    revision: back.revision,
+    allow: true,
+  });
+  assert.match(JSON.stringify(search()), /MentionLabel/);
 });
 
 test("offline moves never widen grants until the owner reviews the current revision", (t) => {
