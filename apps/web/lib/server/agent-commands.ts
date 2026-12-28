@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AgentDevice, AgentProfile, AgentThread, DeviceCommand } from "../../../../packages/app/src/agents";
 import { rights } from "../../../../packages/app/src/agents";
 import { canonical } from "../../../../packages/app/src/merge";
+import { activity, logStatus } from "../../../../packages/app/src/activity";
 import { hash } from "./identity";
 import { planNotebook, denied, requireModes, type Change, type ToolPlan } from "./agent-notebook";
 import { agents, scopeTree } from "./agent-access";
@@ -257,7 +258,7 @@ export function perform(
           kind: "tool",
           status: "done",
           noteId: plan.noteId ?? changes?.[0]?.note,
-          undo: changes?.length ? true : undefined,
+          undo: changes?.length ? call.name !== "post_task_activity" : undefined,
         },
         { call, changes, approval, fingerprint },
       );
@@ -271,7 +272,15 @@ export function perform(
   });
 }
 const reviewedRead = (call: Invocation) =>
-  ["fetch", "read_attachment", "note_history", "search", "list_notes", "backlinks"].includes(call.name);
+  [
+    "fetch",
+    "read_attachment",
+    "read_task_activity",
+    "note_history",
+    "search",
+    "list_notes",
+    "backlinks",
+  ].includes(call.name);
 export function decide(store: Notes, id: number, accept: boolean, origin: string) {
   return store.transaction(() => {
     const event = eventRow(store, id);
@@ -427,6 +436,14 @@ export function undoEvent(store: Notes, id: number) {
         } else {
           if (!previous) throw stale();
           restored = JSON.parse(String(previous.payload));
+          // Like a history restore, undoing a status adds a transition instead
+          // of erasing the discussion or the original agent's transition.
+          if (row.operation.call.name === "set_task" && activity(current.content).length) {
+            restored.content = logStatus(current.content.attrs?.taskStatus, {
+              ...restored.content,
+              attrs: { ...restored.content.attrs, activity: activity(current.content) },
+            });
+          }
         }
       } else {
         const { before, after } = JSON.parse(String(row.payload));
@@ -445,7 +462,9 @@ export function undoEvent(store: Notes, id: number) {
       }
       store.save(parseNote({ ...restored, updatedAt: new Date().toISOString() }, current.id), current.revision);
     }
-    store.db.prepare("UPDATE agent_events SET payload=json_set(payload,'$.undo',json('false')) WHERE id=?").run(id);
+    store.db
+      .prepare("UPDATE agent_events SET payload=json_set(payload,'$.undo',json('false')) WHERE id=?")
+      .run(id);
     addEvent(store, thread, {
       kind: "step",
       text: "Правка отменена владельцем.",
@@ -467,7 +486,9 @@ export function pendingService(store: Notes, threadId: string) {
   const p = threadAccess(store, getThread(store, threadId));
   serviceAccess(p, call);
   const lease = randomUUID();
-  if (!store.db.prepare("UPDATE agent_events SET claim=? WHERE id=? AND claim IS NULL").run(lease, row.id).changes)
+  if (
+    !store.db.prepare("UPDATE agent_events SET claim=? WHERE id=? AND claim IS NULL").run(lease, row.id).changes
+  )
     throw denied();
   return { id: Number(row.id), call, lease };
 }

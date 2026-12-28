@@ -128,12 +128,12 @@ export function BranchAccess({
   }, [map, blocked]);
   const path = (n: NoteSummary) => {
     const names = [title(n)];
-    let parent = n.parentId;
+    let parent = n.parentId ?? n.taskSourceId;
     for (let i = 0; i < 6 && parent; i++) {
       const row = map.get(parent);
       if (!row) break;
       names.unshift(title(row));
-      parent = row.parentId;
+      parent = row.parentId ?? row.taskSourceId;
     }
     return names.join(" / ");
   };
@@ -218,7 +218,7 @@ export function BranchAccess({
                     key={n.id}
                     icon="folder"
                     label={title(n)}
-                    detail={n.parentId ? path(n) : undefined}
+                    detail={n.parentId || n.taskSourceId ? path(n) : undefined}
                     press={() => add(n.id)}
                   />
                 );

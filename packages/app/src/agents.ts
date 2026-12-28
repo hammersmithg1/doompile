@@ -81,7 +81,21 @@ export function emptyProfile(channel: AgentProfile["channel"]): AgentProfile {
     runtime: null,
   };
 }
-export type ScopeNode = { id: string; revision?: number; parentId?: string | null; dailyDate?: string | null };
+export type ScopeNode = {
+  id: string;
+  revision?: number;
+  parentId?: string | null;
+  taskSourceId?: string | null;
+  dailyDate?: string | null;
+};
+const level = { deny: 0, ask: 1, allow: 2 };
+const intersect = (left: Actions, right: Actions): Actions => {
+  if (left === right) return left;
+  const result = { ...left };
+  for (const key of Object.keys(noteActions) as NoteAction[])
+    if (level[right[key]] < level[left[key]]) result[key] = right[key];
+  return result;
+};
 /** A closed branch beats explicit grants below it. A page-only grant never
  * implicitly includes its children. Broken ancestry is unsafe to traverse. */
 export function rights(profile: AgentProfile, nodes: ReadonlyMap<string, ScopeNode>, id: string): Actions {
@@ -91,23 +105,37 @@ export function rights(profile: AgentProfile, nodes: ReadonlyMap<string, ScopeNo
     (profile.expires !== null && profile.expires <= Date.now())
   )
     return closed;
-  let found: Actions | undefined;
-  const seen = new Set<string>();
-  let next: string | null = id;
-  while (next !== null) {
-    const node: ScopeNode | undefined = nodes.get(next);
-    if (!node || seen.has(next) || (node.dailyDate && !profile.daily)) return closed;
-    seen.add(next);
-    const rule = profile.rules.find((r) => r.root === next && (id === next || r.tree));
-    if (rule?.actions.read === "deny") return closed;
-    found ??= rule?.actions;
-    next = node.parentId ?? null;
-  }
   const all = profile.rules.find((r) => r.root === "*")?.actions;
-  return all?.read === "deny" ? closed : (found ?? all ?? closed);
+  if (all?.read === "deny") return closed;
+  // An inline task can have its own place in the tree. Resolve both paths
+  // bottom-up, including exclusions on either side, without recursive calls.
+  const stack = [id];
+  const active = new Set<string>();
+  const resolved = new Map<string, Actions>();
+  while (stack.length) {
+    const key = stack[stack.length - 1];
+    const node = nodes.get(key);
+    if (!node || (node.dailyDate && !profile.daily)) return closed;
+    active.add(key);
+    const parent = node.parentId ?? node.taskSourceId;
+    const source = node.taskSourceId;
+    const next = parent && !resolved.has(parent) ? parent : source && !resolved.has(source) ? source : null;
+    if (next) {
+      if (active.has(next)) return closed;
+      stack.push(next);
+      continue;
+    }
+    const rule = profile.rules.find((r) => r.root === key && (id === key || r.tree));
+    if (rule?.actions.read === "deny") return closed;
+    const inherited = parent ? resolved.get(parent)! : (all ?? closed);
+    const allowed = source && source !== parent ? intersect(inherited, resolved.get(source)!) : inherited;
+    resolved.set(key, rule?.actions ?? allowed);
+    stack.pop();
+    active.delete(key);
+  }
+  return resolved.get(id) ?? closed;
 }
 export function widened(before: Actions, after: Actions) {
-  const level = { deny: 0, ask: 1, allow: 2 };
   return (Object.keys(noteActions) as NoteAction[]).some((a) => level[after[a]] > level[before[a]]);
 }
 export type Anchor = { id: string; revision: number; text: string; from?: number; to?: number };
@@ -250,7 +278,8 @@ const syncStates: Record<string, string> = {
 };
 export function diagnosticSummary(info: Diagnostic) {
   const os = info.os === "unknown" ? "" : " " + info.os;
-  const build = info.version === "development" ? "Тестовая версия" : info.version === "unknown" ? "" : info.version;
+  const build =
+    info.version === "development" ? "Тестовая версия" : info.version === "unknown" ? "" : info.version;
   return [(platforms[info.platform] ?? "Устройство") + os, build, syncStates[info.sync]]
     .filter(Boolean)
     .join(" · ");

@@ -281,6 +281,7 @@ export function Workspace({
           taskOnly: note.content.attrs?.taskOnly === true,
           person: isPerson(note),
           sourceTask: !!note.content.attrs?.taskSourceId,
+          taskSourceId: note.content.attrs?.taskSourceId,
           meeting: !!event || (note.content.attrs?.inboxOriginId === note.id &&
             note.content.content?.some(block => block.type === "meeting")),
           series: !!event && event.rootId === note.id && event.repeat !== "none",
@@ -530,7 +531,7 @@ export function Workspace({
         const target = noteTarget(url, recordingEnvironment?.apiOrigin ?? "");
         if (target) setLink(target);
       }}
-      shortcutsReady={state.ready && draftState === "ready"}
+      shortcutsReady={state.ready && draftState === "ready" && agents.shortcutsReady}
       onShortcut={(action) => {
         openDay(action.date);
         if (action.text) {

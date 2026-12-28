@@ -127,6 +127,22 @@ export const notebookTools = {
     },
     true,
   ),
+  read_task_activity: tool(
+    "Чтение активности задачи",
+    "Read comments, results and status changes on a task page, newest first. Use next as offset. Attachment access is separate.",
+    { id, offset: revision.optional() },
+  ),
+  post_task_activity: tool(
+    "Запись в активность задачи",
+    "Append a comment or result to a task page under this profile’s name. The entry stays in its activity log. Use a unique requestId for safe retries.",
+    {
+      ...target,
+      kind: z.enum(["comment", "result"]),
+      text: z.string().trim().min(1).max(8000),
+      requestId: z.string().min(1).max(120),
+    },
+    true,
+  ),
   set_task: tool(
     "Изменение задачи",
     "Set a task page or checklist item (pass item path from fetch) and optional deadline. Use null to clear the deadline.",
@@ -176,7 +192,7 @@ export const notebookTools = {
   ),
   read_attachment: tool(
     "Чтение вложения",
-    "Read a bounded portion of an attachment from fetch. Requires media access.",
+    "Read a bounded portion of an attachment from fetch or read_task_activity. Requires media access.",
     {
       id,
       asset: id,
@@ -235,9 +251,12 @@ export const privateTools = {
 };
 export const allTools = { ...notebookTools, ...privateTools };
 export type ToolName = keyof typeof allTools;
-export type Invocation = { [K in ToolName]: { name: K; args: z.infer<(typeof allTools)[K]["schema"]> } }[ToolName];
+export type Invocation = {
+  [K in ToolName]: { name: K; args: z.infer<(typeof allTools)[K]["schema"]> };
+}[ToolName];
 export function invocation(name: string, args: unknown, external = false): Invocation {
-  if (!Object.hasOwn(external ? notebookTools : allTools, name)) throw new RequestError("Команда недоступна.", 403);
+  if (!Object.hasOwn(external ? notebookTools : allTools, name))
+    throw new RequestError("Команда недоступна.", 403);
   const tool = allTools[name as ToolName];
   const result = tool.schema.safeParse(args);
   if (!result.success || Buffer.byteLength(JSON.stringify(result.data)) > 96 * 1024)
@@ -256,7 +275,8 @@ export function definitions(names: string[]) {
         title: tool.label,
         readOnlyHint: !tool.write,
         destructiveHint:
-          tool.write && !["suggest_edit", "create_note", "append_note", "daily_capture"].includes(name),
+          tool.write &&
+          !["suggest_edit", "create_note", "append_note", "daily_capture", "post_task_activity"].includes(name),
         openWorldHint: name === "service_call",
       },
     };

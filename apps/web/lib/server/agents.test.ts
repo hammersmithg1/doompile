@@ -42,6 +42,8 @@ import { identities, opaque } from "./identity";
 import { safeReturnTo } from "./oauth";
 import { principal } from "./auth";
 import { media } from "./media";
+import { activity } from "../../../../packages/app/src/activity";
+import { rights } from "../../../../packages/app/src/agents";
 
 const origin = "https://doompile.example.test";
 function setup(t: TestContext) {
@@ -163,6 +165,121 @@ test("own artifacts, markdown links and tasks, idempotency, exact edits and sele
   assert.throws(() => undoEvent(store, edit.id));
   assert.ok(store.history(id).versions.length >= 4);
 });
+test("task activity has a server-assigned author, scoped append, retry, and status history on undo", (t) => {
+  const { call, reviews, store, profile, thread } = setup(t);
+  const created = call("create_note", {
+    title: "Meeting action",
+    status: "todo",
+    parentId: reviews.id,
+    requestId: "task-1",
+  }).data as { id: string };
+  const id = created.id;
+  const post = { id, revision: 1, requestId: "post-1", kind: "result", text: "Ready for review" };
+  assert.throws(() => call("post_task_activity", { ...post, name: "Me" }));
+  assert.throws(() => call("post_task_activity", { ...post, id: reviews.id }));
+  const result = call("post_task_activity", post);
+  assert.deepEqual(call("post_task_activity", post), result);
+  assert.throws(() => call("post_task_activity", { ...post, text: "Changed" }), /ключ/);
+  assert.throws(() => undoEvent(store, result.id));
+  const changed = call("set_task", { id, revision: 2, status: "doing" });
+  const history = activity(store.get(id)!.content);
+  assert.deepEqual(
+    history.map((e) => [e.kind, e.author, e.name]),
+    [
+      ["result", "agent", profile.name],
+      ["status", "agent", profile.name],
+    ],
+  );
+  undoEvent(store, changed.id);
+  const log = call("read_task_activity", { id }).data as { entries: Record<string, string>[] };
+  assert.deepEqual(
+    log.entries.map((e) => e.kind),
+    ["status", "status", "result"],
+  );
+  assert.equal(log.entries[0].author, "me");
+  assert.equal(log.entries[0].to, "todo");
+  assert.equal(log.entries[2].text, post.text);
+  assert.equal(getThread(store, thread.id).status, "done");
+});
+
+test("an inline task follows both branches, even with library access and a second parent", (t) => {
+  const { call, root, reviews, other, hidden, store, write, note } = setup(t);
+  const profile = saveProfile(store, {
+    ...emptyProfile("mcp"),
+    rules: [
+      { root: "*", tree: true, actions: accessPresets.editor.actions },
+      { root: hidden.id, tree: true, actions: accessPresets.exclude.actions },
+    ],
+  });
+  const job = newThread(store, profile, "MCP", { runtime: null }, "done").id;
+  const task = note("Protected task", reviews.id);
+  task.content.attrs = {
+    ...task.content.attrs,
+    taskSourceId: hidden.id,
+    taskSourceItem: task.id,
+    taskStatus: "todo",
+  };
+  write(task);
+  assert.throws(() => call("fetch", { id: task.id }, job));
+  assert.throws(() => call("read_task_activity", { id: task.id }, job));
+  assert.doesNotMatch(JSON.stringify(call("search", { query: "" }, job)), /Protected task/);
+  const moved = write({
+    ...hidden,
+    content: { ...hidden.content, attrs: { ...hidden.content.attrs, parentId: other.id } },
+  });
+  assert.throws(() => call("fetch", { id: task.id }, job));
+  const linked = store.get(task.id)!;
+  linked.content.attrs!.taskSourceId = root.id;
+  write(linked);
+  assert.ok(readExposures(store).some((r) => r.note === task.id && r.profile === profile.id));
+  assert.throws(() => call("fetch", { id: task.id }, job));
+  const cycle = new Map([
+    [task.id, { id: task.id, parentId: root.id, taskSourceId: moved.id }],
+    [root.id, { id: root.id }],
+    [moved.id, { id: moved.id, parentId: task.id }],
+  ]);
+  assert.equal(rights({ ...profile, rules: profile.rules.slice(0, 1) }, cycle, task.id).read, "deny");
+});
+
+test("file names, discussion links and attachment data respect independent permissions", (t) => {
+  const { call, store, hidden, note, root, write } = setup(t);
+  const task = note("Visible task", root.id);
+  const file = { fileId: randomUUID(), name: "brief-secret.txt", size: 15 };
+  const attachment = { fileId: randomUUID(), name: "activity-secret.csv", size: 17 };
+  task.content.content!.push({ type: "attachment", attrs: file });
+  task.content.attrs = {
+    ...task.content.attrs,
+    taskStatus: "todo",
+    activity: [
+      {
+        id: randomUUID(),
+        at: new Date().toISOString(),
+        kind: "comment",
+        author: "me",
+        files: [attachment],
+        text: "Source " + origin + "/notes/" + hidden.id,
+      },
+    ],
+  };
+  write(task);
+  const id = task.id;
+  const log = JSON.stringify(call("read_task_activity", { id }).data);
+  assert.ok(!log.includes(hidden.id) && !log.includes(attachment.name) && !log.includes(attachment.fileId));
+  assert.doesNotMatch(JSON.stringify(call("fetch", { id }).data), /brief-secret/);
+  assert.deepEqual(call("search", { query: "brief-secret" }).data, { results: [], next: null });
+  assert.throws(() => call("read_attachment", { id, asset: file.fileId }));
+  const p = saveProfile(store, {
+    ...emptyProfile("mcp"),
+    rules: [{ root: id, tree: false, actions: { ...accessPresets.read.actions, media: "allow" } }],
+  });
+  const job = newThread(store, p, "MCP", { runtime: null }, "done").id;
+  assert.match(JSON.stringify(call("fetch", { id }, job).data), /brief-secret/);
+  assert.match(JSON.stringify(call("read_task_activity", { id }, job).data), /activity-secret/);
+  assert.throws(() => call("read_attachment", { id, asset: randomUUID() }, job));
+  for (const asset of [file.fileId, attachment.fileId])
+    assert.deepEqual(call("read_attachment", { id, asset }, job).data, { asset, offset: 0 });
+});
+
 test("offline moves never widen grants until the owner reviews the current revision", (t) => {
   const { call, root, write, other, profile, store, note } = setup(t);
   const child = note("Child project", other.id);
@@ -347,7 +464,10 @@ test("separate consent, PKCE, refresh rotation, MCP calls, confirmations and rev
   const resource = origin + "/mcp";
   const reg = (uri: string) =>
     registerClient(
-      new Request(origin + "/api/mcp/register", { method: "POST", body: JSON.stringify({ redirect_uris: [uri] }) }),
+      new Request(origin + "/api/mcp/register", {
+        method: "POST",
+        body: JSON.stringify({ redirect_uris: [uri] }),
+      }),
     );
   assert.equal((await reg("https://evil.example/redirect")).status, 400);
   const { client_id } = await (await reg(redirect_uri)).json();

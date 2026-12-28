@@ -51,6 +51,7 @@ export function scopeNode(n: Note): ScopeNode {
   return {
     id: n.id,
     parentId: n.content.attrs?.parentId === n.id ? n.id : noteParentId(n),
+    taskSourceId: n.content.attrs?.taskSourceId,
     dailyDate: dailyNoteDate(n),
   };
 }
@@ -63,6 +64,7 @@ function notebookTree(db: DatabaseSync) {
   for (const row of db
     .prepare(
       `SELECT id,json_extract(payload,'$.revision') revision,json_extract(payload,'$.content.attrs.parentId') parentId,
+    json_extract(payload,'$.content.attrs.taskSourceId') taskSourceId,
     json_extract(payload,'$.content.attrs.dailyDate') dailyDate FROM notes
     WHERE json_extract(payload,'$.deletedAt') IS NULL AND json_extract(payload,'$.content.attrs.trashedAt') IS NULL`,
     )
@@ -96,6 +98,7 @@ export function protectMoves(db: DatabaseSync, old: Note | null, next: Note) {
     old &&
     live(old) === live(next) &&
     old.content.attrs?.parentId === next.content.attrs?.parentId &&
+    old.content.attrs?.taskSourceId === next.content.attrs?.taskSourceId &&
     old.content.attrs?.dailyDate === next.content.attrs?.dailyDate
   )
     return;
@@ -109,10 +112,11 @@ export function protectMoves(db: DatabaseSync, old: Note | null, next: Note) {
   else after.delete(next.id);
   const children = new Map<string, string[]>();
   for (const item of before.values())
-    if (item.parentId) {
-      const list = children.get(item.parentId) ?? [];
+    for (const parent of [item.parentId, item.taskSourceId]) {
+      if (!parent) continue;
+      const list = children.get(parent) ?? [];
       list.push(item.id);
-      children.set(item.parentId, list);
+      children.set(parent, list);
     }
   const affected = new Set([next.id]);
   for (const id of affected) for (const child of children.get(id) ?? []) affected.add(child);
@@ -121,7 +125,9 @@ export function protectMoves(db: DatabaseSync, old: Note | null, next: Note) {
       if (!old && id === next.id) continue;
       const previous = rights(profile, before, id);
       const current = rights(profile, after, id);
-      const block = db.prepare("SELECT baseline FROM agent_blocks WHERE profile=? AND note=?").get(profile.id, id);
+      const block = db
+        .prepare("SELECT baseline FROM agent_blocks WHERE profile=? AND note=?")
+        .get(profile.id, id);
       const baseline = block ? JSON.parse(String(block.baseline)) : previous;
       if (widened(baseline, current)) {
         db.prepare("INSERT OR IGNORE INTO agent_blocks VALUES(?,?,?)").run(

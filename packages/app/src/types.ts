@@ -18,6 +18,7 @@ export interface NoteSummary {
   task?: boolean;
   taskOnly?: boolean;
   sourceTask?: boolean;
+  taskSourceId?: string | null;
   meeting?: boolean;
   series?: boolean;
   person?: boolean;

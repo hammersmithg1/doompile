@@ -93,11 +93,11 @@ export function search(
     if (query && root) {
       let parent: string | null | undefined = id;
       // canSee already proved this path acyclic.
-      while (parent && parent !== root) parent = tree.get(parent)?.parentId;
+      while (parent && parent !== root) parent = tree.get(parent)?.parentId ?? tree.get(parent)?.taskSourceId;
       if (parent !== root) continue;
     }
-    if (call.name === "list_notes" && (node.parentId && canSee(node.parentId) ? node.parentId : undefined) !== root)
-      continue;
+    const parentId = node.parentId ?? node.taskSourceId;
+    if (call.name === "list_notes" && (parentId && canSee(parentId) ? parentId : undefined) !== root) continue;
     let row = index.rows.get(id);
     if (!row || row.revision !== node.revision) {
       const note = JSON.parse(String(get.get(id)!.payload)) as Note;

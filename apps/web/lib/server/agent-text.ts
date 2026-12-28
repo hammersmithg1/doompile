@@ -8,18 +8,51 @@ import { equal } from "../../../../packages/app/src/merge";
 import { inlineStatus } from "../../../../packages/app/src/task-pages";
 import { noteProperties } from "../../../../packages/app/src/properties";
 import { noteParentId } from "../../../../packages/app/src/daily";
+import { activity } from "../../../../packages/app/src/activity";
+import type { Mode } from "../../../../packages/app/src/agents";
 
 const internalId = /(?:doompile:\/\/notes?\/|\/notes\/)([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})/i;
 const hidden = "‹закрытая ссылка›";
-export function projectNote(note: Note, visible: (id: string) => boolean, media: boolean) {
+const sanitize = (visible: (id: string) => boolean) => (value: string) =>
+  value.replace(
+    /(?:https?:\/\/[^\s/]+\/notes\/|doompile:\/\/notes?\/)([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})[^\s]*/gi,
+    (url, id) => (visible(id.toLowerCase()) ? url : hidden),
+  );
+export function projectActivity(note: Note, visible: (id: string) => boolean, media: Mode, offset: number) {
+  const safe = sanitize(visible);
+  const all = activity(note.content);
+  const end = Math.max(0, all.length - offset);
+  const entries = all
+    .slice(Math.max(0, end - 5), end)
+    .reverse()
+    .map((entry) => {
+      const author = {
+        at: entry.at,
+        author: entry.author,
+        name: entry.name && safe(entry.name),
+        kind: entry.kind,
+      };
+      if (entry.kind === "status") return { ...author, from: entry.from, to: entry.to };
+      return {
+        ...author,
+        text: safe(entry.text),
+        attachments:
+          media === "deny"
+            ? []
+            : (entry.files?.map((file) => ({
+                id: file.fileId,
+                kind: file.photo ? "image" : "file",
+                ...(media === "allow" && { name: safe(file.name), size: file.size }),
+              })) ?? []),
+      };
+    });
+  return { id: note.id, revision: note.revision, entries, next: end > 5 ? offset + 5 : null };
+}
+export function projectNote(note: Note, visible: (id: string) => boolean, media: Mode) {
+  const safe = sanitize(visible);
   const links = new Set<string>();
-  const files: { id: string; kind: string }[] = [];
-  const tasks: { item: string; text: string; status: string; deadline?: string }[] = [];
-  const safe = (value: string) =>
-    value.replace(
-      /(?:https?:\/\/[^\s/]+\/notes\/|doompile:\/\/notes?\/)([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})[^\s]*/gi,
-      (url, id) => (visible(id.toLowerCase()) ? url : hidden),
-    );
+  const files: { id: string; kind: string; name?: string; size?: number }[] = [];
+  const tasks: { item: string; text: string; status: string; deadline?: string; pageId?: string }[] = [];
   function visit(node: JSONContent, path: number[]): JSONContent {
     const attrs = node.attrs ?? {};
     if (node.type === "noteLink" || node.type === "meetingLink") {
@@ -36,16 +69,30 @@ export function projectNote(note: Note, visible: (id: string) => boolean, media:
         }
       return { type: "text", text: safe(node.text ?? "") };
     }
+    if (node.type === "attachment") {
+      if (media !== "deny")
+        files.push({
+          id: attrs.fileId,
+          kind: "file",
+          ...(media === "allow" && { name: safe(attrs.name), size: attrs.size }),
+        });
+      if (media !== "allow") return { type: "text", text: "‹вложение›" };
+    }
     if (node.type === "photo" || node.type === "audio" || node.type === "meeting") {
       const file = attrs.photoId ?? attrs.audioId;
-      if (media && file) files.push({ id: file, kind: node.type === "photo" ? "image" : "audio" });
-      if (!media && node.type === "photo") return { type: "text", text: "‹фото›" };
+      if (media !== "deny" && file) files.push({ id: file, kind: node.type === "photo" ? "image" : "audio" });
+      if (media !== "allow" && node.type === "photo") return { type: "text", text: "‹фото›" };
     }
     const result = { ...node, content: node.content?.map((child, i) => visit(child, [...path, i])) };
     if (node.type === "taskItem" && tasks.length < 200)
       tasks.push({
         item: path.join("."),
-        text: documentText(result).slice(0, 500),
+        text: safe(documentText(result)).slice(0, 500),
+        ...(attrs.checkOnly
+          ? { checklist: true }
+          : attrs.taskId && visible(attrs.taskId)
+            ? { pageId: attrs.taskId }
+            : {}),
         status: inlineStatus(node),
         deadline: attrs.dueDate,
       });
@@ -53,7 +100,7 @@ export function projectNote(note: Note, visible: (id: string) => boolean, media:
   }
   const doc = visit(noteDocument(note), []);
   const attrs = note.content.attrs ?? {};
-  const parent = noteParentId(note);
+  const parent = noteParentId(note) ?? attrs.taskSourceId;
   return {
     id: note.id,
     title: safe(documentTitle(doc)) || "Без названия",
@@ -63,6 +110,7 @@ export function projectNote(note: Note, visible: (id: string) => boolean, media:
     text: safe(documentText(doc)),
     tasks,
     status: attrs.taskStatus,
+    activityCount: attrs.taskStatus ? activity(note.content).length : undefined,
     deadline: attrs.taskDeadline,
     day: attrs.dailyDate,
     meeting: attrs.eventDate

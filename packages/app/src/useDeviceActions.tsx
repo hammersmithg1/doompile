@@ -29,12 +29,14 @@ export function clearDeviceAlerts() {
 export function useDeviceActions(ready: boolean, open: (action: string, text?: string) => void, shortcuts?: Shortcuts) {
   const navigate = useRef(open);
   navigate.current = open;
+  const keys = useRef(shortcuts);
+  keys.current = shortcuts;
   const [incoming, setIncoming] = useState("");
   useEffect(() => {
     if (!ready) return;
     if (Platform.OS === "web") {
       const shortcut = (event: KeyboardEvent) => {
-        const action = webShortcut(event, window.innerWidth >= 900, shortcuts);
+        const action = webShortcut(event, window.innerWidth >= 900, keys.current);
         if (!action || document.querySelector('[aria-modal="true"]')) return;
         event.preventDefault();
         event.stopPropagation();
@@ -66,7 +68,7 @@ export function useDeviceActions(ready: boolean, open: (action: string, text?: s
       links.remove();
       actions?.remove();
     };
-  }, [ready, shortcuts]);
+  }, [ready]);
   return (colors: AppColors) =>
     incoming ? (
       <Sheet

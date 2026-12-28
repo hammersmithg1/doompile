@@ -63,6 +63,7 @@ export function useAgents(
   const [badge, setBadge] = useState(emptyBadge);
   const [device, setDevice] = useState("");
   const [shortcuts, setShortcuts] = useState<Shortcuts>({});
+  const [shortcutsReady, setShortcutsReady] = useState(platform === "ios");
   const [previousShortcuts, setPreviousShortcuts] = useState<Shortcuts>();
   const savingShortcuts = useRef(false);
   const currentKeys = useRef<Shortcuts>({});
@@ -158,31 +159,52 @@ export function useAgents(
     [prefs, repository],
   );
   useEffect(() => {
-    if (!online || !state.ready) return;
+    // Load the device keymap alongside drafts, even offline. The workspace
+    // must not briefly register the default keys before this read completes.
+    if (platform === "ios") return;
+    let active = true;
+    const key = prefs + ":keys";
+    let revision = 0;
+    async function read() {
+      const current = ++revision;
+      try {
+        const keys = await repository.storage.getItem(key);
+        if (!active || current !== revision) return;
+        const saved = keys ? JSON.parse(keys) : {};
+        const mappings: Shortcuts = saved.current ?? saved;
+        if (platform === "macos") await native.setWorkspaceShortcuts(mappings);
+        if (!active || current !== revision) return;
+        currentKeys.current = mappings;
+        setPreviousShortcuts(saved.previous);
+        setShortcuts(mappings);
+      } catch {
+        // Local preference storage can be unavailable. Keep standard keys.
+      } finally {
+        if (active && current === revision) setShortcutsReady(true);
+      }
+    }
+    void read();
+    const unsubscribe = platform === "web" && repository.storage.subscribe?.(key, () => void read());
+    return () => {
+      active = false;
+      if (unsubscribe) unsubscribe();
+    };
+  }, [prefs, repository]);
+  useEffect(() => {
+    if (!online || !state.ready || !shortcutsReady) return;
     let active = true;
     void (async () => {
-      const [id, keys] = await Promise.all([
-        repository.storage.getItem(prefs + ":device"),
-        repository.storage.getItem(prefs + ":keys"),
-      ]);
+      const id = await repository.storage.getItem(prefs + ":device");
       if (!active) return;
       const next = id || uuid();
       if (!id) await repository.storage.setItem(prefs + ":device", next);
       if (!active) return;
       setDevice(next);
-      const saved = keys ? JSON.parse(keys) : {};
-      const mappings: Shortcuts = saved.current ?? saved;
-      if (platform === "macos") await native.setWorkspaceShortcuts(mappings);
-      if (active) {
-        currentKeys.current = mappings;
-        setPreviousShortcuts(saved.previous);
-        setShortcuts(mappings);
-      }
     })().catch(() => {});
     return () => {
       active = false;
     };
-  }, [online, state.ready, prefs, repository]);
+  }, [online, state.ready, shortcutsReady, prefs, repository]);
   const actions = useMemo<DeviceAction[]>(
     () => ["open", "theme", "sync", "update", ...(desktop ? ["shortcut" as const] : [])],
     [desktop],
@@ -306,6 +328,7 @@ export function useAgents(
     prepare,
     diagnostic,
     record,
+    shortcutsReady,
     shortcuts,
     previousShortcuts,
     updateShortcuts,

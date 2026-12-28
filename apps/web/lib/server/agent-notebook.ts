@@ -8,6 +8,8 @@ import {
   quickCaptureNode,
 } from "../../../../packages/app/src/daily";
 import { planMove } from "../../../../packages/app/src/note-order";
+import { activity, withActivity } from "../../../../packages/app/src/activity";
+import { isTaskNote, taskStatus } from "../../../../packages/app/src/task-pages";
 import { planAttrs } from "../../../../packages/app/src/agenda";
 import { noteProperties, propertyNameKey } from "../../../../packages/app/src/properties";
 import { inTrash } from "../../../../packages/app/src/trash";
@@ -26,7 +28,7 @@ import { scopeTree, scopeNode, agents } from "./agent-access";
 import { versionKey } from "../../../../packages/app/src/merge";
 import { search } from "./agent-search";
 import { hash } from "./identity";
-import { bodyBlocks, projectNote, replaceQuote, stale } from "./agent-text";
+import { bodyBlocks, projectActivity, projectNote, replaceQuote, stale } from "./agent-text";
 import { type Invocation, notebookTools } from "./agent-tools";
 
 export const denied = () => new RequestError("Действие недоступно для этого профиля.", 403);
@@ -53,10 +55,12 @@ export type ToolPlan = {
 };
 const visibleNote = (note?: Note | null): note is Note => !!note && !note.deletedAt && !inTrash(note);
 export function descendant(tree: Map<string, ScopeNode>, id: string, root: string) {
-  const seen = new Set<string>();
-  for (let key: string | null | undefined = id; key && !seen.has(key); key = tree.get(key)?.parentId) {
+  const seen = new Set([id]);
+  for (const key of seen) {
     if (key === root) return true;
-    seen.add(key);
+    const node = tree.get(key);
+    if (node?.parentId) seen.add(node.parentId);
+    if (node?.taskSourceId) seen.add(node.taskSourceId);
   }
   return false;
 }
@@ -65,6 +69,8 @@ function taskPatch(note: Note, item: string, status: string, deadline: string | 
   let current: JSONContent | undefined = body;
   for (const index of item.split(".")) current = current?.content?.[Number(index)];
   if (current?.type !== "taskItem") throw stale();
+  if (current.attrs?.checkOnly && (status === "doing" || deadline != null))
+    throw new RequestError("Пункт чек-листа поддерживает только отметку выполнения.");
   current.attrs = {
     ...current.attrs,
     checked: status === "done",
@@ -112,7 +118,7 @@ export function planNotebook(
   };
   const url = (id: string) => origin + "/notes/" + id;
   const read = (note: Note) => ({
-    ...projectNote(note, canSee, access(note.id).media !== "deny"),
+    ...projectNote(note, canSee, access(note.id).media),
     url: url(note.id),
   });
   const owns = (id: string) =>
@@ -187,7 +193,7 @@ export function planNotebook(
         : undefined,
       run: () => {
         const view = (n: Note) => ({
-          ...projectNote(n, visible, access(n.id).media !== "deny"),
+          ...projectNote(n, visible, access(n.id).media),
           url: url(n.id),
         });
         const result = search(store.db, profile, tree, visible, view, call, root, origin);
@@ -239,11 +245,29 @@ export function planNotebook(
       },
     };
   }
+  if (call.name === "read_task_activity") {
+    const { id, offset = 0 } = call.args;
+    const note = get(id);
+    if (!isTaskNote(note)) throw missing();
+    return {
+      mode: requireModes(access(id).read),
+      text,
+      noteId: id,
+      detail: "До 5 записей, начиная с " + (offset + 1) + "-й от конца.",
+      run: () => ({ data: projectActivity(note, canSee, access(id).media, offset) }),
+    };
+  }
   if (call.name === "read_attachment") {
     const { id, asset, offset = 0 } = call.args;
     const note = get(id);
     const mode = requireModes(access(id).read, access(id).media);
-    if (!read(note).attachments.some((f) => f.id === asset)) throw missing();
+    const attached = read(note).attachments.some((f) => f.id === asset);
+    const inActivity =
+      isTaskNote(note) &&
+      activity(note.content).some(
+        (entry) => entry.kind !== "status" && entry.files?.some((file) => file.fileId === asset),
+      );
+    if (!attached && !inActivity) throw missing();
     return { mode, text, noteId: id, run: () => ({ data: { asset, offset } }) };
   }
   if (call.name === "create_note") {
@@ -361,6 +385,25 @@ export function planNotebook(
       const properties = index < 0 ? [...entries, field] : entries.map((f, i) => (i === index ? field : f));
       return write(edit(note.id), withAttrs(note, { properties }), name + " → " + String(value));
     }
+    case "post_task_activity": {
+      const { kind, text: message } = call.args;
+      const mode = edit(note.id);
+      if (!isTaskNote(note)) throw missing();
+      const content = withActivity(note.content, {
+        id: randomUUID(),
+        at: new Date().toISOString(),
+        author: "agent",
+        name: profile.name,
+        kind,
+        text: message,
+      });
+      if (!content) throw new RequestError("Лента задачи заполнена.", 413);
+      return write(
+        mode,
+        { ...note, content },
+        (kind === "result" ? "Результат" : "Комментарий") + "\n" + message,
+      );
+    }
     case "set_task": {
       const { item, status, deadline } = call.args;
       const linked = (owner: string, key: string) =>
@@ -373,13 +416,30 @@ export function planNotebook(
           .get(owner, key);
       const attrs = { taskStatus: status, ...(deadline !== undefined ? { taskDeadline: deadline } : {}) };
       const changes: Note[] = [];
-      const draft = item ? taskPatch(note, item, status, deadline) : withAttrs(note, attrs);
+      const changeStatus = (page: Note) => {
+        const from = page.content.attrs?.taskStatus;
+        const next = withAttrs(page, attrs);
+        if (!taskStatus(from) || from === status) return next;
+        const content = withActivity(next.content, {
+          id: randomUUID(),
+          at: new Date().toISOString(),
+          author: "agent",
+          name: profile.name,
+          kind: "status",
+          from,
+          to: status,
+        });
+        if (!content) throw new RequestError("Лента задачи заполнена.", 413);
+        return { ...next, content };
+      };
+      const draft = item ? taskPatch(note, item, status, deadline) : changeStatus(note);
       if (item) {
-        const key = item
+        const row = item
           .split(".")
-          .reduce<JSONContent | undefined>((node, i) => node?.content?.[Number(i)], note.content)?.attrs?.taskId;
+          .reduce<JSONContent | undefined>((node, i) => node?.content?.[Number(i)], note.content);
+        const key = !row?.attrs?.checkOnly && row?.attrs?.taskId;
         const page = key && linked(note.id, key);
-        if (page) changes.push(withAttrs(get(String(page.id)), attrs));
+        if (page) changes.push(changeStatus(get(String(page.id))));
       } else if (note.content.attrs?.taskSourceId) {
         const owner = get(note.content.attrs.taskSourceId);
         let path: string | undefined;
@@ -450,7 +510,11 @@ export function planNotebook(
       const drafts = moves.map((m) => {
         const old = get(m.id);
         modes.push(access(m.id).read, access(m.id).move);
-        const draft = withAttrs(old, { parentId: m.parentId, treeOrder: m.treeOrder });
+        const draft = withAttrs(old, {
+          parentId: m.parentId,
+          treeOrder: m.treeOrder,
+          ...(m.id === note.id && old.content.attrs?.taskOnly && { taskOnly: false }),
+        });
         next.set(m.id, scopeNode(draft));
         return draft;
       });
