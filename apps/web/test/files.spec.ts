@@ -124,6 +124,15 @@ test("Файлы — папки, перенос, загрузка, публич�
     await dismiss(page);
     await page.emulateMedia({ colorScheme: "dark" });
     await capture(page, info, "files-dark");
+    if (mobile) {
+      await id("library-notes").click();
+      await expectSettledMobilePage(page, "notes");
+      await expect(id("library-notes")).toBeInViewport({ ratio: 1 });
+      await expect(id("note-list")).toBeInViewport({ ratio: 1 });
+      await id("nav-files").click();
+      await expectSettledMobilePage(page, "files");
+      await expect(id("file-" + route.id)).toBeInViewport({ ratio: 1 });
+    }
     await id("files-up").click();
     await id("files-search").click();
     await id("files-query").fill("поезд.pdf");

@@ -5,7 +5,20 @@ import { webA11y } from "./Ui";
 import { useReducedMotion } from "./useReducedMotion";
 
 const order: AppPage[] = ["profile", "notes", "files", "daily", "tasks"];
-type Scene = { page: AppPage; position: Animated.Value; visible: boolean };
+type Scene = {
+  page: AppPage;
+  position: Animated.Value;
+  bodyPosition?: Animated.Value;
+  visible: boolean;
+};
+function createScene(page: AppPage): Scene {
+  return {
+    page,
+    position: new Animated.Value(0),
+    bodyPosition: page === "notes" || page === "files" ? new Animated.Value(0) : undefined,
+    visible: true,
+  };
+}
 type Transition = {
   token: number;
   page: AppPage;
@@ -14,12 +27,13 @@ type Transition = {
   direction: number;
   width: number;
   animate: boolean;
+  bodyOnly: boolean;
 };
 
 export interface MobilePageTransitionProps {
   page: AppPage;
   desktop?: boolean;
-  renderPage: (page: AppPage, active: boolean, bodyPosition?: Animated.Value) => ReactNode;
+  renderPage: (page: AppPage, active: boolean, bodyPosition?: Animated.Value, hideSelector?: boolean) => ReactNode;
   /** Search keeps the current scene alive while taking keyboard and touch focus. */
   interactive?: boolean;
 }
@@ -32,9 +46,7 @@ export function MobilePageTransition({
 }: MobilePageTransitionProps) {
   const reduced = useReducedMotion();
   const [width, setWidth] = useState(0);
-  const [scenes, setScenes] = useState<Scene[]>(() => [
-    { page, position: new Animated.Value(0), visible: true },
-  ]);
+  const [scenes, setScenes] = useState<Scene[]>(() => [createScene(page)]);
   const scenesRef = useRef(scenes);
   const previous = useRef(page);
 
@@ -46,21 +58,27 @@ export function MobilePageTransition({
     const interrupted = pending.current?.animate === true;
     const token = ++generation.current;
     animations.current.forEach((animation) => animation.stop());
-    scenesRef.current.forEach((scene) => scene.position.stopAnimation());
+    scenesRef.current.forEach((scene) => {
+      scene.position.stopAnimation();
+      scene.bodyPosition?.stopAnimation();
+    });
     const oldPage = previous.current;
     const direction = order.indexOf(page) >= order.indexOf(oldPage) ? 1 : -1;
-    let incoming = scenesRef.current.find((scene) => scene.page === page);
-    const retained = incoming
-      ? scenesRef.current
-      : [...scenesRef.current, { page, position: new Animated.Value(0), visible: true }];
-    incoming = retained.find((scene) => scene.page === page)!;
+    const existing = scenesRef.current.find((scene) => scene.page === page);
+    const incoming = existing ?? createScene(page);
+    const retained = existing ? scenesRef.current : [...scenesRef.current, incoming];
     const outgoing = scenesRef.current.find(
       (scene) => scene.page === oldPage && scene.page !== page,
     );
     const animate = !desktop && !interrupted && !reduced && width > 0 && Boolean(outgoing);
     // Retargeting a partly visible incoming page can leave both retained
     // pages offscreen. A rapid sequence settles directly on its last choice.
-    incoming.position.setValue(animate ? direction * width : 0);
+    // Keep each native transform attached to the same view. Moving one
+    // Animated.Value from the page to its list can leave the page a full
+    // screen off to the side when returning from Files on iOS.
+    const bodyOnly = animate && !!incoming.bodyPosition && !!outgoing?.bodyPosition;
+    incoming.position.setValue(animate && !bodyOnly ? direction * width : 0);
+    incoming.bodyPosition?.setValue(bodyOnly ? direction * width : 0);
     // Daily owns a bundled editor. Keep visited pages mounted so returning
     // does not parse its iframe again while the slide is playing.
     const next = (desktop ? [incoming] : retained).map((scene) => ({
@@ -77,6 +95,7 @@ export function MobilePageTransition({
       direction,
       width,
       animate,
+      bodyOnly,
     };
     setScenes(next);
     return () => {
@@ -94,6 +113,7 @@ export function MobilePageTransition({
       if (!current()) return;
       pending.current = null;
       transition.incoming.position.setValue(0);
+      transition.incoming.bodyPosition?.setValue(0);
       const settled = transition.scenes.map((scene) => ({
         ...scene,
         visible: scene.page === transition.page,
@@ -111,7 +131,7 @@ export function MobilePageTransition({
     const frame = requestAnimationFrame(() => {
       if (!current()) return;
       started = transition.scenes.filter((scene) => scene.visible).map((scene) =>
-        Animated.timing(scene.position, {
+        Animated.timing(transition.bodyOnly ? scene.bodyPosition! : scene.position, {
           toValue:
             scene.page === transition.page
               ? 0
@@ -148,7 +168,6 @@ export function MobilePageTransition({
     >
       {scenes.map((scene) => {
         const active = scene.visible && scene.page === page && interactive;
-        const slideBody = insideLibrary && scene.visible;
         return (
           <Animated.View
             key={scene.page}
@@ -163,10 +182,10 @@ export function MobilePageTransition({
               !scene.visible && styles.hidden,
               Platform.OS === "web" && !scene.visible && webHidden,
               { zIndex: scene.visible ? 1 : 0 },
-              !slideBody && { transform: [{ translateX: scene.position }] },
+              { transform: [{ translateX: scene.position }] },
             ]}
           >
-            {renderPage(scene.page, active, slideBody ? scene.position : undefined)}
+            {renderPage(scene.page, active, scene.bodyPosition, insideLibrary && scene.page !== page)}
           </Animated.View>
         );
       })}

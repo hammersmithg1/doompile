@@ -544,7 +544,7 @@ export function DoompileApp(props: DoompileAppProps) {
           },
         })
       : null;
-  const renderPage = (which: AppPage, active = true, bodyPosition?: Animated.Value) => {
+  const renderPage = (which: AppPage, active = true, bodyPosition?: Animated.Value, hideSelector = false) => {
     if (which === "files" || which === "notes") {
       if (desktop && which === "notes") return (
         props.renderSearch?.({
@@ -570,7 +570,7 @@ export function DoompileApp(props: DoompileAppProps) {
         <View style={{ paddingLeft: 16, paddingRight: width < 400 * Math.max(viewport.fontScale, 1) ? 12 : 17,
           width: "100%", maxWidth: 800, alignSelf: "center", marginTop: 8, minHeight: 44,
           flexDirection: "row", alignItems: "center", gap: 6,
-          opacity: bodyPosition && !active ? 0 : 1 }}>
+          opacity: hideSelector ? 0 : 1 }}>
           <View style={{ minWidth: 106, flexShrink: 1 }}>
             <Choice label="Заметки" icon="file-text" colors={colors} selected={which === "notes"}
               testID={active ? "library-notes" : undefined} onPress={() => changePage("notes")} />
