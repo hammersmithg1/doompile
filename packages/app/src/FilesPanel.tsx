@@ -17,6 +17,7 @@ import {
   Field,
   Sheet,
 } from "./Controls";
+import { BackLayer } from "./BackLayer";
 import { CloudClient, drivePath, errorLabel } from "./cloud-client";
 import { useDragSurface } from "./DragSurface";
 import { FileRow, type FileAction } from "./FileRow";
@@ -28,6 +29,7 @@ import {
   sendBatch,
 } from "./file-transfer";
 import { normalize } from "./library";
+import { previousDirectory, type FileLocation } from "./navigation";
 import { PublicLinkSheet } from "./PublicLink";
 import type { DriveChange, DriveItem } from "./sharing";
 import { SwipeScrollView } from "./SwipeActions";
@@ -81,25 +83,104 @@ function Drive({
   colors: AppColors;
   active: boolean;
 }) {
+  const drive = useDrive(client, active);
+  const { route, previous } = drive;
+  const pages = Platform.OS === "ios" && previous ? [previous, route] : [route];
+  // Each visible directory owns its scroll and drag measurements. The two
+  // layers share a single file listing, transfer lock and refresh subscription.
+  return pages.map((page) => (
+    <Directory
+      key={Platform.OS === "ios" ? `${page.search}:${page.trash ? "trash" : page.folder}` : "drive"}
+      drive={drive}
+      location={page}
+      active={active && page === route}
+      covered={page !== route}
+      colors={colors}
+    />
+  ));
+}
+
+function useDrive(client: CloudClient, active: boolean) {
+  const [route, setRoute] = useState<FileLocation>({ folder: null, trash: false, search: false });
+  const [data, setData] = useState<DriveItem[]>();
+  const [sort, setSort] = useState<Sort>("name");
+  const [selection, setSelection] = useState<string[]>([]);
+  const [progress, setProgress] = useState("");
+  const [error, setError] = useState("");
+  const generation = useRef(0);
+  const locked = useRef(false);
+  const refresh = useListAction(async () => {
+    const request = ++generation.current;
+    try {
+      const latest = await client.list();
+      if (request !== generation.current) return;
+      setData(latest);
+      setRoute((route) =>
+        route.folder && !latest.some((item) => item.id === route.folder && !item.trashedAt)
+          ? { ...route, folder: null }
+          : route,
+      );
+      setSelection((ids) =>
+        ids.filter((id) => latest.some((item) => item.id === id)),
+      );
+    } catch (e) {
+      if (request === generation.current) setError(errorLabel(e));
+    }
+  });
+  useEffect(() => {
+    if (!active) return;
+    const update = () => {
+      if (!locked.current) void refresh();
+    };
+    update();
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") update();
+    });
+    if (Platform.OS === "web") window.addEventListener("focus", update);
+    return () => {
+      generation.current++;
+      sub.remove();
+      if (Platform.OS === "web") window.removeEventListener("focus", update);
+    };
+  }, [active, client, refresh]);
+
+  const previous = useMemo(() => previousDirectory(route, data ?? []), [route, data]);
+  function navigate(next: FileLocation) {
+    setSelection([]);
+    if (next.search === route.search || next.folder !== route.folder) setError("");
+    setRoute(next);
+  }
+  return {
+    client, route, previous, navigate, data, refresh, locked, sort, setSort, selection,
+    setSelection, progress, setProgress, error, setError,
+  };
+}
+
+function Directory({
+  drive, location: route, active, covered, colors,
+}: {
+  drive: ReturnType<typeof useDrive>;
+  location: FileLocation;
+  active: boolean;
+  covered: boolean;
+  colors: AppColors;
+}) {
+  const {
+    client, data, previous, refresh, locked, sort, setSort, setSelection, setProgress, setError,
+  } = drive;
+  const { folder, trash, search } = route;
+  const selection = covered ? [] : drive.selection;
+  const progress = covered ? "" : drive.progress;
+  const error = covered ? "" : drive.error;
   const desktop = useDesktop();
   const [width, setWidth] = useState(0);
   const wide = width >= 680;
-  const [data, setData] = useState<DriveItem[]>();
-  const [folder, setFolder] = useState<string | null>(null);
-  const [trash, setTrash] = useState(false);
   const [query, setQuery] = useState("");
-  const [search, setSearch] = useState(false);
-  const [sort, setSort] = useState<Sort>("name");
   const [dialog, setDialog] = useState<Dialog>();
-  const [selection, setSelection] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   const [destination, setDestination] = useState<string | null>(null);
-  const [progress, setProgress] = useState("");
-  const [error, setError] = useState("");
   const [dragging, setDragging] = useState<string>();
   const frame = useRef<View>(null);
-  const generation = useRef(0);
-  const locked = useRef(false);
   const busy = !!progress;
   const items = data ?? [];
   const path = useMemo(() => drivePath(items, folder), [data, folder]);
@@ -129,41 +210,6 @@ function Drive({
     [data, trash, filter, folder, sort],
   );
   const chosen = visible.filter((item) => selection.includes(item.id));
-  const refresh = useListAction(async () => {
-    const request = ++generation.current;
-    try {
-      const latest = await client.list();
-      if (request !== generation.current) return;
-      setData(latest);
-      setFolder((id) =>
-        id && latest.some((item) => item.id === id && !item.trashedAt)
-          ? id
-          : null,
-      );
-      setSelection((ids) =>
-        ids.filter((id) => latest.some((item) => item.id === id)),
-      );
-    } catch (e) {
-      if (request === generation.current) setError(errorLabel(e));
-    }
-  });
-  useEffect(() => {
-    if (!active) return;
-    const update = () => {
-      if (!locked.current) void refresh();
-    };
-    update();
-    const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") update();
-    });
-    if (Platform.OS === "web") window.addEventListener("focus", update);
-    return () => {
-      generation.current++;
-      sub.remove();
-      if (Platform.OS === "web") window.removeEventListener("focus", update);
-    };
-  }, [active, client, refresh]);
-
   const close = () => {
     if (!locked.current) {
       setDialog(undefined);
@@ -284,15 +330,17 @@ function Drive({
       });
     },
   });
-  function go(id: string | null, inTrash = false) {
-    setSelection([]);
+  function navigate(next: FileLocation) {
     setQuery("");
-    setSearch(false);
-    setFolder(id);
-    setTrash(inTrash);
-    setError("");
-    surface.scroll.current?.scrollTo({ y: 0, animated: false });
+    drive.navigate(next);
+    if (Platform.OS !== "ios" && !next.search && !search) {
+      surface.scroll.current?.scrollTo({ y: 0, animated: false });
+    }
   }
+  function go(id: string | null, inTrash = false) {
+    navigate({ folder: id, trash: inTrash, search: false });
+  }
+  const back = () => { if (previous) navigate(previous); };
   function act(action: FileAction, item: DriveItem) {
     if (busy) return;
     switch (action) {
@@ -368,7 +416,7 @@ function Drive({
     : (path[path.length - 1]?.name ?? "Мои файлы");
   const current = trash ? "Корзина" : filter ? "Результаты поиска" : title;
   const add = () => present({ action: "folder" });
-  return (
+  const panel = (
     <View
       ref={frame}
       testID="files-panel"
@@ -391,7 +439,7 @@ function Drive({
             name="arrow-left"
             label="Назад"
             testID="files-up"
-            onPress={() => go(path[path.length - 2]?.id ?? null)}
+            onPress={back}
           />
         )}
         {search ? (
@@ -428,11 +476,7 @@ function Drive({
           label={search ? "Закрыть поиск" : "Найти файл"}
           compact={desktop}
           testID="files-search"
-          onPress={() => {
-            setSearch(!search);
-            setQuery("");
-            setSelection([]);
-          }}
+          onPress={search ? back : () => navigate({ ...route, search: true })}
         />
         {!search && !trash && wide && (
           <>
@@ -973,6 +1017,12 @@ function Drive({
         </Sheet>
       )}
     </View>
+  );
+  return (
+    <BackLayer background={colors.background} covered={covered} onBack={back}
+      disabled={!active || !previous || busy || !!dialog || !!surface.active}>
+      {panel}
+    </BackLayer>
   );
 }
 

@@ -1,6 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { emptyTrail, previousDocument, visitDocument } from "../src/navigation";
+import { emptyTrail, previousDirectory, previousDocument, visitDocument } from "../src/navigation";
+
+test("back closes file search before leaving the directory or trash", () => {
+  const root = { folder: null, trash: false, search: false };
+  const top = { ...root, folder: "photos" };
+  const leaf = { ...root, folder: "winter" };
+  const trash = { ...root, trash: true };
+  const items = [{ id: "photos", parentId: null }, { id: "winter", parentId: "photos" }];
+  assert.equal(previousDirectory(root, items), undefined);
+  assert.deepEqual(previousDirectory({ ...leaf, search: true }, items), leaf);
+  assert.deepEqual(previousDirectory(leaf, items), top);
+  assert.deepEqual(previousDirectory(top, items), root);
+  assert.deepEqual(previousDirectory({ ...trash, search: true }, items), trash);
+  assert.deepEqual(previousDirectory(trash, items), root);
+  assert.deepEqual(previousDirectory(leaf, [items[1]]), root);
+  assert.deepEqual(previousDirectory(leaf, [{ ...items[0], trashedAt: "today" }, items[1]]), root);
+  assert.deepEqual(previousDirectory(leaf, []), root);
+});
 
 test("return one document at a time, keeping a single step per destination", () => {
   const notes = [{ id: "board" }, { id: "ticket" }, { id: "person" }];

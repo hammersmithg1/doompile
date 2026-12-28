@@ -15,6 +15,7 @@ import { apiRemote } from './src/remote';
 import { AuthScreen } from './src/AuthScreen';
 import { OpeningDailyLine, OpeningText } from './src/OpeningText';
 import { useEditorDocument } from './src/useEditorDocument';
+import { backSwipeEdge } from './src/navigation';
 import { noteAction } from '../editor/src/note-context';
 import { appColors } from './src/theme';
 import { fetchWithTimeout } from './src/network';
@@ -70,6 +71,7 @@ function RichEditor({
     {
       embedded,
       initialDesktop: Platform.OS === "macos",
+      backSwipeEdge: Platform.OS === "ios" && !embedded ? backSwipeEdge : undefined,
       placeholder,
       mediaEnabled: Boolean(onMediaAction),
       initialReveal: active ? mediaState?.reveal : undefined,

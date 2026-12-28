@@ -2300,6 +2300,27 @@ final class PreviewTests: XCTestCase {
         require(menu, "shared file after relaunch")
         capture("preview-files-folder-dark")
 #if os(iOS)
+        tapControl("files-search")
+        require(control("files-query"), "file search inside the folder")
+        swipeBack()
+        require(control("files-up"), "the folder, one level below file search")
+        assertHidden("files-query")
+        let file = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Маршрут.txt.")).firstMatch
+        require(file, "the file inside the restored directory")
+        // The breadcrumbs become a drop target after lift. Resolve the
+        // destination before the breadcrumb itself leaves the AX tree.
+        let root = control("files-path-root")
+        require(root, "breadcrumb before dragging the file up one level")
+        let up = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: app.frame.width * 0.4, dy: root.frame.midY - app.frame.minY))
+        let source = file.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: 0.5))
+        source.press(forDuration: 1.15, thenDragTo: up, withVelocity: .slow, thenHoldForDuration: 0.36)
+        XCTAssertTrue(control("files-empty").waitForExistence(timeout: 10), "dragging should empty the folder")
+        swipeBack()
+        require(folder, "the same folder in its parent after swiping back")
+        require(file, "the moved file next to the original folder")
+        assertHidden("files-up")
+        capture("preview-back-files-dark")
         tapControl("library-notes")
 #endif
         tapControl("note-" + note)
@@ -5397,11 +5418,11 @@ final class PreviewTests: XCTestCase {
 #endif
 
 #if os(iOS)
-    private func swipeBack(distance: CGFloat = 0.73, startX: CGFloat = 2, flick: Bool = false) {
+    private func swipeBack(distance: CGFloat = 0.73, startX: CGFloat = 2, startY: CGFloat? = nil, flick: Bool = false) {
         // Start on the WKWebView or list, above the keyboard and below the bars.
         let frame = app.frame
         let start = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: startX, dy: frame.height * 0.38))
+            .withOffset(CGVector(dx: startX, dy: startY ?? frame.height * 0.38))
         let end = start.withOffset(CGVector(dx: frame.width * distance, dy: 2))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: flick ? .fast : .slow,
                     thenHoldForDuration: flick ? 0 : 0.4)
@@ -5415,12 +5436,16 @@ final class PreviewTests: XCTestCase {
         tapControl("create-note")
         let field = requireDocument("the parent note")
         field.tap()
-        let title = "Маяк"
+        let title = "Маяк\nПлан"
         enter(title, in: field)
         assertDocument(title)
         swipeBack(distance: 0.46, startX: app.frame.width * 0.32)
         assertDocument(title)
-        swipeBack(distance: 0.19)
+        // Start beside the first grip with the caret on the second line.
+        // WebKit can see pointerdown before the system recognises the edge.
+        let grip = command("Блок: Маяк")
+        require(grip, "the first line's grip")
+        swipeBack(distance: 0.19, startY: grip.frame.midY - app.frame.minY)
         assertDocument(title)
         // No tap to refocus after cancellation.
         app.typeText("!")

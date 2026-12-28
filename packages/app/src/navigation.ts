@@ -1,5 +1,24 @@
 export type AppPage = "notes" | "files" | "daily" | "tasks" | "profile";
 
+// UIKit and the full-width WKWebView must agree about the first touch.
+// The first block grip is centred at 21 pt.
+export const backSwipeEdge = 16;
+
+export type FileLocation = { folder: string | null; trash: boolean; search: boolean };
+
+export function previousDirectory(
+  route: FileLocation,
+  items: readonly { id: string; parentId: string | null; trashedAt?: string | null }[],
+): FileLocation | undefined {
+  if (route.search) return { ...route, search: false };
+  if (!route.trash && !route.folder) return;
+  const parent = route.folder && items.find(item => item.id === route.folder)?.parentId;
+  // A refresh may have removed the parent while this folder was open.
+  const folder = parent && parent !== route.folder && items.some(item => item.id === parent && !item.trashedAt)
+    ? parent : null;
+  return { folder, trash: false, search: false };
+}
+
 export type NoteTrail = {
   current?: string;
   ancestors: string[];

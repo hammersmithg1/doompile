@@ -7,6 +7,7 @@
 // without snapshots or a JS round trip on every frame.
 @interface DPBackLayerView : RCTView <UIGestureRecognizerDelegate>
 @property (nonatomic, assign) BOOL swipeEnabled;
+@property (nonatomic, assign) CGFloat edgeWidth;
 @property (nonatomic, copy) RCTDirectEventBlock onBackSwipe;
 @end
 
@@ -26,7 +27,7 @@
     _edge = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)];
     _edge.edges = UIRectEdgeLeft;
     _edge.maximumNumberOfTouches = 1;
-    // The editor must not start a block drag before the edge pan decides.
+    // Let the edge pan decide before delivering an ordinary tap.
     _edge.delaysTouchesBegan = YES;
     _edge.delegate = self;
     _edge.enabled = NO;
@@ -105,9 +106,8 @@
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch
 {
   // Sheets and menus live outside this layer, even when they fill the window.
-  // Leave the block grips (centred at 21pt in the editor) free for indenting.
   return !_settling && self.onBackSwipe && touch.type == UITouchTypeDirect &&
-      [touch.view isDescendantOfView:self] && [touch locationInView:self.window].x <= 16;
+      [touch.view isDescendantOfView:self] && [touch locationInView:self.window].x <= self.edgeWidth;
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture
@@ -182,5 +182,6 @@ RCT_EXPORT_MODULE(DPBackLayer)
 + (BOOL)requiresMainQueueSetup { return YES; }
 - (RCTView *)view { return [DPBackLayerView new]; }
 RCT_EXPORT_VIEW_PROPERTY(swipeEnabled, BOOL)
+RCT_EXPORT_VIEW_PROPERTY(edgeWidth, CGFloat)
 RCT_EXPORT_VIEW_PROPERTY(onBackSwipe, RCTDirectEventBlock)
 @end

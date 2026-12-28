@@ -783,6 +783,10 @@ export class EditorControls {
   private startGesture(event: PointerEvent, handle: HTMLButtonElement) {
     if (event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
+    // WebKit can deliver pointerdown to a grip before UIKit recognises an
+    // edge pan. Don't replace the caret with a block selection on cancel.
+    const edge = window.__DOOMPILE_OPTIONS__?.backSwipeEdge;
+    if (edge && event.pointerType === 'touch' && event.clientX <= edge) return;
     this.closeMenu(); this.tools.hidden = true;
     const pos = Number(handle.dataset.pos);
     const node = this.editor.view.nodeDOM(pos);
