@@ -147,6 +147,9 @@ function Composer({
   const desktop = useDesktop();
   return (
     <View
+      // Move the UITextView, border and send button together. Fabric otherwise
+      // positions the focused input ahead of the keyboard layout animation.
+      collapsable={Platform.OS !== "ios"}
       style={{
         padding: 13,
         paddingTop: 10,
