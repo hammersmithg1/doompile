@@ -75,7 +75,7 @@ export function Transfers({
         setProgress("Вложения · " + n + " из " + (preview.images.size + preview.voices.length)),
       );
       if (preview.voices.length) onAudioReady();
-      setStatus("Добавлено на устройство · " + count + ". Статус синхронизации виден выше.");
+      setStatus("Добавлено на устройство · " + count + ". Статус синхронизации — в настройках.");
       setPreview(null);
     } catch {
       setError(

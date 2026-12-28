@@ -16,7 +16,7 @@ import { appColors, useAppColorScheme, type AppColors } from "./theme";
 import { useDeviceActions, WorkspaceShortcut } from "./useDeviceActions";
 import { localDateKey, validDateKey } from "./daily";
 import { AgentButton, AgentPanel } from "./AgentPanel";
-import { SettingsPage } from "./SettingsPage";
+import { SettingsPage, type SettingsSection } from "./SettingsPage";
 import { ConfirmNoteDeletion, type NoteCommands } from "./NoteActions";
 import { PrepareTaskDeletion } from "./PlanActions";
 import { SwipeGroup, SwipeScrollView } from "./SwipeActions";
@@ -29,7 +29,6 @@ import { DesktopShell } from "./DesktopShell";
 import { NewTabPage, newTab } from "./NewTabPage";
 import { MobileNavigation } from "./MobileNavigation";
 import { MobilePageTransition } from "./MobilePageTransition";
-import { AgenticSearchSettings } from "./AgenticSearchSettings";
 import { dayLabel, type Task } from "./library";
 import { useNoteRows } from "./NoteRows";
 import { MoveNoteSheet, useCopyNoteLink } from "./NoteTools";
@@ -239,7 +238,7 @@ export function DoompileApp(props: DoompileAppProps) {
   const width = Platform.OS === "macos" && measured ? measured : viewport.width;
   const desktop = Platform.OS === "macos" || (Platform.OS === "web" && width >= 900);
   const [page, setPage] = useState<AppPage>("daily");
-  const [agenticSearchOpen, setAgenticSearchOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>();
   const [menu, setMenu] = useState<false | { requestDelete: () => void; add?: boolean }>(false);
   const [menuViewport, setMenuViewport] = useState<number>();
   const ios = Platform.OS === "ios";
@@ -301,21 +300,21 @@ export function DoompileApp(props: DoompileAppProps) {
     Keyboard.dismiss();
     props.onSelect(null);
     setPage(next);
-    setAgenticSearchOpen(false);
+    setSettingsSection(undefined);
     setMenu(false);
     setMove(false);
     setFresh(false);
     setSearchOpen(false);
   };
   useEffect(() => {
-    if (Platform.OS !== "ios" && Platform.OS !== "macos") return;
+    if (!props.agenticSearch) return;
     const openAgenticSearch = (url: string | null) => {
       if (url !== "doompile://settings/agentic-search") return;
       Keyboard.dismiss();
       routeSelect.current(null);
       setReturnTab(undefined);
       setPage("profile");
-      setAgenticSearchOpen(true);
+      setSettingsSection("safari");
       setMenu(false);
       setMove(false);
       setFresh(false);
@@ -444,7 +443,8 @@ export function DoompileApp(props: DoompileAppProps) {
     else if (props.agents?.panel) props.agents.close();
     else if (searchOpen) closeSearch();
     else if (starting) closeDocument(newTab.noteId);
-    else dismissPopover.current?.();
+    else if (dismissPopover.current) dismissPopover.current();
+    else if (page === "profile" && !selected) setSettingsSection(undefined);
   });
   useEffect(() => {
     if (!desktop || Platform.OS !== "web") return;
@@ -604,21 +604,10 @@ export function DoompileApp(props: DoompileAppProps) {
       });
     if (which === "tasks")
       return props.renderTasks?.({ dark, active: active && !searchOpen, onOpen: select });
-    const profile = (
-      <SettingsPage app={props} colors={colors} dark={dark}
-        automatic={props.dark == null && override == null} changeTheme={changeTheme}
-        openSearchSettings={() => setAgenticSearchOpen(true)} select={select} />
-    );
-    const back = () => setAgenticSearchOpen(false);
-    const settings = agenticSearchOpen && props.agenticSearch &&
-      <AgenticSearchSettings controls={props.agenticSearch} colors={colors} onBack={back} />;
-    if (!ios) return settings || profile;
     return (
-      <>
-        <View style={s.page} collapsable={false} pointerEvents={settings ? "none" : "auto"}
-          accessibilityElementsHidden={!!settings}>{profile}</View>
-        {settings && <BackLayer background={colors.background} onBack={back} disabled={!active}>{settings}</BackLayer>}
-      </>
+      <SettingsPage app={props} colors={colors} dark={dark} active={active}
+        automatic={props.dark == null && override == null} changeTheme={changeTheme}
+        section={settingsSection} navigate={setSettingsSection} select={select} />
     );
   };
   const moving = props.notes.find(note => note.id === move);

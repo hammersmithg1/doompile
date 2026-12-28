@@ -125,27 +125,33 @@ test("Settings group real controls in both themes and keep the system preference
   if (mobile) await id("nav-search").click({ delay: 660 });
   else await id("nav-profile").click();
   const profile = id("settings-page");
-  const dark = profile.getByRole("switch", { name: "Тёмная тема" });
-  const automatic = profile.getByRole("switch", { name: "Как в системе" });
   await expect(profile.getByTestId("people-button")).toBeVisible();
   await expect(profile.getByTestId("trash")).toBeVisible();
   await expect(id("settings-sync")).toHaveAttribute("aria-expanded", "false");
   await expect(id("profile-save-status")).toHaveText("Синхронизировано");
   await expect(id("settings-sync")).toHaveAccessibleName("Заметки и файлы · Синхронизировано");
-  await expect(dark).not.toBeChecked();
-  await expect(automatic).toBeChecked();
+  const appearance = id("settings-appearance");
+  await expect(appearance).toContainText("Как в системе");
   for (const state of ["light", "dark"]) {
-    if (state === "dark") {
-      await id("theme-toggle").click();
-      await expect(dark).toBeChecked();
-      await expect(automatic).not.toBeChecked();
-    }
-    await id("theme-toggle").click({ trial: true });
     await page.screenshot({ path: info.outputPath("settings-" + state + ".png"), scale: "css" });
+    await appearance.click();
+    await expect(profile).toBeHidden();
+    await expect(id(state === "light" ? "system-theme" : "dark-theme")).toBeChecked();
+    await page.screenshot({ path: info.outputPath("appearance-" + state + ".png"), scale: "css" });
+    const theme = state === "light" ? "dark-theme" : "system-theme";
+    await id(theme).click();
+    await expect(id(theme)).toBeChecked();
+    await expect(id("light-theme")).not.toBeChecked();
+    if (mobile) await id("settings-back").click();
+    else await page.keyboard.press("Escape");
+    await expect(appearance).toContainText(state === "light" ? "Тёмная" : "Как в системе");
   }
-  await id("system-theme").click();
-  await expect(automatic).toBeChecked();
-  await expect(dark).not.toBeChecked();
+  await id("settings-agents").click();
+  await expect(id("settings-agent-threads")).toBeVisible();
+  await expect(id("settings-agent-controls")).toBeVisible();
+  await expect(id("settings-complaint")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("agents.png"), scale: "css" });
+  await id("settings-back").click();
   await id("settings-sync").click();
   await expect(id("sync-audio")).toBeVisible();
   await id("settings-sync").click();
@@ -156,8 +162,14 @@ test("Settings group real controls in both themes and keep the system preference
   }
   await id("settings-transfers").click();
   await expect(id("select-import")).toBeVisible();
-  await id("settings-transfers").click();
+  await id("import-files").setInputFiles({ name: "План.md", mimeType: "text/markdown", buffer: Buffer.from("# План") });
+  await expect(id("import-preview")).toBeVisible({ timeout: 20000 });
+  await id("settings-back").click();
   await expect(id("select-import")).toBeHidden();
+  await id("settings-transfers").click();
+  await expect(id("import-preview")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("transfer.png"), scale: "css" });
+  await id("settings-back").click();
   await id("people-button").click();
   await expect(id("person-search")).toBeVisible();
 });

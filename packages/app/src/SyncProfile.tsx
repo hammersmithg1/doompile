@@ -256,7 +256,7 @@ export function SyncProfile({ repository, context, colors, onRetry, retrying, on
   return (
     <>
       <SettingsRow colors={colors} label={context ? "Заметки и файлы" : "Хранение заметок"}
-        tile="sync" icon={context ? "cloud" : "folder"} testID="settings-sync"
+        icon={context ? "cloud" : "folder"} testID="settings-sync"
         detail={heading} detailID="profile-save-status" alert={failed}
         expanded={hasQueue ? expanded : undefined}
         onPress={hasQueue ? () => setExpanded(value => !value) : undefined} />

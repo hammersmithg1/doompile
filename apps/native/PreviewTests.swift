@@ -2780,7 +2780,7 @@ final class PreviewTests: XCTestCase {
         require(search, "return to profile from navigation")
         search.press(forDuration: 0.9)
 #endif
-        require(control("theme-toggle"), "profile")
+        require(control("settings-appearance"), "profile")
         let trash = control("trash")
         XCTAssertTrue(trash.waitForExistence(timeout: 10))
         let profile = app.scrollViews.containing(.button, identifier: "trash").firstMatch
@@ -3840,7 +3840,7 @@ final class PreviewTests: XCTestCase {
         // Daily on iOS has no document toolbar. Confirm the local save in
         // settings before killing the app and checking the retained photo.
         control("nav-search").press(forDuration: 0.9)
-        require(control("theme-toggle"), "settings from Daily")
+        require(control("settings-appearance"), "settings from Daily")
         let stored = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier == %@ AND label CONTAINS %@", "profile-save-status", "Сохранено на устройстве")).firstMatch
         XCTAssertTrue(stored.waitForExistence(timeout: 8), "Photo must be durable before relaunch")
@@ -4340,7 +4340,7 @@ final class PreviewTests: XCTestCase {
         }
         capture("preview-daily-draft-menu-return-light")
         tapControl("nav-profile")
-        toggleAppearance()
+        chooseAppearance(dark: true)
         tapControl("nav-daily")
         assertInput("daily-composer", equals: expanded)
         let darkBody = requireDocument("the inline editor after switching themes")
@@ -4640,16 +4640,16 @@ final class PreviewTests: XCTestCase {
         capture("preview-daily-boundary-ended-dark")
         require(control("nav-profile"), "the desktop settings destination")
         control("nav-profile").tap()
-        let themeToggle = control("theme-toggle")
-        require(themeToggle, "the dark appearance switch")
+        let appearance = control("settings-appearance")
+        require(appearance, "appearance preferences")
         let storage = control("profile-save-status")
         XCTAssertTrue(storage.waitForExistence(timeout: 8))
         let status = storage.label + (storage.value as? String ?? "")
         XCTAssertTrue(status.contains("Сохранено на устройстве"))
         XCTAssertTrue(status.contains("Облако не подключено"))
         capture("preview-profile-before-hot-light")
-        themeToggle.tap()
-        waitForLightAppearance(themeToggle)
+        chooseAppearance(dark: false)
+        waitForLightAppearance(appearance)
         waitForLightNavigationInk()
         capture("preview-profile-after-hot-light")
         XCTAssertFalse(control("agentic-search-open").exists, "Safari search settings are available only in the iOS app")
@@ -4932,7 +4932,7 @@ final class PreviewTests: XCTestCase {
         resetWorkspaceAfterTest = true
         launch(dark: true, reset: true)
         control("nav-search").press(forDuration: 0.9)
-        toggleAppearance()
+        chooseAppearance(dark: false)
         capture("preview-before-checklist-relaunch-light")
         app.terminate()
         launch(dark: false, reset: true)
@@ -5231,16 +5231,20 @@ final class PreviewTests: XCTestCase {
                        "\(identifier) must stop accepting interaction")
     }
 
-    private func toggleAppearance() {
-        let toggle = control("theme-toggle")
-        require(toggle, "the appearance switch")
-        let previous = String(describing: toggle.value ?? "")
-        toggle.tap()
+    private func chooseAppearance(dark: Bool, review: Bool = false) {
+        tapControl("settings-appearance")
+        let choice = dark ? "dark-theme" : "light-theme"
+        require(control(choice), "theme choices")
+        if review { capture("preview-appearance-light") }
+        control(choice).tap()
+        if review { capture("preview-appearance-dark") }
+        tapControl("settings-back")
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            String(describing: self.control("theme-toggle").value ?? "") != previous
+            let row = self.control("settings-appearance")
+            return row.exists && row.label.contains(dark ? "Тёмная" : "Светлая")
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 8), .completed,
-                       "The appearance switch must change the active theme")
+                       "Settings must show the selected theme")
     }
 
 #if os(macOS)
@@ -5295,19 +5299,11 @@ final class PreviewTests: XCTestCase {
         return Array(pixels.prefix(3))
     }
 
-    private func waitForLightAppearance(_ toggle: XCUIElement) {
+    private func waitForLightAppearance(_ appearance: XCUIElement) {
         var previousSample: [UInt8]?
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard toggle.exists else { return false }
-            let isOff: Bool
-            if let number = toggle.value as? NSNumber {
-                isOff = !number.boolValue
-            } else if let text = toggle.value as? String {
-                isOff = ["0", "false", "off", "unchecked"].contains(text.lowercased())
-            } else {
-                isOff = false
-            }
-            guard isOff, let sample = self.lightBackgroundSample(self.app.screenshot()) else {
+            guard appearance.exists, appearance.label.contains("Светлая"),
+                  let sample = self.lightBackgroundSample(self.app.screenshot()) else {
                 previousSample = nil
                 return false
             }
@@ -5316,7 +5312,7 @@ final class PreviewTests: XCTestCase {
             return false
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 15), .completed,
-                       "The theme switch must be off and the light background stable before capture")
+                       "The light theme must be selected and the background stable before capture")
     }
 
     private func waitForLightNavigationInk() {
@@ -5407,7 +5403,7 @@ final class PreviewTests: XCTestCase {
         app.typeKey("3", modifierFlags: .command)
         require(control("library-new-note"), "Command-3 opens the Library")
         app.typeKey(",", modifierFlags: .command)
-        require(control("theme-toggle"), "Command-comma opens Settings")
+        require(control("settings-appearance"), "Command-comma opens Settings")
         app.typeKey("1", modifierFlags: .command)
         require(control("daily-composer"), "Command-1 returns to the inbox")
         require(control("desktop-tab-\(lowerIsSecond ? first : second)"), "the other tab remains open")
@@ -5751,7 +5747,13 @@ final class PreviewTests: XCTestCase {
         require(control("desktop-tab-\(firstID)"), "the retained first document tab")
 
         control("nav-profile").tap()
-        toggleAppearance()
+        capture("preview-navigation-profile-light")
+        chooseAppearance(dark: true, review: true)
+        capture("preview-navigation-profile-dark")
+        tapControl("settings-agents")
+        require(control("settings-complaint"), "agent and support actions")
+        capture("preview-settings-agents-dark")
+        tapControl("settings-back")
         control("desktop-tab-\(firstID)").tap()
         assertDocument(firstText + firstEdit)
         require(control("desktop-tab-\(secondID)"), "the second tab after changing appearance")
@@ -5815,10 +5817,19 @@ final class PreviewTests: XCTestCase {
         require(control("nav-profile"), "the profile tab revealed by pulling")
         capture("preview-navigation-profile-revealed-light")
         control("nav-profile").tap()
-        require(control("theme-toggle"), "the revealed profile page")
+        require(control("settings-appearance"), "the revealed profile page")
         capture("preview-navigation-profile-light")
-        toggleAppearance()
+        chooseAppearance(dark: true, review: true)
         capture("preview-navigation-profile-dark")
+        tapControl("settings-agents")
+        require(control("settings-complaint"), "agent and support actions")
+        capture("preview-settings-agents-dark")
+        swipeBack()
+        require(control("settings-appearance"), "return to profile by edge swipe")
+        tapControl("agentic-search-open")
+        require(control("agentic-search-provider-system"), "Safari search providers")
+        capture("preview-settings-safari-dark")
+        tapControl("agentic-search-back")
         for attempt in 1...3 {
             tapControl("nav-search")
             tapControl("search-close")
@@ -5829,7 +5840,7 @@ final class PreviewTests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 8), .completed)
             XCTAssertEqual(profile.label, "Профиль")
-            require(control("theme-toggle"), "still on the same profile")
+            require(control("settings-appearance"), "still on the same profile")
             capture("preview-profile-from-search-\(attempt)-dark")
         }
 

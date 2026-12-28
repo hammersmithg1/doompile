@@ -113,7 +113,7 @@ export function PersonPicker({ title, colors, close, onPick, onClear, initial = 
 export function PeopleButton({ colors, onOpen }: { colors: AppColors; onOpen: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   return <>
-    <SettingsRow colors={colors} icon="users" tile="people" label="Люди"
+    <SettingsRow colors={colors} icon="users" label="Люди"
       testID="people-button" onPress={() => setOpen(true)} />
     {open && <PickAndSave title="Люди" colors={colors} close={() => setOpen(false)} browse onSelect={onOpen} />}
   </>;
