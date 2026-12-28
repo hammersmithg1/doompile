@@ -18,6 +18,7 @@ export interface NoteSummary {
   task?: boolean;
   taskOnly?: boolean;
   sourceTask?: boolean;
+  taskSourceId?: string | null;
   meeting?: boolean;
   series?: boolean;
   person?: boolean;
@@ -56,6 +57,7 @@ export interface DoompileAppProps {
   renderPeople?: (props: { dark: boolean; onOpen: (id: string) => void }) => ReactNode;
   onPerson?: (id: string) => void;
   agenticSearch?: AgenticSearchControls;
+  agents?: import("./agent-client").AgentControls;
   onSelect: (id: string | null) => void;
   onCreate: (parentId?: string) => void;
   onMoveNote?: import("./note-order").MoveNote;

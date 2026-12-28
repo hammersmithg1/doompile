@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { testEnvironment } from "./test-accounts";
+import { commitEdit } from "./agent-notebook";
+import { emptyProfile } from "../../../../packages/app/src/agents";
 import { media } from "./media";
 import { publicOrigin, sameOrigin } from "./auth";
 import { files } from "./files";
@@ -261,7 +263,17 @@ test("the public pointer selects an exact snapshot, isolates media, tracks chang
       (await open(first.login, first.suggested, "media", privatePhoto)).status,
       404,
     );
-    const b = save(user.id, a, "новое", "только для автора");
+    const book = notes(user.id);
+    const author = { ...emptyProfile("agent"), id: randomUUID(), name: "Автор правки" };
+    book.transaction(() =>
+      commitEdit(book, author, { ...a, title: "только для автора" }),
+    );
+    const b = book.get(a.id)!;
+    const byAgent = await data(status(request(token), ctx));
+    assert.equal(byAgent.publication.ahead, 1);
+    assert.equal(byAgent.publication.versionId, first.currentVersionId);
+    assert.equal(book.history(a.id).versions[0].agent, author.name);
+    assert.equal(await (await open(first.login, first.suggested)).text(), html);
     save(user.id, newNote(), "другой документ", "это не ещё одна версия");
     const c = save(user.id, b, "нужный заголовок", "готово");
     const draft: ShareStatus = await data(status(request(token), ctx));
@@ -362,7 +374,7 @@ test("file hierarchy, authenticated downloads, login ownership and revocation in
       "application/octet-stream",
     );
     const { login: previous } = await data(profile(request(token)));
-    for (const login of ["api", "admin", "doompile", "a/b", "a@b.c"])
+    for (const login of ["api", "admin", "doompile", "mcp", "a/b", "a@b.c"])
       assert.equal(
         (await changeLogin(request(token, "PUT", { login, previous }))).status,
         400,

@@ -22,7 +22,7 @@ const googleKeys = createRemoteJWKSet(
 export function safeReturnTo(value: string | null): string {
   if (
     !value ||
-    !/^\/(?:notes\/[0-9a-f-]+|connect\?code=[A-Za-z0-9_-]{43}|admin|\?note=[0-9a-f-]{36})?$/i.test(
+    !/^\/(?:notes\/[0-9a-f-]+|(?:connect|api\/mcp\/consent)\?code=[A-Za-z0-9_-]{43}|admin|\?note=[0-9a-f-]{36})?$/i.test(
       value,
     )
   )

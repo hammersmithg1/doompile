@@ -96,6 +96,7 @@ export function HistoryPanel({
   const [versions, setVersions] = useState<VersionSummary[]>(() =>
     local().map(summarize),
   );
+  const [agent, setAgent] = useState<string>();
   const [before, setBefore] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -114,6 +115,7 @@ export function HistoryPanel({
     try {
       const page = await repository.history(current.id, cursor);
       if (!active.current) return;
+      if (!cursor) setAgent(page.versions.find(version=>version.current)?.agent);
       const next = page.versions.filter((version) => !version.current);
       setVersions((previous) => [
         ...new Map(
@@ -256,7 +258,7 @@ export function HistoryPanel({
                 Текущая версия
               </Text>
               <Text style={[styles.caption, { color: colors.muted }]}>
-                {dateLabel(current.updatedAt)}
+                {dateLabel(current.updatedAt)}{agent ? " · " + agent : ""}
               </Text>
               {publication?.ahead === 0 && publicBadge}
             </Pressable>
@@ -280,7 +282,7 @@ export function HistoryPanel({
               renderItem={({ item }) => (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`${dateLabel(item.updatedAt)}${publication?.versionId === item.id ? ". Публичная" : ""}${item.local ? ". На устройстве" : ""}${item.kind === "merge" ? ". Объединение" : ""}${item.deletedAt ? ". Удаление" : ""}. ${item.title || "Без названия"}`}
+                  accessibilityLabel={`${dateLabel(item.updatedAt)}${publication?.versionId === item.id ? ". Публичная" : ""}${item.agent ? ". " + item.agent : ""}${item.local ? ". На устройстве" : ""}${item.kind === "merge" ? ". Объединение" : ""}${item.deletedAt ? ". Удаление" : ""}. ${item.title || "Без названия"}`}
                   accessibilityState={{ selected: selected?.id === item.id }}
                   testID={`history-version-${item.id}`}
                   onPress={() => {
@@ -298,7 +300,7 @@ export function HistoryPanel({
                   ]}
                 >
                   <Text style={[styles.rowTitle, { color: colors.text }]}>
-                    {dateLabel(item.updatedAt)}
+                    {dateLabel(item.updatedAt)}{item.agent ? " · " + item.agent : ""}
                   </Text>
                   <Text
                     numberOfLines={2}

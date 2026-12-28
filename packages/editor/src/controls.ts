@@ -127,7 +127,7 @@ export class EditorControls {
     });
     this.tools.addEventListener('click', event => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-command]');
-      if (button) this.format(button.dataset.command!);
+      if (button && button.dataset.command !== 'annotate') this.format(button.dataset.command!);
     });
     // WKWebView can blur contenteditable between touchdown and click. Keep
     // the menu alive only for this exact gesture and document selection.
@@ -286,7 +286,9 @@ export class EditorControls {
     popover.style.maxHeight = `${maxHeight}px`;
     const size = popover.getBoundingClientRect();
     const useAbove = preferAbove || mobileMenu ? above >= size.height + margin || above > below : below < size.height + margin && above > below;
-    const available = Math.max(Math.min(compact ? 44 : 80, maxHeight), useAbove ? above - margin : below - margin);
+    // On a small phone the annotation action wraps below the format buttons.
+    const minimum = popover === this.tools ? size.height : compact ? 44 : 80;
+    const available = Math.max(Math.min(minimum, maxHeight), useAbove ? above - margin : below - margin);
     popover.style.maxHeight = `${Math.min(maxHeight, available)}px`;
     const height = Math.min(size.height, available, maxHeight);
     popover.style.left = `${clamp(preferAbove ? (rect.left + rect.right - size.width) / 2 : rect.left, viewport.left + margin, viewport.left + viewport.width - size.width - margin)}px`;
@@ -307,6 +309,9 @@ export class EditorControls {
     this.tools.hidden = !visible;
     if (!visible) { this.linkForm.hidden = true; return; }
     this.selectedRange = { from: selection.from, to: selection.to };
+    const annotation = this.tools.querySelector<HTMLButtonElement>('[data-command=annotate]')!;
+    annotation.disabled = selection.empty || this.editor.state.doc.textBetween(selection.from, selection.to, '\n', '\n').length > 32000;
+    annotation.title = annotation.disabled && !selection.empty ? 'Выбери до 32 000 символов' : 'Поручить агенту';
     for (const button of this.tools.querySelectorAll<HTMLButtonElement>('[data-command]')) {
       button.setAttribute('aria-pressed', String(this.editor.isActive(button.dataset.command!)));
     }

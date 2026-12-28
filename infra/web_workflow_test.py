@@ -53,6 +53,7 @@ class WebWorkflowTests(unittest.TestCase):
         self.assertIn('next build apps/web --webpack', full[-1])
         self.assertIn('npm run typecheck', checks)
         self.assertIn('npm test', checks)
+        self.assertIn('node --test infra/agent/codex.test.mjs', checks)
         self.assertTrue(any('unittest discover' in command for command in checks))
         self.assertTrue(ui[-1].startswith('npm run test:ui'))
 

@@ -24,6 +24,7 @@ const reserved = new Set([
   "notes",
   "admin",
   "connect",
+  "mcp",
   "downloads",
   "doompile",
   "brand",

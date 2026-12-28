@@ -65,6 +65,7 @@ def compose_env(environment, current, remote=None):
     sharing = (site_origin(settings, 'sharing')
                if environment == 'prod' and settings.get('DOOMPILE_SHARING_URL') else origin)
     base = RUNTIME/environment
+    vault = Path('/run/doompile-vault-'+environment)
     for name in ['data','s3','downloads/macos','backups']:
         p = base/name
         p.mkdir(parents=True,exist_ok=True,mode=0o750)
@@ -79,12 +80,17 @@ def compose_env(environment, current, remote=None):
         'DOOMPILE_PORT':str(cfg['port']), 'DOOMPILE_S3_PORT':str(cfg['s3_port']),
         'DOOMPILE_DATA_PATH':str(base/'data'), 'DOOMPILE_S3_DATA_PATH':str(base/'s3'),
         'DOOMPILE_MACOS_RELEASES_PATH':str(base/'downloads/macos'),
+        'DOOMPILE_AGENT_VAULT_DIR':str(vault),
+        'DOOMPILE_AGENT_VAULT':'/run/vault/vault.sock' if (vault/'vault.sock').is_socket() else '',
         'DOOMPILE_S3_BUCKET_PREFIX':cfg['bucket_prefix'],
     }
 
 def compose(environment, current, remote=None):
     env = compose_env(environment,current,remote)
-    run(['docker','compose','-f',SOURCE/'infra/compose.yml','up','-d','--no-build','--wait','--wait-timeout','240'],env=env)
+    # Older release images may predate the agent sidecar. Roll back their
+    # matching service topology together with the application image.
+    config = Path(current['source'])/'infra/compose.yml'
+    run(['docker','compose','-f',config,'up','-d','--no-build','--wait','--wait-timeout','240'],env=env)
     cfg = CONFIG['environments'][environment]
     with urllib.request.urlopen(f'http://127.0.0.1:{cfg["port"]}/api/health',timeout=15) as response:
         health=json.load(response)

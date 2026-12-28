@@ -351,6 +351,14 @@ test("Публичная версия заметки остаётся выбра
     await expect(noteEditor(page)).toContainText("Секретное место встречи");
     expect((await saved).ok()).toBe(true);
     await expect(id("note-public-status")).toContainText("+1");
+    if (mobile) {
+      const viewport = page.viewportSize()!;
+      await page.setViewportSize({ ...viewport, width: 320 });
+      for (const key of ["back-to-notes", "note-public-status", "open-agents", "pin-document", "note-add", "note-more"])
+        await expect(id(key)).toBeInViewport({ ratio: 1 });
+      await capture(page, info, "published-note-narrow");
+      await page.setViewportSize(viewport);
+    }
     await noteAction(page, "note-history");
     await expect(id("history-public-badge")).toBeVisible();
     await expect(id("history-public")).toContainText(

@@ -18,6 +18,7 @@ export type VersionSummary = Omit<NoteVersion, "note"> & {
   deletedAt: string | null;
   current?: boolean;
   local?: boolean;
+  agent?: string;
 };
 export type VersionPage = { versions: VersionSummary[]; before: number | null };
 export function summarize(

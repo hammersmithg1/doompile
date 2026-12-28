@@ -39,7 +39,7 @@ export type AudioPlayback = {
   durationMs: number;
   positionMs: number;
 };
-export type EditorMediaState = {
+export type EditorMediaState = Pick<import("../../editor/src/media").EditorMediaState,"agents"|"annotation"|"shortcuts"> & {
   attachments?: import("../../editor/src/attachments").AttachmentPlacement[];
   previewHeight?: number;
   mentionOrigin?: string;
