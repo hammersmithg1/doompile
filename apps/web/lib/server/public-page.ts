@@ -87,8 +87,9 @@ function block(node: JSONContent, path: string): string {
     case "attachment":
       return `<p><a download href="${path}/media/${escape(attrs.fileId)}">${escape(attrs.name)}</a> <span class="sub">${formatFileSize(attrs.size)}</span></p>`;
     case "photo":
-      return `<figure><img alt="${escape(attrs.caption)}" loading="lazy" src="${path}/media/${escape(attrs.photoId)}">
-      ${attrs.caption ? "<figcaption>" + escape(attrs.caption) + "</figcaption>" : ""}</figure>`;
+      return `<figure><img alt="${escape(attrs.caption)}" loading="lazy" src="${path}/media/${escape(attrs.photoId)}">` +
+        (attrs.caption ? "<figcaption>" + escape(attrs.caption) + "</figcaption>" : "") +
+        "</figure>";
     case "meetingLink":
     case "noteLink":
       return `<p class="reference">${escape(attrs.title || "Заметка")}</p>`;

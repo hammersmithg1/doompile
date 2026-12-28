@@ -18,7 +18,7 @@ export async function observeOpening(page: Page) {
   });
 }
 
-export async function expectSettledMobilePage(page: Page, name: 'notes' | 'daily' | 'tasks' | 'profile') {
+export async function expectSettledMobilePage(page: Page, name: 'notes' | 'files' | 'daily' | 'tasks' | 'profile') {
   const panes = page.locator('[data-testid^="mobile-page-"]:visible');
   const active = page.getByTestId(`mobile-page-${name}`);
   await expect(panes).toHaveCount(1);

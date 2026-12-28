@@ -2248,6 +2248,11 @@ final class PreviewTests: XCTestCase {
         launch(dark: false, awaitDailyEditor: false)
 #if os(iOS)
         control("nav-search").press(forDuration: 0.9)
+        // The connected profile also includes contacts, meetings and agents.
+        // On iPhone the sharing row is below the first screen of settings.
+        let publicLogin = control("public-login")
+        XCTAssertTrue(publicLogin.waitForExistence(timeout: 12))
+        if !publicLogin.isHittable { app.swipeUp() }
 #else
         tapControl("nav-profile")
 #endif

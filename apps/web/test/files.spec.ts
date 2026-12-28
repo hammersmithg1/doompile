@@ -4,6 +4,7 @@ import { isolated as test } from "./isolated";
 import {
   editFirstLine,
   enterParagraph,
+  expectSettledMobilePage,
   noteAction,
   noteEditor,
   selectText,
@@ -43,7 +44,17 @@ test("Файлы — папки, перенос, загрузка, публич�
     });
     if (mobile) await id("nav-notes").click();
     await id("nav-files").click();
-    if (mobile) await capture(page, info, "files-motion");
+    if (mobile) {
+      // Reproduce WebKit revealing the focused button during the transition.
+      // Neither the selector nor the final list may scroll out of the viewport.
+      await id("nav-files").evaluate((element) =>
+        element.scrollIntoView({ block: "nearest", inline: "start" }),
+      );
+      await capture(page, info, "files-motion");
+      await expectSettledMobilePage(page, "files");
+      await expect(id("library-notes")).toBeInViewport({ ratio: 1 });
+      await expect(id("files-panel")).toBeInViewport({ ratio: 1 });
+    }
     await expect(id("files-empty")).toBeVisible();
     await capture(page, info, "files-empty");
     await id("files-new-folder").click();

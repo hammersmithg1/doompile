@@ -240,6 +240,7 @@ test("the public pointer selects an exact snapshot, isolates media, tracks chang
     ])
       assert.ok(!html.includes(value));
     assert.match(html, /План &amp; смета.txt/);
+    assert.match(html, /<img [^>]+><figcaption>/);
     const attachment = await open(first.login, first.suggested, "media", file);
     assert.equal(await attachment.text(), bytes);
     assert.match(

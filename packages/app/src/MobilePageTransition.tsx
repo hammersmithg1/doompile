@@ -143,7 +143,7 @@ export function MobilePageTransition({
     scenes.some((scene) => scene.page === "files" && scene.visible);
   return (
     <View
-      style={styles.viewport}
+      style={[styles.viewport, Platform.OS === "web" && !desktop && webClip]}
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
     >
       {scenes.map((scene) => {
@@ -181,3 +181,6 @@ const styles = StyleSheet.create({
 // Keep the editor's viewport intact while excluding inactive web scenes from
 // focus and visibility. Native WKWebViews also need their full layout bounds.
 const webHidden = { visibility: "hidden" } as unknown as ViewStyle;
+// A hidden overflow container can still scroll horizontally when WebKit
+// reveals the focused tab while a translated scene extends past the edge.
+const webClip = { overflow: "clip" } as unknown as ViewStyle;
