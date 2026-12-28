@@ -37,6 +37,8 @@ function intent(store: Notes, call: Invocation, plan: ToolPlan) {
   return hash(
     canonical({
       call,
+      mode: plan.mode,
+      recipients: plan.recipients,
       rev: rev(plan.noteId),
       detail: plan.detail,
       snapshot: plan.snapshot,

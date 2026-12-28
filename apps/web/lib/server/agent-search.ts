@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { AgentProfile, ScopeNode } from "../../../../packages/app/src/agents";
+import type { AgentProfile, Mode, ScopeNode } from "../../../../packages/app/src/agents";
 import { compareTree } from "../../../../packages/app/src/note-order";
 import { normalize, termsFor } from "../../../../packages/app/src/library";
 import { inTrash } from "../../../../packages/app/src/trash";
@@ -28,9 +28,10 @@ const cache = new WeakMap<DatabaseSync, Index>();
 
 /** One bounded, disposable projection for the most recent profile. Neither
  * full previews nor a global vector index can leak titles from another
- * branch. A change to visible IDs invalidates cached relations and labels. */
-function indexFor(db: DatabaseSync, p: AgentProfile, visible: string[]) {
-  const key = hash([p.id, p.version, ...visible].join(":"));
+ * branch. Moving an ancestor can hide a file name or caption without
+ * changing the page revision or the set of visible pages. */
+function indexFor(db: DatabaseSync, p: AgentProfile, visible: string[], media: (id: string) => Mode) {
+  const key = hash([p.id, p.version, ...visible.map((id) => id + ":" + media(id))].join(":"));
   let index = cache.get(db);
   if (!index || key !== index.key) {
     index = { key, rows: new Map(), size: 0 };
@@ -38,6 +39,8 @@ function indexFor(db: DatabaseSync, p: AgentProfile, visible: string[]) {
   }
   return index;
 }
+const estimatedSize = (row: RecordView) =>
+  2 * (row.content.length + row.heading.length + row.body.length + row.title.length) + 1024;
 function build(note: Note, view: View): RecordView {
   const attrs = note.content.attrs ?? {};
   const fields = view.properties.map((f) => f.name + " " + f.value).join(" ");
@@ -71,6 +74,7 @@ export function search(
   profile: AgentProfile,
   tree: Map<string, ScopeNode>,
   canSee: (id: string) => boolean,
+  media: (id: string) => Mode,
   read: (n: Note) => View,
   call: Search,
   root: string | undefined,
@@ -81,7 +85,7 @@ export function search(
   const offset = call.args.offset ?? 0;
   const limit = query?.limit ?? (query ? 15 : 40);
   const visible = [...tree.keys()].filter(canSee);
-  const index = indexFor(db, profile, visible);
+  const index = indexFor(db, profile, visible, media);
   const get = db.prepare("SELECT payload FROM notes WHERE id=?");
   const results: (Pick<RecordView, "id" | "title" | "revision" | "updatedAt" | "createdAt" | "treeOrder"> & {
     snippet: string;
@@ -100,10 +104,14 @@ export function search(
     if (call.name === "list_notes" && (parentId && canSee(parentId) ? parentId : undefined) !== root) continue;
     let row = index.rows.get(id);
     if (!row || row.revision !== node.revision) {
+      if (row) {
+        index.size -= estimatedSize(row);
+        index.rows.delete(id);
+      }
       const note = JSON.parse(String(get.get(id)!.payload)) as Note;
       if (note.deletedAt || inTrash(note)) continue;
       row = build(note, read(note));
-      const size = 2 * (row.content.length + row.heading.length + row.body.length + row.title.length) + 1024;
+      const size = estimatedSize(row);
       if (index.size + size <= cap) {
         index.rows.set(id, row);
         index.size += size;

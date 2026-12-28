@@ -192,11 +192,12 @@ export function planNotebook(
         ? hash(JSON.stringify([...tree.values()].filter((n) => visible(n.id)).map((n) => [n.id, n.revision])))
         : undefined,
       run: () => {
+        const media = (id: string) => access(id).media;
         const view = (n: Note) => ({
-          ...projectNote(n, visible, access(n.id).media),
+          ...projectNote(n, visible, media(n.id)),
           url: url(n.id),
         });
-        const result = search(store.db, profile, tree, visible, view, call, root, origin);
+        const result = search(store.db, profile, tree, visible, media, view, call, root, origin);
         return hasReviewed && !review ? { data: { ...result.data, withApprovalAvailable: true } } : result;
       },
     };

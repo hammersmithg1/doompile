@@ -280,6 +280,47 @@ test("file names, discussion links and attachment data respect independent permi
     assert.deepEqual(call("read_attachment", { id, asset }, job).data, { asset, offset: 0 });
 });
 
+test("moving an ancestor immediately hides cached file names and pauses in-flight downloads", async (t) => {
+  const { call, note, write, root, reviews, store, user } = setup(t);
+  const folder = note("Folder", reviews.id);
+  const item = note("Unchanged page", folder.id);
+  const file = { fileId: randomUUID(), name: "unpublished.txt", size: 5 };
+  item.content.content!.push({ type: "attachment", attrs: file });
+  const page = write(item);
+  const files = media(user.id);
+  t.after(() => files.close());
+  await files.upload(
+    file.fileId,
+    new Request(origin, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: "draft" }),
+  );
+  const profile = saveProfile(store, {
+    ...emptyProfile("mcp"),
+    rules: [
+      { root: root.id, tree: true, actions: { ...accessPresets.read.actions, media: "ask" } },
+      { root: reviews.id, tree: true, actions: { ...accessPresets.read.actions, media: "allow" } },
+    ],
+  });
+  const job = newThread(store, profile, "MCP", { runtime: null }, "done").id;
+  const query = () => call("search", { query: "unpublished" }, job).data;
+  const open = () => call("read_attachment", { id: page.id, asset: file.fileId }, job);
+  assert.match(JSON.stringify(query()), /unpublished/);
+  const inFlight = attachmentChunk(user.id, store, open(), origin);
+  write({ ...folder, content: { ...folder.content, attrs: { ...folder.content.attrs, parentId: root.id } } });
+  assert.equal(store.get(page.id)?.revision, page.revision);
+  assert.doesNotMatch(JSON.stringify(call("fetch", { id: page.id }, job).data), /unpublished/);
+  const [delivery] = await Promise.allSettled([inFlight]);
+  assert.deepEqual({ search: query(), download: delivery.status }, {
+    search: { results: [], next: null },
+    download: "rejected",
+  });
+  const request = open();
+  assert.ok(request.pending);
+  decide(store, request.id, true, origin);
+  const receipt = readDecision(store, job, request.id, origin);
+  const result = await attachmentChunk(user.id, store, receipt, origin);
+  assert.equal(Buffer.from(result.data, "base64").toString(), "draft");
+});
+
 test("offline moves never widen grants until the owner reviews the current revision", (t) => {
   const { call, root, write, other, profile, store, note } = setup(t);
   const child = note("Child project", other.id);
