@@ -325,8 +325,11 @@ export function DoompileApp(props: DoompileAppProps) {
     const subscription = Linking.addEventListener("url", ({ url }) => openAgenticSearch(url));
     return () => subscription.remove();
   }, []);
-  const select = (id: string | null) => {
+  const select = (id: string | null, followLink = false) => {
     if (id === newTab.noteId) return;
+    // The compact website stacks only links inside the editor. A direct
+    // switch (e.g. the next meeting in a series) returns to its section.
+    if (!ios && !followLink) setTrail(emptyTrail);
     setReturnTab(undefined);
     Keyboard.dismiss();
     setFresh(false);
@@ -343,7 +346,8 @@ export function DoompileApp(props: DoompileAppProps) {
     setFresh(false);
     props.onSelect(null);
   };
-  const create = (parentId?: string) => {
+  const create = (parentId?: string, followLink = false) => {
+    if (!ios && !followLink) setTrail(emptyTrail);
     setReturnTab(undefined);
     setFresh(true);
     setSearchOpen(false);
@@ -352,11 +356,11 @@ export function DoompileApp(props: DoompileAppProps) {
   };
   const follow = (id?: string) => {
     if (!selected) return;
-    if (id) select(id);
-    else create(selected.id);
+    if (id) select(id, true);
+    else create(selected.id, true);
   };
   const goBack = () => {
-    if (previous) return select(previous.id);
+    if (previous) return select(previous.id, true);
     if (path.search) {
       select(null);
       setSearchOpen(true);
