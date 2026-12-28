@@ -163,8 +163,11 @@ xcresult. Холодный запуск симулятора может заня
 один сценарий и найди задержку по журналу. Сохрани общий лимит и пригодный кэш.
 
 - По умолчанию XCTest отводит тесту 120 с. Верхний предел обычно 180 с. На iOS
-  для `daily`, `context`, `integrations`, `library`, `organize` и `both` он равен 240 с,
+  для `daily`, `context`, `integrations`, `library`, `organize`, `files` и `both` он равен 240 с,
   для `navigation` — 210 с, для `history`, `meeting` и `photo` — 300 с.
+  В [проверке файлов](https://github.com/hammersmithg1/doompile/actions/runs/52249176128)
+  перезапуск, закрытие поиска, перенос файла, возврат из папки и публикация
+  версии заметки заняли 210 с до начала очистки.
   В [проверке фото](https://github.com/hammersmithg1/doompile/actions/runs/50976574522)
   отправка с перезапуском и очисткой заняла 198 с при холодном запуске.
   В [сценарии с двумя отменами](https://github.com/hammersmithg1/doompile/actions/runs/50980486217)

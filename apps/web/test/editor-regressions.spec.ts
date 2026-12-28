@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import type { JSONContent } from '@tiptap/core';
 import { editorDocument } from '../../../packages/editor/src/document';
+import { backSwipeEdge } from '../../../packages/app/src/navigation';
 import { dailyNoteId } from '../../../packages/app/src/daily';
 import { setBrowserDate } from './browser-date';
 import { editorFrame, noteEditor } from './editor-helpers';
@@ -43,6 +44,30 @@ async function beginSwipe(page: Page, grip: Locator, delta: number) {
   await page.mouse.move(x + delta, y, { steps: 8 });
   await frames(page);
 }
+
+test('an iPhone edge contact leaves the caret on cancel and still accepts a block tap', async ({page}, info) => {
+  test.skip(info.project.name !== 'iphone');
+  await page.setContent(editorDocument({ type: 'doc', content: [p('Маяк'), p('План')] },
+    false, false, false, { backSwipeEdge }));
+  const line = page.locator('.tiptap p').last();
+  await line.click();
+  await page.keyboard.press('End');
+  const grip = page.getByRole('button', { name: 'Блок: Маяк', exact: true });
+  const bounds = (await grip.boundingBox())!;
+  const x = backSwipeEdge / 2, y = bounds.y + bounds.height / 2;
+  // Simulate UIKit taking the touch away from WebKit after pointerdown.
+  await page.evaluate(() => document.addEventListener('pointerdown', event => {
+    (event.target as Element).dispatchEvent(new PointerEvent('pointercancel', {
+      bubbles: true, isPrimary: true, pointerId: event.pointerId, pointerType: event.pointerType,
+    }));
+  }, { once: true }));
+  await page.touchscreen.tap(x, y);
+  await expect(page.locator('#block-menu')).toBeHidden();
+  await page.keyboard.insertText('!');
+  await expect(line).toHaveText('План!');
+  await page.touchscreen.tap(x, y);
+  await expect(page.getByRole('menu', { name: 'Команды блока' })).toBeVisible();
+});
 
 test('Escape dismisses one editor layer before requesting draft collapse', async ({page}) => {
   const bridge = `<script>window.collapses=[];window.ReactNativeWebView={postMessage(value){

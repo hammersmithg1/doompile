@@ -77,7 +77,7 @@ export class EditorControls {
   private selectedRange: Range | null = null;
   private dismissedSelection?: Selection;
   private gesture: { pointerId: number; x: number; y: number; dx: number; dy: number; pos: number; handle: HTMLButtonElement;
-    doc: DocumentNode; initialScroll: number; axis?: 'horizontal' | 'vertical'; destination?: number; lift?: ReturnType<typeof liftBlock> } | null = null;
+    doc: DocumentNode; initialScroll: number; tapOnly: boolean; axis?: 'horizontal' | 'vertical'; destination?: number; lift?: ReturnType<typeof liftBlock> } | null = null;
 
   private handlesByBlock = new WeakMap<HTMLElement, HTMLButtonElement>();
   private hoveredHandle?: HTMLButtonElement;
@@ -230,6 +230,9 @@ export class EditorControls {
     this.editor.view.dom.addEventListener('transitionrun', event => {
       if (event.propertyName === 'margin-left' || event.propertyName === 'transform') { this.movingUntil = performance.now() + 200; this.update(); }
     });
+    // WebKit can paint a sandboxed iframe but defer its first animation
+    // frame until input or resize. Make the grips usable on that first tap.
+    if (window.parent !== window) this.renderHandles();
     this.update();
   }
 
@@ -786,16 +789,17 @@ export class EditorControls {
     // WebKit can deliver pointerdown to a grip before UIKit recognises an
     // edge pan. Don't replace the caret with a block selection on cancel.
     const edge = window.__DOOMPILE_OPTIONS__?.backSwipeEdge;
-    if (edge && event.pointerType === 'touch' && event.clientX <= edge) return;
-    this.closeMenu(); this.tools.hidden = true;
+    const tapOnly = !!edge && event.pointerType === 'touch' && event.clientX <= edge;
     const pos = Number(handle.dataset.pos);
-    const node = this.editor.view.nodeDOM(pos);
-    if (!(node instanceof HTMLElement)) return;
-    selectBlock(this.editor, pos);
+    if (!(this.editor.view.nodeDOM(pos) instanceof HTMLElement)) return;
+    if (!tapOnly) {
+      this.closeMenu(); this.tools.hidden = true;
+      selectBlock(this.editor, pos);
+      handle.dataset.dragging = 'true';
+    }
     handle.setPointerCapture(event.pointerId);
     this.gesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0,
-      doc: this.editor.state.doc, initialScroll: this.scroll.scrollTop, pos, handle };
-    handle.dataset.dragging = 'true';
+      doc: this.editor.state.doc, initialScroll: this.scroll.scrollTop, pos, handle, tapOnly };
   }
 
   private moveGesture(event: PointerEvent) {
@@ -804,6 +808,8 @@ export class EditorControls {
     gesture.dx = event.clientX - gesture.x; gesture.dy = event.clientY - gesture.y;
     if (gesture.doc !== this.editor.state.doc) { this.cancelGesture(); return; }
     if (!gesture.axis && Math.max(Math.abs(gesture.dx), Math.abs(gesture.dy)) < 7) return;
+    // A stationary edge tap still opens the block menu on pointerup.
+    if (gesture.tapOnly) return this.cancelGesture();
     gesture.axis ??= Math.abs(gesture.dx) > Math.abs(gesture.dy) ? 'horizontal' : 'vertical';
     if (gesture.axis === 'vertical') {
       this.placement();

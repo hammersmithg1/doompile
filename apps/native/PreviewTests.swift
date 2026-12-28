@@ -2233,7 +2233,12 @@ final class PreviewTests: XCTestCase {
     /// A disposable account on runner loopback. Only the file panel selection
     /// is deterministic. The transfer, folder and publication APIs are real.
     func testFilesPreview() {
+#if os(iOS)
+        // Run 52249176128 reached the last publication at 209.7s, before cleanup.
+        executionTimeAllowance = 240
+#else
         executionTimeAllowance = 180
+#endif
         resetWorkspaceAfterTest = true
         app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] =
             "doompile:v2:https://preview.invalid:files:" + UUID().uuidString.lowercased()
@@ -4821,6 +4826,11 @@ final class PreviewTests: XCTestCase {
             capture(direction > 0 ? "preview-block-indent-light" : "preview-block-outdent-light")
         }
         waitForSaved()
+        // The left side of a block grip overlaps the navigation edge. A
+        // stationary tap there must still open the ordinary block menu.
+        one.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)).tap()
+        require(command("Заголовок 2"), "the block menu after a tap within the edge strip")
+        capture("preview-block-edge-menu-light")
         tapControl("back-to-notes")
         assertDocument(reversed)
         capture("preview-inline-reordered-light")

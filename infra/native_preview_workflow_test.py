@@ -202,7 +202,7 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         limits = {('ios', 'meeting'): 300, ('ios', 'context'): 240, ('ios', 'history'): 300,
                   ('ios', 'daily'): 240, ('ios', 'both'): 240, ('ios', 'photo'): 300,
                   ('ios', 'integrations'): 240, ('ios', 'library'): 240, ('ios', 'organize'): 240,
-                  ('ios', 'navigation'): 210}
+                  ('ios', 'navigation'): 210, ('ios', 'files'): 240}
         driver = (WORKFLOW.parents[2] / 'apps/native/PreviewTests.swift').read_text()
         daily = driver.split('func testDailyPreview() {', 1)[1].split('\n    }', 1)[0]
         self.assertIn('resetWorkspaceAfterTest = true', daily)
@@ -211,6 +211,8 @@ class NativePreviewWorkflowTests(unittest.TestCase):
         # xcodebuild clamps individual XCTest allowances, including cleanup.
         board = driver.split('func testBoardPreview() {', 1)[1].split('#endif', 1)[0]
         self.assertIn('executionTimeAllowance = 240', board)
+        files = driver.split('func testFilesPreview() {', 1)[1].split('#else', 1)[0]
+        self.assertIn('executionTimeAllowance = 240', files)
         navigation = driver.split('func testNavigationPreview() {', 1)[1].split('#else', 1)[0]
         self.assertIn('executionTimeAllowance = 210', navigation)
         photo = driver.split('func testPhotoPreview() throws {', 1)[1].split('#endif', 1)[0]
