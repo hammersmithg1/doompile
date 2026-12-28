@@ -567,6 +567,7 @@ export function DoompileApp(props: DoompileAppProps) {
     if (which === "daily")
       return props.renderDaily?.({
         dark,
+        underlayHeader: ios && immersive ? mobileHeader : undefined,
         onOpen: select,
         onOpenDraft: (id) => { select(id); setFresh(true); },
         onExpandedChange: setExpandedDraft,
@@ -765,7 +766,7 @@ export function DoompileApp(props: DoompileAppProps) {
         </ScrollView>
       </View>
     ) : null;
-  const mobileBar = (selected: NoteSummary) => !desktop && (ios || !props.renderHistory) && (
+  const mobileBar = (selected: NoteSummary, activity: boolean) => !desktop && (ios || !props.renderHistory) && (
     <View style={[s.editorBar, { paddingHorizontal: width < 600 ? 14 : 28 }]}>
       <IconButton
         colors={colors}
@@ -774,8 +775,8 @@ export function DoompileApp(props: DoompileAppProps) {
         testID="back-to-notes"
         onPress={goBack}
       />
-      {(selected.dailyDate || props.activityOpen) && (
-        <Text testID={selected.dailyDate ? "document-day" : "activity-title"} accessibilityRole="header" numberOfLines={props.activityOpen ? 2 : 1}
+      {(selected.dailyDate || activity) && (
+        <Text testID={selected.dailyDate ? "document-day" : "activity-title"} accessibilityRole="header" numberOfLines={activity ? 2 : 1}
           style={{ color: colors.text, flexShrink: 1, fontWeight: "600", fontSize: 16, lineHeight: 22 }}>
           {title(selected)}
         </Text>
@@ -810,7 +811,7 @@ export function DoompileApp(props: DoompileAppProps) {
             importantForAccessibility={history ? "no-hide-descendants" : "auto"}
             {...webA11y({ hidden: Boolean(history) })}
           >
-            {mobileBar(note)}
+            {mobileBar(note, active && !!props.activityOpen)}
             {noteContext(note.id)}
             <View style={s.document}>
               {props.renderEditor({
@@ -841,22 +842,31 @@ export function DoompileApp(props: DoompileAppProps) {
   // Keep the text controls, iframe and scroll view in the same React tree as a
   // browser window crosses 900 px. Only the surrounding navigation changes.
   const covered = ios && !!selected;
+  // An external search command can arrive while a note is open. Put the
+  // search above it, so cancelling always reveals the current document.
+  const searchAboveNote = covered && searchOpen;
+  const mobileHeader = !desktop && (ios || !selected || searchOpen) && (
+    <View style={s.headerWidth}>
+      <MobileNavigation
+        page={page}
+        onChange={changePage}
+        colors={colors}
+        searchOpen={showingSearch}
+        searchQuery={searchQuery}
+        onSearchOpen={openSearch}
+        onSearchClose={closeSearch}
+        onSearchChange={setSearchQuery}
+      />
+    </View>
+  );
+  const results = !desktop && showingSearch && (
+    <View testID="search-page" style={[s.searchOverlay, { backgroundColor: colors.background }]}>
+      {searchResults}
+    </View>
+  );
   const section = (
     <View style={s.page} collapsable={!ios} pointerEvents={covered ? "none" : "auto"} accessibilityElementsHidden={covered}>
-      {!desktop && !immersive && (ios || !selected || searchOpen) && (
-        <View style={s.headerWidth}>
-          <MobileNavigation
-            page={page}
-            onChange={changePage}
-            colors={colors}
-            searchOpen={showingSearch}
-            searchQuery={searchQuery}
-            onSearchOpen={openSearch}
-            onSearchClose={closeSearch}
-            onSearchChange={setSearchQuery}
-          />
-        </View>
-      )}
+      {!searchAboveNote && !immersive && mobileHeader}
       <View style={s.document}>
         {!ios && documents}
         {starting && (
@@ -865,11 +875,9 @@ export function DoompileApp(props: DoompileAppProps) {
         {(ios || !selected) && !starting && (
           <MobilePageTransition page={page} desktop={desktop} interactive={!showingSearch && !covered} renderPage={renderPage} />
         )}
-        {!desktop && showingSearch && (
+        {results && !searchAboveNote && (
           <BackLayer background={colors.background} onBack={closeSearch} covered={covered}>
-            <View testID="search-page" style={[s.searchOverlay, { backgroundColor: colors.background }]}>
-              {searchResults}
-            </View>
+            {results}
           </BackLayer>
         )}
       </View>
@@ -880,6 +888,12 @@ export function DoompileApp(props: DoompileAppProps) {
       {section}
       {documents}
       {selected && props.renderHistory?.({ dark })}
+      {searchAboveNote && (
+        <BackLayer background={colors.background} onBack={closeSearch}>
+          {mobileHeader}
+          <View style={s.document}>{results}</View>
+        </BackLayer>
+      )}
     </View>
   ) : section;
   const feedback = !!props.error && (

@@ -680,9 +680,10 @@ export function Workspace({
           setPhotoError("Не удалось добавить фото. Проверь файл и свободное место.");
         }
       }}
-      renderDaily={({ dark, desktop, active, onOpen, onOpenDraft, onExpandedChange, onTasks }) => (
+      renderDaily={({ dark, desktop, active, onOpen, onOpenDraft, onExpandedChange, onTasks, underlayHeader }) => (
         <DailyInbox
-          agentButton={!desktop && active ? <AgentButton compact control={agents} colors={appColors(dark)} /> : undefined}
+          underlayHeader={underlayHeader}
+          agentButton={!desktop && (active || Platform.OS === "ios") ? <AgentButton compact control={agents} colors={appColors(dark)} /> : undefined}
           delivery={delivery}
           onRetry={retry}
           onOpenDraft={onOpenDraft}

@@ -9,6 +9,7 @@ import {
   View,
 } from "react-native";
 import { AgentSettings, connectionState, type Manage } from "./AgentSettings";
+import { BackLayer } from "./BackLayer";
 import { Selection, ThreadRow, Timeline } from "./AgentTimeline";
 import { AgentPalette, Button, Field, Heading, Hint, Line, Section, s, usePalette } from "./AgentUI";
 import {
@@ -366,6 +367,7 @@ function Panel({ agents, notes, openNote }: Host) {
   }, []);
   const returnTo = useRef<Page | undefined>(undefined);
   const go = (next: Page) => {
+    if (Platform.OS === "ios" && page.page !== next.page) Keyboard.dismiss();
     if (next.page === "settings" && (page.page === "new" || page.page === "support")) returnTo.current = page;
     if (next.page === "threads") returnTo.current = undefined;
     setError("");
@@ -387,14 +389,15 @@ function Panel({ agents, notes, openNote }: Host) {
     }
     if (next.page !== "chat") agents.setAnchor(next.page === "new" && !next.preview ? initial.source : undefined);
   };
+  const previous: Page | undefined =
+    page.page === "threads" ? undefined
+    : page.page === "settings" && returnTo.current ? returnTo.current
+    : ["profile", "global", "connect", "mcp"].includes(page.page) ? { page: "settings" }
+    : { page: "threads" };
   const back = () => {
-    if (page.page === "settings" && returnTo.current) {
-      go(returnTo.current);
-      returnTo.current = undefined;
-      return;
-    }
-    if (["profile", "global", "connect", "mcp"].includes(page.page)) go({ page: "settings" });
-    else go({ page: "threads" });
+    if (!previous) return agents.close();
+    go(previous);
+    if (page.page === "settings") returnTo.current = undefined;
   };
   const load = useCallback(async () => {
     const seq = ++current.current;
@@ -455,387 +458,397 @@ function Panel({ agents, notes, openNote }: Host) {
     go({ page: "new", preview });
   };
   const view = data ?? empty;
-  const thread = selected && view.threads.find((t) => t.id === selected);
-  const profile = thread && view.profiles.find((p) => p.id === thread.profile);
-  const support = page.page === "support";
-  const preview = page.page === "new" && page.preview;
-  const profiles = view.profiles.filter(
-    (p) =>
-      p.channel === (support ? "support" : "agent") &&
-      visible(p) &&
-      (!preview || !p.once) &&
-      (!p.once || !view.usedProfiles?.includes(p.id)),
-  );
-  const agent = profiles.find((p) => p.id === profileId) ?? profiles[0];
-  const ready = view.runtimes.filter((r) => r.status === "ready");
-  const session =
-    agent?.runtime || (runtimeId === "queue" ? null : runtimeId || (ready.length === 1 ? ready[0].id : null));
-  const account = view.runtimes.find((r) => r.id === session);
-  const devices = view.devices.filter((d) =>
-    agent?.devices.some((g) => g.device === d.id && d.actions.some((a) => g.actions[a] !== "deny")),
-  );
-  const device = devices.find((d) => d.id === (deviceId || agents.device));
-  const running = !!thread && inProgress(thread.status);
-  const canReply =
-    thread &&
-    thread.channel !== "mcp" &&
-    !running &&
-    thread.status !== "stopped" &&
-    profile &&
-    !profile.once &&
-    profile.version === thread.version &&
-    visible(profile);
-  const canStart = support ? !session || account?.status === "ready" : !!agent && account?.status === "ready";
-  const input = (continued: boolean) => {
-    const value = continued ? reply : message;
-    return (
-      <Composer
-        value={value}
-        change={(v) => {
-          (continued ? setReply : setMessage)(v);
-          renew(uuid());
-        }}
-        busy={busy}
-        disabled={!agents.online || (!continued && !canStart)}
-        placeholder={
-          continued
-            ? "Продолжить диалог"
-            : preview
-              ? "Введи пример поручения"
-              : support
-                ? "Что произошло и чего ты ожидал?"
-                : "Что сделать?"
-        }
-        send={() =>
-          run(async () => {
-            const source =
-              !continued && !support && !preview && initial.source
-                ? await agents.prepare(initial.source)
-                : undefined;
-            const task = await agents.send<AgentThread>("send", {
-              requestId,
-              text: value.trim(),
-              ...(continued
-                ? { thread: selected }
-                : {
-                    profile: agent?.id,
-                    version: agent?.version,
-                    source,
-                    device: support || preview ? undefined : device?.id,
-                    preview: preview || undefined,
-                    runtime: session || undefined,
-                    support,
-                    diagnostic: support && attach ? info : undefined,
-                  }),
-            });
-            if (!continued) setMessage("");
-            setReply("");
-            renew(uuid());
-            Keyboard.dismiss();
-            agents.wake();
-            if (selected === task.id) await load();
-            else go({ page: "chat", id: task.id });
-          })
-        }
-      />
+  // Keep the immediate return destination mounted during interactive dismissal.
+  // Both layers share the one request, draft and action state above.
+  const renderPage = (page: Page) => {
+    const thread = page.page === "chat" && view.threads.find((t) => t.id === page.id);
+    const profile = thread && view.profiles.find((p) => p.id === thread.profile);
+    const support = page.page === "support";
+    const preview = page.page === "new" && page.preview;
+    const profiles = view.profiles.filter(
+      (p) =>
+        p.channel === (support ? "support" : "agent") &&
+        visible(p) &&
+        (!preview || !p.once) &&
+        (!p.once || !view.usedProfiles?.includes(p.id)),
     );
-  };
-  const busyLoading = agents.online && !data && !unavailable;
-  const errorLabel = error || (unavailable ? "Нет связи с сервером агентов." : "");
-  const records = [...view.threads, ...previousThreads.filter((t) => !view.threads.some((r) => r.id === t.id))];
-  const history = previousEvents.filter((e) => e.id < (view.events[0]?.id ?? Infinity)).concat(view.events);
-  // The native root already follows the keyboard. A second inset here moves
-  // the composer twice when focus transfers from the editor to the panel.
-  return (
-    <View
-      testID="agent-panel"
-      style={[s.fill, { backgroundColor: c.background, borderLeftWidth: desktop ? 1 : 0, borderColor: c.line }]}
-    >
-      <View
-        style={[
-          s.inline,
-          { minHeight: desktop ? 49 : 56, paddingHorizontal: 10, borderBottomWidth: 1, borderColor: c.line },
-        ]}
-      >
-        {page.page !== "threads" && (
-          <IconButton name="arrow-left" label="Назад к агентам" colors={c} testID="agent-back" onPress={back} />
-        )}
-        <Text
-          accessibilityRole="header"
-          numberOfLines={1}
-          style={{
-            flex: 1,
-            paddingLeft: page.page === "threads" ? 7 : 0,
-            color: c.text,
-            fontWeight: "600",
-            fontSize: desktop ? 16 : 18,
+    const agent = profiles.find((p) => p.id === profileId) ?? profiles[0];
+    const ready = view.runtimes.filter((r) => r.status === "ready");
+    const session =
+      agent?.runtime || (runtimeId === "queue" ? null : runtimeId || (ready.length === 1 ? ready[0].id : null));
+    const account = view.runtimes.find((r) => r.id === session);
+    const devices = view.devices.filter((d) =>
+      agent?.devices.some((g) => g.device === d.id && d.actions.some((a) => g.actions[a] !== "deny")),
+    );
+    const device = devices.find((d) => d.id === (deviceId || agents.device));
+    const running = !!thread && inProgress(thread.status);
+    const canReply =
+      thread &&
+      thread.channel !== "mcp" &&
+      !running &&
+      thread.status !== "stopped" &&
+      profile &&
+      !profile.once &&
+      profile.version === thread.version &&
+      visible(profile);
+    const canStart = support ? !session || account?.status === "ready" : !!agent && account?.status === "ready";
+    const input = (continued: boolean) => {
+      const value = continued ? reply : message;
+      return (
+        <Composer
+          value={value}
+          change={(v) => {
+            (continued ? setReply : setMessage)(v);
+            renew(uuid());
           }}
-        >
-          {thread ? thread.title : preview ? "Проверка инструкций" : titles[page.page]}
-        </Text>
-        {page.page === "threads" && (
-          <IconButton
-            name="settings2"
-            label="Настройки агентов"
-            colors={c}
-            onPress={() => go({ page: "settings" })}
-            testID="agent-settings"
-          />
-        )}
-        <IconButton name="x" label="Закрыть агентов" colors={c} onPress={agents.close} testID="agent-close" />
-      </View>
-      {!!errorLabel && (
-        <View style={[s.inline, { padding: 11, backgroundColor: c.urgent }]}>
-          <View style={s.fill}>
-            <Hint alert>{errorLabel}</Hint>
-          </View>
-          <Button
-            quiet
-            label={unavailable ? "Повторить" : "Закрыть"}
-            press={() => {
-              setError("");
-              if (unavailable) void load();
-            }}
-          />
-        </View>
-      )}
-      {!agents.online && (
-        <View style={{ padding: 15, backgroundColor: c.tool }}>
-          <Hint>Для отправки поручений и изменения настроек нужен вход в Doompile.</Hint>
-        </View>
-      )}
-      {busyLoading ? (
-        <ActivityIndicator style={s.fill} color={c.accent} />
-      ) : page.page === "threads" ? (
-        <ThreadList
-          data={{ ...view, threads: records, moreThreads: view.moreThreads && older }}
-          criteria={criteria}
-          update={updateList}
-          open={go}
-          start={() => start()}
-          more={() =>
+          busy={busy}
+          disabled={!agents.online || (!continued && !canStart)}
+          placeholder={
+            continued
+              ? "Продолжить диалог"
+              : preview
+                ? "Введи пример поручения"
+                : support
+                  ? "Что произошло и чего ты ожидал?"
+                  : "Что сделать?"
+          }
+          send={() =>
             run(async () => {
-              const seq = current.current;
-              const batch = await agents.send<AgentThread[]>("threads", {
-                offset: records.length,
-                list: criteria,
+              const source =
+                !continued && !support && !preview && initial.source
+                  ? await agents.prepare(initial.source)
+                  : undefined;
+              const task = await agents.send<AgentThread>("send", {
+                requestId,
+                text: value.trim(),
+                ...(continued
+                  ? { thread: selected }
+                  : {
+                      profile: agent?.id,
+                      version: agent?.version,
+                      source,
+                      device: support || preview ? undefined : device?.id,
+                      preview: preview || undefined,
+                      runtime: session || undefined,
+                      support,
+                      diagnostic: support && attach ? info : undefined,
+                    }),
               });
-              if (seq !== current.current) return;
-              extend([...previousThreads, ...batch.filter((t) => !records.some((r) => r.id === t.id))]);
-              hasOlder(batch.length === 60);
+              if (!continued) setMessage("");
+              setReply("");
+              renew(uuid());
+              Keyboard.dismiss();
+              agents.wake();
+              if (selected === task.id) await load();
+              else go({ page: "chat", id: task.id });
             })
           }
         />
-      ) : page.page === "chat" ? (
-        thread && selected === view.selected ? (
-          <>
-            <Timeline
-              key={thread.id}
-              thread={thread}
-              account={view.runtimes.find((r) => r.id === thread.runtime)}
-              ticket={view.tickets.find((t) => t.id === thread.ticket)}
-              notes={notes}
-              open={openNote}
-              log={history}
-              busy={busy}
-              stop={() => action("stop", thread.id)}
-              decide={(id, accept) => action("decision", { id, accept })}
-              undo={(id) => action("undo", id)}
-              more={view.moreEvents && earlier}
-              older={() =>
-                run(async () => {
-                  const items = await agents.send<AgentEvent[]>("older", {
-                    id: thread.id,
-                    before: history[0]?.id,
-                  });
-                  more([...items, ...previousEvents]);
-                  hasEarlier(items.length === 60);
-                })
-              }
+      );
+    };
+    const busyLoading = agents.online && !data && !unavailable;
+    const errorLabel = error || (unavailable ? "Нет связи с сервером агентов." : "");
+    const records = [...view.threads, ...previousThreads.filter((t) => !view.threads.some((r) => r.id === t.id))];
+    const history = previousEvents.filter((e) => e.id < (view.events[0]?.id ?? Infinity)).concat(view.events);
+    // The native root already follows the keyboard. A second inset here moves
+    // the composer twice when focus transfers from the editor to the panel.
+    return (
+      <View
+        testID="agent-panel"
+        style={[s.fill, { backgroundColor: c.background, borderLeftWidth: desktop ? 1 : 0, borderColor: c.line }]}
+      >
+        <View
+          style={[
+            s.inline,
+            { minHeight: desktop ? 49 : 56, paddingHorizontal: 10, borderBottomWidth: 1, borderColor: c.line },
+          ]}
+        >
+          {page.page !== "threads" && (
+            <IconButton name="arrow-left" label="Назад к агентам" colors={c} testID="agent-back" onPress={back} />
+          )}
+          <Text
+            accessibilityRole="header"
+            numberOfLines={1}
+            style={{
+              flex: 1,
+              paddingLeft: page.page === "threads" ? 7 : 0,
+              color: c.text,
+              fontWeight: "600",
+              fontSize: desktop ? 16 : 18,
+            }}
+          >
+            {thread ? thread.title : preview ? "Проверка инструкций" : titles[page.page]}
+          </Text>
+          {page.page === "threads" && (
+            <IconButton
+              name="settings2"
+              label="Настройки агентов"
+              colors={c}
+              onPress={() => go({ page: "settings" })}
+              testID="agent-settings"
             />
-            {canReply
-              ? input(true)
-              : !running &&
-                thread.channel !== "mcp" && (
-                  <View style={s.inset}>
-                    <Button label="Новое поручение" icon="plus" press={() => start()} />
-                  </View>
-                )}
-          </>
-        ) : (
+          )}
+          <IconButton name="x" label="Закрыть агентов" colors={c} onPress={agents.close} testID="agent-close" />
+        </View>
+        {!!errorLabel && (
+          <View style={[s.inline, { padding: 11, backgroundColor: c.urgent }]}>
+            <View style={s.fill}>
+              <Hint alert>{errorLabel}</Hint>
+            </View>
+            <Button
+              quiet
+              label={unavailable ? "Повторить" : "Закрыть"}
+              press={() => {
+                setError("");
+                if (unavailable) void load();
+              }}
+            />
+          </View>
+        )}
+        {!agents.online && (
+          <View style={{ padding: 15, backgroundColor: c.tool }}>
+            <Hint>Для отправки поручений и изменения настроек нужен вход в Doompile.</Hint>
+          </View>
+        )}
+        {busyLoading ? (
           <ActivityIndicator style={s.fill} color={c.accent} />
-        )
-      ) : page.page === "new" || page.page === "support" ? (
-        <>
-          <ScrollView style={s.fill} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
-            {preview && (
-              <Hint>
-                В этом диалоге агент получает твой пример и сохранённые инструкции. Заметки, сервисы и управление
-                устройствами отключены.
-              </Hint>
-            )}
-            {!support && !preview && initial.source && (
-              <>
-                <Selection source={initial.source} notes={notes} />
-                <View style={s.wrap}>
-                  {["Делай", "Перепиши короче", "Выдели задачи"].map((v) => (
-                    <Button key={v} label={v} press={() => setMessage(v)} />
-                  ))}
-                </View>
-              </>
-            )}
-            {support && (
-              <>
-                <Hint>
-                  Обращение получит закрытая очередь исправлений Doompile. Не указывай пароли и личные данные. За
-                  статусом можно следить в диалоге.
-                </Hint>
-                <Section>
-                  <Line
-                    label="Приложить диагностику"
-                    icon="monitor"
-                    selected={attach}
-                    testID="agent-diagnostic"
-                    press={() => include(!attach)}
-                    detail={
-                      attach
-                        ? "Версия, устройство и синхронизация. Без текста заметок."
-                        : "Только текст обращения"
-                    }
-                    last
-                  />
-                  {attach && info && (
-                    <View style={[s.inset, { paddingTop: 0 }]}>
-                      <Hint selectable>{diagnosticSummary(info)}</Hint>
-                      {!!info.recent.length && (
-                        <Button
-                          quiet
-                          label={inspect ? "Свернуть события" : "Проверить события · " + info.recent.length}
-                          testID="agent-check-events"
-                          press={() => inspectInfo(!inspect)}
-                        />
-                      )}
-                      {inspect &&
-                        info.recent.map((event, i) => (
-                          <Hint key={i}>{event.secondsAgo + " с назад · " + diagnosticLabels[event.name]}</Hint>
-                        ))}
+        ) : page.page === "threads" ? (
+          <ThreadList
+            data={{ ...view, threads: records, moreThreads: view.moreThreads && older }}
+            criteria={criteria}
+            update={updateList}
+            open={go}
+            start={() => start()}
+            more={() =>
+              run(async () => {
+                const seq = current.current;
+                const batch = await agents.send<AgentThread[]>("threads", {
+                  offset: records.length,
+                  list: criteria,
+                });
+                if (seq !== current.current) return;
+                extend([...previousThreads, ...batch.filter((t) => !records.some((r) => r.id === t.id))]);
+                hasOlder(batch.length === 60);
+              })
+            }
+          />
+        ) : page.page === "chat" ? (
+          thread && selected === view.selected ? (
+            <>
+              <Timeline
+                key={thread.id}
+                thread={thread}
+                account={view.runtimes.find((r) => r.id === thread.runtime)}
+                ticket={view.tickets.find((t) => t.id === thread.ticket)}
+                notes={notes}
+                open={openNote}
+                log={history}
+                busy={busy}
+                stop={() => action("stop", thread.id)}
+                decide={(id, accept) => action("decision", { id, accept })}
+                undo={(id) => action("undo", id)}
+                more={view.moreEvents && earlier}
+                older={() =>
+                  run(async () => {
+                    const items = await agents.send<AgentEvent[]>("older", {
+                      id: thread.id,
+                      before: history[0]?.id,
+                    });
+                    more([...items, ...previousEvents]);
+                    hasEarlier(items.length === 60);
+                  })
+                }
+              />
+              {canReply
+                ? input(true)
+                : !running &&
+                  thread.channel !== "mcp" && (
+                    <View style={s.inset}>
+                      <Button label="Новое поручение" icon="plus" press={() => start()} />
                     </View>
                   )}
-                </Section>
-              </>
-            )}
-            {!!profiles.length && (
-              <Section title="Кому поручить">
-                {profiles.map((p, i) => (
-                  <Line
-                    key={p.id}
-                    icon="users"
-                    label={p.name}
-                    selected={p === agent}
-                    last={i === profiles.length - 1}
-                    detail={
-                      preview
-                        ? "Только ответ на пример"
-                        : support
-                          ? p.runtime
-                            ? "С разбором Codex"
-                            : "Выбрать способ разбора"
-                          : p.rules.length
-                            ? "Правил доступа · " + p.rules.length
-                            : "Без доступа к библиотеке"
-                    }
-                    press={() => {
-                      choose(p.id);
-                      connect("");
-                      selectDevice("");
-                    }}
-                  />
-                ))}
-              </Section>
-            )}
-            {!support && !agent && (
-              <Section plain title="Первое поручение">
+            </>
+          ) : (
+            <ActivityIndicator style={s.fill} color={c.accent} />
+          )
+        ) : page.page === "new" || page.page === "support" ? (
+          <>
+            <ScrollView style={s.fill} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
+              {preview && (
                 <Hint>
-                  Подключи аккаунт ChatGPT и создай профиль помощника. Для работы с выделением можно оставить
-                  библиотеку закрытой.
+                  В этом диалоге агент получает твой пример и сохранённые инструкции. Заметки, сервисы и управление
+                  устройствами отключены.
                 </Hint>
-              </Section>
-            )}
-            {!!view.runtimes.length && (
-              <Section title={support ? "Разбор обращения в Codex" : "Подключение"}>
-                {support && !agent?.runtime && (
-                  <Line label="Только очередь исправлений" selected={!session} press={() => connect("queue")} />
-                )}
-                {view.runtimes
-                  .filter((r) => !agent?.runtime || agent.runtime === r.id)
-                  .map((r) => (
+              )}
+              {!support && !preview && initial.source && (
+                <>
+                  <Selection source={initial.source} notes={notes} />
+                  <View style={s.wrap}>
+                    {["Делай", "Перепиши короче", "Выдели задачи"].map((v) => (
+                      <Button key={v} label={v} press={() => setMessage(v)} />
+                    ))}
+                  </View>
+                </>
+              )}
+              {support && (
+                <>
+                  <Hint>
+                    Обращение получит закрытая очередь исправлений Doompile. Не указывай пароли и личные данные. За
+                    статусом можно следить в диалоге.
+                  </Hint>
+                  <Section>
                     <Line
-                      label={r.name}
-                      key={r.id}
-                      icon="user"
-                      selected={r.id === session}
-                      detail={connectionState(r)}
-                      press={() => connect(r.id)}
+                      label="Приложить диагностику"
+                      icon="monitor"
+                      selected={attach}
+                      testID="agent-diagnostic"
+                      press={() => include(!attach)}
+                      detail={
+                        attach
+                          ? "Версия, устройство и синхронизация. Без текста заметок."
+                          : "Только текст обращения"
+                      }
+                      last
+                    />
+                    {attach && info && (
+                      <View style={[s.inset, { paddingTop: 0 }]}>
+                        <Hint selectable>{diagnosticSummary(info)}</Hint>
+                        {!!info.recent.length && (
+                          <Button
+                            quiet
+                            label={inspect ? "Свернуть события" : "Проверить события · " + info.recent.length}
+                            testID="agent-check-events"
+                            press={() => inspectInfo(!inspect)}
+                          />
+                        )}
+                        {inspect &&
+                          info.recent.map((event, i) => (
+                            <Hint key={i}>{event.secondsAgo + " с назад · " + diagnosticLabels[event.name]}</Hint>
+                          ))}
+                      </View>
+                    )}
+                  </Section>
+                </>
+              )}
+              {!!profiles.length && (
+                <Section title="Кому поручить">
+                  {profiles.map((p, i) => (
+                    <Line
+                      key={p.id}
+                      icon="users"
+                      label={p.name}
+                      selected={p === agent}
+                      last={i === profiles.length - 1}
+                      detail={
+                        preview
+                          ? "Только ответ на пример"
+                          : support
+                            ? p.runtime
+                              ? "С разбором Codex"
+                              : "Выбрать способ разбора"
+                            : p.rules.length
+                              ? "Правил доступа · " + p.rules.length
+                              : "Без доступа к библиотеке"
+                      }
+                      press={() => {
+                        choose(p.id);
+                        connect("");
+                        selectDevice("");
+                      }}
                     />
                   ))}
-              </Section>
-            )}
-            {!preview && !!devices.length && (
-              <Section title="Управлять устройством">
-                <Line label="Без управления" selected={!device} press={() => selectDevice("none")} />
-                {devices.map((d) => (
-                  <Line
-                    key={d.id}
-                    icon="monitor"
-                    label={d.name + (d.id === agents.device ? " · это устройство" : "")}
-                    selected={d === device}
-                    detail={Date.now() - d.seen > 120000 ? "Давно не в сети" : undefined}
-                    press={() => selectDevice(d.id)}
-                  />
-                ))}
-              </Section>
-            )}
-            {!preview && !!agent?.services.some((g) => g.mode !== "deny") && (
-              <Hint>
-                {"Разрешённые сервисы · " +
-                  agent.services
-                    .filter((g) => g.mode !== "deny")
-                    .map((g) => account?.services.find((r) => r.id === g.name)?.name ?? g.name)
-                    .join(", ")}
-              </Hint>
-            )}
-            <View style={s.inline}>
-              <Button
-                icon="settings2"
-                label="Настроить агентов"
-                press={() => go({ page: "settings" })}
-                disabled={!agents.online}
-                testID="agent-setup"
-              />
-            </View>
+                </Section>
+              )}
+              {!support && !agent && (
+                <Section plain title="Первое поручение">
+                  <Hint>
+                    Подключи аккаунт ChatGPT и создай профиль помощника. Для работы с выделением можно оставить
+                    библиотеку закрытой.
+                  </Hint>
+                </Section>
+              )}
+              {!!view.runtimes.length && (
+                <Section title={support ? "Разбор обращения в Codex" : "Подключение"}>
+                  {support && !agent?.runtime && (
+                    <Line label="Только очередь исправлений" selected={!session} press={() => connect("queue")} />
+                  )}
+                  {view.runtimes
+                    .filter((r) => !agent?.runtime || agent.runtime === r.id)
+                    .map((r) => (
+                      <Line
+                        label={r.name}
+                        key={r.id}
+                        icon="user"
+                        selected={r.id === session}
+                        detail={connectionState(r)}
+                        press={() => connect(r.id)}
+                      />
+                    ))}
+                </Section>
+              )}
+              {!preview && !!devices.length && (
+                <Section title="Управлять устройством">
+                  <Line label="Без управления" selected={!device} press={() => selectDevice("none")} />
+                  {devices.map((d) => (
+                    <Line
+                      key={d.id}
+                      icon="monitor"
+                      label={d.name + (d.id === agents.device ? " · это устройство" : "")}
+                      selected={d === device}
+                      detail={Date.now() - d.seen > 120000 ? "Давно не в сети" : undefined}
+                      press={() => selectDevice(d.id)}
+                    />
+                  ))}
+                </Section>
+              )}
+              {!preview && !!agent?.services.some((g) => g.mode !== "deny") && (
+                <Hint>
+                  {"Разрешённые сервисы · " +
+                    agent.services
+                      .filter((g) => g.mode !== "deny")
+                      .map((g) => account?.services.find((r) => r.id === g.name)?.name ?? g.name)
+                      .join(", ")}
+                </Hint>
+              )}
+              <View style={s.inline}>
+                <Button
+                  icon="settings2"
+                  label="Настроить агентов"
+                  press={() => go({ page: "settings" })}
+                  disabled={!agents.online}
+                  testID="agent-setup"
+                />
+              </View>
+            </ScrollView>
+            {input(false)}
+          </>
+        ) : (
+          <ScrollView
+            key={page.page}
+            style={s.fill}
+            contentContainerStyle={s.body}
+            keyboardShouldPersistTaps="handled"
+          >
+            <AgentSettings
+              agents={agents}
+              data={view}
+              notes={notes}
+              state={page}
+              open={go}
+              run={run}
+              refresh={load}
+              busy={busy}
+              start={start}
+            />
           </ScrollView>
-          {input(false)}
-        </>
-      ) : (
-        <ScrollView
-          key={page.page}
-          style={s.fill}
-          contentContainerStyle={s.body}
-          keyboardShouldPersistTaps="handled"
-        >
-          <AgentSettings
-            agents={agents}
-            data={view}
-            notes={notes}
-            state={page}
-            open={go}
-            run={run}
-            refresh={load}
-            busy={busy}
-            start={start}
-          />
-        </ScrollView>
-      )}
-    </View>
-  );
+        )}
+      </View>
+    );
+  };
+  if (Platform.OS !== "ios") return renderPage(page);
+  return (previous ? [previous, page] : [page]).map((route) => (
+    <BackLayer key={route.page} covered={route !== page} disabled={busy} background={c.background} onBack={back}>
+      {renderPage(route)}
+    </BackLayer>
+  ));
 }

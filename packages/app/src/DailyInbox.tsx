@@ -1202,6 +1202,7 @@ function Day({
 }
 
 type DailyInboxProps = {
+  underlayHeader?: ReactNode;
   agentButton?: ReactNode;
   delivery?: DeliveryContext;
   onRetry?: () => void;
@@ -2222,7 +2223,7 @@ export function DailyInbox(props: DailyInboxProps) {
           expanded={calendarOpen}
           setExpanded={setCalendarOpen}
           date={date}
-          active={active}
+          active={active && !expanded}
           onSelect={select}
           colors={colors}
           marked={marked}
@@ -2407,6 +2408,7 @@ export function DailyInbox(props: DailyInboxProps) {
       props,
       date,
       calendarRequest,
+      expanded,
       calendarOpen,
       days,
       session.taskDrafts,
@@ -2889,7 +2891,16 @@ export function DailyInbox(props: DailyInboxProps) {
       )}
     </View>
   );
-  return Platform.OS === "ios" ? <>{inbox}{fullDraft}</> : inbox;
+  if (Platform.OS !== "ios") return inbox;
+  return (
+    <>
+      {fullDraft && props.underlayHeader && (
+        <View pointerEvents="none" accessibilityElementsHidden>{props.underlayHeader}</View>
+      )}
+      {inbox}
+      {fullDraft}
+    </>
+  );
 }
 const s = StyleSheet.create({
   root: {

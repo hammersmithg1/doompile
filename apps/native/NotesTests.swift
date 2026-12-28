@@ -1005,7 +1005,7 @@ final class NotesTests: XCTestCase {
         capture("agentic-search-dark")
         control("agentic-search-provider-claude").tap()
         waitForInteraction(control("agentic-search-back"))
-        control("agentic-search-back").tap()
+        swipeFromLeftEdge()
         let selectedClaude = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             searchSettings.exists && searchSettings.label.contains("Claude")
         }, object: nil)
@@ -1073,6 +1073,14 @@ final class NotesTests: XCTestCase {
         capture("daily-full-note-toolbar-dark")
     }
 
+#if os(iOS)
+    private func swipeFromLeftEdge() {
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.006, dy: 0.38))
+        let destination = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.38))
+        edge.press(forDuration: 0.05, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.2)
+    }
+#endif
+
     func testNotesTreeAndFavorites() {
         let parentTitle = "Проект нового интерфейса"
         let childTitle = "Идеи и исследования"
@@ -1095,9 +1103,7 @@ final class NotesTests: XCTestCase {
 #if os(iOS)
         // The child's edge return must reveal its originating note before
         // the ordinary Back button can return to the tree.
-        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.006, dy: 0.38))
-        let destination = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.38))
-        edge.press(forDuration: 0.05, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.2)
+        swipeFromLeftEdge()
         assertBodyEquals(parentTitle)
 #endif
         returnToPage("notes")

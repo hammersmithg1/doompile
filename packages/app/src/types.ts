@@ -66,6 +66,7 @@ export interface DoompileAppProps {
     metadata: { parentId?: string | null; favorite?: boolean },
   ) => void;
   renderDaily?: (props: {
+    underlayHeader?: ReactNode;
     onTasks: () => void;
     onOpenDraft: (id: string) => void;
     onExpandedChange: (expanded: boolean) => void;

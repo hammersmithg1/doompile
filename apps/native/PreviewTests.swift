@@ -5387,13 +5387,24 @@ final class PreviewTests: XCTestCase {
         settings.tap()
         require(control("agent-accounts"), "Codex connections")
         capture("preview-agents-settings-light")
+#if os(iOS)
+        swipeBack()
+#else
         control("agent-back").tap()
+#endif
         let report = control("agent-complaint")
         require(report, "private feedback")
         report.tap()
         require(control("agent-diagnostic"), "telemetry selection")
         capture("preview-agents-report-light")
+#if os(iOS)
+        swipeBack()
+        require(control("agent-settings"), "the agent list after leaving the report")
+        swipeBack()
+        require(control("daily-composer"), "the Inbox beneath the agent panel")
+#else
         control("agent-close").tap()
+#endif
         app.terminate()
 
         launch(dark: true, awaitDailyEditor: false)
