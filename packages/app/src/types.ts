@@ -77,7 +77,7 @@ export interface DoompileAppProps {
   }) => ReactNode;
   renderTasks?: (props: { dark: boolean; active: boolean; onOpen: (id: string) => void }) => ReactNode;
   renderSearch?: (props: { dark: boolean; query: string; browse?: boolean; commands?: NoteCommands; onOpen: (id: string) => void; onCreate?: () => void }) => ReactNode;
-  renderNoteContext?: (props: { noteId: string; dark: boolean; onOpen: (id: string) => void; onDay: (date: string) => void }) => ReactNode;
+  renderNoteContext?: (props: { noteId: string; dark: boolean; onOpen: (id: string) => void; onDay: (date: string) => void; copy: (id: string) => void }) => ReactNode;
   renderOverlay?: (props: { dark: boolean }) => ReactNode;
   renderFiles?: (props: { dark: boolean; active: boolean }) => ReactNode;
   renderLogin?: (props: { dark: boolean }) => ReactNode;

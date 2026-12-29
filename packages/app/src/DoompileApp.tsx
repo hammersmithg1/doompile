@@ -541,6 +541,7 @@ export function DoompileApp(props: DoompileAppProps) {
       ? props.renderNoteContext?.({
           noteId,
           dark,
+          copy,
           onOpen: select,
           onDay: (date) => {
             props.onDay?.(date);
@@ -635,6 +636,10 @@ export function DoompileApp(props: DoompileAppProps) {
         </Pressable>
       )}
       {!desktop && agents && <AgentButton control={agents} colors={colors} compact />}
+      {selected.person && props.onPerson && (
+        <IconButton name="user" label="Карточка человека" colors={colors} compact={desktop} testID="person-card"
+          onPress={() => { Keyboard.dismiss(); setMenu(false); props.onPerson?.(selected.id); }} />
+      )}
       {!selected.dailyDate && (
         <IconButton name="pin" label={selected.favorite ? "Открепить" : "Закрепить"} colors={colors}
           active={selected.favorite} iconColor={selected.favorite ? colors.accent : colors.muted}

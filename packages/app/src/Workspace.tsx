@@ -107,7 +107,8 @@ export function Workspace({
 }) {
   const state = useSyncExternalStore(repository.subscribe, repository.getSnapshot, repository.getSnapshot);
   const agents = useAgents(repository, recordingEnvironment, state);
-  const [selectedId, setSelectedId] = useState<string | null>(initialNoteId ?? null);
+  const [requestedId, setSelectedId] = useState<string | null>(initialNoteId ?? null);
+  const selectedId = requestedId && repository.resolvePersonId(requestedId);
   const [link, setLink] = useState<NoteTarget | null>(null);
   const [destination, setDestination] = useState<{ noteId: string; key: string; path: number[] } | null>(
     null,
@@ -430,16 +431,26 @@ export function Workspace({
     if (initialNoteId) setSelectedId(initialNoteId);
   }, [initialNoteId]);
   useEffect(() => {
+    if (selectedId && requestedId !== selectedId) setSelectedId(selectedId);
+  }, [requestedId, selectedId]);
+  useEffect(() => {
     if (!link || !state.ready) return;
-    // The local cache may be empty when a Calendar link launches the app.
-    if (!state.notes.some(note => note.id === link.id)) {
-      if (state.status === "saved" || state.status === "offline" || state.error) setLink(null);
-      return;
+    // A cold cache reports "saved" before the first pull. Give a private
+    // link one network sync to deliver both a redirect and its target.
+    const target = repository.resolvePersonId(link.id);
+    if (!state.notes.some(note => note.id === target)) {
+      let stale = false;
+      void repository.sync().then(() => {
+        if (stale) return;
+        const id = repository.resolvePersonId(link.id);
+        if (!repository.getSnapshot().notes.some(note => note.id === id)) setLink(null);
+      });
+      return () => { stale = true; };
     }
     setSearchOpen(false);
-    openSource(setSelectedId)(link.id, link.meeting ? { meetingId: link.meeting } : undefined);
+    openSource(setSelectedId)(target, link.meeting ? { meetingId: link.meeting } : undefined);
     setLink(null);
-  }, [link, state]);
+  }, [link, state.ready, state.notes, repository]);
   useEffect(() => {
     setHistoryOpen(false);
     setShare(undefined);
@@ -596,12 +607,12 @@ export function Workspace({
       )}
       renderNoteContext={
         selected
-          ? ({ noteId, dark, onOpen, onDay }) => {
+          ? ({ noteId, dark, onOpen, onDay, copy }) => {
               const selected = state.notes.find(note => note.id === noteId);
               if (!selected) return null;
               const selectedTask = isTaskNote(selected) && index.tasks.find(task => task.pageId === noteId);
               return <>
-              {personId === selected.id && <PersonSheet key={selected.id} note={selected}
+              {personId === selected.id && <PersonSheet key={selected.id} note={selected} origin={mentionOrigin} copy={copy}
                 edit={field => { setPersonId(undefined); setAdding({ id: selected.id, type: "property", field }); }}
                 colors={appColors(dark)} close={() => setPersonId(undefined)} />}
               {mention?.noteId === selected.id && <PickAndSave key={mention.id} title="Упомянуть человека"

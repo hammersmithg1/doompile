@@ -4,8 +4,8 @@ import { newNote, uuid, type Note } from "./model";
 import { noteProperties, propertyNameKey, propertyNameLimit, sameProperty, type NoteProperty } from "./properties";
 import { inTrash } from "./trash";
 
-/** Only a note ID and an explicitly chosen name cross the repository boundary.
- * iOS identifiers and unapplied search results stay in the local directory. */
+/** Only a note ID and a name cross the repository boundary. Contact IDs,
+ * phone numbers and emails from the directory stay on the device. */
 export type PersonTarget = { id: string; create?: string };
 export type Assignment = { before: NoteProperty | null; target: PersonTarget | null };
 export const isPerson = (note?: Note): note is Note & { content: { attrs: { person: true } } } =>
@@ -28,9 +28,33 @@ export function personDraft(target: PersonTarget, existing?: Note): Note | null 
   return { ...existing, content: { ...existing.content, attrs: { ...existing.content.attrs, person: true } } };
 }
 
+/** Only a plain, automatically managed heading may follow an address-book
+ * rename. A personal title, a merge, an unmark or a deletion always wins. */
+export function contactDraft(id: string, value: string, existing?: Note): Note | null {
+  const name = value.replace(/[\u0000-\u001f\s]+/g, " ").trim().slice(0, 500).replace(/[\ud800-\udbff]$/, "").trim();
+  if (!name) return null;
+  if (!existing) {
+    const note = personDraft({ id, create: name });
+    if (note) note.content.attrs = { ...note.content.attrs, importKey: id, contactTitle: true };
+    return note;
+  }
+  if (!isPerson(existing) || existing.title === name || existing.content.attrs.importKey !== id ||
+      existing.content.attrs.contactTitle !== true) return null;
+  const [heading, ...body] = existing.content.content ?? [];
+  const text = heading?.content?.[0];
+  if (heading?.type !== "heading" || heading.content?.length !== 1 || text?.type !== "text" ||
+      text.marks?.length || text.text !== existing.title) return null;
+  return { ...existing, title: name, content: { ...existing.content,
+    content: [{ ...heading, content: [{ ...text, text: name }] }, ...body] } };
+}
+
 export function personAliases(note: Note) {
   return isPerson(note) ? noteProperties(note)
     .flatMap(field => field.kind === "text" && field.value ? [field.value] : []) : [];
+}
+const names = typeof Intl.Collator === "function" ? new Intl.Collator("ru", { sensitivity: "base" }) : undefined;
+export function comparePeople(a: Note, b: Note) {
+  return (names?.compare(a.title, b.title) ?? a.title.localeCompare(b.title)) || a.id.localeCompare(b.id);
 }
 const compact = (value: string) => value.toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim();
 const compactPhone = (value: string) => /^[\d\s+().-]+$/.test(value) ? value.replace(/\D/g, "") : "";

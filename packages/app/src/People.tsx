@@ -3,9 +3,9 @@ import { Keyboard, Text, View } from "react-native";
 import { Action, DialogActions, Choice, controls, Field, Sheet } from "./Controls";
 import { canReadContacts, type PhoneContact } from "./contacts";
 import {
-  allowedChoice, bindChoice, ContactResults, ContactSettings, type PersonChoice, useContacts, useDirectory, usePeople,
+  ContactResults, ContactSettings, DirectoryAccess, type PersonChoice, useContactHits, useContacts, useDirectory, usePeople,
 } from "./ContactViews";
-import { isPerson, personAliases, personMatches, uniqueFieldName } from "./person-model";
+import { comparePeople, isPerson, personAliases, personMatches, uniqueFieldName } from "./person-model";
 import { isTaskNote } from "./task-pages";
 import { normalize, sourceLabel } from "./library";
 import { uuid, type Note } from "./model";
@@ -16,11 +16,13 @@ import { SettingsRow } from "./SettingsRow";
 
 export { ContactSettingsRow, PeopleProvider } from "./ContactViews";
 
-function NoteRow({ note, query, colors, onPress }: { note: Note; query: string; colors: AppColors; onPress: () => void }) {
+function NoteRow({ note, query, hint, colors, onPress }: {
+  note: Note; query: string; hint?: string; colors: AppColors; onPress: () => void;
+}) {
   const name = sourceLabel(note);
   const aliases = personAliases(note);
   const detail = isPerson(note) ? aliases.find(value => !!query && normalize(value).includes(normalize(query))) ??
-    aliases.find(value => value.length <= 80 && !value.includes("\n")) : "Добавить заметку в люди";
+    hint ?? aliases.find(value => value.length <= 80 && !value.includes("\n")) ?? note.preview : "Добавить заметку в люди";
   return (
     <Pressable testID={"person-select-" + note.id} accessibilityRole="button"
       accessibilityLabel={[name, detail].filter(Boolean).join(", ")} onPress={onPress}
@@ -34,78 +36,70 @@ function NoteRow({ note, query, colors, onPress }: { note: Note; query: string; 
   );
 }
 
-/** All three entry points use the same search and identity. In a task or
- * property sheet the chosen person is still a draft until the user saves. */
-export function PersonPicker({ title, colors, close, onPick, onClear, initial = "", exclude, browse = false }: {
+/** Search people, mention and assign using one list. A new task's assignee
+ * is still a draft until the user saves. A merge can only select a person. */
+export function PersonPicker({ title, colors, close, onPick, onClear, initial = "", exclude, browse = false, merge }: {
   title: string; colors: AppColors; close: () => void;
   onPick: (choice: PersonChoice) => boolean;
   onClear?: () => void;
   initial?: string;
   exclude?: string;
   browse?: boolean;
+  merge?: Note;
 }) {
-  const { directory, notes } = usePeople();
+  const { notes } = usePeople();
   const status = useDirectory();
   const [query, setQuery] = useState(initial);
   const [limit, setLimit] = useState(20);
-  const [contact, setContact] = useState<PersonChoice>();
   const [error, setError] = useState("");
   const name = query.trim();
-  const matches = useMemo(() => [...notes.values()]
-    .filter(n => n.id !== exclude && (isPerson(n) || (!!name && !isTaskNote(n))) && personMatches(n, name))
-    .sort((a, b) => Number(isPerson(b)) - Number(isPerson(a)) ||
-      Number(normalize(b.title) === normalize(name)) - Number(normalize(a.title) === normalize(name)) ||
-      sourceLabel(a).localeCompare(sourceLabel(b), "ru")), [notes, name, exclude]);
+  const hits = useContactHits(name || merge?.title || "");
+  const matches = useMemo(() => {
+    const exact = normalize(name || merge?.title || "");
+    return [...notes.values()]
+      .filter(n => n.id !== exclude && (isPerson(n) ? personMatches(n, name) || hits.has(n.id)
+        : !merge && !!name && !isTaskNote(n) && personMatches(n, name)))
+      .sort((a, b) => Number(isPerson(b)) - Number(isPerson(a)) ||
+        Number(normalize(b.title) === exact) - Number(normalize(a.title) === exact) ||
+        comparePeople(a, b));
+  }, [notes, name, exclude, hits, merge]);
   function pick(value: PersonChoice) {
-    if (!allowedChoice(directory, value)) { setError("Доступ к контактам изменился. Выбери контакт заново."); return; }
     Keyboard.dismiss();
-    if (!onPick(value)) setError("Не удалось добавить человека. Проверь, доступна ли заметка.");
+    if (!onPick(value)) setError("Не удалось выбрать человека. Проверь, доступна ли заметка.");
   }
-  const caption = [controls.caption, { color: colors.muted }];
-  const select = (note: Note) => pick({
-    title: sourceLabel(note), target: { id: note.id }, ...(contact && { contact: contact.contact }),
-  });
   const found = matches.slice(0, limit);
   const exact = found.some(item => normalize(sourceLabel(item)) === normalize(name));
   return (
-    <Sheet title={contact ? "Связать контакт" : title} colors={colors} close={close}>
-      {contact && (
-        <View style={{ gap: 5 }}>
-          <Text style={{ color: colors.text, fontWeight: "600", fontSize: 17 }}>{contact.title}</Text>
-          <Text style={caption}>В новую заметку попадёт только имя. Телефон и почта останутся на iPhone.</Text>
-          <Action label="Создать заметку" icon="plus" testID="person-from-contact" colors={colors} onPress={() => pick(contact)} />
-          <Text style={caption}>Или выбери существующую заметку</Text>
-        </View>
-      )}
+    <Sheet title={title} colors={colors} close={close}>
+      {merge && <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 21 }}>
+        Выбери вторую заметку о человеке «{sourceLabel(merge)}».
+      </Text>}
       <Field draft colors={colors} testID="person-search" placeholder="Имя, почта или телефон"
         value={query} onChangeText={value => { setQuery(value); setError(""); setLimit(20); }}
-        autoCorrect={false} autoFocus={!browse && !contact} maxLength={500}
+        autoCorrect={false} autoFocus={!browse && !merge} maxLength={500}
         accessibilityLabel="Найти человека" />
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text>}
-      {!contact && !name && onClear && <Action label="Без исполнителя" icon="minus" testID="person-clear" colors={colors} onPress={onClear} />}
-      {!name && !contact && !found.length && !canReadContacts(status) && (
+      {browse && !name && <DirectoryAccess colors={colors} />}
+      {browse && !name && canReadContacts(status) && <Text testID={status.busy ? "contacts-progress" : "contacts-index-ready"}
+        style={[controls.caption, { color: colors.muted }]}>
+        {status.busy ? "Обновляем контакты…" : "Люди · " + matches.length}
+      </Text>}
+      {!name && onClear && <Action label="Без исполнителя" icon="minus" testID="person-clear" colors={colors} onPress={onClear} />}
+      {!found.length && !status.busy && (merge || !name) && (
         <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 21 }}>
-          Введи имя, чтобы выбрать или создать заметку о человеке.
+          {merge ? name ? "Никого не нашли. Попробуй другое имя." : "Других людей пока нет."
+            : "Введи имя, чтобы выбрать или создать заметку о человеке."}
         </Text>
       )}
       {!!found.length && <View>
-        {found.map(note => <NoteRow key={note.id} query={name} colors={colors} note={note} onPress={() => select(note)} />)}
+        {found.map(note => <NoteRow key={note.id} query={name} colors={colors} note={note} hint={hits.get(note.id)?.hint}
+          onPress={() => pick({ title: sourceLabel(note), target: { id: note.id } })} />)}
         {matches.length > limit && <Action colors={colors} label="Показать ещё" onPress={() => setLimit(n => n + 30)} />}
       </View>}
-      {!!name && !contact && (
+      {!!name && !merge && (
         <Action colors={colors} icon="plus" label={(exact ? "Создать ещё одну заметку «" : "Создать «") + name + "»"} testID="person-create"
           onPress={() => pick({ title: name, target: { id: uuid(), create: name } })} />
       )}
-      {contact
-        ? <Action colors={colors} label="Назад к контактам" icon="arrow-left" onPress={() => { setContact(undefined); setQuery(""); setError(""); }} />
-        : <ContactResults colors={colors} query={query} exclude={exclude} omit={found.map(n => n.id)}
-            choose={choice => {
-              if (!choice.contact) return pick(choice);
-              Keyboard.dismiss();
-              setContact(choice);
-              setQuery(choice.title);
-            }} />}
-      {browse && !contact && !name && !canReadContacts(status) && <ContactSettings colors={colors} />}
     </Sheet>
   );
 }
@@ -122,37 +116,42 @@ export function PeopleButton({ colors, onOpen }: { colors: AppColors; onOpen: (i
 export function PickAndSave({ onSelect, ...options }: Omit<Parameters<typeof PersonPicker>[0], "onPick"> & {
   onSelect: (id: string, title: string) => void;
 }) {
-  const { repository, directory } = usePeople();
+  const { repository } = usePeople();
   return <PersonPicker {...options} onPick={choice => {
     if (!repository.savePerson(choice.target)) return false;
-    bindChoice(directory, choice);
     options.close();
     onSelect(choice.target.id, choice.title);
     return true;
   }} />;
 }
 
-export function PersonSheet({ note, colors, close, edit }: {
+export function PersonSheet({ note, colors, close, edit, copy, origin }: {
   note: Note; colors: AppColors; close: () => void; edit: (field: NoteProperty) => void;
+  copy: (id: string) => void; origin?: string;
 }) {
   const { repository, directory, notes } = usePeople();
-  const [mode, setMode] = useState<"card" | "alias" | "link" | "remove">("card");
+  const [mode, setMode] = useState<"card" | "alias" | "link" | "remove" | "merge">("card");
   const [query, setQuery] = useState("");
-  const [move, setMove] = useState<PersonChoice>();
+  const [move, setMove] = useState<{ id: string; title: string; previous: string; revision: number }>();
+  const [pair, setPair] = useState<{ primary: Note; other: Note }>();
   const [label, setLabel] = useState("");
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
   const status = useDirectory();
-  const linked = [...status.links].filter(([, id]) => id === note.id).map(([id]) => id);
+  const linked = [...status.links].filter(([, id]) => id === note.id || id === pair?.other.id).map(([id]) => id);
   const { rows, ready, revision, error: contactError } = useContacts("", linked);
   const warning = error && <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text>;
   const caption = { color: colors.muted, fontSize: 14, lineHeight: 20 };
   const title = sourceLabel(note);
   const saved = new Set([title, ...personAliases(note)].map(normalize));
   const duplicate = saved.has(normalize(value));
+  const mergeDetail = (item: Note) => [
+    ...rows.filter(contact => status.links.get(contact.id) === item.id).map(contact => contact.hint),
+    ...personAliases(item), item.preview,
+  ].filter(Boolean).join(" · ");
   const reset = () => {
     Keyboard.dismiss();
-    setError(""); setQuery(""); setLabel(""); setValue(""); setMove(undefined); setMode("card");
+    setError(""); setQuery(""); setLabel(""); setValue(""); setMove(undefined); setPair(undefined); setMode("card");
   };
   if (!isPerson(note)) return (
     <Sheet title="Добавить в люди" colors={colors} close={close}>
@@ -177,8 +176,42 @@ export function PersonSheet({ note, colors, close, edit }: {
       </DialogActions>
     </Sheet>
   );
-  if (mode === "link" && move?.contact) {
-    const previous = notes.get(move.contact.previous ?? "");
+  if (mode === "merge" && !pair) return (
+    <PersonPicker title="Объединить с дублем" colors={colors} exclude={note.id} merge={note} close={reset}
+      onPick={choice => {
+        const other = notes.get(choice.target.id);
+        if (!isPerson(other)) return false;
+        setPair({ primary: note, other });
+        return true;
+      }} />
+  );
+  if (mode === "merge" && pair) return (
+    <Sheet title="Объединить заметки?" colors={colors} close={reset} footer={
+      <DialogActions cancel={reset} colors={colors}>
+        <Action primary label="Объединить" colors={colors} testID="person-confirm-merge" onPress={() => {
+          if (!repository.mergePeople(pair.primary, pair.other, origin))
+            return setError("Не удалось объединить заметки. Проверь изменения, связи и размер заметок.");
+          directory.reconcile();
+          reset();
+        }} />
+      </DialogActions>
+    }>
+      {[pair.primary, pair.other].map((item, index) => (
+        <View key={item.id} style={[controls.row, { paddingVertical: 6, gap: 12 }]}>
+          <Icon name="user" color={index ? colors.muted : colors.accent} />
+          <View style={{ flex: 1, gap: 3 }}>
+            <Text style={caption}>{index ? "Дубль" : "Основная заметка"}</Text>
+            <Text style={{ color: colors.text, fontSize: 17, fontWeight: "600" }}>{sourceLabel(item)}</Text>
+            {!!mergeDetail(item) && <Text style={caption} numberOfLines={2}>{mergeDetail(item)}</Text>}
+          </View>
+        </View>
+      ))}
+      <Text style={caption}>Текст, имена, свойства и связи перейдут в основную заметку. Старые личные ссылки откроют её. Разделить заметки обратно одной кнопкой нельзя.</Text>
+      {warning}
+    </Sheet>
+  );
+  if (mode === "link" && move) {
+    const previous = notes.get(move.previous);
     return (
       <Sheet title="Перенести контакт?" colors={colors} close={reset}>
         <Text style={caption}>
@@ -187,8 +220,8 @@ export function PersonSheet({ note, colors, close, edit }: {
         </Text>
         {warning}
         <Action colors={colors} label="Перенести контакт" testID="person-confirm-transfer" primary onPress={() => {
-          if (!allowedChoice(directory, move)) return setError("Доступ к контактам изменился. Выбери контакт заново.");
-          bindChoice(directory, move);
+          if (directory.snapshot().revision !== move.revision || !directory.bind(move.id, note.id, move.previous))
+            return setError("Доступ к контактам изменился. Выбери контакт заново.");
           reset();
         }} />
         <Action colors={colors} label="Отмена" onPress={reset} />
@@ -205,7 +238,7 @@ export function PersonSheet({ note, colors, close, edit }: {
         const previous = status.links.get(c.id);
         if (previous && isPerson(notes.get(previous))) {
           Keyboard.dismiss();
-          setMove({ title: c.name, target: { id: note.id }, contact: { id: c.id, revision: status.revision, previous } });
+          setMove({ title: c.name, id: c.id, revision: status.revision, previous });
         } else if (directory.bind(c.id, note.id, previous)) reset();
       }} />
     </Sheet>
@@ -219,17 +252,18 @@ export function PersonSheet({ note, colors, close, edit }: {
     reset();
   }
   if (mode === "alias") return (
-    <Sheet title="Добавить контактные данные" colors={colors} close={reset} footer={
+    <Sheet title="Добавить псевдоним" colors={colors} close={reset} footer={
       <DialogActions colors={colors} cancel={reset} mobileCancel={false}>
         <Action colors={colors} primary testID="person-save-alias" label="Добавить в заметку"
           disabled={!value.trim() || duplicate} onPress={() => add(label.trim() || "Другое имя", value)} />
       </DialogActions>
     }>
-      <Text style={caption}>По этим данным можно найти «{title}» на всех устройствах.</Text>
-      <Field draft value={label} onChangeText={setLabel} colors={colors} testID="person-alias-label" autoFocus maxLength={propertyNameLimit}
-        placeholder="Другое имя, почта, мессенджер" accessibilityLabel="Название свойства" />
-      <Field draft colors={colors} value={value} onChangeText={setValue} testID="person-alias-value"
-        placeholder="Значение" accessibilityLabel="Значение свойства" autoCapitalize="none" autoCorrect={false} maxLength={propertyTextLimit} />
+      <Text style={caption}>Псевдоним работает в поиске, упоминаниях через @ и при выборе исполнителя.</Text>
+      <Field draft colors={colors} value={value} onChangeText={setValue} testID="person-alias-value" autoFocus
+        placeholder="Другое имя, ник или почта" accessibilityLabel="Псевдоним" autoCapitalize="none" autoCorrect={false}
+        maxLength={propertyTextLimit} onSubmitEditing={() => add(label.trim() || "Другое имя", value)} />
+      <Field draft value={label} onChangeText={setLabel} colors={colors} testID="person-alias-label" maxLength={propertyNameLimit}
+        placeholder="Название поля (необязательно)" accessibilityLabel="Название свойства" />
       {duplicate && <Text style={caption}>Эти данные уже есть в заметке.</Text>}
       {warning}
     </Sheet>
@@ -255,8 +289,10 @@ export function PersonSheet({ note, colors, close, edit }: {
     );
   }
   return (
-    <Sheet title={title} colors={colors} close={close}>
-      <Text style={caption}>Имя и текстовые свойства заметки доступны в поиске людей.</Text>
+    <Sheet title={title} titleLines={2} colors={colors} close={close}>
+      <Action colors={colors} icon="plus" label="Добавить псевдоним" testID="person-add-alias" onPress={() => setMode("alias")} />
+      <Action colors={colors} icon="link2" label="Скопировать личную ссылку" testID="person-copy-link" onPress={() => { close(); copy(note.id); }} />
+      <Action colors={colors} icon="users" label="Объединить с дублем" testID="person-merge" onPress={() => setMode("merge")} />
       {noteProperties(note).map(field => field.kind === "text" && field.value ? (
         <Pressable key={field.id} accessibilityRole="button" accessibilityLabel={"Изменить свойство " + field.name}
           testID={"person-edit-" + field.id} onPress={() => edit(field)}
@@ -268,13 +304,12 @@ export function PersonSheet({ note, colors, close, edit }: {
           <Icon name="chevron-right" color={colors.muted} size={16} />
         </Pressable>
       ) : null)}
-      <Action colors={colors} icon="plus" label="Добавить почту, мессенджер или имя" testID="person-add-alias" onPress={() => setMode("alias")} />
       {canReadContacts(status) ? <>
         <Action colors={colors} icon="smartphone" label="Связать контакт iPhone" testID="person-bind" onPress={() => setMode("link")} />
         {rows.map(row)}
         {ready && !contactError && rows.length < linked.length && <Text style={caption}>Некоторые контакты сейчас недоступны на этом iPhone.</Text>}
         {contactError && <Choice colors={colors} label="Повторить поиск контактов" onPress={() => void directory.refresh()} />}
-      </> : <ContactSettings colors={colors} />}
+      </> : status.enabled && <ContactSettings colors={colors} />}
       {warning}
       <Action colors={colors} icon="minus" label="Убрать из людей" onPress={() => setMode("remove")} testID="person-remove" />
     </Sheet>

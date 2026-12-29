@@ -2,10 +2,10 @@ import { createContext, useContext, useEffect, useMemo, useState, useSyncExterna
 import { AppState, Linking, NativeEventEmitter, NativeModules, Platform, Switch, Text, View } from "react-native";
 import { Action, Choice, controls, Sheet } from "./Controls";
 import { SettingsRow } from "./SettingsRow";
-import { ContactDirectory, canReadContacts, type PhoneContact } from "./contacts";
+import { ContactDirectory, canReadContacts, hasContactAccess, type PhoneContact } from "./contacts";
 import { isPerson, type PersonTarget } from "./person-model";
 import { sourceLabel } from "./library";
-import { uuid, type Note } from "./model";
+import type { Note } from "./model";
 import type { NotesRepository } from "./repository";
 import type { AppColors } from "./theme";
 import { Icon } from "./Ui";
@@ -19,7 +19,7 @@ const People = createContext<{
 export function PeopleProvider({ children, repository, notes }: {
   children: ReactNode; repository: NotesRepository; notes: ReadonlyMap<string, Note>;
 }) {
-  const directory = useMemo(() => new ContactDirectory(repository.storage, repository.key, driver), [repository]);
+  const directory = useMemo(() => new ContactDirectory(repository, driver), [repository]);
   const value = useMemo(() => ({ directory, repository, notes }), [directory, repository, notes]);
   useEffect(() => {
     if (!driver) return;
@@ -33,6 +33,9 @@ export function PeopleProvider({ children, repository, notes }: {
     });
     return () => { app.remove(); changes.remove(); directory.invalidate(); };
   }, [directory]);
+  useEffect(() => {
+    if (driver) directory.reconcile();
+  }, [directory, notes]);
   return <People.Provider value={value}>{children}</People.Provider>;
 }
 
@@ -46,26 +49,27 @@ export function useDirectory() {
   return useSyncExternalStore(directory.subscribe, directory.snapshot, directory.snapshot);
 }
 
-export type PersonChoice = {
-  target: PersonTarget; title: string;
-  contact?: { id: string; revision: number; previous?: string };
-};
+/** Asking for the first iOS grant belongs to an explicit visit to People.
+ * Assignment, ordinary search and a cold Daily launch must stay quiet. */
+export function DirectoryAccess({ colors }: { colors: AppColors }) {
+  const { directory } = usePeople();
+  const status = useDirectory();
+  useEffect(() => {
+    if (status.enabled && !status.busy && !status.approved && status.access === "undetermined")
+      void directory.refresh(true);
+  }, [directory, status]);
+  return driver && (!canReadContacts(status) || status.error) ? <ContactSettings colors={colors} /> : null;
+}
 
-/** A pending selection must not be materialized after an access change. */
-export function allowedChoice(directory: ContactDirectory, value?: PersonChoice | null) {
-  const current = directory.snapshot();
-  return !value?.contact || (canReadContacts(current) && value.contact.revision === current.revision &&
-    current.links.get(value.contact.id) === value.contact.previous);
-}
-export function bindChoice(directory: ContactDirectory, choice?: PersonChoice | null) {
-  if (choice?.contact) directory.bind(choice.contact.id, choice.target.id, choice.contact.previous);
-}
+export type PersonChoice = { target: PersonTarget; title: string };
 
 export function ContactSettingsRow({ colors }: { colors: AppColors }) {
   const [open, setOpen] = useState(false);
-  const { ready, enabled, access, error, busy } = useDirectory();
+  const { ready, enabled, access, error, busy, approved } = useDirectory();
   if (!driver) return null;
-  const value = !ready || busy ? "…" : error ? "Проверить" : !enabled ? "Выкл." :
+  const value = error ? "Проверить" : !ready || busy ? "…" : !enabled ? "Выкл." :
+    access === "undetermined" ? "Разрешить" :
+    !approved && hasContactAccess(access) ? "Подтвердить" :
     access === "limited" ? "Выбранные" : access === "authorized" ? "Вкл." : "Нет доступа";
   return (
     <>
@@ -73,7 +77,7 @@ export function ContactSettingsRow({ colors }: { colors: AppColors }) {
         value={value} alert={!!error || (enabled && access === "denied")} testID="settings-contacts"
         onPress={() => setOpen(true)} />
       {open && (
-        <Sheet colors={colors} title="Поиск контактов" close={() => setOpen(false)}>
+        <Sheet colors={colors} title="Синхронизация контактов" close={() => setOpen(false)}>
           <ContactSettings colors={colors} />
         </Sheet>
       )}
@@ -87,13 +91,14 @@ export function ContactSettings({ colors }: { colors: AppColors }) {
   const [unavailable, setUnavailable] = useState(false);
   if (!driver) return null;
   const { enabled, access, error } = status;
-  const help = error || (!enabled ? "Ищи в контактах на iPhone. В заметки попадут только выбранные имена и данные." :
-    status.busy ? "Проверяем доступ…" :
+  const disclosure = "Для каждого доступного контакта появится заметка с именем в этом аккаунте. Номера и почта останутся на iPhone.";
+  const help = error || (!enabled ? disclosure :
+    status.busy ? "Обновляем список людей…" :
     access === "denied" ? "Разреши доступ к контактам в настройках iOS." :
     access === "restricted" ? "Доступ к контактам ограничен на этом устройстве." :
-    access === "undetermined" ? "Нужно разрешить доступ к контактам." :
-    (access === "limited" ? "Доступны выбранные контакты. " : "") +
-    "Поиск работает на iPhone. При отключении сохранённые заметки останутся.");
+    !canReadContacts(status) ? disclosure :
+    (access === "limited" ? "Только выбранные контакты. " : "") +
+    "Имена синхронизируются с заметками. При отключении заметки останутся.");
   return (
     <View>
       <View style={[controls.row, { minHeight: 50, gap: 14 }]}>
@@ -110,21 +115,26 @@ export function ContactSettings({ colors }: { colors: AppColors }) {
           {unavailable ? "Открой настройки iOS вручную и выбери Doompile." : help}
         </Text>
         {error ? <Choice colors={colors} label="Повторить" onPress={() => directory.retry()} /> :
-          enabled && (access === "limited" || access === "denied") ? (
-            <Choice label={access === "limited" ? "Изменить выбор" : "Настройки iOS"} colors={colors} testID="contacts-settings"
-              onPress={() => { void Linking.openSettings().catch(() => setUnavailable(true)); }} />
-          ) : enabled && access === "undetermined" ? (
-            <Choice label="Разрешить доступ" colors={colors} onPress={() => void directory.refresh(true)} />
-          ) : null}
+          enabled && !status.busy && <>
+            {(access === "undetermined" || (hasContactAccess(access) && !status.approved)) &&
+              <Choice label={access === "undetermined" ? "Разрешить доступ" : "Синхронизировать имена"}
+                colors={colors} testID="contacts-confirm" onPress={() => void directory.refresh(true)} />}
+            {(access === "limited" || access === "denied") &&
+              <Choice label={access === "limited" ? "Изменить выбор" : "Настройки iOS"} colors={colors} testID="contacts-settings"
+                onPress={() => { void Linking.openSettings().catch(() => setUnavailable(true)); }} />}
+            {canReadContacts(status) && <Choice colors={colors} label="Обновить сейчас" testID="contacts-sync"
+              onPress={() => void directory.refresh()} />}
+          </>}
       </View>
     </View>
   );
 }
 
+const noContacts: PhoneContact[] = [];
 export function useContacts(query: string, ids?: string[], limit = 12) {
   const { directory } = usePeople();
   const state = useDirectory();
-  const active = canReadContacts(state) && (ids === undefined || ids.length > 0);
+  const active = canReadContacts(state) && !state.busy && (ids === undefined || ids.length > 0);
   const key = active ? JSON.stringify([state.revision, query, ids, limit]) : "";
   const [result, setResult] = useState<{ key: string; rows: PhoneContact[]; error?: boolean }>();
   useEffect(() => {
@@ -141,46 +151,45 @@ export function useContacts(query: string, ids?: string[], limit = 12) {
   }, [key, directory]);
   return {
     active, links: state.links,
-    rows: result?.key === key ? result.rows : [],
+    rows: result?.key === key ? result.rows : noContacts,
     error: result?.key === key && result.error,
     ready: active && result?.key === key,
     revision: state.revision,
   };
 }
 
-export function ContactResults({ query, colors, exclude, choose, bind, omit = [] }: {
-  query: string; colors: AppColors; exclude?: string;
-  choose?: (value: PersonChoice) => void; bind?: (contact: PhoneContact) => void;
-  omit?: string[];
+/** Phone and email hits augment the ordinary note list. They never add a
+ * second row or a second note for a person with multiple linked contacts. */
+export function useContactHits(query: string) {
+  const { rows, links } = useContacts(query, query ? undefined : [], 100);
+  return useMemo(() => {
+    const hits = new Map<string, PhoneContact>();
+    for (const contact of rows) {
+      const id = links.get(contact.id);
+      if (id && !hits.has(id)) hits.set(id, contact);
+    }
+    return hits;
+  }, [rows, links]);
+}
+
+export function ContactResults({ query, colors, exclude, bind }: {
+  query: string; colors: AppColors; exclude: string; bind: (contact: PhoneContact) => void;
 }) {
   const { directory, notes } = usePeople();
   const [max, setMax] = useState(8);
   const { rows, links, error, ready, revision } = useContacts(query, undefined, max + 1);
   if (!ready) return null;
   if (error) return <Action colors={colors} icon="refresh-cw" label="Повторить поиск контактов" onPress={() => void directory.refresh()} />;
-  const seen = new Set(omit);
-  const matches = rows.slice(0, max).flatMap(contact => {
-    const linked = notes.get(links.get(contact.id) ?? "");
-    const person = isPerson(linked) ? linked : undefined;
-    if (person && (person.id === exclude || (!bind && seen.has(person.id)))) return [];
-    if (person) seen.add(person.id);
-    return [{ contact, person }];
-  });
+  const matches = rows.slice(0, max).filter(contact => links.get(contact.id) !== exclude);
   return (
     <View>
-      <Text testID="contacts-index-ready" style={[controls.caption, { color: colors.muted, marginVertical: 6 }]}>Контакты iPhone</Text>
-      {matches.map(({ contact, person }, i) => <Action
-        key={contact.id} icon={person ? "user" : "smartphone"} testID={"contact-result-" + i}
-        colors={colors} label={person && !bind ? sourceLabel(person) : contact.name}
-        detail={person ? bind ? "Связан с «" + sourceLabel(person) + "»" : contact.name : contact.hint}
-        onPress={() => {
-          if (revision !== directory.snapshot().revision) return;
-          if (bind) return bind(contact);
-          if (person) return choose?.({ target: { id: person.id }, title: sourceLabel(person) });
-          choose?.({ title: contact.name, target: { id: uuid(), create: contact.name },
-            contact: { id: contact.id, revision, previous: links.get(contact.id) } });
-        }}
-      />)}
+      {matches.map((contact, i) => {
+        const owner = notes.get(links.get(contact.id) ?? "");
+        const detail = isPerson(owner) ? "Связан с «" + sourceLabel(owner) + "»" : undefined;
+        return <Action key={contact.id} icon="smartphone" testID={"contact-result-" + i}
+          colors={colors} label={contact.name} detail={[contact.hint, detail].filter(Boolean).join(" · ")}
+          onPress={() => { if (revision === directory.snapshot().revision) bind(contact); }} />;
+      })}
       {!matches.length && rows.length <= max && <Text style={{ color: colors.muted, fontSize: 14 }}>
         {query ? "Других совпадений нет" : "Нет доступных контактов"}
       </Text>}

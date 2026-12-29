@@ -24,7 +24,8 @@ import { validAttachment, type Attachment } from "../../editor/src/attachments";
 import { planMove, type NoteDrop } from "./note-order";
 import { library, patchTask, type Task, type TaskPatch } from "./library";
 import { noteProperties, propertyNameKey, sameProperty, type NoteProperty } from "./properties";
-import { isPerson, personDraft, withAssignment, type Assignment, type PersonTarget } from "./person-model";
+import { contactDraft, isPerson, personDraft, withAssignment, type Assignment, type PersonTarget } from "./person-model";
+import { personMergePlan, personRedirect, retiredPerson } from "./person-merge";
 import { currentTask, inlineDocument, isTaskNote, legacyItemId, pageChanges, pageDocument, pageTask, statusAfter, taskOriginKey } from "./task-pages";
 import { RemoteError, SyncUnavailable } from "./network";
 import { samePart, type Delivery, type RowPart } from "./delivery";
@@ -389,9 +390,14 @@ export class NotesRepository {
       return;
     }
     const history: CachedVersion[] = [];
-    for (const note of notes) {
+    for (let note of notes) {
       this.blocked.delete(note.id);
       const previous = this.notes.get(note.id);
+      if (!bulk && previous && note.content.attrs?.contactTitle && previous.title !== note.title) {
+        const attrs = { ...note.content.attrs };
+        delete attrs.contactTitle;
+        note = { ...note, content: { ...note.content, attrs } };
+      }
       if (previous && Date.now() - (this.checkpointAt.get(note.id) ?? 0) >= 60_000) {
         history.push(checkpoint(previous));
         this.checkpointAt.set(note.id, Date.now());
@@ -1533,11 +1539,46 @@ export class NotesRepository {
     const changes = this.personChanges(target);
     return !!changes && (!changes.length || this.saveDraftNotes(...changes));
   }
+  /** One local transaction, with the same bounded uploads as file imports.
+   * Never recreate a trashed, retired or explicitly unmarked card. */
+  syncContactNames(names: ReadonlyMap<string, string>) {
+    if (!this.writable) throw new Error(readError);
+    const changes: Note[] = [];
+    for (const [id, name] of names) {
+      const draft = contactDraft(id, name, this.notes.get(id));
+      if (draft) changes.push(this.changedDocument(draft, draft.content));
+    }
+    if (!changes.every(note => validNote(note) && archiveFits(note))) throw new Error(writeError);
+    if (changes.length) this.mutateMany(changes, true);
+    return changes.length;
+  }
+  resolvePersonId(id: string) {
+    let note = this.notes.get(id);
+    if (!note?.deletedAt) return id;
+    const seen = new Set<string>();
+    while (note?.deletedAt) {
+      const to = personRedirect(note);
+      if (!to || seen.has(to)) return id;
+      seen.add(to);
+      note = this.notes.get(to);
+    }
+    return note?.id ?? id;
+  }
+  mergePeople(primary: Note, duplicate: Note, origin?: string) {
+    const current = this.notes.get(primary.id), other = this.notes.get(duplicate.id);
+    if (!isPerson(current) || !isPerson(other) || current.title !== primary.title || other.title !== duplicate.title ||
+        !equal(current.content, primary.content) || !equal(other.content, duplicate.content)) return false;
+    const plan = personMergePlan(this.notes, current, other, origin);
+    if (!plan) return false;
+    const changes = [...plan].map(([note, content]) => this.changedDocument(note, content));
+    return this.saveDraftNotes(...changes, retiredPerson(other, current.id));
+  }
   unmarkPerson(id: string) {
     const note = this.notes.get(id);
     if (!isPerson(note)) return false;
     const attrs: Record<string, unknown> = { ...note.content.attrs };
     delete attrs.person;
+    delete attrs.contactTitle;
     return this.saveDraftNotes(this.changedDocument(note, { ...note.content, attrs }));
   }
   /** Compare only the edited field so a remote title change or another field
@@ -1665,7 +1706,7 @@ export class NotesRepository {
     const note = this.notes.get(id);
     const original = this.undoOriginal?.id === id ? this.undoOriginal.note : null;
     // A stale undo action must never replace newer live content for this ID.
-    if (note?.deletedAt) {
+    if (note?.deletedAt && !personRedirect(note)) {
       const root = original && this.skippedOccurrence(original, false);
       this.mutateMany([
         ...(root ? [root] : []),
@@ -1791,6 +1832,11 @@ export class NotesRepository {
     const batch: Pending[] = [];
     for (const p of this.pending.values()) {
       if (rejected.has(p.note.id) || sameMutation(this.blocked.get(p.note.id)?.operation, p)) continue;
+      // Offline edits may have queued the duplicate before the primary.
+      // Never retire its server copy while the combined note is unsaved,
+      // including when the server rejected the combined document.
+      const target = personRedirect(p.note);
+      if (target && this.pending.has(target)) continue;
       if (!p.bulk) return [p];
       if (batch.length < 48) batch.push(p);
     }

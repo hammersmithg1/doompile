@@ -16,7 +16,7 @@ import type { NoteSummary } from "./types";
 import { eventForNote } from "./agenda";
 import { isBlockDocument, noteDocument } from "../../editor/src/content";
 import { noteProperties, type NoteProperty } from "./properties";
-import { personAliases, type Assignment } from "./person-model";
+import { comparePeople, isPerson, personAliases, type Assignment } from "./person-model";
 
 export type Task = {
   key: string;
@@ -40,10 +40,11 @@ export type Task = {
   sourceDay: string | null;
 };
 export type TaskPatch = { boardRank?: string; status?: TaskStatus; sourceUrl?: string | null; text?: string; checked?: boolean; date?: string | null; pinned?: boolean; assignment?: Assignment };
-export type Scope = "all" | "notes" | "days" | "meetings" | "tasks" | "photos" | "voice" | "favorites";
+export type Scope = "all" | "notes" | "days" | "meetings" | "tasks" | "photos" | "voice" | "favorites" | "people";
 export const scopes: Record<Scope, string> = {
   all: "Все",
   notes: "Заметки",
+  people: "Люди",
   days: "Дни",
   tasks: "Задачи",
   meetings: "Встречи",
@@ -168,6 +169,7 @@ function indexNote(note: Note) {
   const page = pageTask(note);
   const tasks: Task[] = page ? [page] : [];
   const types = new Set<Scope>([day ? "days" : "notes"]);
+  if (isPerson(note)) types.add("people");
   if (page) {
     types.add("tasks");
     if (note.content.attrs?.taskOnly === true) types.delete("notes");
@@ -321,14 +323,15 @@ export function taskSearchHit(task: Task, terms: string[], folder?: string, page
   return { ...task, excerpt };
 }
 
-export function searchNotes(rows: IndexedNote[], query: string, scope: Scope = "all") {
+export function searchNotes(rows: IndexedNote[], query: string, scope: Scope = "all", contactHits?: ReadonlyMap<string, unknown>) {
   const terms = termsFor(query);
   const phrase = normalize(query);
   return rows
     .flatMap((row) => {
       if (scope !== "all" && !row.types.has(scope)) return [];
+      if (!terms.length && (scope === "all" || scope === "notes") && row.types.has("people")) return [];
       if (
-        !terms.every(
+        !(scope === "people" && contactHits?.has(row.note.id)) && !terms.every(
           (term) => row.titleKey.includes(term) || row.bodyKey.includes(term) || row.meta.includes(term),
         )
       )
@@ -357,7 +360,8 @@ export function searchNotes(rows: IndexedNote[], query: string, scope: Scope = "
                 : 0) + (row.types.has("favorites") ? 1 : 0);
       return [{ ...row, score, excerpt: excerpt === row.title ? "" : excerpt }];
     })
-    .sort((a, b) => b.score - a.score || b.note.updatedAt.localeCompare(a.note.updatedAt));
+    .sort((a, b) => b.score - a.score || (scope === "people" ? comparePeople(a.note, b.note) :
+      b.note.updatedAt.localeCompare(a.note.updatedAt)));
 }
 
 export type TaskFolder = { id: string; label: string };
@@ -451,6 +455,9 @@ export function patchTask(note: Note, task: Task, patch: TaskPatch, id?: string)
 /** Small folders open by default. A large import should show the other
  * projects immediately, even when the first folder contains 100 pages. */
 export function libraryOutline(notes: NoteSummary[], expanded: ReadonlyMap<string, boolean>) {
+  // Keep the full index for links, assignments and search. Only an explicit
+  // pin brings a person into the sidebar. Ordinary children remain reachable.
+  notes = notes.filter(note => !note.person || note.favorite);
   const count = new Map<string, number>();
   for (const note of notes) {
     if (!note.dailyDate && note.parentId) count.set(note.parentId, (count.get(note.parentId) ?? 0) + 1);

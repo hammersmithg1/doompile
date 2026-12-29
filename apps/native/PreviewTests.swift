@@ -3505,10 +3505,12 @@ final class PreviewTests: XCTestCase {
     /// disposable notes account and must remain usable with access disabled.
     func testPeoplePreview() {
 #if os(iOS)
-        // 168.8 s through the alias lookup and cleanup on 50950454211,
-        // before opening the same document again in the dark theme.
+        // 168.8 s through the alias lookup and cleanup on 50950454211.
         executionTimeAllowance = 240
 #endif
+        let name = "Elena Preview"
+        let duplicate = "Helen Studio"
+        let alias = "samplepath"
         resetWorkspaceAfterTest = true
         func fill(_ identifier: String, _ text: String) {
             let field = control(identifier)
@@ -3526,6 +3528,8 @@ final class PreviewTests: XCTestCase {
             tapControl("nav-notes")
             require(control("create-note"), "notes header")
             XCTAssertFalse(control("people-button").exists)
+            XCTAssertFalse(app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH 'note-' AND label == %@", name)).firstMatch.exists)
 #if os(iOS)
             let search = control("nav-search")
             require(search, "long press for preferences")
@@ -3537,16 +3541,24 @@ final class PreviewTests: XCTestCase {
             capture("preview-people-settings-" + theme)
             tapControl("people-button")
         }
+#if os(iOS) && targetEnvironment(simulator)
+        app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] =
+            "doompile:v2:https://preview.invalid:contacts:" + UUID().uuidString.lowercased()
+#endif
         launch(dark: false, reset: true, awaitDailyEditor: false)
         directory("light")
 #if os(iOS) && targetEnvironment(simulator)
-        XCTAssertTrue(control("contacts-off").waitForExistence(timeout: 10))
-        capture("preview-people-opt-in-light")
-        tapControl("contacts-toggle")
-        // The isolated Simulator has OS access, but the app must wait for
-        // this account's opt-in before exposing its live directory.
+        // A pre-existing OS grant covered local lookups only. The setting
+        // defaults to on, but names must wait for account confirmation.
+        XCTAssertTrue(control("contacts-confirm").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons[name].exists)
+        capture("preview-people-confirm-light")
+        tapControl("contacts-confirm")
         let index = control("contacts-index-ready")
         XCTAssertTrue(index.waitForExistence(timeout: 15), "A permitted CNContactStore query must finish")
+        XCTAssertTrue(app.buttons[name].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons[duplicate].exists)
+        capture("preview-people-synced-light")
         closeSheet()
         tapControl("settings-contacts")
         let toggle = control("contacts-toggle")
@@ -3559,22 +3571,41 @@ final class PreviewTests: XCTestCase {
         closeSheet()
         tapControl("people-button")
         XCTAssertFalse(index.exists)
-#endif
-        let name = "Elena Preview"
-        let alias = "samplepath"
+        fill("person-search", name)
+        let imported = app.buttons[name]
+        require(imported, "the imported note with Contacts switched off")
+        imported.tap()
+#else
+        fill("person-search", duplicate)
+        tapControl("person-create")
+        assertDocument(duplicate)
+        tapControl("nav-profile")
+        tapControl("people-button")
         fill("person-search", name)
         tapControl("person-create")
+#endif
         assertDocument(name)
-        tapControl("note-more")
-        tapControl("note-person")
+        tapControl("person-card")
         tapControl("person-add-alias")
-        fill("person-alias-label", "Telegram")
         fill("person-alias-value", alias)
         capture("preview-person-alias-light")
         tapControl("person-save-alias")
-        require(control("person-add-alias"), "the saved person's card")
-        closeSheet()
-        require(command("Изменить свойство Telegram"), "the alias stored as a regular note property")
+        tapControl("person-merge")
+        let other = app.buttons[duplicate]
+        require(other, "another person's note")
+        other.tap()
+        XCTAssertTrue(control("person-confirm-merge").waitForExistence(timeout: 12))
+        capture("preview-person-merge-light")
+        tapControl("person-confirm-merge")
+        require(control("person-copy-link"), "the merged person's card")
+        capture("preview-person-card-light")
+        tapControl("person-copy-link")
+        require(command("Изменить свойство Другое имя 2"), "the duplicate title stored as another alias")
+#if os(macOS)
+        let copied = NSPasteboard.general.string(forType: .string) ?? ""
+        XCTAssertTrue(copied.hasPrefix("doompile://notes/"))
+        XCTAssertNotNil(UUID(uuidString: String(copied.dropFirst("doompile://notes/".count))))
+#endif
         waitForSaved()
         capture("preview-person-note-light")
         app.terminate()
@@ -3590,7 +3621,9 @@ final class PreviewTests: XCTestCase {
         XCTAssertFalse(control("contacts-index-ready").exists)
         capture("preview-person-search-dark")
         result.tap()
-        require(command("Изменить свойство Telegram"), "the same ordinary note after relaunch", timeout: 45)
+        require(command("Изменить свойство Другое имя"), "the saved alias after relaunch", timeout: 45)
+        XCTAssertTrue(command("Изменить свойство Другое имя 2").exists)
+        capture("preview-person-note-dark")
     }
 
     func testTaskSearchPreview() {

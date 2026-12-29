@@ -95,6 +95,7 @@ export function Sheet(props: Parameters<typeof Panel>[0]) {
 
 function Panel({
   title,
+  titleLines,
   children,
   colors,
   close,
@@ -104,6 +105,7 @@ function Panel({
   desktopWidth,
 }: {
   title: string;
+  titleLines?: number;
   children: ReactNode;
   colors: AppColors;
   close: () => void;
@@ -317,7 +319,7 @@ function Panel({
           paddingVertical: 2, paddingLeft: 17, paddingRight: 4,
           borderBottomColor: colors.line, borderBottomWidth: StyleSheet.hairlineWidth,
         }]}>
-          <Text numberOfLines={menu ? 2 : undefined} style={[{ flex: 1, color: colors.text, fontSize: desktop ? 18 : 21, fontWeight: "700" },
+          <Text numberOfLines={menu ? 2 : titleLines} style={[{ flex: 1, color: colors.text, fontSize: desktop ? 18 : 21, fontWeight: "700" },
             menu && { color: colors.muted, fontSize: 14, fontWeight: "600", paddingVertical: 8 }]}>{title}</Text>
           <IconButton colors={colors} name="x" compact={desktop} label="Закрыть" onPress={close} />
         </View>

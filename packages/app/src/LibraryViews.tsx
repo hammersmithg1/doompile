@@ -29,7 +29,8 @@ import type { NotesRepository } from "./repository";
 import { NoteActions, type NoteCommands } from "./NoteActions";
 import { eventForNote } from "./agenda";
 import { TaskBoard } from "./TaskBoard";
-import { assignedField } from "./person-model";
+import { DirectoryAccess, useContactHits } from "./ContactViews";
+import { assignedField, personAliases } from "./person-model";
 import { taskStates, type TaskStatus } from "./task-pages";
 
 function More({ colors, onPress }: { colors: AppColors; onPress: () => void }) {
@@ -67,9 +68,10 @@ export function SearchResults({
   const delayed = useDeferredValue(query);
   const deferred = desktop ? query : delayed;
   const actions = useTaskActions(repository, onOpen);
+  const contacts = useContactHits(scope === "people" ? deferred.trim() : "");
   const items = useMemo(
-    () => (scope === "tasks" ? [] : searchNotes(rows, deferred, scope)),
-    [rows, deferred, scope],
+    () => (scope === "tasks" ? [] : searchNotes(rows, deferred, scope, contacts)),
+    [rows, deferred, scope, contacts],
   );
   const matchingTasks = useMemo(() => {
     if (scope !== "tasks") return [];
@@ -116,10 +118,10 @@ export function SearchResults({
       <View style={[controls.row, { paddingHorizontal: 21, paddingTop: desktop ? 24 : 4, paddingBottom: desktop ? 16 : 8 }]}>
         <Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.8}
           style={[controls.pageTitle, { color: colors.text, flexShrink: 1 }, !desktop && { fontSize: 22 }]}>
-          {browse ? scopes[scope] : query.trim() ? "Результаты" : "Недавние"}
+          {browse || scope === "people" ? scopes[scope] : query.trim() ? "Результаты" : "Недавние"}
         </Text>
         <Text accessibilityLiveRegion="polite" style={{ color: colors.muted, fontSize: 15 }}>{total}</Text>
-        {browse && onCreate && scope !== "tasks" && (
+        {browse && onCreate && scope !== "tasks" && scope !== "people" && (
           <View style={[controls.row, { marginLeft: "auto" }]}>
             {trash}
             <CreateButton colors={colors} label="Заметка" accessibleLabel="Создать заметку"
@@ -143,15 +145,18 @@ export function SearchResults({
             {choices}
           </ScrollView>
         )}
+        {scope === "people" && !query.trim() && <DirectoryAccess colors={colors} />}
         {!total && (
           <View style={styles.empty}>
-            <Icon name={query.trim() ? "search" : "file"} color={colors.muted} size={29} />
+            <Icon name={query.trim() ? "search" : scope === "people" ? "users" : "file"} color={colors.muted} size={29} />
             <Text style={[styles.emptyTitle, { color: colors.text }]}>
               {query.trim() ? "Ничего не найдено" : "Здесь пока пусто"}
             </Text>
             <Text style={[styles.emptyBody, { color: colors.muted }]}>
               {query.trim()
                 ? "Попробуй другое слово или убери фильтр."
+                : scope === "people"
+                  ? "Открой «Люди» в настройках, чтобы добавить человека."
                 : scope === "tasks"
                   ? "Добавь задачу в разделе задач или чекбокс в любой заметке."
                   : scope === "favorites"
@@ -161,10 +166,13 @@ export function SearchResults({
           </View>
         )}
         <CollapsingRows>{items.slice(0, limit).map((item, index) => {
-          const { note, title, excerpt, types } = item;
+          const { note, title, types } = item;
+          const excerpt = scope === "people"
+            ? [contacts.get(note.id)?.hint, ...personAliases(note), item.excerpt].filter(Boolean).join(" · ")
+            : item.excerpt;
           const day = dailyNoteDate(note);
           const plan = eventForNote(note);
-          const icon = day
+          const icon = types.has("people") ? "user" : day
             ? "inbox"
             : types.has("tasks")
               ? "circle-check"
@@ -204,9 +212,9 @@ export function SearchResults({
                     {excerpt}
                   </Text>
                 )}
-                {!desktop && <Text style={{ color: colors.muted, fontSize: 12 }}>{stamp}</Text>}
+                {!desktop && scope !== "people" && <Text style={{ color: colors.muted, fontSize: 12 }}>{stamp}</Text>}
               </View>
-              {desktop && <Text style={{ color: colors.muted, fontSize: 13 }}>{stamp}</Text>}
+              {desktop && scope !== "people" && <Text style={{ color: colors.muted, fontSize: 13 }}>{stamp}</Text>}
               {!commands && <Icon name="chevron-right" color={colors.muted} size={16} />}
             </Pressable>
           );

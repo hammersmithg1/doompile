@@ -634,3 +634,30 @@ test("An authorized client appends a result once, preserving body edits and isol
       { exact: true, source: { id: task.id, revision: 1 } }));
   } finally { fixture.cleanup(); }
 });
+
+test("contact imports are insert-only on replay and a retired person's link survives a full sync", async () => {
+  const fixture = testEnvironment(), account = fixture.account("contacts");
+  try {
+    const source = draft();
+    const target = draft();
+    const person = { ...source, content: { ...source.content, attrs: { person: true, importKey: source.id, contactTitle: true } } };
+    const saved = await put(request(account.token, person, 0), context(source.id));
+    assert.equal(saved.status, 200);
+    const retired = { ...source, title: "", deletedAt: time(2), content: {
+      type: "doc", attrs: { personMergedInto: target.id }, content: [{ type: "paragraph" }],
+    } };
+    assert.equal((await put(request(account.token, retired, 1), context(source.id))).status, 200);
+    const retry = await put(request(account.token, { ...person, updatedAt: time(7) }, 0), context(source.id));
+    assert.equal(retry.status, 200);
+    assert.deepEqual((await retry.json()).note.content, retired.content);
+    const sync = await list(authorized(account.token, "/api/v2/notes"));
+    const [note] = (await sync.json()).notes;
+    assert.equal(note.deletedAt, retired.deletedAt);
+    assert.equal(note.content.attrs.personMergedInto, target.id);
+    for (const bad of [false, null, source.id, "bad", [target.id]]) {
+      assert.throws(() => parseNote({ ...retired, content: { ...retired.content, attrs: { personMergedInto: bad } } }, source.id));
+    }
+    assert.throws(() => parseNote({ ...retired, deletedAt: null }, source.id));
+    assert.throws(() => parseNote({ ...person, content: { ...person.content, attrs: { contactTitle: "local-contact" } } }, source.id));
+  } finally { fixture.cleanup(); }
+});

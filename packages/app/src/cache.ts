@@ -69,6 +69,10 @@ export function validNote(value: unknown): value is Note {
       (note.content.attrs?.boardRank === undefined || validRank(note.content.attrs.boardRank)) &&
       (note.content.attrs?.treeOrder == null || Number.isFinite(note.content.attrs.treeOrder)) &&
       (note.content.attrs?.person === undefined || typeof note.content.attrs.person === "boolean") &&
+      (note.content.attrs?.contactTitle === undefined || typeof note.content.attrs.contactTitle === "boolean") &&
+      (note.content.attrs?.personMergedInto === undefined || (note.deletedAt &&
+        typeof note.content.attrs.personMergedInto === "string" && idPattern.test(note.content.attrs.personMergedInto) &&
+        note.content.attrs.personMergedInto !== note.id)) &&
       (note.content.attrs?.properties === undefined || validProperties(note.content.attrs.properties, note.id)) &&
       (note.content.attrs?.activity === undefined || validActivity(note.content.attrs.activity)) &&
       validDocument(note.content),

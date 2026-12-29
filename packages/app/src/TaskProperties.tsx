@@ -3,7 +3,7 @@ import { Keyboard, Platform, StyleSheet, Text, useWindowDimensions, View } from 
 import { Action, DialogActions, Choice, controls, DateChoice, Field, Sheet } from "./Controls";
 import { LinkChoices } from "./LinkChoices";
 import { PersonPicker } from "./People";
-import { allowedChoice, bindChoice, type PersonChoice, usePeople } from "./ContactViews";
+import { type PersonChoice, usePeople } from "./ContactViews";
 import { assignedField, isPerson } from "./person-model";
 import { dayLabel, sourceLabel, type OpenSource, type Task, type TaskPatch } from "./library";
 import { addDays, localDateKey } from "./daily";
@@ -179,7 +179,7 @@ export function TaskSheet({
   const [status, setStatus] = useState<TaskStatus>(task?.status ?? initialStatus);
   const [url, setUrl] = useState(task?.sourceUrl ?? "");
   const [linkField, setLinkField] = useState(!!task?.sourceUrl);
-  const { directory, notes } = usePeople();
+  const { notes } = usePeople();
   const [before] = useState(() => assignedField(task?.pageId ? notes.get(task.pageId) : undefined));
   const [assignee, setAssignee] = useState<PersonChoice | null | undefined>(() => {
     const person = !task && initialAssignee ? notes.get(initialAssignee) : undefined;
@@ -199,7 +199,6 @@ export function TaskSheet({
   const save = (title = text, openPage = false) => {
     if (canEdit && !title.trim()) return;
     if (url.trim() && !link) return setError("Введи полный адрес с http:// или https://.");
-    if (!allowedChoice(directory, assignee)) return setError("Доступ к контактам изменился. Выбери исполнителя заново.");
     const patch: TaskPatch = { date: due, pinned, status, sourceUrl: link?.href ?? null };
     if (assignee !== undefined) patch.assignment = { before, target: assignee?.target ?? null };
     if (task) {
@@ -228,7 +227,6 @@ export function TaskSheet({
         return setError("Не удалось создать задачу. Проверь заголовок и свободное место.");
       close();
     }
-    bindChoice(directory, assignee);
     onSaved?.(patch);
   };
   if (picking) return (

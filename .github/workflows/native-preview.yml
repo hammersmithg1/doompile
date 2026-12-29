@@ -303,7 +303,7 @@ jobs:
         env:
           PREVIEW_CURRENT_APP: ${{ steps.hydrate.outputs.app }}
         # iOS 26 presents the second Contacts prompt outside the app and
-        # SpringBoard AX trees. The in-app switch remains off at launch.
+        # SpringBoard AX trees. The account still needs to confirm name sync.
         run: |
           xcrun simctl install "$PREVIEW_SIMULATOR" "$PREVIEW_CURRENT_APP"
           xcrun simctl privacy "$PREVIEW_SIMULATOR" grant contacts app.doompile

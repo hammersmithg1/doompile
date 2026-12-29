@@ -73,7 +73,8 @@ function attributes(value: unknown, owner?: string): value is DocumentNode["attr
     if (key === "properties") return !!owner && validProperties(entry, owner);
     if (key === "boardRank") return !!owner && validRank(entry);
     if (key === "treeOrder") return !!owner && (entry === null || (typeof entry === "number" && Number.isFinite(entry)));
-    if (key === "person") return !!owner && typeof entry === "boolean";
+    if (key === "person" || key === "contactTitle") return !!owner && typeof entry === "boolean";
+    if (key === "personMergedInto") return !!owner && typeof entry === "string" && noteID.test(entry) && entry !== owner;
     return key.length < 100 && !["__proto__", "constructor", "prototype"].includes(key) &&
       (entry === null || typeof entry === "boolean" || (typeof entry === "number" && Number.isFinite(entry)) ||
         (typeof entry === "string" && entry.length <= 8192));
@@ -108,7 +109,7 @@ export function parseNote(value: unknown, id: string): Omit<Note, "revision"> {
     if (node.type === "doc" && metadata) {
       if (["inboxOriginId", "taskSourceId", "taskSourceItem", "trashDayId", "trashCaptureId"].some(
             (key) => metadata[key] != null && (typeof metadata[key] !== "string" || !noteID.test(metadata[key]))) ||
-          metadata.taskSourceId === id ||
+          (metadata.personMergedInto != null && !note.deletedAt) || metadata.taskSourceId === id ||
           (metadata.taskSourceId == null) !== (metadata.taskSourceItem == null) ||
           (metadata.taskStatus != null && !taskStatus(metadata.taskStatus)) ||
           (metadata.taskDeadline != null && !validDateKey(metadata.taskDeadline)) ||

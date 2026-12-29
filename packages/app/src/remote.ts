@@ -2,6 +2,7 @@ import type { Remote } from "./repository";
 import { emptyDocument, noteApiVersion, type Note } from "./model";
 import { fetchWithTimeout, responseError } from "./network";
 import type { NoteVersion, VersionPage } from "./history";
+import { personRedirect } from "./person-merge";
 
 export function apiRemote(
   origin: string,
@@ -38,8 +39,9 @@ export function apiRemote(
     },
     async put(note, baseRevision, baseNote) {
       // Deleting an oversized rejected draft must not upload its large body again.
+      const into = personRedirect(note);
       const outgoing = note.deletedAt
-        ? { ...note, content: emptyDocument(), preview: "" }
+        ? { ...note, content: { ...emptyDocument(), ...(into && { attrs: { personMergedInto: into } }) }, preview: "" }
         : note;
       const response = await request(`/api/v2/notes/${note.id}`, {
         method: "PUT",
