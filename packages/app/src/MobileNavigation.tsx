@@ -51,6 +51,31 @@ const hidden = (value: boolean) => ({
   ...(Platform.OS === "web" ? { inert: value } : {}),
 });
 
+// A resting tab has either a complete title or a centered icon. Fade the
+// title out before moving the icon, including when a swipe is reversed.
+function tabCaption(
+  width: ReturnType<typeof Animated.add>,
+  labelWidth: number,
+  expanded: number,
+  compact = 0,
+) {
+  const minimum = labelWidth + 40;
+  if (expanded < minimum) return { icon: 0, title: 0 };
+  const full = compact < minimum ? Math.max(minimum, compact + 24) : minimum;
+  return {
+    icon: width.interpolate({
+      inputRange: [full - 24, full - 8],
+      outputRange: [0, -(labelWidth + 5) / 2],
+      extrapolate: "clamp",
+    }),
+    title: width.interpolate({
+      inputRange: [full - 8, full],
+      outputRange: [0, 1],
+      extrapolate: "clamp",
+    }),
+  };
+}
+
 export function MobileNavigation({
   agents,
   page,
@@ -244,7 +269,9 @@ export function MobileNavigation({
   const gap = Math.min(size === 44 ? 6 : 8, iconRoom, Math.max(4, titleRoom));
   const unit = size + gap;
   const reveal = Animated.multiply(pull, unit / 56);
-  const extra = Animated.subtract(Math.max(unit, barWidth - unit * (count - 1) - size), reveal);
+  const expanded = Math.max(unit + size, barWidth - unit * (count - 1));
+  const compact = expanded - unit;
+  const extra = Animated.subtract(expanded - size, reveal);
   const profileProgress = Animated.subtract(
     1,
     Animated.add(selection[0], Animated.add(selection[1], selection[2])),
@@ -254,11 +281,7 @@ export function MobileNavigation({
     Animated.multiply(Animated.multiply(extra, profileProgress), Animated.divide(pull, 56)),
   );
   const profileLabelWidth = Math.ceil(78 * fontScale);
-  const profileTitle = profileWidth.interpolate({
-    inputRange: [profileLabelWidth + 32 + gap, profileLabelWidth + 39 + gap],
-    outputRange: [0, 1],
-    extrapolate: "clamp",
-  });
+  const profile = tabCaption(Animated.add(profileWidth, -gap), profileLabelWidth, compact);
   const space = { width: size, minWidth: size, marginRight: gap };
   return (
     <View
@@ -321,7 +344,7 @@ export function MobileNavigation({
             >
               <Animated.View
                 style={{
-                  transform: [{ translateX: Animated.multiply(profileTitle, -(profileLabelWidth + 4) / 2) }],
+                  transform: [{ translateX: profile.icon }],
                 }}
               >
                 <Icon name="user" color={colors.text} size={22} />
@@ -331,7 +354,7 @@ export function MobileNavigation({
                   pointerEvents="none"
                   style={{
                     position: "absolute",
-                    opacity: Animated.multiply(profileTitle, labelOpacity),
+                    opacity: Animated.multiply(profile.title, labelOpacity),
                     width: profileLabelWidth,
                     transform: [{ translateX: 13 }],
                   }}
@@ -399,11 +422,7 @@ export function MobileNavigation({
             const progress = selection[index];
             const pillWidth = Animated.add(size, Animated.multiply(extra, progress));
             const labelWidth = Math.ceil((item.id === "tasks" ? 65 : 96) * fontScale);
-            const titleOpacity = pillWidth.interpolate({
-              inputRange: [labelWidth + 32, labelWidth + 40],
-              outputRange: [0, 1],
-              extrapolate: "clamp",
-            });
+            const caption = tabCaption(pillWidth, labelWidth, expanded, compact);
             return (
               <Animated.View
                 key={item.id}
@@ -436,7 +455,7 @@ export function MobileNavigation({
                   <Animated.View
                     testID={`nav-${item.id}-icon`}
                     style={{
-                      transform: [{ translateX: Animated.multiply(titleOpacity, -(labelWidth + 5) / 2) }],
+                      transform: [{ translateX: caption.icon }],
                     }}
                   >
                     <Icon name={item.icon} color={colors.text} size={23} />
@@ -447,7 +466,7 @@ export function MobileNavigation({
                       position: "absolute",
                       width: labelWidth,
                       transform: [{ translateX: 14 }],
-                      opacity: Animated.multiply(titleOpacity, labelOpacity),
+                      opacity: Animated.multiply(caption.title, labelOpacity),
                     }}
                   >
                     <Text

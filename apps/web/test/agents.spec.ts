@@ -560,6 +560,20 @@ test("Void opens in one tap, shows recent chats and quotas and accepts a develop
       await expect(icon).toBeInViewport({ ratio: 1 });
       await expect(icon).toHaveCSS("opacity", "1");
       await capture(page, info, "agent-pull-" + state);
+      if (state === "partial") {
+        // Keep the gesture down. Looking at just the two settled states
+        // misses the moment the label crosses the selected tab's icon.
+        for (let drag = delta; drag <= 100; drag += 4) {
+          await page.mouse.move(x + drag, y);
+          const gap = await icon.evaluate(async (el) => {
+            await new Promise(requestAnimationFrame);
+            const title = document.querySelector('[data-testid="nav-daily-label"]')!.parentElement!;
+            if (Number(getComputedStyle(title).opacity) === 0) return null;
+            return title.getBoundingClientRect().left - el.getBoundingClientRect().right;
+          });
+          if (gap !== null) expect(gap).toBeGreaterThanOrEqual(0);
+        }
+      }
     }
     await page.mouse.up();
     await expect(id("nav-profile")).toBeInViewport({ ratio: 1 });

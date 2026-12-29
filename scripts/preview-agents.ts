@@ -81,7 +81,13 @@ async function start() {
     const path = new URL(req.url).pathname;
     if (path === "/session" && req.method === "GET")
       return Response.json({ user: { id: user.id }, token }, { headers: { "cache-control": "no-store" } });
-    if (path === "/api/v2/agents" && req.method === "POST") return agent.POST(req);
+    if (path === "/api/v2/agents" && req.method === "POST") {
+      const { action } = await req.clone().json();
+      const response = await agent.POST(req);
+      if (action === "snapshot" || action === "overview")
+        console.log("Agent preview", action, response.status);
+      return response;
+    }
     if (path === "/api/v2/notes") return notebook.GET(req);
     if (path.startsWith("/api/v2/notes/") && req.method === "PUT")
       return document.PUT(req, { params: Promise.resolve({ id: path.split("/")[4] }) });

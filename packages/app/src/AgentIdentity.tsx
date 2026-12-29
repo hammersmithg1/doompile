@@ -57,6 +57,9 @@ export function AgentButton({
       {...(desktop ? hover : {})}
       {...(compact ? hint(label) : {})}
       testID="open-agents"
+      // Route the entire tab, including the avatar and live activity dot,
+      // to the same responder throughout the gesture.
+      pointerEvents={Platform.OS === "ios" ? "box-only" : undefined}
       accessibilityRole={tab && Platform.OS === "web" ? "tab" : "button"}
       accessibilityLabel={label}
       accessibilityState={{ selected, disabled }}
@@ -64,8 +67,8 @@ export function AgentButton({
       disabled={disabled}
       onPress={() => {
         Keyboard.dismiss();
-        if (selected) control.close();
-        else control.show();
+        if (selected && desktop) control.close();
+        else if (!selected) control.show();
       }}
       style={({ pressed }) => ({
         flexDirection: "row",
