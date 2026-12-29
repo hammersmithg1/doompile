@@ -257,7 +257,10 @@ test("sign in from a draft, keep the text and choose explicitly between accounts
   await expect(id("agent-save")).toBeDisabled();
   await expect(id("agent-device-code")).toHaveCount(0);
   await capture(page, info, "agent-just-connected");
-  await id("agent-level-write").click();
+  if (info.project.name === "desktop") {
+    await id("agent-level-create").press("ArrowDown");
+    await expect(id("agent-level-write")).toHaveAttribute("aria-checked", "true");
+  } else await id("agent-level-write").click();
   await id("agent-save").click();
   await expect(id("agent-message")).toHaveValue("Составь повестку встречи");
   await expect(id("agent-send")).toBeEnabled();
@@ -802,7 +805,8 @@ test("Void asks about the task, waits for access, resumes and respects detach", 
   await expect(id("agent-right-daily-read")).toHaveAttribute("aria-checked", "false");
   await expect(id("agent-save")).toBeDisabled();
   await capture(page, info, "agent-review");
-  await id("agent-right-daily-read").click();
+  if (info.project.name === "desktop") await id("agent-right-daily-read").press("Space");
+  else await id("agent-right-daily-read").click();
   await expect(id("agent-right-daily-read")).toHaveAttribute("aria-checked", "true");
   await expect(id("agent-right-notes-read")).toHaveAttribute("aria-checked", "false");
   await capture(page, info, "agent-table");

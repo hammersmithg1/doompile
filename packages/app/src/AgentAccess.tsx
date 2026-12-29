@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { Platform, ScrollView, Text, View } from "react-native";
 import { Button, Field, Hint, Line, ModePicker, Section, s, usePalette } from "./AgentUI";
 import { Icon, Pressable, useDesktop, webA11y } from "./Ui";
 import {
@@ -43,17 +43,54 @@ const shortSummary = (a: Actions) =>
     .map((k) => noteActions[k] + (a[k] === "ask" ? " · спросить" : ""))
     .join(", ") || "Нет доступа";
 
+// AppKit currently exposes RN radios and checkboxes as generic groups.
+// Keep the action and its state available to keyboard and VoiceOver users.
+function choice(role: "radio" | "checkbox", checked: boolean | "mixed", press: () => void) {
+  return {
+    onPress: press,
+    accessibilityRole: Platform.OS === "macos" ? ("button" as const) : role,
+    accessibilityState: { checked },
+    ...(Platform.OS === "macos" && {
+      accessibilityValue: {
+        text: checked === "mixed" ? "С подтверждением" : checked ? "Выбрано" : "Не выбрано",
+      },
+    }),
+    ...webA11y({ checked }),
+    ...(Platform.OS === "web" && {
+      onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+        if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+        // React Native Web handles Enter but reserves Space for buttons.
+        if (event.key === " " && event.currentTarget.tagName !== "BUTTON") {
+          event.preventDefault();
+          if (!event.repeat) press();
+        } else if (
+          role === "radio" &&
+          ["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"].includes(event.key)
+        ) {
+          const options = Array.from(
+            event.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [],
+          );
+          const index = options.indexOf(event.currentTarget);
+          if (index < 0) return;
+          event.preventDefault();
+          const delta = event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 1;
+          const target = options[(index + delta + options.length) % options.length];
+          target.focus();
+          target.click();
+        }
+      },
+    }),
+  };
+}
+
 function Check({ mode, label, toggle, id }: { mode: Mode; label: string; toggle: () => void; id: string }) {
   const c = usePalette();
   const checked = mode === "allow";
   return (
     <Pressable
       testID={id}
-      onPress={toggle}
-      accessibilityRole="checkbox"
+      {...choice("checkbox", mode === "ask" ? "mixed" : checked, toggle)}
       accessibilityLabel={label + (mode === "ask" ? " · с подтверждением" : "")}
-      accessibilityState={{ checked: mode === "ask" ? "mixed" : checked }}
-      {...webA11y({ checked: mode === "ask" ? "mixed" : checked })}
       style={({ pressed }) => ({
         width: "19%",
         minHeight: 44,
@@ -563,11 +600,8 @@ export function AccessEditor(props: SettingsProps) {
                 <Pressable
                   key={key}
                   testID={"agent-level-" + key}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: selected }}
-                  {...webA11y({ checked: selected })}
+                  {...choice("radio", selected, () => chooseLevel(key))}
                   accessibilityLabel={item.title}
-                  onPress={() => chooseLevel(key)}
                   style={({ pressed }) => [
                     s.line,
                     {
