@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Keyboard, Platform, ScrollView, Text, View } from "react-native";
-import { AgentSettings, accessSummary, newAssistant, profileKinds, type Manage } from "./AgentSettings";
+import { currentAccess, levelTitle } from "./agent-policy";
+import { AgentSettings, profileKinds, type Manage } from "./AgentSettings";
 import { BackLayer } from "./BackLayer";
 import { ThreadRow, Timeline } from "./AgentTimeline";
 import { AgentPalette, Button, Field, Hint, Line, Section, s, usePalette } from "./AgentUI";
@@ -276,15 +277,18 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
   const [error, setError] = useState("");
   const [unavailable, disconnected] = useState(false);
   const [busy, working] = useState(false);
-  const [profileId, choose] = useState("");
   const [runtimeId, connect] = useState("");
-  const [deviceId, selectDevice] = useState("");
   const [panelHeight, measurePanel] = useState(0);
   const [attach, include] = useState(true);
   const [inspect, inspectInfo] = useState(false);
   const [info, setInfo] = useState<Diagnostic>();
   const lock = useRef(false);
-  const selected = page.page === "chat" ? page.id : undefined;
+  const selected =
+    page.page === "chat"
+      ? page.id
+      : page.page === "access" && previous?.page === "chat"
+        ? previous.id
+        : undefined;
   const current = useRef(0);
   const updateList = useCallback((next: ThreadFilter) => {
     extend([]);
@@ -330,18 +334,9 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
   const back = () => (previous ? navigate(pages.slice(0, -1)) : agents.close());
   const pickRuntime = (id: string) => {
     connect(id);
-    choose("");
-    selectDevice("");
     if (id && id !== "off") agents.chooseSubscription(id);
   };
-  const saved = (profile: AgentProfile) => {
-    if (profile.channel === "agent") {
-      if (profile.runtime) pickRuntime(profile.runtime);
-      choose(profile.enabled ? profile.id : "");
-      selectDevice("");
-    }
-    back();
-  };
+  const saved = () => back();
   const load = useCallback(async () => {
     const seq = ++current.current;
     try {
@@ -429,13 +424,20 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
   const start = (runtime = "", preview = false) => {
     if (runtime) pickRuntime(runtime);
     if (preview) {
-      choose("");
       go({ page: "new", preview: true });
       return;
     }
     const i = pages.reduce((idx, p, n) => (p.page === "new" || p.page === "threads" ? n : idx), -1);
     navigate(i < 0 ? [{ page: "threads" }] : pages.slice(0, i + 1));
   };
+  const connected = login?.id && data?.runtimes.find((r) => r.id === login.id && r.status === "ready");
+  useEffect(() => {
+    if (page.page === "connect" && connected && !busy) {
+      setLogin(undefined);
+      pickRuntime(connected.id);
+      go({ page: "access", setup: connected.id });
+    }
+  }, [page.page, !!connected, busy]);
   const view = data ?? empty;
   const renderPage = (page: Page) => {
     const thread = page.page === "chat" ? view.threads.find((t) => t.id === page.id) : undefined;
@@ -459,22 +461,14 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
         ? undefined
         : (ready.find((r) => r.id === preferred) ?? ready[0]);
     const session = account?.id;
-    const profiles = availableProfiles(
-      view.profiles,
-      view.usedProfiles,
-      support ? "support" : "agent",
-      session ?? null,
-    ).filter((p) => !preview || !p.once);
     const agent = thread
       ? profile
       : support
         ? undefined
-        : (profiles.find((p) => p.id === profileId) ?? (profiles.length === 1 ? profiles[0] : undefined));
-    const starter = !support && !preview && !agent && !profiles.length && !!session;
-    const devices = view.devices.filter((d) =>
-      agent?.devices.some((g) => g.device === d.id && d.actions.some((a) => g.actions[a] !== "deny")),
-    );
-    const device = devices.find((d) => d.id === (deviceId || agents.device));
+        : currentAccess(view.profiles, view.usedProfiles, session);
+    const needsAccess = !support && !preview && !!session && !agent?.workspace;
+    const reviewAccess = () =>
+      go({ page: "access", runtime: session, ...(!agent && session ? { setup: session } : {}) });
     const running = !!thread && inProgress(thread.status);
     const canReply =
       thread &&
@@ -483,9 +477,9 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
       thread.status !== "stopped" &&
       profile &&
       !profile.once &&
-      profile.version === thread.version &&
+      (profile.version === thread.version || !!profile.workspace) &&
       visible(profile);
-    const canStart = support ? !develop || !!session : !!account && (!!agent || starter);
+    const canStart = support ? !develop || !!session : !!account && !!agent;
     const context = thread ? thread.channel === "agent" && !thread.preview : !support && !preview;
     const draftKey = thread
       ? "reply:" + thread.id
@@ -498,16 +492,7 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
           : page.page === "new"
             ? (page.capture ? "selection:" : "empty:") + initial.key
             : "new";
-    const accessName =
-      agent?.name === "Личный" && !agent.rules.length && !agent.devices.length && !agent.services.length
-        ? "Только вложения"
-        : agent?.name;
-    const scope =
-      !agent && !starter
-        ? "Выбери доступ"
-        : devices.length && device
-          ? agent?.name + " · " + device.name
-          : (accessName ?? "Только вложения");
+    const scope = agent ? levelTitle(agent) : "Выбрать доступ";
     const input = (continued: boolean) => (
       <Composer
         key={draftKey}
@@ -518,11 +503,14 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
         currentNote={currentNote}
         source={page.page === "new" && page.capture ? initial.source : undefined}
         context={context}
+        suggest={!continued && !!agent?.workspace && (page.page === "new" || !view.threads.length)}
         account={account}
         profile={agent}
         busy={busy}
         run={run}
-        disabled={!agents.online || (!continued && !canStart)}
+        disabled={
+          !agents.online || (context && !!agent?.workspace && !agents.device) || (!continued && !canStart)
+        }
         placeholder={
           continued
             ? "Продолжить чат"
@@ -600,74 +588,43 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
         }
         setup={!support && !ready.length && view.canConnect ? () => go({ page: "connect" }) : undefined}
         scope={scope}
-        access={
-          !continued && !support && !!account ? (
-            <>
-              {profiles.map((p) => (
-                <Line
-                  key={p.id}
-                  icon="lock-keyhole"
-                  label={p.name}
-                  detail={preview ? "Только ответ на пример" : accessSummary(p)}
-                  selected={agent?.id === p.id}
-                  press={() => {
-                    choose(p.id);
-                    selectDevice("");
-                  }}
-                />
-              ))}
-              {!preview && !!devices.length && (
-                <>
-                  <Line
-                    label="Без управления устройством"
-                    selected={!device}
-                    press={() => selectDevice("none")}
-                  />
-                  {devices.map((d) => (
-                    <Line
-                      key={d.id}
-                      icon="monitor"
-                      label={d.name + (d.id === agents.device ? " · это устройство" : "")}
-                      selected={d === device}
-                      detail={Date.now() - d.seen > 120000 ? "Давно не в сети" : undefined}
-                      press={() => selectDevice(d.id)}
-                    />
-                  ))}
-                </>
-              )}
-              {!preview && (
-                <Line
-                  label="Настроить доступ"
-                  icon="settings2"
-                  press={() => go({ page: "profile", profile: agent ?? newAssistant(session) })}
-                  last
-                />
-              )}
-            </>
-          ) : undefined
-        }
-        onSend={async (draft, refs, anchor) => {
+        access={context && !!account ? reviewAccess : undefined}
+        onSend={async (draft, refs, anchor, screen) => {
           const source = anchor ? await agents.prepare(anchor) : undefined;
-          const state = refs.some((r) => r.kind !== "file") ? await agents.sync() : undefined;
-          const references = refs.map(({ id, kind }) => {
+          const state =
+            refs.some((r) => r.kind === "note" || r.kind === "person") ||
+            screen?.note ||
+            screen?.page === "daily" ||
+            screen?.page === "tasks"
+              ? await agents.sync()
+              : undefined;
+          if (screen?.note && state?.status !== "saved")
+            throw Error("Дождись сохранения заметки или открепи вкладку.");
+          const references = refs.map(({ id, kind, label, revision }) => {
+            if (kind === "bb") return { id, kind, label, revision };
             if (kind === "file") return { id, kind };
             const note = state?.notes.find((n) => n.id === id);
             if (!note?.revision || state?.status !== "saved")
               throw Error("Дождись сохранения заметки или открепи её.");
             return { kind, id, revision: note.revision };
           });
-          const task = await agents.send<AgentThread>("send", {
+          const local =
+            context && (!continued || agent?.workspace || thread?.device === agents.device) && agents.device
+              ? agents.device
+              : undefined;
+          if (screen && !local) throw Error("Подключаю окно приложения. Попробуй ещё раз.");
+          const { latest, ...task } = await agents.send<AgentThread & { latest?: AgentEvent[] }>("send", {
             requestId: draft.requestId,
             text: draft.value.trim(),
             references: references.length ? references : undefined,
+            ...(local && { device: local, registration: agents.registration }),
+            view: screen,
             ...(continued
-              ? { thread: thread?.id }
+              ? { thread: thread?.id, version: agent?.version }
               : {
-                  starter: starter || undefined,
                   profile: agent?.id,
                   version: agent?.version,
                   source,
-                  device: support || preview ? undefined : device?.id,
                   preview: preview || undefined,
                   runtime: session || undefined,
                   support,
@@ -677,10 +634,44 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
           });
           Keyboard.dismiss();
           agents.wake();
+          if (latest?.length) {
+            const first = latest[0].id;
+            setData(
+              (old) =>
+                old && {
+                  ...old,
+                  selected: task.id,
+                  threads: [task, ...old.threads.filter((t) => t.id !== task.id)],
+                  events:
+                    old.selected === task.id
+                      ? [...old.events.filter((e) => e.id < first), ...latest]
+                      : latest,
+                  moreEvents: old.selected === task.id && old.moreEvents,
+                },
+            );
+          }
           if (selected === task.id) await load();
           else go({ page: "chat", id: task.id });
         }}
       />
+    );
+    const onboarding = needsAccess && (
+      <View style={{ paddingHorizontal: desktop ? 14 : 16, paddingBottom: 6 }}>
+        <Section>
+          <Line
+            icon="lock-keyhole"
+            label={agent ? "Проверить доступ" : "Выбрать доступ"}
+            detail={
+              agent
+                ? "Перенеси текущие права в общие настройки агента."
+                : "Выбери, что агент сможет делать в приложении."
+            }
+            testID="agent-review-access"
+            press={reviewAccess}
+            last
+          />
+        </Section>
+      </View>
     );
     const busyLoading = agents.online && !data && !unavailable;
     const errorLabel = error || (unavailable ? "Нет связи с сервером агентов." : "");
@@ -800,6 +791,7 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
               enabled={view.canConnect}
               online={agents.online}
             />
+            {onboarding}
             {input(false)}
           </>
         ) : page.page === "history" ? (
@@ -836,6 +828,26 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
                 stop={() => action("stop", thread.id)}
                 decide={(id, accept) => action("decision", { id, accept })}
                 undo={(id) => action("undo", id)}
+                answer={(id, text) => action("answer", { id, text })}
+                identity={view.identity ?? agents.identity}
+                origin={agents.origin}
+                send={agents.send}
+                review={(event) => {
+                  if (event.scope === "screen") {
+                    const cursor = agents.workspace.read();
+                    if (!cursor || thread.device !== agents.device) {
+                      setError("Открой этот чат там, где ты начал задачу.");
+                      return;
+                    }
+                    action("answer", { id: event.id, view: cursor, device: agents.device });
+                  } else
+                    go({
+                      page: "access",
+                      request: event,
+                      profileId: thread.profile,
+                      runtime: thread.runtime ?? undefined,
+                    });
+                }}
                 more={view.moreEvents && earlier}
                 older={() =>
                   run(async () => {
@@ -864,10 +876,7 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
           <>
             <ScrollView style={s.fill} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
               {preview && (
-                <Hint>
-                  В этом диалоге агент получает твой пример и сохранённые инструкции. Заметки, сервисы и
-                  управление устройствами отключены.
-                </Hint>
+                <Hint>В этом диалоге агент получает только твой пример и сохранённые инструкции.</Hint>
               )}
               {!support && !preview && (
                 <View style={{ gap: 14 }}>
@@ -929,32 +938,27 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
                 </>
               )}
             </ScrollView>
+            {onboarding}
             {input(false)}
           </>
         ) : (
-          <ScrollView
+          <AgentSettings
             key={page.page}
-            style={s.fill}
-            contentContainerStyle={s.body}
-            keyboardShouldPersistTaps="handled"
-          >
-            <AgentSettings
-              agents={agents}
-              data={view}
-              notes={notes}
-              state={page}
-              open={go}
-              login={login}
-              setLogin={setLogin}
-              resume={previous?.page === "new" || previous?.page === "threads"}
-              back={back}
-              saved={saved}
-              run={run}
-              refresh={load}
-              busy={busy}
-              start={start}
-            />
-          </ScrollView>
+            agents={agents}
+            data={view}
+            notes={notes}
+            state={page}
+            open={go}
+            login={login}
+            setLogin={setLogin}
+            resume={previous?.page === "new" || previous?.page === "threads"}
+            back={back}
+            saved={saved}
+            run={run}
+            refresh={load}
+            busy={busy}
+            start={start}
+          />
         )}
       </View>
     );

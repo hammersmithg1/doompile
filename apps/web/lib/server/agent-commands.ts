@@ -1,6 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { AgentDevice, AgentProfile, AgentThread, DeviceCommand } from "../../../../packages/app/src/agents";
+import type {
+  AgentDevice,
+  AgentProfile,
+  AgentThread,
+  DeviceCommand,
+} from "../../../../packages/app/src/agents";
+import {
+  appActions,
+  serviceAllowed,
+  sectionTitles,
+  screenTitle,
+} from "../../../../packages/app/src/agent-policy";
+import { capabilities } from "./agent-capabilities";
+import { dialog } from "./agent-dialog";
+import { planDrive, ownerDrive } from "./agent-drive";
+import { attachView, attachedView, projectView, viewSchema } from "./agent-view";
 import { rights } from "../../../../packages/app/src/agents";
 import { canonical } from "../../../../packages/app/src/merge";
 import { activity, logStatus } from "../../../../packages/app/src/activity";
@@ -61,6 +76,11 @@ export function registerDevice(store: Notes, session: string, raw: unknown): Age
   const old = store.db.prepare("SELECT session FROM agent_devices WHERE id=?").get(spec.id);
   if (old && old.session !== session) throw new RequestError("Зарегистрируй устройство заново.", 409);
   const device = { ...spec, seen: Date.now() };
+  if (!old && spec.platform === "web") {
+    store.db
+      .prepare("DELETE FROM agent_devices WHERE seen<? AND json_extract(payload,'$.platform')='web'")
+      .run(device.seen - 7 * 86400000);
+  }
   store.db
     .prepare(
       `INSERT INTO agent_devices VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE
@@ -81,16 +101,18 @@ function control(
   profile: AgentProfile,
   call: Extract<Invocation, { name: "control_device" }>,
 ): ToolPlan {
-  const { action, noteId, page, value, command, date, checkOnly } = call.args;
+  const { action, noteId, page, value, command, date, checkOnly, folderId, section } = call.args;
   const device = deviceList(store).find((d) => d.id === thread.device);
   if (profile.channel !== "agent" || !device?.actions.includes(action)) throw denied();
-  const grant = profile.devices.find((d) => d.device === device.id);
+  const grant = appActions(profile, device.id);
   const mode = requireModes(
-    grant?.actions[action] ?? "deny",
+    grant?.[action] ?? "deny",
     action === "update" && device.platform === "web" ? "ask" : "allow",
   );
   if (
     (date && page !== "daily") ||
+    (folderId && (page !== "files" || !profile.workspace?.files.read)) ||
+    (section && page !== "profile") ||
     ((command || checkOnly) && action !== "shortcut") ||
     (value !== undefined && action !== "theme" && action !== "shortcut")
   )
@@ -110,6 +132,7 @@ function control(
   };
   const names: Record<string, string> = {
     daily: "Daily Inbox",
+    files: "Файлы",
     tasks: "Задачи",
     notes: "Библиотека",
     profile: "Настройки",
@@ -128,8 +151,9 @@ function control(
     text: labels[action],
     noteId,
     detail: [
-      device.name,
+      profile.workspace ? "В этом окне" : device.name,
       page && names[page],
+      section && sectionTitles[section],
       date,
       command && names[command],
       action === "shortcut" && value !== "default"
@@ -144,17 +168,67 @@ function control(
 export function serviceAccess(
   profile: AgentProfile,
   call: Extract<Invocation, { name: "service_call" | "service_tools" }>,
+  runtime: string | null,
 ) {
   if (profile.channel !== "agent") throw denied();
-  const grant = profile.services.find((s) => s.name === call.args.service);
+  const grant = profile.services.find(
+    (s) => s.name === call.args.service && serviceAllowed(s, profile, runtime),
+  );
   return requireModes(grant?.mode ?? "deny");
 }
-function prepare(store: Notes, thread: AgentThread, call: Invocation, origin: string): ToolPlan {
+function prepare(
+  store: Notes,
+  thread: AgentThread,
+  call: Invocation,
+  origin: string,
+  owner?: string,
+): ToolPlan {
   const p = threadAccess(store, thread);
   if (p.channel === "support" || thread.preview) throw denied();
-  if (call.name === "control_device") return control(store, thread, p, call);
+  if (call.name === "control_device") {
+    const plan = control(store, thread, p, call);
+    const { folderId } = call.args;
+    if (folderId && owner) {
+      const target = ownerDrive(store, owner)
+        .list()
+        .find((f) => !f.trashedAt && f.kind === "folder" && f.id === folderId);
+      if (!target) throw stale();
+      plan.detail += " · " + target.name;
+    }
+    return plan;
+  }
+  if (
+    call.name === "list_files" ||
+    call.name === "read_file" ||
+    call.name === "create_folder" ||
+    call.name === "organize_file"
+  )
+    return planDrive(store, owner, p, call);
+  if (call.name === "capabilities") {
+    if (p.channel !== "agent") throw denied();
+    const device = deviceList(store).find((d) => d.id === thread.device);
+    return {
+      mode: "allow",
+      text: "Проверка возможностей",
+      run: () => ({ data: capabilities(store, thread, p, device, true) }),
+    };
+  }
+  if (call.name === "inspect_view" || call.name === "read_day") {
+    const screen = attachedView(store, thread);
+    const day = call.name === "read_day";
+    if (p.channel !== "agent" || (day && (!p.daily || (p.workspace && p.workspace.daily.read !== "allow"))))
+      throw denied();
+    const view = day ? { page: "daily" as const, date: call.args.date, today: screen?.today } : screen;
+    if (!view) throw denied();
+    return {
+      mode: "allow",
+      text: day ? "Обзор дня" : call.args.refresh ? "Обновление вкладки" : "Чтение вкладки",
+      detail: day ? view.date : screenTitle(view),
+      run: () => ({ data: projectView(store, p, view, origin, owner, call.args.offset) }),
+    };
+  }
   if (call.name === "service_call" || call.name === "service_tools") {
-    const mode = serviceAccess(p, call);
+    const mode = serviceAccess(p, call, thread.runtime);
     const isCall = call.name === "service_call";
     const service =
       thread.runtime && runtimeById(store, thread.runtime).services.find((s) => s.id === call.args.service);
@@ -179,10 +253,16 @@ export function perform(
   call: Invocation,
   origin: string,
   approval?: number,
+  owner?: string,
 ): Receipt {
   return store.transaction(() => {
     const thread = getThread(store, threadId);
     const p = threadAccess(store, thread);
+    if (
+      !approval &&
+      (call.name === "ask_user" || call.name === "request_access" || call.name === "update_plan")
+    )
+      return dialog(store, thread, call);
     const issuer = p.id + "." + p.version + "." + threadId;
     const key = "requestId" in call.args ? call.args.requestId : null;
     const digest = hash(canonical(call));
@@ -191,21 +271,31 @@ export function perform(
         .prepare("SELECT result,digest FROM agent_calls WHERE issuer=? AND key=?")
         .get(issuer, key);
       if (row) {
-        if (row.digest !== digest) throw new RequestError("Этот ключ уже использован для другой команды.", 409);
+        if (row.digest !== digest)
+          throw new RequestError("Этот ключ уже использован для другой команды.", 409);
         const receipt = JSON.parse(String(row.result));
-        if (receipt.data?.id && rights(p, scopeTree(store.db, p.id), receipt.data.id).read !== "allow")
+        if (
+          receipt.data?.id &&
+          call.name !== "create_folder" &&
+          rights(p, scopeTree(store.db, p.id), receipt.data.id).read !== "allow"
+        )
           throw denied();
         return receipt;
       }
     }
-    const plan = prepare(store, thread, call, origin);
+    const plan = prepare(store, thread, call, origin, owner);
     const fingerprint = intent(store, call, plan);
     if (approval) {
       const event = eventRow(store, approval);
-      if (event.thread !== threadId || event.status !== "accepted" || event.operation.fingerprint !== fingerprint)
+      if (
+        event.thread !== threadId ||
+        event.status !== "accepted" ||
+        event.operation.fingerprint !== fingerprint
+      )
         throw stale();
     }
     const display = {
+      tool: call.name,
       text: plan.text,
       detail: plan.detail,
       noteId: plan.noteId,
@@ -224,7 +314,7 @@ export function perform(
       );
       setStatus(store, thread, "waiting");
       result = { id, pending: true };
-    } else if (call.name === "control_device") {
+    } else if (call.name === "control_device" || (call.name === "inspect_view" && call.args.refresh)) {
       const id = addEvent(
         store,
         thread,
@@ -283,7 +373,7 @@ const reviewedRead = (call: Invocation) =>
     "list_notes",
     "backlinks",
   ].includes(call.name);
-export function decide(store: Notes, id: number, accept: boolean, origin: string) {
+export function decide(store: Notes, id: number, accept: boolean, origin: string, owner?: string) {
   return store.transaction(() => {
     const event = eventRow(store, id);
     const thread = getThread(store, event.thread);
@@ -302,14 +392,14 @@ export function decide(store: Notes, id: number, accept: boolean, origin: string
       return;
     }
     const call = event.operation.call;
-    const plan = prepare(store, thread, call, origin);
+    const plan = prepare(store, thread, call, origin, owner);
     if (event.operation.fingerprint !== intent(store, call, plan)) throw stale();
     // External reads can be retrieved only by the original OAuth grant.
     if (profile.channel === "mcp" && reviewedRead(call)) {
       setStatus(store, thread, "done");
       return;
     }
-    const receipt = perform(store, thread.id, call, origin, id);
+    const receipt = perform(store, thread.id, call, origin, id, owner);
     if (!receipt.pending)
       setStatus(store, getThread(store, thread.id), profile.channel === "mcp" ? "done" : "queued");
   });
@@ -319,7 +409,8 @@ export function readDecision(store: Notes, threadId: string, id: number, origin:
   if (row.thread !== threadId) throw denied();
   const thread = getThread(store, threadId);
   threadAccess(store, thread);
-  if (row.status !== "accepted" || Number(row.expires) <= Date.now()) return { id, data: { status: row.status } };
+  if (row.status !== "accepted" || Number(row.expires) <= Date.now())
+    return { id, data: { status: row.status } };
   if (reviewedRead(row.operation.call)) {
     const plan = prepare(store, thread, row.operation.call, origin);
     if (intent(store, row.operation.call, plan) !== row.operation.fingerprint) throw stale();
@@ -331,7 +422,13 @@ export function readDecision(store: Notes, threadId: string, id: number, origin:
     )
     .get(threadId, id);
   const change = done && (JSON.parse(String(done.operation)) as Operation).changes?.[0];
-  return { id, data: { status: "accepted", ...(change ? { id: change.note, revision: change.after } : {}) } };
+  const visible =
+    change &&
+    rights(threadAccess(store, thread), scopeTree(store.db, thread.profile), change.note).read !== "deny";
+  return {
+    id,
+    data: { status: "accepted", ...(visible ? { id: change.note, revision: change.after } : {}) },
+  };
 }
 export async function attachmentChunk(user: string, store: Notes, receipt: Receipt, origin: string) {
   const { operation, thread } = eventRow(store, receipt.id);
@@ -365,20 +462,31 @@ export function claimDevice(store: Notes, session: string, id: string): DeviceCo
       const event = eventRow(store, Number(raw));
       const thread = getThread(store, event.thread);
       const { call } = event.operation;
-      if (thread.device !== id || thread.status !== "device" || call.name !== "control_device") throw denied();
+      if (
+        thread.device !== id ||
+        thread.status !== "device" ||
+        (call.name !== "control_device" && call.name !== "inspect_view")
+      )
+        throw denied();
       prepare(store, thread, call, "");
       store.db.prepare("UPDATE agent_events SET claim=? WHERE id=?").run(session, raw);
-      return { id: Number(raw), ...call.args };
+      const capture = thread.screenDevice === id && !!attachedView(store, thread);
+      return {
+        id: Number(raw),
+        capture,
+        ...(call.name === "inspect_view" ? { action: "view" as const } : call.args),
+      };
     });
   });
 }
 const ack = z.strictObject({
   id: z.number().int().positive(),
   device: uuidSchema,
+  view: viewSchema.optional(),
   result: z.enum(["ok", "offline", "saved", "available", "conflict", "unavailable", "error"]),
 });
 export function finishDevice(store: Notes, session: string, raw: unknown) {
-  const { id, device, result } = checked(ack, raw);
+  const { id, device, result, view } = checked(ack, raw);
   return store.transaction(() => {
     const event = eventRow(store, id);
     const thread = getThread(store, event.thread);
@@ -388,12 +496,26 @@ export function finishDevice(store: Notes, session: string, raw: unknown) {
       event.device !== device ||
       event.claim !== session ||
       Number(event.expires) <= Date.now() ||
-      event.operation.call.name !== "control_device"
+      (event.operation.call.name !== "control_device" && event.operation.call.name !== "inspect_view")
     )
       throw denied();
     threadAccess(store, thread);
+    if (view && (thread.screenDevice !== device || !attachedView(store, thread))) throw denied();
+    const request = event.operation.call;
+    const target = request.name === "control_device" ? request.args.action : "view";
     const labels = {
-      ok: "Устройство подтвердило команду.",
+      ok:
+        target === "open" && view
+          ? "Открыто · " + screenTitle(view)
+          : target === "view"
+            ? "Вкладка обновлена"
+            : target === "theme"
+              ? "Тема изменена"
+              : target === "shortcut"
+                ? "Сочетание сохранено"
+                : target === "update"
+                  ? "Проверка обновлений запущена"
+                  : "Команда выполнена.",
       saved: "Синхронизация завершена.",
       available: "Сочетание свободно. Настройки сохранены без изменений.",
       offline: "Нет связи с сервером.",
@@ -402,6 +524,8 @@ export function finishDevice(store: Notes, session: string, raw: unknown) {
       error: "Устройство не выполнило команду.",
     };
     const ok = result === "ok" || result === "saved" || result === "available";
+    if (ok && view) attachView(store, thread, view);
+    if (ok && !view && event.operation.call.name === "inspect_view") throw denied();
     store.db.prepare("UPDATE agent_events SET status=? WHERE id=?").run(ok ? "done" : "failed", id);
     addEvent(store, thread, { kind: ok ? "result" : "error", text: labels[result] });
     setStatus(store, thread, ok ? "queued" : "failed");
@@ -460,9 +584,16 @@ export function undoEvent(store: Notes, id: number) {
           .prepare("SELECT payload FROM note_revisions WHERE note_id=? AND revision=?")
           .get(change.note, change.after);
         if (!written || !previous) throw stale();
-        restored = undoText(current, JSON.parse(String(previous.payload)), JSON.parse(String(written.payload)));
+        restored = undoText(
+          current,
+          JSON.parse(String(previous.payload)),
+          JSON.parse(String(written.payload)),
+        );
       }
-      store.save(parseNote({ ...restored, updatedAt: new Date().toISOString() }, current.id), current.revision);
+      store.save(
+        parseNote({ ...restored, updatedAt: new Date().toISOString() }, current.id),
+        current.revision,
+      );
     }
     store.db
       .prepare("UPDATE agent_events SET payload=json_set(payload,'$.undo',json('false')) WHERE id=?")
@@ -485,11 +616,13 @@ export function pendingService(store: Notes, threadId: string) {
   const event = eventRow(store, Number(row.id));
   const { call } = event.operation;
   if (call.name !== "service_call" && call.name !== "service_tools") return null;
-  const p = threadAccess(store, getThread(store, threadId));
-  serviceAccess(p, call);
+  const thread = getThread(store, threadId);
+  const p = threadAccess(store, thread);
+  serviceAccess(p, call, thread.runtime);
   const lease = randomUUID();
   if (
-    !store.db.prepare("UPDATE agent_events SET claim=? WHERE id=? AND claim IS NULL").run(lease, row.id).changes
+    !store.db.prepare("UPDATE agent_events SET claim=? WHERE id=? AND claim IS NULL").run(lease, row.id)
+      .changes
   )
     throw denied();
   return { id: Number(row.id), call, lease };

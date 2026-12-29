@@ -1,3 +1,4 @@
+import { useWorkspaceView, screenTasks } from "./agent-screen";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, StyleSheet, Text, View, useWindowDimensions, ScrollView } from "react-native";
 import { addDays, dailyNoteDate, localDateKey } from "./daily";
@@ -91,6 +92,12 @@ export function SearchResults({
       )
       .sort(taskOrder);
   }, [scope, tasks, deferred, rows]);
+  useWorkspaceView(browse ? "notes" : "search", () => ({
+    query: deferred.slice(0, 160),
+    filter: scope,
+    rows: items.slice(0, Math.min(limit, 120)).map((i) => i.note.id),
+    tasks: scope === "tasks" ? screenTasks(matchingTasks.slice(0, limit)) : undefined,
+  }));
   const total = items.length + matchingTasks.length;
   // A recent row can already be the requested hit while the mobile list
   // is catching up. Navigate with the live query, even on an immediate tap.
@@ -560,7 +567,7 @@ export function TaskPanel({
     return { groups, counts, total: columns.length, columns, projects, people };
   }, [ordered, folders, filter, byNote, deferred, today, scope, notesById, personId, folderId]);
   const { counts, total } = list;
-  const visible = [];
+  const visible: { key: string; label: string; count: number; items: Task[]; folded: boolean }[] = [];
   let remaining = limit;
   let more = false;
   for (const [key, group] of list.groups) {
@@ -574,6 +581,16 @@ export function TaskPanel({
     visible.push({ key, label: group.label, count: group.tasks.length, items, folded });
     remaining -= Math.max(1, items.length);
   }
+  useWorkspaceView(
+    "tasks",
+    () => ({
+      tasks: screenTasks(board ? list.columns : visible.flatMap((g) => g.items)),
+      filter: [mode, scope, filter].join(" · "),
+      query: deferred.slice(0, 160),
+      date: today,
+    }),
+    active,
+  );
   useEffect(() => setLimit(60), [filter, query, byNote, scope, personId, folderId]);
   useEffect(() => {
     if (openDue && active) {

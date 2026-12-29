@@ -388,6 +388,15 @@ export function taskFolders(notes: Note[]) {
   return result;
 }
 
+export function planTasks(tasks: Task[], day: string, noteId: string | undefined, today: string) {
+  return tasks
+    .filter(
+      (task) =>
+        (task.date === day && (task.daily || task.noteId !== noteId)) ||
+        (day === today && task.pinned && !task.date && !task.checked),
+    )
+    .sort(taskOrder);
+}
 export function taskOrder(a: Task, b: Task) {
   return (
     Number(a.checked) - Number(b.checked) ||

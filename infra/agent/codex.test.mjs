@@ -67,6 +67,14 @@ for (const codeMode of [false, true])
           output_index: 0,
           item: call ? item : { ...item, content: [] },
         });
+        if (!call)
+          event({
+            type: "response.output_text.delta",
+            output_index: 0,
+            content_index: 0,
+            item_id: item.id,
+            delta: "Готово",
+          });
         event({ type: "response.output_item.done", output_index: 0, item });
         event({
           type: "response.completed",
@@ -102,7 +110,8 @@ requires_openai_auth=false
       const api = await tsImport("../../apps/web/lib/server/agent-tools.ts", import.meta.url);
       const { definitions, allTools } = api.default ?? api;
       const granted = definitions(Object.keys(allTools));
-      const calls = [];
+      const calls = [],
+        partials = [];
       const final = await work(
         home,
         {
@@ -116,7 +125,9 @@ requires_openai_auth=false
           return { ok: true, data: { results: ["test-result"] } };
         },
         AbortSignal.timeout(20000),
+        { partial: (v) => partials.push(v) },
       );
+      assert.equal(partials.join(""), "Готово");
       assert.equal(final, "Готово");
       assert.deepEqual(calls, ["list_notes"]);
       assert.match(JSON.stringify(turns[1].input), /test-result/);

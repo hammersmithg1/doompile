@@ -1,6 +1,5 @@
 import { z } from "zod";
 import {
-  availableProfiles,
   diagnosticEvents,
   emptyProfile,
   inProgress,
@@ -8,10 +7,12 @@ import {
   type Diagnostic,
   type Ticket,
 } from "../../../../packages/app/src/agents";
+import { hostHistory } from "./agent-bb";
+import { attachView, bindDevice, viewSchema, viewHeading } from "./agent-view";
 import { agents } from "./agent-access";
 import { describeReferences, references } from "./agent-references";
 import type { User } from "./identity";
-import { deviceList } from "./agent-commands";
+import { deviceList, registerDevice } from "./agent-commands";
 import { denied } from "./agent-notebook";
 import { runtimeById, authorizedRuntime } from "./agent-runtime";
 import {
@@ -24,7 +25,6 @@ import {
   saveProfile,
   setStatus,
   threadAccess,
-  usedProfiles,
 } from "./agent-store";
 import { uuidSchema } from "./agent-tools";
 import { RequestError } from "./http";
@@ -56,6 +56,8 @@ const message = z.strictObject({
   profile: uuidSchema.optional(),
   version: integer.optional(),
   device: uuidSchema.optional(),
+  view: viewSchema.optional(),
+  registration: z.unknown().optional(),
   source: anchor.optional(),
   references: references.optional(),
   develop: z.literal(true).optional(),
@@ -97,18 +99,21 @@ function supportTicket(store: Notes, thread: AgentThread, text: string, info?: D
 
 /** An explicit owner message starts a turn. Captures contain only the selected
  * span. Whole-page access continues to require the profile's notebook rules. */
-export function submit(store: Notes, raw: unknown, canRun: boolean, user?: User) {
+export function submit(store: Notes, raw: unknown, canRun: boolean, user?: User, session?: string) {
   const data = checked(message, raw);
   return store.transaction(() => {
     const retry = store.db.prepare("SELECT thread FROM agent_turns WHERE id=?").get(data.requestId);
     if (retry) return getThread(store, String(retry.thread));
     if (activeThreads(store).length >= 24)
       throw new RequestError("Заверши активные задачи перед запуском новой.", 429);
-    if (data.device && !deviceList(store).some((d) => d.id === data.device)) throw denied();
     if (
-      data.thread &&
-      (data.develop || data.source || data.profile || data.runtime || data.device || data.preview)
+      data.registration &&
+      (!session || !data.device || registerDevice(store, session, data.registration).id !== data.device)
     )
+      throw denied();
+    if (data.device && session) bindDevice(store, data.device, session);
+    if (data.device && !deviceList(store).some((d) => d.id === data.device)) throw denied();
+    if (data.thread && (data.develop || data.source || data.profile || data.runtime || data.preview))
       throw denied();
     if (
       data.starter &&
@@ -126,17 +131,29 @@ export function submit(store: Notes, raw: unknown, canRun: boolean, user?: User)
     let thread: AgentThread;
     if (data.thread) {
       thread = getThread(store, data.thread);
+      if (inProgress(thread.status) || thread.channel === "mcp") throw denied();
+      const p = getProfile(store, thread.profile);
+      if (data.version !== undefined && data.version !== p.version)
+        throw new RequestError("Проверь изменившийся доступ.", 409);
+      if (p.workspace && data.version === p.version && thread.version !== p.version) {
+        // A new message may continue a conversation with updated access.
+        // Never replay data or operations from the old version.
+        thread.version = p.version;
+        thread.contextAfter = Number(
+          store.db.prepare("SELECT MAX(id) v FROM agent_events WHERE thread=?").get(thread.id)?.v ?? 0,
+        );
+        delete thread.source;
+      }
       const profile = threadAccess(store, thread);
-      if (inProgress(thread.status) || thread.channel === "mcp" || profile.once) throw denied();
+      if (profile.once || (data.device && !profile.workspace && data.device !== thread.device))
+        throw denied();
+      if (profile.workspace) thread.device = data.device;
       setStatus(store, thread, "queued");
     } else {
       const autoSupport = data.support && !data.profile;
       // Only an explicit first send may create an assistant. Never adopt grants
       // saved by another client while this user was writing a private draft.
-      if (
-        data.starter &&
-        availableProfiles(agents(store.db), usedProfiles(store), "agent", data.runtime!).length
-      )
+      if (data.starter && agents(store.db).some((p) => p.channel === "agent"))
         throw new RequestError("Доступ изменился. Проверь настройки перед отправкой.", 409);
       const p = data.starter
         ? saveProfile(store, { ...emptyProfile("agent"), runtime: data.runtime })
@@ -160,7 +177,8 @@ export function submit(store: Notes, raw: unknown, canRun: boolean, user?: User)
       )
         throw denied();
       const runtime = p.runtime ?? data.runtime ?? null;
-      if ((data.runtime && data.runtime !== runtime) || (p.services.length && !p.runtime)) throw denied();
+      if ((data.runtime && data.runtime !== runtime) || (p.services.length && !p.runtime && !p.workspace))
+        throw denied();
       if (data.source) {
         const note = store.get(data.source.id);
         if (
@@ -197,10 +215,24 @@ export function submit(store: Notes, raw: unknown, canRun: boolean, user?: User)
     }
     if (thread.channel !== "support" && (data.diagnostic || !thread.runtime)) throw denied();
     if (data.references?.length && (thread.channel !== "agent" || thread.preview)) throw denied();
+    if (data.references?.some((r) => r.kind === "bb")) {
+      if (!thread.runtime || !user) throw denied();
+      hostHistory(store, user, thread.runtime);
+    }
     const refs = data.references?.length
       ? describeReferences(store, user?.id, threadAccess(store, thread), data.references)
       : undefined;
-    addEvent(store, thread, { kind: "user", text: data.text, references: refs });
+    if (data.view) {
+      if (data.source || !data.device) throw denied();
+      thread.screenDevice = bindDevice(store, data.device, session);
+    }
+    attachView(store, thread, data.view);
+    addEvent(store, thread, {
+      kind: "user",
+      text: data.text,
+      references: refs,
+      screen: data.view ? viewHeading(store, threadAccess(store, thread), data.view) : undefined,
+    });
     if (thread.channel === "support") {
       if (!thread.ticket) supportTicket(store, thread, data.text, data.diagnostic);
       else

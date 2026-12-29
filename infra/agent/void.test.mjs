@@ -7,7 +7,70 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { claudeWork } from "./claude.mjs";
 import { claudeLimits, codexLimits } from "./limits.mjs";
+import { bbHistory } from "./codex.mjs";
 import { maintenance } from "./project.mjs";
+test("host bb attachments request summary items only and exclude foreign sessions, agent workers and tool output", async () => {
+  const header = {
+    originator: "bb",
+    source: "vscode",
+    path: "/test/sessions/abc",
+    id: "abcd1234-0000-0000-0000-000000000000",
+    updatedAt: 1,
+    preview: "Задача",
+  };
+  let metadata = header;
+  const client = {
+    async request(method, params) {
+      if (method === "thread/list")
+        return {
+          data: [
+            header,
+            { ...header, originator: "other" },
+            { ...header, parentThreadId: "parent" },
+            { ...header, path: "/test/archived_sessions/abc" },
+          ],
+        };
+      if (method === "thread/read") {
+        assert.equal(params.includeTurns, false);
+        return { thread: metadata };
+      }
+      assert.equal(method, "thread/turns/list");
+      assert.equal(params.itemsView, "summary");
+      return {
+        data: [
+          {
+            items: [
+              {
+                type: "userMessage",
+                content: [
+                  { type: "text", text: "# AGENTS.md instructions secret" },
+                  { type: "text", text: "Обнови" },
+                  { type: "image", text: "secret" },
+                ],
+              },
+              { type: "reasoning", text: "secret" },
+              { type: "commandExecution", text: "secret" },
+              { type: "agentMessage", phase: "commentary", text: "secret" },
+              { type: "agentMessage", phase: "final_answer", text: "Готово" },
+            ],
+          },
+        ],
+      };
+    },
+  };
+  const list = await bbHistory(client, { method: "bb_list" });
+  assert.equal(list.items.length, 1);
+  assert.doesNotMatch(JSON.stringify(list), /sessions/);
+  const request = { method: "bb_read", threadId: header.id, revision: 1 };
+  const { messages } = await bbHistory(client, request);
+  assert.deepEqual(messages, [
+    { role: "user", text: "Обнови" },
+    { role: "assistant", text: "Готово" },
+  ]);
+  await assert.rejects(bbHistory(client, { ...request, revision: 2 }), /chat_changed/);
+  metadata = { ...header, originator: "codex_cli_rs" };
+  await assert.rejects(bbHistory(client, request), /chat_unavailable/);
+});
 const temporary = async (t) => {
   const home = await mkdtemp(join(tmpdir(), "doompile-void-"));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -73,6 +136,7 @@ test(
     const { turns } = model,
       calls = [];
     t.after(model.close);
+    const partials = [];
     const result = await claudeWork(
       { home },
       {
@@ -93,7 +157,9 @@ test(
       },
       AbortSignal.timeout(27000),
       model.environment,
+      (value) => partials.push(value),
     );
+    assert.equal(partials.join(""), "Готово");
     assert.equal(result, "Готово");
     assert.deepEqual(
       turns[0].tools.map((t) => t.name),

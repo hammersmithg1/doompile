@@ -15,6 +15,7 @@ import {
 import { appColors, useAppColorScheme, type AppColors } from "./theme";
 import { useDeviceActions, WorkspaceShortcut } from "./useDeviceActions";
 import { localDateKey, validDateKey } from "./daily";
+import { WorkspaceScreen, useWorkspaceView } from "./agent-screen";
 import { AgentButton } from "./AgentIdentity";
 import { AgentPanel } from "./AgentPanel";
 import { SettingsPage, type SettingsSection } from "./SettingsPage";
@@ -147,6 +148,15 @@ function Notes({
     (section) =>
       section.id === "all" || (section.notes.length > 0 && (section.id !== "recent" || ordinary.length > 5)),
   );
+  useWorkspaceView("notes", () => ({
+    rows: [
+      ...new Set(
+        sections
+          .filter((item) => !closed.has(item.id))
+          .flatMap((item) => item.notes.slice(0, limit).map((n) => n.id)),
+      ),
+    ].slice(0, 120),
+  }));
   const empty = props.loading || ordinary.length === 0;
   // Each pair is a sticky heading and a group of rows. With Files enabled
   // the create button lives above the list, in the library selector.
@@ -506,6 +516,37 @@ export function DoompileApp(props: DoompileAppProps) {
   const panelWidth = pinned ? Math.min(436, Math.max(358, Math.round(width * .32))) : 0;
   useLayoutEffect(() => {
     if (!agents) return;
+    agents.workspace.base = () => {
+      const today = localDateKey();
+      const search = searchOpen || (!selected && showingSearch);
+      const foreground = search
+        ? "search"
+        : selected
+          ? props.renderHistory
+            ? "history"
+            : props.activityOpen
+              ? "activity"
+              : "note"
+          : starting
+            ? "start"
+            : page;
+      return {
+        page: foreground,
+        date: today,
+        today,
+        note: !search ? selected?.id : undefined,
+        tabs: (desktop ? visibleIds : selected ? [selected.id] : []).slice(0, 120),
+        ...(foreground === "search" && { query: searchQuery.slice(0, 160) }),
+        ...(foreground === "profile" && {
+          section: settingsSection,
+          dark,
+          theme: props.dark == null && override == null ? "system" : dark ? "dark" : "light",
+          keys: agents.shortcuts,
+        }),
+        ...(foreground === "start" && { rows: props.notes.slice(0, 12).map((n) => n.id) }),
+      };
+    };
+    agents.workspace.publish();
     agents.handle.current = cmd => {
       if (cmd.action === "theme") {
         changeTheme(cmd.value === "system" ? null : cmd.value === "dark");
@@ -513,15 +554,23 @@ export function DoompileApp(props: DoompileAppProps) {
       }
       if (cmd.action !== "open" || dismissSheet.current || deletion || expandedDraft) return false;
       if (cmd.noteId) select(cmd.noteId);
-      else if (cmd.page==="daily" && cmd.date && validDateKey(cmd.date)) deviceAction("day:"+cmd.date);
+      else if (cmd.page === "daily" && cmd.date && validDateKey(cmd.date)) deviceAction("day:" + cmd.date);
       else if (cmd.page === "search") openSearch();
-      else if (cmd.page === "daily" || cmd.page === "tasks" || cmd.page === "notes" || cmd.page === "profile")
-        changePage(cmd.page);
+      else if (cmd.page === "files" && props.renderFiles) {
+        agents.workspace.drive({ folder: cmd.folderId ?? null });
+        changePage("files");
+      } else if (cmd.page === "profile") {
+        changePage("profile");
+        setSettingsSection(cmd.section);
+      } else if (cmd.page === "daily" || cmd.page === "tasks" || cmd.page === "notes") changePage(cmd.page);
       else return false;
       if (!pinned) agents.close();
       return true;
     };
-    return () => { agents.handle.current = () => false; };
+    return () => {
+      agents.handle.current = () => false;
+      agents.workspace.base = undefined;
+    };
   });
   const capturePrompt = useDeviceActions(Boolean(props.shortcutsReady), deviceAction, agents?.shortcuts);
   const pinRow = useListAction((id: string, favorite: boolean) => props.onMetadata?.(id, { favorite }));
@@ -950,6 +999,7 @@ export function DoompileApp(props: DoompileAppProps) {
   );
   return (
     <View testID="doompile-app" style={[s.root, { backgroundColor: colors.background }]}>
+      <WorkspaceScreen.Provider value={agents?.workspace}>
       <RemovedRows.Provider value={props.removedRows}>
       <DesktopMode.Provider value={desktop}>
       <SwipeGroup route={searchOpen ? "search" : starting ? "start" : selected?.id ?? page}>
@@ -999,7 +1049,7 @@ export function DoompileApp(props: DoompileAppProps) {
         </View>
         {agents?.panel && (
           <View style={pinned ? { width: panelWidth } : [StyleSheet.absoluteFill, { zIndex: 5 }]}>
-            <AgentPanel key={agents.panel.key} agents={agents} notes={props.notes} colors={colors} currentNote={selected ?? undefined}
+            <AgentPanel key={agents.panel.key} agents={agents} notes={props.notes} colors={colors} currentNote={searchOpen ? undefined : selected ?? undefined}
               openNote={id => { select(id); if (!pinned) agents.close(); }} />
           </View>
         )}
@@ -1035,6 +1085,7 @@ export function DoompileApp(props: DoompileAppProps) {
       </SwipeGroup>
       </DesktopMode.Provider>
       </RemovedRows.Provider>
+      </WorkspaceScreen.Provider>
     </View>
   );
 }

@@ -1,3 +1,4 @@
+import { useDriveNavigation, useWorkspaceView } from "./agent-screen";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -144,6 +145,10 @@ function useDrive(client: CloudClient, active: boolean) {
     };
   }, [active, client, refresh]);
 
+  useDriveNavigation(active, (command) => {
+    if (command.folder !== undefined) navigate({ folder: command.folder, trash: false, search: false });
+    if (!locked.current) void refresh();
+  });
   const previous = useMemo(() => previousDirectory(route, data ?? []), [route, data]);
   function navigate(next: FileLocation) {
     setSelection([]);
@@ -208,6 +213,17 @@ function Directory({
             byName(a, b),
         ),
     [data, trash, filter, folder, sort],
+  );
+  useWorkspaceView(
+    "files",
+    () => ({
+      folder: folder ?? undefined,
+      query: query.slice(0, 160),
+      filter: trash ? "trash" : sort,
+      selected: selection.slice(0, 120),
+      rows: data ? visible.slice(0, 120).map((f) => f.id) : undefined,
+    }),
+    active && !covered,
   );
   const chosen = visible.filter((item) => selection.includes(item.id));
   const close = () => {

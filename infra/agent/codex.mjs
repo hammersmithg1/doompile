@@ -151,6 +151,94 @@ export async function connect(home, apps = false, options = {}) {
 
 // A provider login authenticates only to OpenAI. The application supplies
 // the permission-checked actions afresh for each ephemeral turn.
+// Read-only access is deliberately separate from work(). A fresh CLI login
+// has no way to browse the host, and no model is given a thread-list tool.
+const threadId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const fromBB = (t) =>
+  t?.originator === "bb" &&
+  threadId.test(t.id) &&
+  !t.ephemeral &&
+  !t.parentThreadId &&
+  !t.agentRole &&
+  typeof t.source === "string" &&
+  typeof t.path === "string" &&
+  t.path.includes("/sessions/") &&
+  !t.path.includes("/archived_sessions/");
+const publicText = (text) =>
+  typeof text === "string" &&
+  !/^\s*(?:# AGENTS\.md instructions|<(?:environment_context|permissions instructions|developer_instructions|skills_instructions|app-context|turn_aborted|subagent_notification|user_instructions)\b|\[bb message from thread:)/i.test(
+    text,
+  )
+    ? text.trim()
+    : "";
+function header(t) {
+  const title = publicText(t.name) || publicText(t.preview) || "Диалог bb";
+  return { kind: "bb", id: t.id, label: title.replace(/\s+/g, " ").slice(0, 120), revision: t.updatedAt };
+}
+export function bbMessages(turns, limit) {
+  const messages = [];
+  let truncated = false;
+  // Only ordinary user messages and completed assistant responses. Never
+  // serialize unrecognized items, raw content blocks or provider metadata.
+  outer: for (const turn of turns) {
+    for (const entry of [...(turn.items ?? [])].reverse()) {
+      const user = entry.type === "userMessage";
+      const text = user
+        ? entry.content
+            .filter((b) => b.type === "text")
+            .map((b) => publicText(b.text))
+            .filter(Boolean)
+            .join("\n")
+        : entry.type === "agentMessage" && entry.phase === "final_answer"
+          ? publicText(entry.text)
+          : "";
+      if (!text) continue;
+      if (limit < 1) {
+        truncated = true;
+        break outer;
+      }
+      const excerpt = text.slice(0, Math.min(limit, 8000));
+      truncated ||= excerpt.length < text.length;
+      messages.unshift({ role: user ? "user" : "assistant", text: excerpt });
+      limit -= excerpt.length;
+    }
+  }
+  return { messages, truncated };
+}
+export async function bbHistory(client, request) {
+  if (request.method === "bb_list") {
+    const items = [];
+    let cursor = request.cursor ?? null;
+    for (let i = 0; i < 3; i++) {
+      const page = await client.request(
+        "thread/list",
+        { limit: 60, sourceKinds: [], sortKey: "updated_at", archived: false, cursor },
+        10000,
+      );
+      for (const row of page.data) if (fromBB(row)) items.push(header(row));
+      cursor = page.nextCursor ?? null;
+      if (items.length || !cursor) break;
+    }
+    return { items, cursor };
+  }
+  if (request.method !== "bb_read" || !threadId.test(request.threadId)) throw Error("unavailable");
+  const { thread } = await client.request(
+    "thread/read",
+    { threadId: request.threadId, includeTurns: false },
+    10000,
+  );
+  if (!fromBB(thread) || thread.id !== request.threadId) throw Error("chat_unavailable");
+  if (request.revision !== thread.updatedAt) throw Error("chat_changed");
+  const turns = await client.request(
+    "thread/turns/list",
+    { threadId: thread.id, limit: 8, itemsView: "summary", sortDirection: "desc" },
+    20000,
+  );
+  const excerpt = bbMessages(turns.data, Math.min(16000, request.limit ?? 16000));
+  if (!excerpt.messages.length) throw Error("chat_unavailable");
+  return { ...header(thread), ...excerpt, truncated: excerpt.truncated || !!turns.nextCursor };
+}
+
 export async function accountRequest(home, method) {
   const client = await connect(home);
   try {
@@ -180,6 +268,10 @@ export async function work(home, job, sink, call, signal, options = {}) {
   const codex = await connect(home, false, {
     ...options,
     event(method, params) {
+      // Only public assistant text. Reasoning, raw model output, command
+      // payloads and tool deltas never enter the response stream.
+      if (method === "item/agentMessage/delta" && typeof params.delta === "string")
+        options.partial?.(params.delta);
       if (
         method === "item/completed" &&
         params.item?.type === "agentMessage" &&

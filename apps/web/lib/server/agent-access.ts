@@ -24,6 +24,8 @@ export function initializeAgents(db: DatabaseSync) {
       id TEXT PRIMARY KEY, session TEXT NOT NULL, payload TEXT NOT NULL, seen INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_runtimes(
       id TEXT PRIMARY KEY, payload TEXT NOT NULL, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS agent_views(
+      thread TEXT PRIMARY KEY, payload TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_threads(
       id TEXT PRIMARY KEY, profile TEXT NOT NULL, version INTEGER NOT NULL, status TEXT NOT NULL,
       updated INTEGER NOT NULL, payload TEXT NOT NULL, lease TEXT, expires INTEGER, seen INTEGER);

@@ -1,3 +1,5 @@
+import {useWorkspaceView,screenTasks} from "./agent-screen";
+import {planTasks} from "./library";
 import {
   forwardRef,
   memo,
@@ -1287,6 +1289,24 @@ export function DailyInbox(props: DailyInboxProps) {
   }, [active, command, date, expandedDay]);
   const [options, setOptions] = useState(false);
   const [week, setWeek] = useState(false);
+  useWorkspaceView(
+    "daily",
+    () => {
+      const today = localDateKey();
+      const id = notes.find((n) => dailyNoteDate(n) === date)?.id;
+      return {
+        page: week || calendarOpen ? "calendar" : "daily",
+        date,
+        today,
+        tasks: screenTasks(planTasks(tasks, date, id, today)),
+        meetings: agenda
+          .on(date)
+          .slice(0, 120)
+          .map((e) => e.note.id),
+      };
+    },
+    active,
+  );
   const [meetingDay, setMeetingDay] = useState<string | null>(null);
   const [editingTask, setEditingTask] = useState<Task>();
   const [editingEvent, setEditingEvent] = useState<Event>();
@@ -2173,10 +2193,7 @@ export function DailyInbox(props: DailyInboxProps) {
     const wide = desktop && feedWidth >= 680;
     const planFor = (day: string): DayPlanProps => {
       const note = notes.find(n => dailyNoteDate(n) === day);
-      const dayTasks = tasks.filter(task =>
-        (task.date === day && (task.daily || task.noteId !== note?.id)) ||
-        (day === localDateKey() && task.pinned && !task.date && !task.checked),
-      ).sort(taskOrder);
+      const dayTasks = planTasks(tasks, day, note?.id, localDateKey());
       return {
         date: day, note, colors, repository, onOpen, desktop, active: active && !expanded, disabled: !!loading, wide,
         task: session.taskDrafts[day] ?? "", taskInput: session.taskInputs[day] ?? false,

@@ -13,12 +13,17 @@ import {
 } from "./agents";
 import type { AgentControls } from "./agent-client";
 import type { NoteSummary } from "./types";
+import { ChatPicker, suggestions, ViewChip } from "./AgentContext";
+import { useAttachedScreen } from "./agent-screen";
+import { codexHistory } from "./agent-policy";
+import type { ScreenView } from "./agents";
 import { uuid } from "./model";
 
 export type Draft = {
   value: string;
   refs: AgentReference[];
   detached?: string;
+  detachView?: boolean;
   dropSelection?: boolean;
   requestId: string;
 };
@@ -37,14 +42,15 @@ type Form = {
   busy: boolean;
   disabled: boolean;
   context: boolean;
-  onSend: (draft: Draft, refs: AgentReference[], source?: Anchor) => Promise<void>;
+  onSend: (draft: Draft, refs: AgentReference[], source?: Anchor, view?: ScreenView) => Promise<void>;
   run: (work: () => Promise<void>) => void;
   actions?: ReactNode;
   subscriptions?: ReactNode;
-  access?: ReactNode;
+  access?: () => void;
+  suggest?: boolean;
   setup?: () => void;
 };
-type Menu = "actions" | "subscriptions" | "access";
+type Menu = "actions" | "subscriptions" | "bb";
 const noteRef = (n: NoteSummary): AgentReference => ({
   id: n.id,
   kind: n.person ? "person" : "note",
@@ -55,8 +61,8 @@ const mark = (value: string, at: number) => {
   const m = /(?:^|\s)@([^@\n]{0,80})$/.exec(value.slice(0, at));
   return m ? { start: at - m[1].length - 1, end: at, query: normalize(m[1].trim()) } : null;
 };
-const kindName = { note: "Заметка", person: "Человек", file: "Файл" };
-const kindIcon = { note: "file-text", person: "user", file: "file" } as const;
+const kindName = { note: "Заметка", person: "Человек", file: "Файл", bb: "Чат bb" };
+const kindIcon = { note: "file-text", person: "user", file: "file", bb: "history" } as const;
 export function Composer(props: Form) {
   const {
     agents,
@@ -87,6 +93,7 @@ export function Composer(props: Form) {
   const [cursor, setCursor] = useState<number>();
   const input = useRef<TextInput>(null);
   const attachments = useRef<ScrollView>(null);
+  const [rack, measureRack] = useState(0);
   const revealNew = useRef(false);
   const c = usePalette(),
     desktop = useDesktop();
@@ -100,11 +107,17 @@ export function Composer(props: Form) {
   };
   const selection = !draft.dropSelection ? source : undefined;
   const tree = useMemo(() => new Map(notes.map((n) => [n.id, n])), [notes]);
-  const mode = (id: string) => (profile?.rules.length ? rights(profile, tree, id).read : "allow");
+  const reported = useAttachedScreen(agents.workspace);
+  const showScreen = context && !source && !!profile?.workspace && !draft.detachView;
+  const screen = showScreen ? reported : undefined;
+  const history = context && codexHistory(account);
+  const mode = (id: string) =>
+    profile && (profile.workspace || profile.rules.length) ? rights(profile, tree, id).read : "allow";
   // A quotation is narrower than its parent. Include the whole page only when
   // the owner picked it too. Detaching a note applies to this message.
   const suggested =
     context &&
+    !profile?.workspace &&
     !source &&
     currentNote &&
     draft.detached !== currentNote.id &&
@@ -114,6 +127,17 @@ export function Composer(props: Form) {
       ? noteRef(currentNote)
       : undefined;
   const refs = context ? (suggested ? [suggested, ...draft.refs] : draft.refs) : [];
+  const pair = refs.length + (screen ? 1 : 0) === 2;
+  const chipLimit = pair ? Math.max(104, Math.floor(((rack || 300) - 8) / 2)) : undefined;
+  const limited =
+    screen &&
+    (screen.note
+      ? mode(screen.note) !== "allow"
+      : screen.page === "files"
+        ? !profile?.workspace?.files.read
+        : screen.page === "daily" || screen.page === "calendar"
+          ? profile?.workspace?.daily.read !== "allow"
+          : false);
   const mention = context && !ignore && !menu ? mark(draft.value, caret) : null;
   useEffect(() => {
     if (!mention || !agents.online) return;
@@ -142,6 +166,7 @@ export function Composer(props: Form) {
       items
         .filter((r) => !used.has(r.id) && normalize(r.label).includes(q))
         .sort((a, b) => Number(normalize(b.label).startsWith(q)) - Number(normalize(a.label).startsWith(q)));
+    if (screen?.note) used.add(screen.note);
     const list = byKind(notes.map(noteRef)).filter((n) => mode(n.id) !== "deny");
     const people = list.filter((r) => r.kind === "person"),
       pages = list.filter((r) => r.kind === "note");
@@ -150,7 +175,7 @@ export function Composer(props: Form) {
     for (let i = 0; i < 30; i++)
       for (const items of [pages, people, media]) if (items[i]) results.push(items[i]);
     return results.slice(0, 30);
-  }, [notes, profile, mention?.query, files, draft.refs, suggested?.id]);
+  }, [notes, profile, mention?.query, files, draft.refs, suggested?.id, screen?.note]);
   const place = (n: number) => {
     move(n);
     setCursor(n);
@@ -160,15 +185,18 @@ export function Composer(props: Form) {
     });
   };
   const add = (r: AgentReference) => {
-    if (!mention || refs.length >= maxReferences) return;
+    if (refs.length >= maxReferences) return;
+    const token = mention ?? (menu === "bb" && !ignore ? mark(draft.value, caret) : null);
     revealNew.current = true;
     update({
       refs: [...draft.refs, r],
-      value: draft.value.slice(0, mention.start) + draft.value.slice(mention.end),
+      value: token ? draft.value.slice(0, token.start) + draft.value.slice(token.end) : draft.value,
     });
-    place(mention.start);
+    open(undefined);
+    place(token?.start ?? caret);
     hide(true);
   };
+  const chats = () => open("bb");
   const pick = () => {
     const before = draft.value.slice(0, caret);
     const insert = (!before || /\s$/.test(before) ? "" : " ") + "@";
@@ -182,14 +210,17 @@ export function Composer(props: Form) {
     hide(true);
     open(key === menu ? undefined : key);
   };
+  const wrongProvider = refs.some((r) => r.kind === "bb") && !history;
   const blocked =
-    refs.some((r) => r.kind !== "file" && mode(r.id) === "deny") ||
+    wrongProvider ||
+    refs.some((r) => (r.kind === "person" || r.kind === "note") && mode(r.id) === "deny") ||
     (!!selection && mode(selection.id) === "deny");
   const locked = blocked || disabled || busy || !draft.value.trim() || !!mention;
   const send = () => {
     if (locked) return;
     run(async () => {
-      await props.onSend(draft, refs, selection);
+      // Resolve the cursor when sending, not when the panel was opened.
+      await props.onSend(draft, refs, selection, showScreen ? agents.workspace.read() : undefined);
       drafts.delete(draftKey);
       setDraft(fresh());
       move(0);
@@ -256,7 +287,7 @@ export function Composer(props: Form) {
       >
         {name}
       </Text>
-      <View style={{ transform: [{ rotate: "90deg" }] }}>
+      <View style={{ transform: [{ rotate: testID === "agent-setup" ? "0deg" : "90deg" }] }}>
         <Icon name="chevron-right" color={c.muted} size={13} />
       </View>
     </Pressable>
@@ -266,7 +297,7 @@ export function Composer(props: Form) {
   const compact = !desktop && available < 520;
   const maxListHeight = Math.max(
     64,
-    Math.min(248, available - 235 - (refs.length ? 42 : 0) - (selection ? 52 : 0)),
+    Math.min(248, available - 235 - (refs.length || screen ? 42 : 0) - (selection ? 52 : 0)),
   );
   const list = useRef<ScrollView>(null);
   useEffect(() => {
@@ -284,7 +315,13 @@ export function Composer(props: Form) {
         gap: 6,
       }}
     >
-      {blocked && <Hint alert>Вложение вне выбранных папок. Открепи его или измени доступ.</Hint>}
+      {blocked && (
+        <Hint alert>
+          {wrongProvider
+            ? "Для чатов bb выбери основной Codex или открепи чат."
+            : "Нет доступа к вложению. Открепи его или разреши чтение."}
+        </Hint>
+      )}
       {(menu || mention) && (
         <ScrollView
           key={menu ?? "mention"}
@@ -302,8 +339,24 @@ export function Composer(props: Form) {
           }}
           contentContainerStyle={{ paddingVertical: 4 }}
         >
-          {mention ? (
+          {menu === "bb" && history && account ? (
+            <ChatPicker
+              agents={agents}
+              runtime={account.id}
+              used={refs}
+              choose={add}
+              close={() => {
+                open(undefined);
+                hide(true);
+              }}
+            />
+          ) : mention ? (
             <>
+              {history &&
+                refs.length < maxReferences &&
+                (!mention.query || "bb".startsWith(mention.query)) && (
+                  <Line icon="history" label="Чаты bb" testID="agent-at-bb" press={chats} />
+                )}
               {refs.length >= maxReferences ? (
                 <View style={s.inset}>
                   <Hint>Можно прикрепить до {maxReferences} объектов.</Hint>
@@ -367,35 +420,58 @@ export function Composer(props: Form) {
                   press={pick}
                 />
               )}
+              {history && refs.length < maxReferences && (
+                <Line
+                  label="Чаты bb"
+                  icon="history"
+                  testID="agent-bb"
+                  detail="Выбрать обсуждение из Codex"
+                  press={chats}
+                />
+              )}
+              {context && draft.detachView && reported && !source && (
+                <Line
+                  label="Прикрепить вкладку"
+                  icon="layers"
+                  testID="agent-attach-screen"
+                  press={() => {
+                    update({ detachView: false });
+                    open(undefined);
+                  }}
+                />
+              )}
               {props.actions}
             </>
           ) : menu === "subscriptions" ? (
             props.subscriptions
-          ) : (
-            props.access
-          )}
+          ) : null}
         </ScrollView>
       )}
-      {selection && !draft.value && !menu && !mention && (
-        <ScrollView
-          horizontal
-          keyboardShouldPersistTaps="handled"
-          showsHorizontalScrollIndicator={false}
-          style={{ flexGrow: 0, maxHeight: 46 }}
-          contentContainerStyle={{ gap: 6 }}
-        >
-          {["Делай", "Перепиши короче", "Выдели задачи"].map((value) => (
-            <Button
-              key={value}
-              label={value}
-              press={() => {
-                update({ value });
-                move(value.length);
-              }}
-            />
-          ))}
-        </ScrollView>
-      )}
+      {(selection || (props.suggest && context && !compact && account)) &&
+        !draft.value &&
+        !menu &&
+        !mention && (
+          <ScrollView
+            horizontal
+            keyboardShouldPersistTaps="handled"
+            showsHorizontalScrollIndicator={false}
+            style={{ flexGrow: 0, maxHeight: 46 }}
+            contentContainerStyle={{ gap: 6 }}
+          >
+            {(selection ? ["Делай", "Перепиши короче", "Выдели задачи"] : suggestions(screen)).map(
+              (value) => (
+                <Button
+                  key={value}
+                  label={value}
+                  press={() => {
+                    update({ value });
+                    move(value.length);
+                  }}
+                />
+              ),
+            )}
+          </ScrollView>
+        )}
       <View
         style={{
           backgroundColor: c.surface,
@@ -441,9 +517,10 @@ export function Composer(props: Form) {
             />
           </View>
         )}
-        {!!refs.length && (
+        {(!!refs.length || screen) && (
           <ScrollView
             ref={attachments}
+            onLayout={(e) => measureRack(Math.floor(e.nativeEvent.layout.width))}
             onContentSizeChange={() => {
               if (!revealNew.current) return;
               revealNew.current = false;
@@ -455,6 +532,15 @@ export function Composer(props: Form) {
             contentContainerStyle={{ gap: 6 }}
             style={{ flexGrow: 0, maxHeight: 42 }}
           >
+            {screen && (
+              <ViewChip
+                maxWidth={chipLimit}
+                view={screen}
+                title={screen.note ? tree.get(screen.note)?.title : undefined}
+                limited={limited}
+                detach={() => update({ detachView: true })}
+              />
+            )}
             {refs.map((ref) => (
               <Pressable
                 key={ref.id}
@@ -471,6 +557,8 @@ export function Composer(props: Form) {
                   s.inline,
                   {
                     backgroundColor: c.tool,
+                    maxWidth: chipLimit,
+                    gap: pair ? 5 : 7,
                     borderRadius: 11,
                     minHeight: desktop ? 32 : 40,
                     paddingHorizontal: 10,
@@ -480,15 +568,15 @@ export function Composer(props: Form) {
               >
                 <Icon name={kindIcon[ref.kind]} color={c.muted} size={15} />
                 <Text
-                  style={{ fontSize: 13, fontWeight: "500", color: c.text, maxWidth: 183 }}
+                  style={{ fontSize: 13, fontWeight: "500", color: c.text, flexShrink: 1, maxWidth: 183 }}
                   numberOfLines={1}
                 >
                   {ref.label}
                 </Text>
-                {ref.kind === "file" && !isTextAttachment(ref.label) && (
+                {!pair && ref.kind === "file" && !isTextAttachment(ref.label) && (
                   <Text style={{ fontSize: 11, color: c.muted }}>описание</Text>
                 )}
-                {ref.kind !== "file" && mode(ref.id) === "ask" && (
+                {ref.kind !== "file" && ref.kind !== "bb" && mode(ref.id) === "ask" && (
                   <Icon name="lock-keyhole" color={c.muted} size={12} />
                 )}
                 <Icon name="x" color={c.muted} size={14} />
@@ -600,11 +688,11 @@ export function Composer(props: Form) {
       {props.access && scope && (
         <View style={[s.inline, { justifyContent: "space-between" }]}>
           {chip(
-            scope,
-            () => toggle("access"),
+            profile ? scope : "Выбрать доступ",
+            props.access,
             "agent-setup",
-            <Icon name="lock-keyhole" size={14} color={c.muted} />,
-            menu === "access",
+            <Icon name="lock-keyhole" size={14} color={!profile || limited ? c.accent : c.muted} />,
+            !profile || !!limited,
           )}
           {desktop && context && (
             <Pressable
@@ -618,7 +706,7 @@ export function Composer(props: Form) {
                 backgroundColor: pressed ? c.tool : "transparent",
               })}
             >
-              <Text style={{ color: c.muted, fontSize: 12 }}>@ Вложения</Text>
+              <Text style={{ color: c.muted, fontSize: 12 }}>@ Добавить</Text>
             </Pressable>
           )}
         </View>

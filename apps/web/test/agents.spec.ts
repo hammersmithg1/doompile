@@ -1,10 +1,25 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { expect, type Page, type TestInfo } from "@playwright/test";
+import { preset, forWorkspace } from "../../../packages/app/src/agent-policy";
 import { accessPresets, emptyProfile } from "../../../packages/app/src/agents";
 import { isolated as test } from "./isolated";
 import { editorFrame, noteEditor, selectText } from "./editor-helpers";
 
 async function capture(page: Page, info: TestInfo, name: string) {
+  // CSS animation controls do not settle React Native's JS-driven fade.
+  // Wait for the containing reveal, leaving the live progress dots running.
+  const timeline = page.getByTestId("agent-timeline");
+  if (await timeline.count())
+    await expect
+      .poll(() =>
+        timeline.evaluate((node) =>
+          [...node.querySelectorAll<HTMLElement>("[style]")].every(
+            (e) =>
+              !e.style.transform.includes("translateY") || !e.style.opacity || Number(e.style.opacity) > 0.99,
+          ),
+        ),
+      )
+      .toBe(true);
   const path = info.outputPath(name + ".png");
   await page.screenshot({ path, scale: "css", animations: "disabled" });
   await info.attach(name, { path, contentType: "image/png" });
@@ -114,19 +129,14 @@ test("private support ticket, MCP scope, history and activity list", async ({ pa
   await expect(id("agent-panel")).toContainText("Версия 1");
   await id("agent-back").click();
   await id("agent-mcp").click();
-  await expect(id("agent-panel")).toContainText("http://127.0.0.1:4191/mcp");
+  await expect(id("agent-panel")).toContainText(new URL(page.url()).origin + "/mcp");
   await capture(page, info, "agent-mcp");
   await id("agent-new-mcp").click();
   await id("agent-profile-name").fill("Исследователь");
-  await id("agent-add-branch").click();
-  await id("agent-whole-library").click();
-  await id("agent-panel")
-    .getByRole("button", { name: /^Вся библиотека/ })
-    .click();
-  await button(page, "Вести свои").click();
+  await id("agent-right-notes-read").click();
+  await id("agent-right-notes-create").click();
   await capture(page, info, "agent-grants");
-  await id("agent-save-profile").click();
-  await id("agent-save-profile").click();
+  await id("agent-save").click();
   await expect(id("agent-panel")).toContainText("Исследователь");
   await capture(page, info, "agent-settings");
   await id("agent-close").click();
@@ -152,7 +162,7 @@ async function agentApi(page: Page, baseURL: string) {
   };
 }
 
-test("a connected account starts immediately without adopting existing ChatGPT notebook grants", async ({
+test("a connected account offers access without adopting external notebook grants", async ({
   page,
   baseURL,
 }, info) => {
@@ -184,14 +194,18 @@ test("a connected account starts immediately without adopting existing ChatGPT n
   await capture(page, info, "agent-external-rights");
   await id("agent-back").click();
   await id("agent-back").click();
-  await expect(id("agent-setup")).toContainText("Только вложения");
+  await expect(id("agent-setup")).toContainText("Выбрать доступ");
   await id("agent-message").fill("Составь план встречи");
   await id("agent-setup").click();
-  await button(page, "Настроить доступ").click();
-  await expect(id("agent-profile-name")).toBeVisible();
+  await expect(id("agent-level-write")).toBeVisible();
+  await expect(id("agent-panel")).not.toContainText(/Срок доступа|Устройства|Название набора|Профил/);
   await id("agent-back").click();
   await expect(id("agent-message")).toHaveValue("Составь план встречи");
   expect((await api("snapshot")).profiles).toEqual([mcp]);
+  await expect(id("agent-send")).toBeDisabled();
+  await id("agent-review-access").click();
+  await id("agent-skip").click();
+  await expect(id("agent-message")).toHaveValue("Составь план встречи");
   await capture(page, info, "agent-first-message");
   await id("agent-send").click();
   await expect(id("agent-panel")).toContainText("Готово", { timeout: 15000 });
@@ -199,10 +213,9 @@ test("a connected account starts immediately without adopting existing ChatGPT n
   expect(profiles).toHaveLength(2);
   expect(profiles).toContainEqual(mcp);
   expect(profiles).toContainEqual({
-    ...emptyProfile("agent"),
+    ...forWorkspace(),
     id: threads[0].profile,
     version: 1,
-    runtime: login.id,
   });
   expect(threads[0].runtime).toBe(login.id);
   await id("agent-back").click();
@@ -240,10 +253,12 @@ test("sign in from a draft, keep the text and choose explicitly between accounts
   await expect(id("agent-connect")).toBeEnabled();
   await capture(page, info, "agent-signin");
   await id("agent-connect").click();
-  await expect(id("agent-start")).toHaveText("Вернуться в чат", { timeout: 15000 });
+  await expect(id("agent-level-create")).toBeVisible({ timeout: 15000 });
+  await expect(id("agent-save")).toBeDisabled();
   await expect(id("agent-device-code")).toHaveCount(0);
   await capture(page, info, "agent-just-connected");
-  await id("agent-start").click();
+  await id("agent-level-write").click();
+  await id("agent-save").click();
   await expect(id("agent-message")).toHaveValue("Составь повестку встречи");
   await expect(id("agent-send")).toBeEnabled();
   expect((await api("snapshot")).threads).toHaveLength(0);
@@ -255,8 +270,8 @@ test("sign in from a draft, keep the text and choose explicitly between accounts
   await id("agent-add-account").click();
   await id("agent-account-name").fill("Рабочий");
   await id("agent-connect").click();
-  await expect(id("agent-start")).toHaveText("Написать сообщение", { timeout: 15000 });
-  await id("agent-start").click();
+  await expect(id("agent-level-write")).toHaveAttribute("aria-checked", "true", { timeout: 15000 });
+  await id("agent-save").click();
   await expect(id("agent-account")).toContainText("Рабочий");
   await id("agent-close").click();
   await page.reload();
@@ -271,7 +286,7 @@ test("sign in from a draft, keep the text and choose explicitly between accounts
   await expect(id("agent-account")).toContainText("Codex");
   await id("agent-account").click();
   await id("agent-select-" + accounts[1].id).click();
-  await expect(id("agent-setup")).toContainText("Только вложения");
+  await expect(id("agent-setup")).toContainText("Чтение и создание");
   await id("agent-send").click();
   await expect(id("agent-panel")).toContainText("Готово", { timeout: 15000 });
   const { threads, runtimes } = await api("snapshot");
@@ -287,21 +302,25 @@ async function configureAgent(page: Page, shortcut = false) {
   await id("agent-accounts").click({ timeout: 30000 });
   await id("agent-account-name").fill("Рабочий");
   await id("agent-connect").click();
-  await expect(panel).toContainText("Сервисов · 1", { timeout: 15000 });
-  await id("agent-back").click();
-  await id("agent-access").click();
-  await id("agent-new-profile").click();
-  await id("agent-profile-name").fill("Редактор");
-  await panel.getByRole("button", { name: /^Рабочий/ }).click();
-  await panel.getByRole("button", { name: /это устройство/ }).click();
+  await id("agent-level-custom").click({ timeout: 15000 });
+  await id("agent-right-notes-read").click();
+  await id("agent-row-notes").click();
+  await button(page, "Предлагать правки · Авто").click();
+  await id("agent-row-notes").click();
+  await id("agent-app-rights").click();
   await button(page, "Тема · Авто").click();
   if (shortcut) await button(page, "Сочетания клавиш · Авто").click();
-  await panel.getByRole("button", { name: /^Тестовые задачи/ }).click();
+  await id("agent-app-rights").click();
+  await id("agent-services").click();
+  await panel.getByRole("button", { name: /^Рабочий/ }).click();
   await button(page, "Тестовые задачи · Спросить").click();
+  await id("agent-save").click();
+  await expect(id("agent-setup")).toContainText("Свой доступ");
+  await id("agent-settings").click();
+  await id("agent-skills").click();
   await id("agent-instructions").fill("Предлагай правки рядом с оригиналом");
   await id("agent-save-profile").click();
-  await expect(panel).toContainText("Редактор");
-  await id("agent-back").click();
+  await expect(id("agent-skills")).toBeVisible();
 }
 
 test("annotate a meeting, review an exact replacement, approve a service and control this device", async ({
@@ -353,10 +372,8 @@ test("annotate a meeting, review an exact replacement, approve a service and con
   await capture(page, info, "agent-annotation");
   await annotate.click();
   await expect(panel).toContainText(original);
-  await id("agent-setup").click();
-  await button(page, "Без управления устройством").click();
-  await id("agent-setup").click();
-  await panel.getByRole("button", { name: /Браузер.*это устройство/ }).click();
+  await expect(id("agent-setup")).toContainText("Свой доступ");
+  await expect(id("agent-view")).toHaveCount(0);
   await button(page, "Перепиши короче").click();
   await expect(id("agent-send")).toBeEnabled();
   if (info.project.name === "desktop") {
@@ -381,7 +398,7 @@ test("annotate a meeting, review an exact replacement, approve a service and con
   await id("agent-thread-search").fill("ВСТРЕЧА рабочий");
   const row = panel.getByRole("button", { name: /Встреча со студией.*Перепиши короче/ });
   await expect(row).toContainText("Правка выделения");
-  await expect(row).toContainText("Редактор · Рабочий");
+  await expect(row).toContainText("Рабочий");
   await id("agent-thread-search").fill("Другой аккаунт");
   await expect(panel).toContainText("Нет диалогов по этому фильтру.");
   await id("agent-thread-search").fill("Встреча");
@@ -395,6 +412,7 @@ test("annotate a meeting, review an exact replacement, approve a service and con
   await id("agent-send").click();
   await expect(id("agent-approve")).toBeVisible({ timeout: 15000 });
   await expect(panel).toContainText("create_task");
+  await expect(id("agent-timeline")).toContainText("Название · title");
   await capture(page, info, "agent-service");
   await id("agent-approve").click();
   await expect(panel).toContainText("Сервис ответил", { timeout: 15000 });
@@ -496,7 +514,8 @@ test("Void keeps one name and avatar across subscriptions and remembers a draft 
   await capture(page, info, "agent-claude-login");
   await id("agent-claude-code").fill("fixture-confirmation");
   await id("agent-authorize").click();
-  await id("agent-start").click({ timeout: 15000 });
+  await id("agent-level-create").click({ timeout: 15000 });
+  await id("agent-save").click();
   await expect(id("agent-message")).toHaveValue(draft);
   await expect(id("agent-account")).toContainText("Студия");
   await id("agent-send").click();
@@ -525,7 +544,7 @@ test("Void opens in one tap, shows recent chats and quotas and accepts a develop
     name: "Codex · сервер",
   });
   await api("quota", runtime);
-  const profile = await api("profile", { ...emptyProfile("agent"), runtime });
+  const profile = await api("access", { policy: preset("write"), previous: [] });
   for (const text of [
     "Разобрать заметки за неделю",
     "Собрать вопросы к встрече",
@@ -613,6 +632,7 @@ test("Void attaches the open note and @ links notes, people and files to just th
   await useAgentAccount(page);
   const api = await agentApi(page, baseURL!);
   await api("connect", { target: "primary", provider: "codex", name: "Codex" });
+  await api("access", { policy: preset("write"), previous: [] });
   const id = (key: string) => page.getByTestId(key);
   const add = async (title: string, person = false) => {
     const key = randomUUID(),
@@ -692,4 +712,195 @@ test("Void attaches the open note and @ links notes, people and files to just th
       true,
     );
   }
+});
+
+test("Void shows bb excerpts, live trace and padded details", async ({ page, baseURL }, info) => {
+  await useAgentAccount(page);
+  const api = await agentApi(page, baseURL!);
+  await api("connect", { target: "primary", provider: "codex", name: "Codex" });
+  await api("access", { policy: preset("write"), previous: [] });
+  const id = (key: string | RegExp) => page.getByTestId(key);
+  await page.goto("/doompile");
+  await id("open-agents").click({ timeout: 45000 });
+  await expect(id("agent-view")).toBeVisible();
+  await id("agent-plus").click();
+  await id("agent-bb").click();
+  const chat = "54565758-5362-49ce-baab-833720945750";
+  await expect(id("agent-bb-" + chat)).toBeVisible();
+  await capture(page, info, "bb-choices");
+  await id("agent-bb-search").fill("редактор");
+  await expect(id(/^agent-bb-[0-9]/)).toHaveCount(1);
+  await id("agent-bb-" + chat).click();
+  await expect(id("agent-attachment-" + chat)).toBeVisible();
+  await id("agent-message").fill("Актуализируй список багов тут, часть уже сделали в других чатах");
+  await expect(id("agent-view")).toBeInViewport({ ratio: 0.99 });
+  await expect(id("agent-attachment-" + chat)).toBeInViewport({ ratio: 0.99 });
+  await capture(page, info, "bb-message");
+  await id("agent-send").click();
+  await expect(id("agent-plan")).toBeVisible({ timeout: 20000 });
+  await expect(id("agent-panel")).toContainText("Один баг уже исправлен", { timeout: 20000 });
+  await capture(page, info, "bb-running");
+  await expect(id("agent-panel")).toContainText("Обновить список", { timeout: 20000 });
+  await capture(page, info, "bb-complete");
+  const checkPadding = async (kind: string) => {
+    // Read both rectangles in the same frame so scrolling or a reveal
+    // can't change coordinates between the two measurements.
+    const inset = await id(new RegExp("^agent-" + kind + "-[0-9]+$"))
+      .first()
+      .evaluate((node, key) => {
+        const box = node.getBoundingClientRect();
+        const content = node
+          .querySelector('[data-testid^="agent-' + key + '-text-"]')!
+          .getBoundingClientRect();
+        return {
+          x: Math.min(content.left - box.left, box.right - content.right),
+          y: Math.min(content.top - box.top, box.bottom - content.bottom),
+        };
+      }, kind);
+    expect(inset.x).toBeGreaterThanOrEqual(11);
+    expect(inset.y).toBeGreaterThanOrEqual(9);
+  };
+  await checkPadding("bubble");
+  await id(/^agent-trace-/)
+    .first()
+    .click();
+  await id(/^agent-disclose-/)
+    .filter({ hasText: "Поиск" })
+    .first()
+    .click();
+  await expect(id(/^agent-detail-text-/).first()).toContainText("Баги");
+  await checkPadding("detail");
+  await id(/^agent-detail-text-/)
+    .first()
+    .scrollIntoViewIfNeeded();
+  await capture(page, info, "bb-trace");
+});
+
+test("Void asks about the task, waits for access, resumes and respects detach", async ({
+  page,
+  baseURL,
+}, info) => {
+  await useAgentAccount(page);
+  const api = await agentApi(page, baseURL!);
+  await api("connect", { target: "primary", provider: "codex", name: "Codex" });
+  await api("access", { policy: preset("create"), previous: [] });
+  const id = (key: string) => page.getByTestId(key);
+  await page.goto("/doompile");
+  await id("open-agents").click({ timeout: 45000 });
+  const send = async (prompt: string) => {
+    await id("agent-message").fill(prompt);
+    await id("agent-send").click();
+  };
+  await send("Собери план дня");
+  await expect(id("agent-question-request")).toBeVisible({ timeout: 15000 });
+  await capture(page, info, "agent-question");
+  await id("agent-option-1").click();
+  await expect(id("agent-access-request")).toBeVisible({ timeout: 15000 });
+  await capture(page, info, "agent-request");
+  await id("agent-answer").click();
+  await expect(id("agent-right-daily-create")).toHaveAttribute("aria-checked", "true");
+  await expect(id("agent-right-daily-read")).toHaveAttribute("aria-checked", "false");
+  await expect(id("agent-save")).toBeDisabled();
+  await capture(page, info, "agent-review");
+  await id("agent-right-daily-read").click();
+  await expect(id("agent-right-daily-read")).toHaveAttribute("aria-checked", "true");
+  await expect(id("agent-right-notes-read")).toHaveAttribute("aria-checked", "false");
+  await capture(page, info, "agent-table");
+  await id("agent-save").click();
+  await expect(id("agent-panel")).toContainText("План · После обеда · Настройки сохранены", {
+    timeout: 20000,
+  });
+  await send("Где я?");
+  await expect(id("agent-panel")).toContainText(/Вкладка · [a-z]+/, { timeout: 15000 });
+  await id("agent-view").click();
+  await send("Где я?");
+  await expect(id("agent-panel")).toContainText("Вкладка откреплена", { timeout: 15000 });
+  expect((await api("snapshot")).threads.length).toBe(1);
+});
+
+test("Void navigates the originating desktop and reads the new main view", async ({
+  page,
+  baseURL,
+}, info) => {
+  test.skip(info.project.name !== "desktop");
+  await useAgentAccount(page);
+  const api = await agentApi(page, baseURL!);
+  await api("connect", { target: "primary", provider: "codex", name: "Codex" });
+  await api("access", { policy: preset("full"), previous: [] });
+  const file = randomUUID();
+  expect(
+    (
+      await page.request.put("/api/v2/files/" + file, {
+        headers: { "X-Doompile-Filename": encodeURIComponent("Планы.md") },
+        data: Buffer.from("Обсуждение"),
+      })
+    ).ok(),
+  ).toBe(true);
+  try {
+    await page.goto("/doompile");
+    const id = (key: string) => page.getByTestId(key);
+    await id("open-agents").click({ timeout: 45000 });
+    const interact = async (prompt: string, answer: string) => {
+      await id("agent-message").fill(prompt);
+      await id("agent-send").click();
+      await expect(id("agent-panel")).toContainText(answer, { timeout: 25000 });
+    };
+    await interact("Где я?", "Вкладка · daily");
+    await interact("Открой файлы", "Текущий раздел · files · Планы.md");
+    await expect(id("agent-view")).toContainText("Файлы");
+    await capture(page, info, "context-files");
+    await interact("Открой оформление", "Текущий раздел · profile · appearance");
+    await expect(id("agent-view")).toContainText("Оформление");
+    await capture(page, info, "context-theme");
+    await interact("Открой задачи", "Текущий раздел · tasks");
+    await interact("Покажи Daily", "Текущий раздел · daily");
+    expect((await api("snapshot")).threads.length).toBe(1);
+  } finally {
+    expect((await page.request.post("/api/v2/files", { data: { action: "trash", ids: [file] } })).ok()).toBe(
+      true,
+    );
+  }
+});
+
+test("owner can remove an old duplicate and keep only current agent access", async ({
+  page,
+  baseURL,
+}, info) => {
+  test.skip(info.project.name !== "desktop");
+  await useAgentAccount(page);
+  const api = await agentApi(page, baseURL!);
+  await api("connect", { target: "primary", provider: "codex", name: "Codex" });
+  const old = { ...emptyProfile("agent"), name: "Личный" };
+  const duplicate = await api("profile", { ...old, enabled: false });
+  const kept = await api("profile", {
+    ...old,
+    instructions: "Пиши коротко",
+    rules: [{ root: "*", tree: true, actions: accessPresets.read.actions }],
+  });
+  const id = (key: string) => page.getByTestId(key);
+  await page.goto("/doompile");
+  await id("open-agents").click({ timeout: 45000 });
+  await id("agent-settings").click();
+  await id("agent-access").click();
+  await expect(id("agent-right-notes-read")).toHaveAttribute("aria-checked", "true");
+  await expect(id("agent-right-notes-edit")).toHaveAttribute("aria-checked", "false");
+  await id("agent-legacy").click();
+  const discard = id("agent-delete-" + duplicate.id);
+  await discard.click();
+  await expect(discard).toContainText("Подтвердить удаление");
+  await capture(page, info, "agent-retired");
+  await discard.click();
+  await id("agent-access").click();
+  await expect(id("agent-legacy")).toHaveCount(0);
+  await id("agent-save").click();
+  await expect
+    .poll(async () => (await api("snapshot")).profiles)
+    .toEqual([
+      expect.objectContaining({
+        id: kept.id,
+        workspace: expect.anything(),
+        instructions: "Пиши коротко",
+        rules: kept.rules,
+      }),
+    ]);
 });

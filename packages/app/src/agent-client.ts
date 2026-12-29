@@ -1,3 +1,4 @@
+import { AgentScreen } from "./agent-screen";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, NativeModules, Platform, useWindowDimensions } from "react-native";
 import { changedShortcut, type Shortcuts } from "../../editor/src/workspace-shortcuts";
@@ -68,8 +69,11 @@ export function useAgents(
   }, [repository]);
   const [panel, setPanel] = useState<Panel>();
   const [anchor, setAnchor] = useState<Anchor>();
+  const [workspace] = useState(() => new AgentScreen());
   const [badge, setBadge] = useState(emptyBadge);
-  const [device, setDevice] = useState("");
+  // A browser storage key is shared across tabs. Commands and refreshes
+  // belong to the exact window that sent the user's message.
+  const [device, setDevice] = useState(() => (platform === "web" ? uuid() : ""));
   const [shortcuts, setShortcuts] = useState<Shortcuts>({});
   const [shortcutsReady, setShortcutsReady] = useState(platform === "ios");
   const [previousShortcuts, setPreviousShortcuts] = useState<Shortcuts>();
@@ -274,7 +278,7 @@ export function useAgents(
     };
   }, [prefs, repository]);
   useEffect(() => {
-    if (!online || !state.ready || !shortcutsReady) return;
+    if (platform === "web" || !online || !state.ready || !shortcutsReady) return;
     let active = true;
     void (async () => {
       const id = await repository.storage.getItem(prefs + ":device");
@@ -283,7 +287,9 @@ export function useAgents(
       if (!id) await repository.storage.setItem(prefs + ":device", next);
       if (!active) return;
       setDevice(next);
-    })().catch(() => {});
+    })().catch(() => {
+      if (active) setDevice(uuid());
+    });
     return () => {
       active = false;
     };
@@ -295,6 +301,7 @@ export function useAgents(
   const execute = useCallback(
     async (cmd: DeviceCommand): Promise<Result> => {
       if (!front()) return "offline";
+      if (cmd.action === "view") return workspace.read() ? "ok" : "unavailable";
       if (cmd.action === "sync" || cmd.action === "update") {
         const current = await sync();
         if (current.status !== "saved") return current.status === "offline" ? "offline" : "error";
@@ -314,13 +321,13 @@ export function useAgents(
       }
       return handle.current(cmd) ? "ok" : "unavailable";
     },
-    [desktop, sync, updateShortcuts],
+    [desktop, sync, updateShortcuts, workspace],
   );
   const edit = useRef<number | null>(null);
   const registered = useRef(0);
   const active = useRef(false);
   useEffect(() => {
-    if (!device || !online) return;
+    if (!device || !online || !shortcutsReady || !state.ready) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout>;
     let running = false;
@@ -348,12 +355,22 @@ export function useAgents(
             ? prev
             : { ...data, commands: [] },
         );
-        if (edit.current !== null && data.lastEdit !== edit.current) void repository.sync().catch(() => {});
+        if (edit.current !== null && data.lastEdit !== edit.current) {
+          void repository.sync().catch(() => {});
+          workspace.drive({ refresh: true });
+        }
         edit.current = data.lastEdit;
         for (const cmd of data.commands) {
           record("device_command");
           const result = await execute(cmd).catch(() => "error" as const);
-          await send("ack", { id: cmd.id, device, result });
+          const opening = result === "ok" && cmd.action === "open";
+          const openedView = opening ? await workspace.afterOpen(cmd) : undefined;
+          if (cmd.capture && result === "ok" && (cmd.action === "theme" || cmd.action === "shortcut"))
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const view =
+            cmd.capture && front() && result === "ok" ? (opening ? openedView : workspace.read()) : undefined;
+          const missing = (opening && !openedView) || (cmd.action === "view" && !view);
+          await send("ack", { id: cmd.id, device, result: missing ? "unavailable" : result, view });
           if (
             cmd.action === "update" &&
             result === "ok" &&
@@ -365,7 +382,7 @@ export function useAgents(
       } catch (e) {
         if (alive && register && e instanceof ClientError && e.status === 409) {
           const id = uuid();
-          await repository.storage.setItem(prefs + ":device", id).catch(() => {});
+          if (platform !== "web") await repository.storage.setItem(prefs + ":device", id).catch(() => {});
           if (alive) setDevice(id);
         }
       } finally {
@@ -384,7 +401,19 @@ export function useAgents(
       clearTimeout(timer);
       listener.remove();
     };
-  }, [device, actions, online, execute, prefs, repository, send, generation]);
+  }, [
+    device,
+    actions,
+    online,
+    execute,
+    prefs,
+    repository,
+    send,
+    generation,
+    workspace,
+    shortcutsReady,
+    state.ready,
+  ]);
   const show = (view: Destination = "threads", source?: Anchor) => {
     opened.current = true;
     setAnchor(source);
@@ -414,6 +443,10 @@ export function useAgents(
     origin,
     device,
     badge,
+    workspace,
+    registration: device
+      ? { id: device, platform, name: label + " · " + device.slice(0, 4).toUpperCase(), actions }
+      : undefined,
     handle,
     sync,
     prepare,

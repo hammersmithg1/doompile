@@ -314,11 +314,19 @@ export async function consent(request: Request) {
             .map((a) => noteActions[a] + (r.actions[a] === "ask" ? " (с подтверждением)" : ""));
           return `<small>${esc(scope)} — ${list.join(", ") || "Исключено"}</small>`;
         });
-        return `<label><input type="radio" name="profile" value="${p.id}.${p.version}" required> <b>${esc(p.name)}</b>${rules.join("") || "<small>Нет доступа к заметкам</small>"}<small>Daily ${p.daily ? "разрешён в выбранных ветках" : "недоступен"} · ${p.expires ? "до " + new Date(p.expires).toLocaleDateString("ru-RU") : "до отзыва"}</small></label>`;
+        const daily = p.daily
+          ? p.workspace
+            ? (Object.keys(noteActions) as NoteAction[])
+                .filter((a) => p.workspace!.daily[a] !== "deny")
+                .map((a) => noteActions[a] + (p.workspace!.daily[a] === "ask" ? " (с подтверждением)" : ""))
+                .join(", ") || "недоступен"
+            : "разрешён в выбранных папках"
+          : "недоступен";
+        return `<label><input type="radio" name="profile" value="${p.id}.${p.version}" required> <b>${esc(p.name)}</b>${rules.join("") || "<small>Нет доступа к заметкам</small>"}<small>Daily ${daily} · ${p.expires ? "до " + new Date(p.expires).toLocaleDateString("ru-RU") : "до отзыва"}</small></label>`;
       });
       return page(
         heading +
-          `<p>${esc(user.user.email)} · Выбери один набор прав на заметки. Подписки, устройства и сервисы останутся в Doompile. ${localRedirect(pending.redirect) ? "Продолжай, только если сам начал вход на этом устройстве." : ""} Подключение действует до ${pending.offline ? "30 дней с продлением сеанса" : "30 минут"}, в пределах выданного срока. Данные, переданные в чат, могут сохраниться после отключения.</p>
+          `<p>${esc(user.user.email)} · Проверь доступ к заметкам. Клиент не получит управление приложением, файлы с диска и чаты bb. ${localRedirect(pending.redirect) ? "Продолжай, только если сам начал вход на этом устройстве." : ""} Подключение действует до ${pending.offline ? "30 дней с продлением сеанса" : "30 минут"}, в пределах выданного срока. Данные, переданные в чат, могут сохраниться после отключения.</p>
         <form method="post"><input type="hidden" name="binding" value="${hash(code + user.sessionHash)}">${rows.join("")}
         <button name="choice" value="yes">Подключить</button><button name="choice" value="no" formnovalidate>Отмена</button></form>`,
       );

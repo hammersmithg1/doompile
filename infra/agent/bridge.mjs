@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { claudeWork, startClaude, claudeSignedIn } from "./claude.mjs";
 import { maintenance } from "./project.mjs";
 import { codexLimits } from "./limits.mjs";
-import { accountRequest, callService, catalogSummary, connect, services, work } from "./codex.mjs";
+import { bbHistory, accountRequest, callService, catalogSummary, connect, services, work } from "./codex.mjs";
 
 // Only the primary service can use an existing host login. Isolated workers
 // receive one immutable subscription id and a socket bound to that id.
@@ -74,6 +74,7 @@ async function signOut(id, provider) {
     slot.running?.abort();
     slot.service?.abort();
     slot.scan?.abort();
+    slot.history?.abort();
   }
   await rm(join(memory, id), { force: true, recursive: true });
   if (!primary && (slot?.status !== "login" || slot.saved)) await vault(id, "forget", undefined, provider);
@@ -181,7 +182,7 @@ async function load(id, provider) {
   });
   return slot;
 }
-async function dispatch(request, controller, emit, call) {
+async function dispatch(request, controller, emit, call, partial) {
   const { id, method, provider = "codex" } = request;
   if (method === "health") return { ready: true };
   if (
@@ -191,6 +192,7 @@ async function dispatch(request, controller, emit, call) {
     !["codex", "claude"].includes(provider) ||
     (provider === "claude" && !worker && !primary) ||
     (primary && ["login", "authorize"].includes(method)) ||
+    (["bb_list", "bb_read"].includes(method) && (!primary || provider !== "codex")) ||
     (!primary && method === "attach")
   )
     throw Error("invalid_slot");
@@ -223,6 +225,24 @@ async function dispatch(request, controller, emit, call) {
   }
   if (slot.status !== "ready" || slots.get(id) !== slot) throw Error("login_required");
   if (controller.signal.aborted) throw Error("cancelled");
+  if (method === "bb_list" || method === "bb_read") {
+    if (slot.history) throw Error("busy");
+    slot.history = controller;
+    let client;
+    const stop = () => client?.close();
+    try {
+      client = await connect(slot.home);
+      if (controller.signal.aborted) throw Error("cancelled");
+      controller.signal.addEventListener("abort", stop, { once: true });
+      const data = await bbHistory(client, request);
+      if (controller.signal.aborted || slots.get(id) !== slot) throw Error("cancelled");
+      return data;
+    } finally {
+      controller.signal.removeEventListener("abort", stop);
+      stop();
+      slot.history = null;
+    }
+  }
   if (method === "quota") {
     if (slot.quota && Date.now() - slot.quota.checkedAt < 60000) return slot.quota;
     if (provider === "codex") {
@@ -267,8 +287,8 @@ async function dispatch(request, controller, emit, call) {
     const runTool = proposal?.call ?? call;
     const final =
       provider === "claude"
-        ? await claudeWork(slot, request, emit, runTool, controller.signal)
-        : await work(slot.home, request, emit, runTool, controller.signal);
+        ? await claudeWork(slot, request, emit, runTool, controller.signal, undefined, partial)
+        : await work(slot.home, request, emit, runTool, controller.signal, { partial });
     slot.quota = null;
     await save(slot);
     return { final, proposal: await proposal?.result() };
@@ -316,12 +336,20 @@ const server = createServer((socket) => {
         return;
       }
       started = true;
-      dispatch(message, controller, (step) => send({ step }), call)
+      dispatch(
+        message,
+        controller,
+        (step) => send({ step }),
+        call,
+        (delta) => send({ delta }),
+      )
         .then(
           (result) => send({ result }),
           (err) =>
             send({
               error: [
+                "chat_changed",
+                "chat_unavailable",
                 "login_required",
                 "invalid_code",
                 "busy",

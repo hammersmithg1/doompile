@@ -13,7 +13,7 @@ export const noteActions = {
 } as const;
 export type NoteAction = keyof typeof noteActions;
 export type Actions = Record<NoteAction, Mode>;
-const closed: Actions = {
+export const closed: Actions = {
   read: "deny",
   suggest: "deny",
   create: "deny",
@@ -46,6 +46,63 @@ export const deviceActions = {
 } as const;
 export type DeviceAction = keyof typeof deviceActions;
 export type DeviceGrant = { device: string; actions: Record<DeviceAction, Mode> };
+export type WorkspaceRights = {
+  daily: Actions;
+  files: { read: boolean; create: boolean; edit: boolean };
+  app: DeviceGrant["actions"];
+};
+export const viewPages = [
+  "daily",
+  "notes",
+  "note",
+  "tasks",
+  "files",
+  "profile",
+  "search",
+  "start",
+  "activity",
+  "people",
+  "trash",
+  "history",
+  "calendar",
+] as const;
+export type ViewPage = (typeof viewPages)[number];
+export const sectionNames = ["agents", "appearance", "safari", "transfers"] as const;
+export type ScreenView = {
+  page: ViewPage;
+  date: string;
+  today?: string;
+  section?: (typeof sectionNames)[number];
+  note?: string;
+  historical?: string;
+  compare?: boolean;
+  folder?: string;
+  selected?: string[];
+  rows?: string[];
+  tasks?: { id: string; path: string }[];
+  meetings?: string[];
+  tabs?: string[];
+  query?: string;
+  filter?: string;
+  theme?: "light" | "dark" | "system";
+  dark?: boolean;
+  keys?: Record<string, string>;
+};
+export const requestLabels = {
+  read: "Читать заметки",
+  create: "Создавать заметки",
+  edit: "Редактировать заметки",
+  daily: "Работать с Daily Inbox",
+  files: "Работать с файлами",
+  app: "Управлять приложением",
+  service: "Подключить сервис",
+  screen: "Видеть текущую вкладку",
+  history: "Читать историю заметок",
+  media: "Читать вложения",
+  move: "Перемещать заметки",
+  trash: "Отправлять в корзину",
+} as const;
+export type RequestScope = keyof typeof requestLabels;
 export type Skill = { name: string; text: string; enabled: boolean };
 export type AgentProfile = {
   id: string;
@@ -60,7 +117,8 @@ export type AgentProfile = {
   rules: Scope[];
   daily: boolean;
   devices: DeviceGrant[];
-  services: { name: string; mode: Mode }[];
+  services: { name: string; mode: Mode; runtime?: string }[];
+  workspace?: WorkspaceRights;
   runtime: string | null;
 };
 export function emptyProfile(channel: AgentProfile["channel"]): AgentProfile {
@@ -123,8 +181,17 @@ export function rights(profile: AgentProfile, nodes: ReadonlyMap<string, ScopeNo
     (profile.expires !== null && profile.expires <= Date.now())
   )
     return closed;
+  const root = nodes.get(id);
+  if (!root) return closed;
+  if (root.dailyDate && profile.workspace) {
+    // A daily page is independent of the library, except for explicit exclusions.
+    const rule = profile.rules.find((r) => r.root === id);
+    if (!profile.daily || rule?.actions.read === "deny") return closed;
+    if (!root.parentId && !root.taskSourceId)
+      return rule ? intersect(rule.actions, profile.workspace.daily) : profile.workspace.daily;
+  }
   const all = profile.rules.find((r) => r.root === "*")?.actions;
-  if (all?.read === "deny") return closed;
+  if (all?.read === "deny" && !profile.workspace) return closed;
   // An inline task can have its own place in the tree. Resolve both paths
   // bottom-up, including exclusions on either side, without recursive calls.
   const stack = [id];
@@ -147,7 +214,12 @@ export function rights(profile: AgentProfile, nodes: ReadonlyMap<string, ScopeNo
     if (rule?.actions.read === "deny") return closed;
     const inherited = parent ? resolved.get(parent)! : (all ?? closed);
     const allowed = source && source !== parent ? intersect(inherited, resolved.get(source)!) : inherited;
-    resolved.set(key, rule?.actions ?? allowed);
+    const inheritedDaily = node.dailyDate && profile.workspace ? profile.workspace.daily : undefined;
+    const grant = rule?.actions ?? allowed;
+    resolved.set(
+      key,
+      inheritedDaily ? (parent || source || rule ? intersect(inheritedDaily, grant) : inheritedDaily) : grant,
+    );
     stack.pop();
     active.delete(key);
   }
@@ -157,7 +229,7 @@ export function widened(before: Actions, after: Actions) {
   return (Object.keys(noteActions) as NoteAction[]).some((a) => level[after[a]] > level[before[a]]);
 }
 export type AgentReference = {
-  kind: "note" | "person" | "file";
+  kind: "note" | "person" | "file" | "bb";
   id: string;
   label: string;
   revision?: number;
@@ -228,6 +300,9 @@ export type AgentThread = {
   created: number;
   updated: number;
   source?: Anchor;
+  /** A device can supply a live view only for the owner message that attached it. */
+  screenDevice?: string;
+  contextAfter?: number;
   channel: AgentProfile["channel"];
   preview?: boolean;
   develop?: boolean;
@@ -240,7 +315,25 @@ export type AgentEvent = {
   id: number;
   thread: string;
   time: number;
-  kind: "user" | "assistant" | "step" | "tool" | "approval" | "result" | "error" | "suggestion" | "ticket";
+  kind:
+    | "user"
+    | "assistant"
+    | "step"
+    | "tool"
+    | "approval"
+    | "result"
+    | "error"
+    | "suggestion"
+    | "ticket"
+    | "question"
+    | "access"
+    | "answer"
+    | "plan";
+  options?: string[];
+  completed?: number;
+  scope?: RequestScope;
+  tool?: string;
+  screen?: string;
   text: string;
   detail?: string;
   noteId?: string;
@@ -254,7 +347,10 @@ export type AgentEvent = {
 };
 export type DeviceCommand = {
   id: number;
-  action: DeviceAction;
+  action: DeviceAction | "view";
+  capture?: boolean;
+  folderId?: string;
+  section?: (typeof sectionNames)[number];
   noteId?: string;
   page?: string;
   value?: string;

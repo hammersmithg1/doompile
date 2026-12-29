@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
 import { z } from "zod";
 import {
@@ -66,9 +66,9 @@ export class Files {
   readonly db: DatabaseSync;
   readonly directory: string;
   constructor(readonly userId: string) {
-    notes(userId); // Initialize the notebook journal before referencing it.
+    // File changes approved in chat and the event receipt must commit together.
+    this.db = notes(userId).db;
     this.directory = resolve(dataDirectory(), "users", userId);
-    this.db = new DatabaseSync(resolve(this.directory, "notes.sqlite"));
     this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS drive_entries (
         id TEXT PRIMARY KEY, parent TEXT REFERENCES drive_entries(id),
@@ -92,6 +92,7 @@ export class Files {
       END;`);
   }
   write<T>(work: () => T): T {
+    if (this.db.isTransaction) return work();
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const result = work();
@@ -275,7 +276,8 @@ export class Files {
     );
   }
   close() {
-    this.db.close();
+    // The notebook owns the shared connection.
+    globals.doompileFiles?.delete(this.directory);
   }
 }
 

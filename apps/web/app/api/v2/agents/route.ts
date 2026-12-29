@@ -10,7 +10,9 @@ import {
   registerDevice,
   undoEvent,
 } from "../../../../lib/server/agent-commands";
-import { drive, stopJob } from "../../../../lib/server/agent-engine";
+import { bbChats } from "../../../../lib/server/agent-bb";
+import { answer, saveAccess, deleteAccess } from "../../../../lib/server/agent-dialog";
+import { drive, stopJob, progress } from "../../../../lib/server/agent-engine";
 import { denied } from "../../../../lib/server/agent-notebook";
 import {
   canConnect,
@@ -78,7 +80,9 @@ function badge(store: Notes, session: string, raw: unknown): AgentBadge {
   const pending = readExposures(store).length;
   const lastEdit = Number(
     store.db
-      .prepare("SELECT MAX(id) latest FROM agent_events WHERE json_extract(payload,'$.undo') IS NOT NULL")
+      .prepare(
+        "SELECT MAX(id) latest FROM agent_events WHERE json_extract(payload,'$.undo') IS NOT NULL OR (json_extract(payload,'$.tool') IN ('create_folder','organize_file') AND status='done')",
+      )
       .get()?.latest,
   );
   return {
@@ -150,6 +154,8 @@ export function POST(request: Request) {
     const origin = publicOrigin(request);
     const canRun = canConnect(user);
     if (["connect", "disconnect", "refresh", "status"].includes(action) && !canRun) throw denied();
+    if (action === "bb") return yes(await bbChats(store, user, value));
+    if (action === "progress") return yes(progress(store, checked(uuidSchema, value)));
     if (action === "files")
       return yes(
         files(user.id)
@@ -193,6 +199,7 @@ export function POST(request: Request) {
       const active = activeThreads(store);
       const profile = store.transaction(() => {
         const p = saveProfile(store, value);
+        if (p.workspace) throw denied();
         if (p.runtime) {
           if (!canRun) throw denied();
           const account = runtimeById(store, p.runtime);
@@ -245,11 +252,20 @@ export function POST(request: Request) {
       );
     }
     let result: unknown = true;
-    if (action === "send") result = submit(store, value, canRun, user);
-    else if (action === "decision") {
+    if (action === "send") {
+      const thread = submit(store, value, canRun, user, auth.sessionHash);
+      // The first render can use the accepted events immediately, including
+      // their real IDs. Don't refresh the full account on a send.
+      result = { ...thread, latest: events(store, thread.id, undefined, 3) };
+    } else if (action === "answer") answer(store, value, auth.sessionHash);
+    else if (action === "access" || action === "deleteAccess") {
+      const active = activeThreads(store);
+      result = action === "access" ? saveAccess(store, user, value) : deleteAccess(store, value);
+      for (const t of active) if (getThread(store, t.id).status === "stopped") stopJob(t.id);
+    } else if (action === "decision") {
       const { id, accept } = checked(z.strictObject({ id: eventId, accept: z.boolean() }), value);
       if (accept && !canApproveRequest(user.id, id)) throw denied();
-      decide(store, id, accept, origin);
+      decide(store, id, accept, origin, user.id);
     } else if (action === "ack") finishDevice(store, auth.sessionHash, value);
     else throw new RequestError("Неизвестная команда.");
     drive(user, origin);

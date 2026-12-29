@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { POST } from "../../app/api/v2/agents/route";
+import { preset, forWorkspace, levelTitle } from "../../../../packages/app/src/agent-policy";
 import { accessPresets, emptyProfile } from "../../../../packages/app/src/agents";
 import { notes, parseNote } from "./notes";
 import { files } from "./files";
@@ -28,12 +29,28 @@ async function fixture(t: TestContext) {
   let external = 0;
   let runs = 0;
   let behavior = "service";
+  const bbId = randomUUID();
   const requests: { input: string; instructions: string; id: string; tools: { name: string }[] }[] = [];
   const server = createServer((socket) => {
     socket.on("error", () => {});
     const send = (data: unknown) => socket.write(JSON.stringify(data) + "\n");
     createInterface({ input: socket }).on("line", (line) => {
       const msg = JSON.parse(line);
+      if (msg.method === "bb_list")
+        send({
+          result: { cursor: null, items: [{ kind: "bb", label: "Встреча bb", id: bbId, revision: 123 }] },
+        });
+      if (msg.method === "bb_read")
+        send({
+          result: {
+            kind: "bb",
+            label: "Встреча bb",
+            id: bbId,
+            revision: 123,
+            messages: [{ role: "user", text: "Задачи с обсуждения bb" }],
+            truncated: false,
+          },
+        });
       if (msg.method === "login")
         send({
           result:
@@ -66,12 +83,35 @@ async function fixture(t: TestContext) {
           });
           return;
         }
+        if (behavior === "clarify") {
+          behavior = "privacy";
+          send({
+            ref: 1,
+            tool: "ask_user",
+            args: { question: "На какой день?", options: ["Сегодня", "Завтра"] },
+          });
+          return;
+        }
+        if (behavior === "privacy" || behavior === "requestScreen") {
+          const scope = behavior === "privacy" ? "daily" : "screen";
+          behavior = "finish";
+          send({ ref: 1, tool: "request_access", args: { reason: "Для сводки за день", scope } });
+          return;
+        }
+        if (behavior === "refreshView") {
+          behavior = "finish";
+          send({ ref: 1, tool: "inspect_view", args: { refresh: true } });
+          return;
+        }
         if (behavior === "hold") return;
         if (input.continuation) {
           if (behavior === "service") assert.equal(input.continuation.result.draft, 37);
           send({ result: { final: "Готово" } });
         } else if (behavior === "first") {
-          assert.deepEqual(msg.tools, []);
+          assert.deepEqual(
+            msg.tools.map((t: { name: string }) => t.name),
+            ["capabilities", "ask_user", "update_plan", "request_access"],
+          );
           assert.deepEqual(input.services, []);
           assert.equal(input.device, undefined);
           assert.equal(input.selection, undefined);
@@ -91,7 +131,7 @@ async function fixture(t: TestContext) {
           assert.deepEqual(input.selection, { text: "Original" });
           assert.deepEqual(
             msg.tools.map((t: { name: string }) => t.name),
-            ["edit_selection"],
+            ["capabilities", "ask_user", "update_plan", "request_access", "edit_selection"],
           );
           send({ ref: 1, tool: "edit_selection", args: { replacement: "Revised" } });
         } else if (behavior === "device") {
@@ -169,6 +209,178 @@ async function fixture(t: TestContext) {
   };
 }
 
+function stamp(p: { id: string; version: number }) {
+  return { id: p.id, version: p.version };
+}
+test("a single owner policy replaces old grants by version without union, active jobs or loss of conversations", async (t) => {
+  const { call, mode, profile, store, until, runtime } = await fixture(t);
+  const old = await call("profile", { ...profile, name: "Личный", enabled: false });
+  const prev = await call("profile", {
+    ...profile,
+    name: "Личный",
+    rules: [{ root: "*", tree: true, actions: accessPresets.editor.actions }],
+  });
+  const outside = await call("profile", emptyProfile("mcp"));
+  mode("hold");
+  const task = await call("send", {
+    profile: prev.id,
+    version: prev.version,
+    text: "Останется в истории",
+    requestId: randomUUID(),
+  });
+  await until(task.id, "running");
+  const next = preset("create", prev);
+  await call("access", { policy: next, previous: [stamp(prev)] }, 409);
+  await call("access", { policy: next, previous: [stamp(prev), { id: old.id, version: 55 }] }, 409);
+  await call("profile", next, 403);
+  const p = await call("access", { policy: next, previous: [stamp(prev), stamp(old)] });
+  assert.equal(p.version, 2);
+  assert.equal(levelTitle(p), "Только создание");
+  assert.equal(getThread(store, task.id).status, "stopped");
+  const { events: log, profiles } = await call("snapshot", { selected: task.id });
+  assert.equal(log[0].text, "Останется в истории");
+  assert.deepEqual(
+    profiles.map((v: typeof p) => v.id),
+    [prev.id, outside.id],
+  );
+  await call("deleteAccess", stamp(p), 409);
+  await call("profile", profile, 409);
+  await call(
+    "send",
+    { runtime, profile: prev.id, version: prev.version, text: "Дубль", requestId: randomUUID() },
+    403,
+  );
+  await call("deleteAccess", stamp(outside));
+  assert.equal((await call("snapshot")).profiles.length, 1);
+});
+test("asking, choosing, granting and continuing are distinct owner actions and re-evaluate the exact same turn", async (t) => {
+  const { call, mode, requests, runtime, until } = await fixture(t);
+  const p = await call("access", { policy: preset("create"), previous: [] });
+  const device = randomUUID();
+  await call("badge", { device, register: { id: device, name: "Mac", actions: ["open", "theme"] } });
+  const message = {
+    profile: p.id,
+    version: p.version,
+    runtime,
+    text: "Собери сводку",
+    requestId: randomUUID(),
+    device,
+    view: { page: "daily", date: "2026-12-29" },
+  };
+  await call("send", { ...message, view: { ...message.view, password: "no" } }, 400);
+  mode("clarify");
+  const { id } = await call("send", message);
+  const question = (await until(id, "waiting")).at(-1)!;
+  assert.equal(question.kind, "question");
+  assert.deepEqual(question.options, ["Сегодня", "Завтра"]);
+  assert.equal(JSON.parse(requests[0].input).screen.needsAccess, "daily");
+  await call("decision", { id: question.id, accept: true }, 403);
+  const policy = preset("full", p);
+  await call("access", { policy, previous: [stamp(p)], resume: question.id }, 403);
+  await call("answer", { id: question.id, text: "Завтра" });
+  const access = (await until(id, "waiting")).at(-1)!;
+  assert.equal(access.kind, "access");
+  assert.equal(JSON.parse(requests[1].input).activity.at(-1).text, "Завтра");
+  await call("answer", { id: question.id, text: "Повтор" }, 403);
+  await call("answer", { id: access.id, text: "Да" }, 403);
+  assert.equal((await call("snapshot")).profiles[0].version, p.version);
+  const updated = await call("access", { policy, previous: [stamp(p)], resume: access.id });
+  const log = await until(id, "done");
+  assert.equal(log.filter((e) => e.kind === "answer").length, 2);
+  assert.equal(log.find((e) => e.id === access.id)?.status, "accepted");
+  assert.equal(
+    requests[0].tools.some((t) => t.name === "read_day"),
+    false,
+  );
+  assert.ok(requests.at(-1)?.tools.some((t) => t.name === "read_day"));
+  assert.equal(JSON.parse(requests.at(-1)!.input).screen.needsAccess, undefined);
+  await call("access", { policy, previous: [stamp(p)], resume: access.id }, 403);
+  await call("send", { thread: id, version: updated.version, text: "Продолжи", requestId: randomUUID() });
+  await until(id, "done");
+  assert.equal(JSON.parse(requests.at(-1)!.input).screen, undefined);
+});
+test("only explicit view sharing supports refresh on the sending session and disappears on detach", async (t) => {
+  const { call, mode, requests, runtime, until, store } = await fixture(t);
+  const p = await call("access", { policy: preset("full"), previous: [] });
+  const device = randomUUID();
+  await call("badge", { device, register: { id: device, name: "Тест", actions: ["open"] } });
+  const turn = {
+    profile: p.id,
+    version: p.version,
+    runtime,
+    device,
+    text: "Что у меня открыто?",
+    requestId: randomUUID(),
+  };
+  mode("requestScreen");
+  const { id } = await call("send", turn);
+  const ask = (await until(id, "waiting")).at(-1)!;
+  assert.equal(ask.scope, "screen");
+  assert.equal(
+    requests.at(-1)?.tools.some((t) => t.name === "inspect_view"),
+    false,
+  );
+  mode("refreshView");
+  const view = {
+    page: "profile",
+    section: "appearance",
+    theme: "dark",
+    keys: { search: "S" },
+    date: "2026-12-29",
+  };
+  await call("answer", { id: ask.id, view, device: randomUUID() }, 403);
+  await call("answer", { id: ask.id, view, device });
+  await until(id, "device");
+  assert.equal(JSON.parse(requests.at(-1)!.input).screen.theme, "dark");
+  const command = (await call("badge", { device })).commands[0];
+  assert.equal(command.action, "view");
+  await call("ack", {
+    id: command.id,
+    device,
+    result: "ok",
+    view: { page: "tasks", date: view.date, tasks: [] },
+  });
+  await until(id, "done");
+  assert.equal(JSON.parse(requests.at(-1)!.input).screen.page, "tasks");
+  assert.equal(store.db.prepare("SELECT 1 FROM agent_views").get(), undefined);
+  mode("privacy");
+  await call("send", { thread: id, text: "Заново", requestId: randomUUID(), device });
+  const pending = (await until(id, "waiting")).at(-1)!;
+  await call("answer", { id: pending.id });
+  assert.equal((await until(id, "done")).find((e) => e.id === pending.id)?.status, "rejected");
+  assert.equal(JSON.parse(requests.at(-1)!.input).screen, undefined);
+});
+test("bb is a selected host Codex attachment only, never persisted as text, browsed by the agent or shared with a second account", async (t) => {
+  const { call, mode, requests, runtime, until, env } = await fixture(t);
+  mode("finish");
+  process.env.DOOMPILE_AGENT_PRIMARY_SOCKET = process.env.DOOMPILE_AGENT_SOCKET;
+  const primary = await call("connect", { name: "Основной", provider: "codex", target: "primary" });
+  const other = env.account("outside");
+  const p = await call("access", { policy: forWorkspace(), previous: [] });
+  await call("bb", { id: runtime }, 403);
+  await call("bb", { id: primary.id }, 403, other);
+  const refs = (await call("bb", { id: primary.id })).items;
+  const turn = {
+    runtime,
+    text: "Сверь баги",
+    profile: p.id,
+    version: p.version,
+    requestId: randomUUID(),
+    references: refs,
+  };
+  await call("send", turn, 403);
+  const { id } = await call("send", { ...turn, runtime: primary.id });
+  const log = await until(id, "done");
+  assert.doesNotMatch(JSON.stringify(log), /Задачи с обсуждения/);
+  assert.match(requests.at(-1)!.input, /Задачи с обсуждения/);
+  assert.equal(
+    requests.at(-1)!.tools.some((t) => t.name.includes("bb")),
+    false,
+  );
+  await call("send", { thread: id, text: "Спасибо", requestId: randomUUID() });
+  await until(id, "done");
+  assert.doesNotMatch(requests.at(-1)!.input, /Задачи с обсуждения/);
+});
 test("the primary subscription is admin-only and different verified users get only their own container", async (t) => {
   const { call, env, mode, requests, until } = await fixture(t);
   mode("finish");
@@ -428,7 +640,7 @@ test("two sets of rights on one subscription never pool folders, service tools o
   assert.ok(perform(store, diary.thread.id, invocation("fetch", { id: diary.note }), origin).data);
 });
 
-test("first send provisions only a private account-bound assistant and keeps other grants separate", async (t) => {
+test("a legacy starter refuses disabled or duplicate policies and keeps external access separate", async (t) => {
   const { call, env, runtime, profile, mode, runCount, until } = await fixture(t);
   mode("first");
   const mcp = await call("profile", { ...emptyProfile("mcp"), instructions: "private context" });
@@ -455,13 +667,21 @@ test("first send provisions only a private account-bound assistant and keeps oth
   await call("send", { ...first, runtime: pending }, 409);
   assert.equal((await call("snapshot")).profiles.length, 3);
   assert.equal(runCount(), 0);
+  await call("send", first, 409);
+  for (const old of [stale, disabled]) {
+    assert.deepEqual(
+      (await call("snapshot")).profiles.find((p: typeof old) => p.id === old.id),
+      old,
+    );
+    await call("deleteAccess", { id: old.id, version: old.version });
+  }
   const thread = await call("send", first);
   assert.equal(thread.runtime, runtime);
   assert.equal((await call("send", first)).id, thread.id);
   await until(thread.id, "done");
   const { profiles } = await call("snapshot");
-  assert.equal(profiles.length, 4);
-  for (const untouched of [mcp, disabled, stale])
+  assert.equal(profiles.length, 2);
+  for (const untouched of [mcp])
     assert.deepEqual(
       profiles.find((p: typeof mcp) => p.id === untouched.id),
       untouched,
@@ -473,13 +693,10 @@ test("first send provisions only a private account-bound assistant and keeps oth
   await call("send", { ...first, requestId: randomUUID() }, 409);
   assert.equal(runCount(), 1);
   await call("status", pending);
-  const separate = await call("send", { ...first, requestId: randomUUID(), runtime: pending });
-  assert.notEqual(separate.profile, thread.profile);
-  assert.equal(separate.runtime, pending);
-  await until(separate.id, "done");
+  await call("send", { ...first, requestId: randomUUID(), runtime: pending }, 409);
   await call("send", { thread: thread.id, requestId: randomUUID(), text: "Продолжи" });
   await until(thread.id, "done");
-  assert.equal(runCount(), 3);
+  assert.equal(runCount(), 2);
 });
 
 test("a private draft cannot silently pick up permissions added on another device", async (t) => {

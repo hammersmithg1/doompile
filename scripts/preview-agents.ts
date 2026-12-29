@@ -7,7 +7,7 @@ import { testEnvironment } from "../apps/web/lib/server/test-accounts";
 import { newNote } from "../packages/app/src/model";
 import { notes, parseNote } from "../apps/web/lib/server/notes";
 import { files } from "../apps/web/lib/server/files";
-import { emptyProfile } from "../packages/app/src/agents";
+import { preset } from "../packages/app/src/agent-policy";
 import { addEvent, newThread, saveProfile, setStatus } from "../apps/web/lib/server/agent-store";
 import { connectAccount, refreshQuota } from "../apps/web/lib/server/agent-runtime";
 import * as agent from "../apps/web/app/api/v2/agents/route";
@@ -56,12 +56,8 @@ async function start() {
     user,
   );
   await refreshQuota(store, user, login.id);
-  const p = saveProfile(store, { ...emptyProfile("agent"), name: "Вложения", runtime: login.id });
-  for (const title of [
-    "Разобрать заметки за неделю",
-    "Собрать вопросы к встрече",
-    "Проверить задачи в проекте",
-  ]) {
+  const p = saveProfile(store, preset("write"));
+  for (const title of ["Разобрать заметки за неделю", "Проверить задачи в проекте"]) {
     const thread = newThread(store, p, title, { runtime: login.id });
     addEvent(store, thread, { kind: "user", text: title });
     if (title.startsWith("Проверить")) {
@@ -77,6 +73,45 @@ async function start() {
       setStatus(store, thread, "done");
     }
   }
+  // Use stable event IDs in this isolated store. Verify both native text
+  // containers in a real narrow rail, including the expanded tool detail.
+  const audit = newThread(
+    store,
+    p,
+    "Что осталось исправить",
+    { runtime: login.id },
+    "queued",
+    "00000000-0000-4000-8000-000000000319",
+  );
+  addEvent(store, audit, {
+    kind: "user",
+    text: "Актуализируй список багов тут, часть уже сделали в других чатах",
+    screen: "Баги",
+  });
+  addEvent(store, audit, {
+    kind: "plan",
+    text: "План работы",
+    options: ["Прочитать заметку", "Сверить список", "Отметить исправления"],
+    completed: 3,
+  });
+  const first = addEvent(store, audit, {
+    kind: "step",
+    text: "Сверяю список с обсуждением мобильного редактора.",
+  });
+  addEvent(store, audit, { kind: "tool", tool: "inspect_view", text: "Чтение вкладки", status: "done" });
+  const search = addEvent(store, audit, {
+    kind: "tool",
+    tool: "search",
+    text: "Поиск по заметкам",
+    detail: "Поиск · Баги",
+    status: "done",
+  });
+  addEvent(store, audit, {
+    kind: "assistant",
+    text: "**Один баг уже исправлен.**\n\nЗначок вкладки остаётся видимым при открытии профиля.",
+  });
+  setStatus(store, audit, "done");
+  if (first !== 7 || search !== 9) throw Error("Unexpected preview agent fixture");
   const handle = async (req: Request) => {
     const path = new URL(req.url).pathname;
     if (path === "/session" && req.method === "GET")

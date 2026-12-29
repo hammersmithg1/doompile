@@ -31,7 +31,13 @@ const actions = z.strictObject({
   history: mode,
   media: mode,
 });
-const profileSchema = z.strictObject({
+const controls = z.strictObject({ open: mode, theme: mode, shortcut: mode, sync: mode, update: mode });
+const workspaceSchema = z.strictObject({
+  daily: actions,
+  files: z.strictObject({ read: z.boolean(), create: z.boolean(), edit: z.boolean() }),
+  app: controls,
+});
+export const profileSchema = z.strictObject({
   id: z.union([uuidSchema, z.literal("")]),
   version,
   name,
@@ -48,17 +54,14 @@ const profileSchema = z.strictObject({
     .array(
       z.strictObject({
         device: uuidSchema,
-        actions: z.strictObject({
-          open: mode,
-          theme: mode,
-          shortcut: mode,
-          sync: mode,
-          update: mode,
-        }),
+        actions: controls,
       }),
     )
     .max(30),
-  services: z.array(z.strictObject({ name: z.string().min(1).max(200), mode })).max(100),
+  workspace: workspaceSchema.optional(),
+  services: z
+    .array(z.strictObject({ name: z.string().min(1).max(200), mode, runtime: uuidSchema.optional() }))
+    .max(100),
   daily: z.boolean(),
   runtime: uuidSchema.nullable(),
 });
@@ -193,11 +196,35 @@ export function usedProfiles(store: Notes) {
     .all()
     .map(({ id }) => String(id));
 }
-export function saveProfile(store: Notes, raw: unknown) {
+export function saveProfile(store: Notes, raw: unknown, answering?: string) {
   const value = checked(profileSchema, raw);
   return store.transaction(() => {
     const old = value.id ? getProfile(store, value.id) : null;
     if ((old?.version ?? 0) !== value.version || (old && old.channel !== value.channel)) throw conflict();
+    if (
+      value.channel === "agent" &&
+      agents(store.db).some((p) => p.workspace && (p.id !== old?.id || !value.workspace))
+    )
+      throw conflict();
+    if (
+      value.workspace &&
+      (value.channel !== "agent" ||
+        !value.enabled ||
+        value.expires !== null ||
+        value.once ||
+        value.devices.length ||
+        value.runtime ||
+        value.services.some((s) => !s.runtime))
+    )
+      throw denied();
+    if (!value.workspace && value.services.some((s) => s.runtime)) throw denied();
+    const requiresRead = (a: (typeof value.rules)[number]["actions"]) =>
+      a.read === "deny" && Object.entries(a).some(([k, v]) => k !== "create" && v !== "deny");
+    if (
+      value.workspace &&
+      (requiresRead(value.workspace.daily) || (!value.workspace.files.read && value.workspace.files.edit))
+    )
+      throw conflict();
     if (!old && agents(store.db).length >= 50) throw new RequestError("Можно создать до 50 наборов прав.");
     if (
       (value.channel !== "agent" && (value.devices.length || value.services.length)) ||
@@ -208,13 +235,18 @@ export function saveProfile(store: Notes, raw: unknown) {
     if (
       new Set(value.rules.map((r) => r.root)).size !== value.rules.length ||
       new Set(value.devices.map((d) => d.device)).size !== value.devices.length ||
-      new Set(value.services.map((s) => s.name)).size !== value.services.length
+      new Set(value.services.map((s) => JSON.stringify([s.runtime, s.name]))).size !== value.services.length
     )
       throw conflict();
     for (const rule of value.rules) {
       if (rule.root !== "*" && !store.get(rule.root)) throw conflict();
       if (rule.root === "*" && !rule.tree) throw conflict();
-      if (rule.actions.read === "deny" && Object.values(rule.actions).some((m) => m !== "deny"))
+      if (
+        requiresRead(rule.actions) ||
+        (rule.actions.read === "deny" &&
+          rule.actions.create !== "deny" &&
+          (!value.workspace || rule.root !== "*"))
+      )
         throw conflict();
     }
     const profile: AgentProfile = { ...value, id: value.id || randomUUID(), version: value.version + 1 };
@@ -229,7 +261,9 @@ export function saveProfile(store: Notes, raw: unknown) {
       .run(profile.id, profile.version, payload);
     store.db.prepare("INSERT INTO agent_settings VALUES(?,?,?)").run(profile.id, profile.version, payload);
     if (old)
-      for (const thread of activeThreads(store, old.id)) cancelThread(store, thread, "Набор прав изменился.");
+      for (const thread of activeThreads(store, old.id))
+        if (thread.id !== answering)
+          cancelThread(store, thread, "Доступ изменился. Продолжи задачу с новыми правами.");
     return profile;
   });
 }
@@ -283,7 +317,22 @@ export function getThread(store: Notes, id: string): AgentThread {
  * grants a runtime, direct service/device access or internal instructions. */
 export function externalAccess(p: AgentProfile): AgentProfile {
   if (p.once || p.channel === "support") throw denied();
-  return { ...p, channel: "mcp", runtime: null, devices: [], services: [], instructions: "", skills: [] };
+  return {
+    ...p,
+    channel: "mcp",
+    runtime: null,
+    devices: [],
+    services: [],
+    instructions: "",
+    skills: [],
+    ...(p.workspace && {
+      workspace: {
+        daily: p.workspace.daily,
+        files: { read: false, create: false, edit: false },
+        app: { open: "deny", theme: "deny", shortcut: "deny", sync: "deny", update: "deny" },
+      },
+    }),
+  };
 }
 export function threadAccess(store: Notes, thread: AgentThread) {
   const grant = activeProfile(store, thread.profile, thread.version, thread.id);
@@ -291,7 +340,7 @@ export function threadAccess(store: Notes, thread: AgentThread) {
   if (p.channel !== thread.channel || (p.runtime && p.runtime !== thread.runtime)) throw denied();
   if (
     thread.source &&
-    p.rules.length &&
+    (p.rules.length || p.workspace) &&
     rights(p, scopeTree(store.db, p.id), thread.source.id).read === "deny"
   )
     throw denied();
@@ -302,7 +351,7 @@ export function newThread(
   store: Notes,
   profile: AgentProfile,
   title: string,
-  fields: Pick<AgentThread, "runtime" | "source" | "device" | "preview" | "develop">,
+  fields: Pick<AgentThread, "runtime" | "source" | "device" | "screenDevice" | "preview" | "develop">,
   status: AgentStatus = "queued",
   id = String(randomUUID()),
 ) {
@@ -326,11 +375,15 @@ export function newThread(
   return thread;
 }
 export function setStatus(store: Notes, thread: AgentThread, status: AgentStatus) {
+  if (status === "done" || status === "failed" || status === "stopped") {
+    store.db.prepare("DELETE FROM agent_views WHERE thread=?").run(thread.id);
+    delete thread.screenDevice;
+  }
   thread.status = status;
   thread.updated = Date.now();
   store.db
-    .prepare("UPDATE agent_threads SET status=?,updated=?,payload=? WHERE id=?")
-    .run(status, thread.updated, JSON.stringify(thread), thread.id);
+    .prepare("UPDATE agent_threads SET status=?,updated=?,payload=?,profile=?,version=? WHERE id=?")
+    .run(status, thread.updated, JSON.stringify(thread), thread.profile, thread.version, thread.id);
 }
 export function addEvent(
   store: Notes,
@@ -392,7 +445,7 @@ export function threads(store: Notes, limit = 80, offset = 0, criteria?: ThreadF
       substr(json_extract(n.payload,'$.title'),1,160) note,
       json_extract(a.payload,'$.name') account, k.status ticketStatus,
       (SELECT substr(json_extract(e.payload,'$.text'),1,160) FROM agent_events e
-        WHERE e.thread=t.id AND json_extract(e.payload,'$.kind') IN ('tool','approval','suggestion','step','result','error')
+        WHERE e.thread=t.id AND json_extract(e.payload,'$.kind') IN ('tool','approval','suggestion','step','question','access','plan','result','error')
         ORDER BY e.id DESC LIMIT 1) action
     FROM agent_threads t
     LEFT JOIN notes n ON n.id=json_extract(t.payload,'$.source.id')

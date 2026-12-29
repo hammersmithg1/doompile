@@ -40,6 +40,8 @@ export function authorizedRuntime(user: User, runtime: AgentRuntime) {
 }
 const offline = () => new RequestError("Провайдер недоступен. Проверь подключение в настройках агента.", 503);
 const failures: Record<string, string> = {
+  chat_changed: "В чате bb появились изменения. Прикрепи его заново.",
+  chat_unavailable: "Чат bb недоступен или в нём нет сообщений для передачи.",
   busy: "Этот аккаунт уже выполняет задачу.",
   login_required: "Сначала войди в аккаунт выбранного CLI.",
   invalid_code: "Не удалось подтвердить вход. Проверь код или подключись заново.",
@@ -50,6 +52,7 @@ const failures: Record<string, string> = {
 type Handlers = {
   signal?: AbortSignal;
   step?: (text: string) => void;
+  partial?: (text: string) => void;
   tool?: (name: string, args: unknown) => Promise<{ ok: boolean; data: unknown }>;
 };
 
@@ -108,7 +111,8 @@ export function bridge<T>(
           if ("result" in message) {
             resolve(schema.parse(message.result));
             end();
-          } else if (typeof message.step === "string" && handlers.step) {
+          } else if (typeof message.delta === "string") handlers.partial?.(message.delta.slice(0, 32000));
+          else if (typeof message.step === "string" && handlers.step) {
             handlers.step(message.step.slice(0, 8000));
           } else if (Number.isSafeInteger(message.ref) && typeof message.tool === "string" && handlers.tool) {
             const response = await handlers.tool(message.tool, message.args);
@@ -297,6 +301,8 @@ export async function disconnectAccount(store: Notes, id: string, user: User) {
       if (thread.runtime === id) cancelThread(store, thread, "Подключение отключено.");
     for (const p of agents(store.db))
       if (p.runtime === id) saveProfile(store, { ...p, enabled: false, runtime: null, services: [] });
+      else if (p.workspace && p.services.some((s) => s.runtime === id))
+        saveProfile(store, { ...p, services: p.services.filter((s) => s.runtime !== id) });
   });
   await bridge({ id, method: "forget" }, z.literal(true), {}, current);
   store.db.prepare("DELETE FROM agent_runtimes WHERE id=?").run(id);

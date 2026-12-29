@@ -1,6 +1,8 @@
 import { useState } from "react";
-import { Linking, NativeModules, Platform, Text, View } from "react-native";
-import { BranchAccess, DeviceAccess, ServiceAccess } from "./AgentAccess";
+import { ScrollView, Linking, NativeModules, Platform, Text, View } from "react-native";
+import { AccessEditor } from "./AgentAccess";
+import { currentAccess, levelTitle } from "./agent-policy";
+import type { AgentEvent } from "./agents";
 import { Button, Field, Hint, Line, Section, s, usePalette } from "./AgentUI";
 import {
   emptyProfile,
@@ -23,7 +25,7 @@ export type Manage =
   | { page: "global" }
   | { page: "mcp" }
   | { page: "identity" }
-  | { page: "access" }
+  | { page: "access"; setup?: string; runtime?: string; profileId?: string; request?: AgentEvent }
   | { page: "profile"; profile: AgentProfile };
 export type SettingsProps = {
   agents: AgentControls;
@@ -42,22 +44,11 @@ export type SettingsProps = {
   start: (runtime?: string, preview?: boolean) => void;
 };
 export const profileKinds = {
-  agent: "Права и инструкции",
+  agent: "Навыки и инструкции",
   support: "Для обращений",
   mcp: "Доступ к заметкам",
 };
 
-export function newAssistant(runtime?: string | null) {
-  return { ...emptyProfile("agent"), runtime: runtime || null };
-}
-export function accessSummary(p?: AgentProfile) {
-  const limits = [
-    p?.rules.some((r) => r.actions.read !== "deny") && "Заметки",
-    p?.services.some((s) => s.mode !== "deny") && "Сервисы",
-    p?.devices.some((d) => Object.values(d.actions).some((a) => a !== "deny")) && "Устройства",
-  ].filter(Boolean);
-  return limits.length ? limits.join(" · ") : "Только сообщения и вложения";
-}
 export const connectionState = (r: AgentRuntime) =>
   r.status === "ready"
     ? r.scanning
@@ -88,23 +79,6 @@ function Copy({ text, label }: { text: string; label: string }) {
       label={error ? "Выдели и скопируй вручную" : copied ? "Скопировано" : label}
       icon={copied ? "check" : "link2"}
       press={() => void copy()}
-    />
-  );
-}
-function StartButton({
-  start,
-  resume,
-  busy,
-  runtime,
-}: Pick<SettingsProps, "start" | "busy" | "resume"> & { runtime?: string }) {
-  return (
-    <Button
-      primary
-      icon="square-pen"
-      label={resume ? "Вернуться в чат" : "Написать сообщение"}
-      testID="agent-start"
-      disabled={busy}
-      press={() => start(runtime)}
     />
   );
 }
@@ -247,7 +221,8 @@ function Connection(props: SettingsProps) {
     });
   const start = (id: string) => {
     agents.chooseSubscription(id);
-    props.start(id);
+    if (currentAccess(data.profiles, data.usedProfiles, id)?.workspace) props.start(id);
+    else props.open({ page: "access", setup: id });
   };
   return (
     <>
@@ -392,10 +367,14 @@ function Connection(props: SettingsProps) {
         </Section>
       ) : current?.status === "ready" ? (
         <Section plain title={current.name + " подключён"}>
-          <Hint>
-            Можно написать первое сообщение. Для поиска по библиотеке выбери папки в разделе «Доступ».
-          </Hint>
-          <StartButton {...props} start={() => start(current.id)} runtime={current.id} />
+          <Button
+            primary
+            icon="lock-keyhole"
+            label="Выбрать доступ"
+            testID="agent-start"
+            disabled={busy}
+            press={() => props.open({ page: "access", setup: current.id })}
+          />
         </Section>
       ) : null}
       {!!data.runtimes.length &&
@@ -613,130 +592,26 @@ function Editor(props: SettingsProps) {
       : { ...emptyProfile("agent"), instructions: data.instructions, version: data.instructionVersion },
   );
   const change = (patch: Partial<AgentProfile>) => set((p) => ({ ...p, ...patch }));
-  const account = data.runtimes.find((r) => r.id === profile.runtime);
-  const [expiry, chooseExpiry] = useState("");
-  const [review, setReview] = useState(false);
-  const base = { profile, change };
   const save = () =>
     run(async () => {
-      if (global) {
+      if (global)
         await agents.send("instructions", { instructions: profile.instructions, version: profile.version });
-        await refresh();
-        back();
-      } else {
-        const saved = await agents.send<AgentProfile>("profile", profile);
-        await refresh();
-        props.saved(saved);
-      }
+      else if (profile.workspace)
+        await agents.send("access", {
+          policy: profile,
+          previous: [{ id: profile.id, version: profile.version }],
+        });
+      else await agents.send("profile", profile);
+      await refresh();
+      back();
     });
-  const ends = profile.expires && new Date(profile.expires).toLocaleString("ru-RU");
-  const expired = !!profile.expires && profile.expires <= Date.now();
   return (
     <>
+      <Instructions profile={profile} change={change} global={global} agents={agents} run={run} />
       {!global && (
-        <>
-          <Section title="Название набора прав" plain>
-            {profile.channel === "agent" && !profile.rules.length && (
-              <Hint>Без выбранных папок доступны только сообщения и их вложения.</Hint>
-            )}
-            <Field
-              label="Название"
-              testID="agent-profile-name"
-              placeholder="Название"
-              value={profile.name}
-              onChangeText={(name) => change({ name })}
-              maxLength={64}
-            />
-            <View style={s.wrap}>
-              <Button label="Включён" selected={profile.enabled} press={() => change({ enabled: true })} />
-              <Button label="Отключён" selected={!profile.enabled} press={() => change({ enabled: false })} />
-            </View>
-          </Section>
-          {profile.channel !== "mcp" && (
-            <Section title="Подключение">
-              <Line
-                label="Любая подписка"
-                selected={!profile.runtime}
-                press={() => change({ runtime: null, services: [] })}
-                last={!data.runtimes.length}
-              />
-              {data.runtimes.map((r) => (
-                <Line
-                  label={r.name}
-                  key={r.id}
-                  icon="user"
-                  detail={connectionState(r)}
-                  selected={profile.runtime === r.id}
-                  press={() => {
-                    if (profile.runtime !== r.id) change({ runtime: r.id, services: [] });
-                  }}
-                />
-              ))}
-            </Section>
-          )}
-          {profile.channel === "support" ? (
-            <Hint>
-              Для разбора доступны только жалоба и приложенную диагностику. Доступ к заметкам, устройствам и
-              другим сервисам закрыт.
-            </Hint>
-          ) : (
-            <BranchAccess
-              {...base}
-              notes={notes}
-              blocked={data.exposures.filter((e) => e.profile === profile.id).map((e) => e.note)}
-            />
-          )}
-          {profile.channel === "agent" && (
-            <>
-              <DeviceAccess {...base} devices={data.devices} local={agents.device} />
-              <ServiceAccess {...base} account={account} />
-            </>
-          )}
-          <Section title="Срок доступа" plain>
-            <View style={s.wrap}>
-              {[
-                ["Без срока", 0],
-                ["Час", 1],
-                ["Сутки", 24],
-                ["Неделя", 168],
-              ].map(([label, h]) => (
-                <Button
-                  key={label}
-                  label={String(label)}
-                  selected={expiry === label || (!h && !profile.expires && !profile.once)}
-                  press={() => {
-                    chooseExpiry(String(label));
-                    change({ once: false, expires: h ? Date.now() + Number(h) * 3600000 : null });
-                  }}
-                />
-              ))}
-              {profile.channel !== "mcp" && (
-                <Button
-                  label="Одно поручение"
-                  selected={profile.once}
-                  press={() => {
-                    chooseExpiry("");
-                    change({ expires: null, once: true });
-                  }}
-                />
-              )}
-            </View>
-            {!!ends && <Hint alert={expired}>{(expired ? "Истёк " : "До ") + ends}</Hint>}
-          </Section>
-        </>
-      )}
-      {profile.channel !== "mcp" && <Instructions {...base} global={global} agents={agents} run={run} />}
-      {!global && !!profile.id && (
         <Hint>
-          {profile.channel === "mcp"
-            ? "После изменения прав подключи внешний клиент заново."
-            : "Изменения остановят активные задачи с этим набором прав. Внешним клиентам потребуется новый вход."}
-        </Hint>
-      )}
-      {review && (
-        <Hint emphasis>
-          Разрешён доступ ко всей библиотеке в пределах выбранных правил. Проверь исключения и доступ к Daily
-          Inbox.
+          Сохранение остановит текущие задачи с этими инструкциями. Внешним клиентам с тем же доступом
+          потребуется новый вход.
         </Hint>
       )}
       <View style={s.inline}>
@@ -744,23 +619,26 @@ function Editor(props: SettingsProps) {
         <Button
           grow
           primary
-          label={review ? "Подтверждаю" : "Сохранить"}
-          disabled={busy || !profile.name.trim() || profile.skills.some((k) => !k.name.trim())}
+          label="Сохранить"
           testID="agent-save-profile"
-          press={() =>
-            !review &&
-            !global &&
-            profile.enabled &&
-            profile.rules.some((r) => r.root === "*" && r.actions.read !== "deny")
-              ? setReview(true)
-              : save()
-          }
+          disabled={busy || profile.skills.some((k) => !k.name.trim())}
+          press={save}
         />
       </View>
     </>
   );
 }
 export function AgentSettings(props: SettingsProps) {
+  const { state } = props;
+  if (state.page === "access" || (state.page === "profile" && state.profile.channel === "mcp"))
+    return <AccessEditor {...props} />;
+  return (
+    <ScrollView style={s.fill} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
+      <Preferences {...props} />
+    </ScrollView>
+  );
+}
+function Preferences(props: SettingsProps) {
   const { agents, state, data, open, notes, refresh, run, start } = props;
   const url = agents.origin + "/mcp";
   const [clearKeys, confirm] = useState(false);
@@ -768,66 +646,11 @@ export function AgentSettings(props: SettingsProps) {
   const ready = data.runtimes.filter((r) => r.status === "ready");
   const assistants = data.profiles.filter((p) => p.channel === "agent");
   const grants = data.profiles.filter((p) => p.channel === "mcp");
-  const reports = data.profiles.filter((p) => p.channel === "support");
+  const personal = currentAccess(assistants, data.usedProfiles, agents.subscription?.id);
   const edit = (profile: AgentProfile) => open({ page: "profile", profile });
-  const rows = (items: AgentProfile[]) =>
-    items.map((p, index) => {
-      const status = !p.enabled
-        ? "Отключён"
-        : p.expires && p.expires <= Date.now()
-          ? "Срок истёк"
-          : p.once && data.usedProfiles?.includes(p.id)
-            ? "Уже использован"
-            : p.once
-              ? "На одно поручение"
-              : "";
-      const detail =
-        p.channel === "mcp"
-          ? p.rules.some((r) => r.actions.read !== "deny")
-            ? "Правил доступа · " + p.rules.length
-            : "Заметки не выбраны"
-          : p.channel === "support"
-            ? "Разбор обращения"
-            : accessSummary(p);
-      const account = data.runtimes.find((r) => r.id === p.runtime);
-      return (
-        <Line
-          key={p.id}
-          label={p.name}
-          detail={[status, account?.name, detail].filter(Boolean).join(" · ")}
-          icon={p.channel === "mcp" ? "globe2" : p.channel === "support" ? "circle-alert" : "lock-keyhole"}
-          press={() => edit(p)}
-          testID={"agent-profile-" + p.id}
-          last={index === items.length - 1}
-        />
-      );
-    });
   if (state.page === "profile" || state.page === "global") return <Editor {...props} />;
   if (state.page === "connect") return <Connection {...props} />;
   if (state.page === "identity") return <IdentityEditor {...props} />;
-  if (state.page === "access")
-    return (
-      <>
-        <Hint>
-          Выбери папки, действия, устройства и сервисы. В чате действует один набор прав. Можно настроить
-          отдельные наборы для работы и личных задач.
-        </Hint>
-        {!!assistants.length && <Section title="В Doompile">{rows(assistants)}</Section>}
-        <Button
-          label={assistants.length ? "Добавить набор прав" : "Выбрать папки и действия"}
-          icon="plus"
-          primary={!assistants.length}
-          testID="agent-new-profile"
-          press={() => edit(newAssistant(agents.subscription?.id))}
-        />
-        {!!grants.length && <Section title="Только для внешних клиентов">{rows(grants)}</Section>}
-        {!!reports.filter((p) => p.instructions || p.runtime || p.skills.length).length && (
-          <Section title="Инструкции для обращений">
-            {rows(reports.filter((p) => p.instructions || p.runtime || p.skills.length))}
-          </Section>
-        )}
-      </>
-    );
   if (state.page === "mcp")
     return (
       <>
@@ -837,8 +660,8 @@ export function AgentSettings(props: SettingsProps) {
             клиента запусти команду на его компьютере и подтверди вход.
           </Hint>
           <Hint>
-            При входе выбери один сохранённый набор прав. Внешнему клиенту будут доступны только действия с
-            заметками.
+            При входе можно использовать доступ агента к заметкам или выбрать отдельные папки. Внешний клиент
+            не получит управление приложением, диск или чаты bb.
           </Hint>
           <Hint>Если Codex только добавил сервер, выполни codex mcp login doompile.</Hint>
           <Button
@@ -848,7 +671,27 @@ export function AgentSettings(props: SettingsProps) {
             press={() => edit(emptyProfile("mcp"))}
           />
         </Section>
-        {!!grants.length && <Section title="Отдельные права для внешних клиентов">{rows(grants)}</Section>}
+        {!!grants.length && (
+          <Section title="Отдельный доступ к заметкам">
+            {grants.map((p, i) => (
+              <Line
+                key={p.id}
+                icon="globe2"
+                label={p.name}
+                detail={
+                  !p.enabled
+                    ? "Отключён"
+                    : p.rules.length
+                      ? "Правил доступа · " + p.rules.length
+                      : "Папки не выбраны"
+                }
+                press={() => edit(p)}
+                testID={"agent-profile-" + p.id}
+                last={i === grants.length - 1}
+              />
+            ))}
+          </Section>
+        )}
         {(
           [
             ["Codex", "codex mcp add doompile --url " + url],
@@ -952,9 +795,7 @@ export function AgentSettings(props: SettingsProps) {
         <Line
           label="Доступ"
           icon="lock-keyhole"
-          detail={
-            assistants.length ? assistants.map((p) => p.name).join(" · ") : "Папки, устройства и сервисы"
-          }
+          detail={personal ? levelTitle(personal) : "Выбрать уровень доступа"}
           testID="agent-access"
           press={() => open({ page: "access" })}
         />
@@ -964,8 +805,18 @@ export function AgentSettings(props: SettingsProps) {
           detail="Как отвечать и выполнять задачи"
           testID="agent-global"
           press={() => open({ page: "global" })}
-          last={!canTry}
+          last={!canTry && !personal}
         />
+        {personal && (
+          <Line
+            label="Навыки"
+            icon="layers"
+            detail={"Включено · " + personal.skills.filter((s) => s.enabled).length}
+            testID="agent-skills"
+            press={() => edit(personal)}
+            last={!canTry}
+          />
+        )}
         {canTry && (
           <Line
             label="Проверить инструкции"

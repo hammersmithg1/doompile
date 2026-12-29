@@ -1,3 +1,4 @@
+import { useWorkspaceView } from "./agent-screen";
 import { useMemo, useState } from "react";
 import { Keyboard, Text, View } from "react-native";
 import { Action, DialogActions, Choice, controls, Field, Sheet } from "./Controls";
@@ -56,6 +57,11 @@ export function PersonPicker({ title, colors, close, onPick, onClear, initial = 
     .sort((a, b) => Number(isPerson(b)) - Number(isPerson(a)) ||
       Number(normalize(b.title) === normalize(name)) - Number(normalize(a.title) === normalize(name)) ||
       sourceLabel(a).localeCompare(sourceLabel(b), "ru")), [notes, name, exclude]);
+  // Only synced person notes can be included. Contact suggestions and
+  // typed names, phone numbers and emails stay on this client.
+  useWorkspaceView("people", () => ({
+    rows: matches.slice(0, Math.min(limit, 120)).map(n => n.id),
+  }), browse);
   function pick(value: PersonChoice) {
     if (!allowedChoice(directory, value)) { setError("Доступ к контактам изменился. Выбери контакт заново."); return; }
     Keyboard.dismiss();

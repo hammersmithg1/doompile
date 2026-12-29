@@ -1,3 +1,4 @@
+import { useWorkspaceView } from "./agent-screen";
 import { useState, type ReactNode } from "react";
 import { Text, View, type PressableProps } from "react-native";
 import { Action, controls, DialogActions, Field, Sheet } from "./Controls";
@@ -163,6 +164,7 @@ export function TrashButton({ colors, repository, settings }: {
     setLimit(30);
   };
   const rows = open ? trash.filter((note) => normalize(trashTitle(note)).includes(normalize(query))) : [];
+  useWorkspaceView("trash", () => ({ rows: rows.slice(0, Math.min(limit, 120)).map((n) => n.id) }), open);
   return (
     <>
       {settings ? (

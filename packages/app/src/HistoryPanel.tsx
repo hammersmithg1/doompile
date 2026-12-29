@@ -1,4 +1,5 @@
 import { Pressable } from "./Ui";
+import { useWorkspaceView } from "./agent-screen";
 import { BackLayer } from "./BackLayer";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -109,6 +110,10 @@ export function HistoryPanel({
   const selection = useRef(0);
   const active = useRef(true);
   const selectedNote = selected?.note ?? current;
+  useWorkspaceView("history", () => ({
+    historical: split || previewOpen ? selected?.id : undefined,
+    compare: diff,
+  }));
 
   async function load(cursor?: number) {
     setLoading(true);

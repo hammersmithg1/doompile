@@ -68,7 +68,7 @@ export function CreateButton({ colors, label, testID, onPress, disabled, accessi
 export function webA11y(state: {
   selected?: boolean;
   pressed?: boolean;
-  checked?: boolean;
+  checked?: boolean | "mixed";
   expanded?: boolean;
   disabled?: boolean;
   hidden?: boolean;

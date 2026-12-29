@@ -134,7 +134,7 @@ export async function toolEndpoint(tools, call) {
     },
   };
 }
-export async function claudeWork(slot, job, emit, call, signal, testEnv) {
+export async function claudeWork(slot, job, emit, call, signal, testEnv, partial) {
   const mcp = await toolEndpoint(job.tools, call);
   let child;
   const cancel = () => child && stop(child);
@@ -145,6 +145,7 @@ export async function claudeWork(slot, job, emit, call, signal, testEnv) {
       "--verbose",
       "--output-format",
       "stream-json",
+      ...(partial ? ["--include-partial-messages"] : []),
       "--no-session-persistence",
       "--restricted",
       "--disable-slash-commands",
@@ -178,6 +179,11 @@ export async function claudeWork(slot, job, emit, call, signal, testEnv) {
       createInterface({ input: child.stdout }).on("line", (line) => {
         try {
           const event = JSON.parse(line);
+          const delta =
+            event.type === "stream_event" && event.event?.type === "content_block_delta"
+              ? event.event.delta
+              : undefined;
+          if (delta?.type === "text_delta" && typeof delta.text === "string") partial?.(delta.text);
           if (event.type === "result" && !event.is_error && typeof event.result === "string")
             final = event.result.slice(0, 32000);
           if (event.type === "rate_limit_event" || event.rate_limits) {

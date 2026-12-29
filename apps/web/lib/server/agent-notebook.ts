@@ -156,7 +156,14 @@ export function planNotebook(
       run: () => {
         const changes = [note, ...others].map((item) => commitEdit(store, profile, item));
         return {
-          data: { id: note.id, revision: changes[0].after, url: url(note.id) },
+          data:
+            profile.workspace &&
+            ((call.name === "daily_capture" && profile.workspace.daily.read === "deny") ||
+              (call.name === "create_note" &&
+                !call.args.parentId &&
+                profile.rules.some((r) => r.root === "*" && r.actions.read === "deny")))
+              ? { saved: true }
+              : { id: note.id, revision: changes[0].after, url: url(note.id) },
           changes: changes.filter((c) => c.before !== c.after),
         };
       },
@@ -164,9 +171,14 @@ export function planNotebook(
   }
   if (call.name === "search" || call.name === "list_notes" || call.name === "backlinks") {
     const root =
-      call.name === "list_notes" ? call.args.parentId : call.name === "backlinks" ? call.args.id : call.args.root;
+      call.name === "list_notes"
+        ? call.args.parentId
+        : call.name === "backlinks"
+          ? call.args.id
+          : call.args.root;
     if (root && access(root).read === "deny") throw missing();
-    const hasReviewed = profile.rules.some((r) => r.actions.read === "ask");
+    const hasReviewed =
+      profile.rules.some((r) => r.actions.read === "ask") || profile.workspace?.daily.read === "ask";
     const review =
       hasReviewed &&
       (call.args.withApproval ||
@@ -231,7 +243,8 @@ export function planNotebook(
         if (versionId) {
           const old = store.version(id, versionId).note;
           const atVersion = new Map(tree).set(id, scopeNode(old));
-          if (rights(profile, atVersion, id).history !== access(id).history || !visibleNote(old)) throw missing();
+          if (rights(profile, atVersion, id).history !== access(id).history || !visibleNote(old))
+            throw missing();
           const view = read(old);
           return { data: { ...view, text: view.text.slice(0, 32000) } };
         }
@@ -287,11 +300,16 @@ export function planNotebook(
       ],
     };
     const inherited = rights(profile, new Map(tree).set(note.id, scopeNode(note)), note.id);
-    const mode = requireModes(
-      inherited.read,
-      inherited.create,
-      ...(parentId ? [access(parentId).read, access(parentId).create] : []),
-    );
+    // A create-only grant never permits probing existing parents or notes.
+    const blind = !parentId && profile.workspace && profile.rules.find((r) => r.root === "*")?.actions;
+    const mode =
+      blind && blind.read === "deny"
+        ? requireModes(blind.create)
+        : requireModes(
+            inherited.read,
+            inherited.create,
+            ...(parentId ? [access(parentId).read, access(parentId).create] : []),
+          );
     return write(
       mode,
       note,
@@ -314,7 +332,7 @@ export function planNotebook(
     const note = existing ?? { ...blank(id), content: emptyDailyDocument(date) };
     const scope = existing ? access(id) : rights(profile, new Map(tree).set(id, scopeNode(note)), id);
     return write(
-      requireModes(scope.read, scope.create),
+      requireModes(profile.workspace && scope.read === "deny" ? "allow" : scope.read, scope.create),
       {
         ...note,
         content: {
@@ -333,7 +351,7 @@ export function planNotebook(
     const note = store.get(source.id);
     if (!visibleNote(note)) throw missing();
     const allowed = access(note.id);
-    const explicit = profile.rules.length !== 0;
+    const explicit = !!profile.workspace || profile.rules.length !== 0;
     if (explicit && (allowed.read === "deny" || (allowed.suggest === "deny" && allowed.edit === "deny")))
       throw denied();
     const suggestion = explicit && allowed.read === "allow" && allowed.edit === "allow" ? "allow" : "ask";
@@ -451,7 +469,8 @@ export function planNotebook(
         const owner = get(note.content.attrs.taskSourceId);
         let path: string | undefined;
         function find(n: JSONContent, p: number[]) {
-          if (n.type === "taskItem" && n.attrs?.taskId === note.content.attrs?.taskSourceItem) path = p.join(".");
+          if (n.type === "taskItem" && n.attrs?.taskId === note.content.attrs?.taskSourceItem)
+            path = p.join(".");
           n.content?.forEach((c, i) => find(c, [...p, i]));
         }
         find(owner.content, []);
@@ -549,7 +568,9 @@ export function planNotebook(
       const plan = write(
         requireModes(...modes),
         drafts.find((n) => n.id === note.id)!,
-        { inside: "Внутрь", before: "Перед", after: "После" }[call.args.position] + " · " + read(target).title,
+        { inside: "Внутрь", before: "Перед", after: "После" }[call.args.position] +
+          " · " +
+          read(target).title,
         drafts.filter((n) => n.id !== note.id),
       );
       return recipients.size ? { ...plan, recipients: [...recipients] } : plan;
