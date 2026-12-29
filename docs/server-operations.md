@@ -117,6 +117,24 @@ systemctl enable --now doompile-agent-vault@{staging,prod}.service
 systemctl enable --now doompile-agent-pool@{staging,prod}.service doompile-agent-primary.service
 ```
 
+After a primary service start or restart, check the permissions once the socket is ready. The socket directory must be `0:1000 710`, the socket `0:1000 660` and the private CLI home `0:0 700`. The app needs traversal through the socket directory only. Check the connection from the running production web service as its own user.
+
+```sh
+stat -c '%u:%g %a %n' /run/doompile-primary /run/doompile-primary/agent.sock /run/doompile-primary-home
+app=$(docker ps -q --filter label=com.docker.compose.project=doompile-prod --filter label=com.docker.compose.service=app)
+docker exec "$app" node -e '
+process.exitCode = 1
+const socket = require("node:net").connect(process.env.DOOMPILE_AGENT_PRIMARY_SOCKET)
+socket.setTimeout(3000, () => process.exit(1))
+socket.on("connect", () => socket.write(JSON.stringify({method: "health"}) + "\n"))
+require("node:readline").createInterface({input: socket}).once("line", (line) => {
+  if (JSON.parse(line).result?.ready !== true) process.exit(1)
+  console.log("Primary CLI bridge ready")
+  process.exitCode = 0
+  socket.destroy()
+})'
+```
+
 On upgrades, drain running jobs before restarting the affected units. Ensure the corresponding sockets exist under `/run/doompile-vault-<stage>`, `/run/doompile-pool-<stage>` and `/run/doompile-primary` before creating the application containers. The app only mounts the pool and, on production, the primary socket directory. Staging must never mount the primary directory. Only the legacy bridge and pool can reach the vault service. It derives a fixed path per stage, provider and random ID. The secret launcher excludes the hyphenated key from general-purpose environment exports. Disconnect disables local access, cancels work and clears the managed secret. Disconnecting a primary login only detaches Doompile. Use the provider's controls for provider-side revocation.
 
 ### MCP

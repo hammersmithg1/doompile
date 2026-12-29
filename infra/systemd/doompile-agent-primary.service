@@ -3,7 +3,7 @@ Description=Doompile administrator CLI sessions
 After=network-online.target
 
 [Service]
-Type=simple
+Type=exec
 Environment=HOME=/run/doompile-primary-home
 Environment=DOOMPILE_PRIMARY=1
 Environment=DOOMPILE_PROJECT=/srv/projects/doompile
@@ -15,9 +15,10 @@ Environment=DOOMPILE_CODEX_BIN=/usr/local/bin/codex
 Environment=DOOMPILE_CLAUDE_BIN=/usr/local/lib/doompile/agent/node_modules/.bin/claude
 Environment=PATH=/root/.local/share/mise/installs/node/22.18.0/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/usr/local/lib/doompile/agent
-ExecStartPre=/usr/bin/chown 0:1000 /run/doompile-primary
-ExecStartPre=/usr/bin/chmod 0710 /run/doompile-primary
 ExecStart=/root/.local/share/mise/installs/node/22.18.0/bin/node bridge.mjs
+# systemd reapplies RuntimeDirectoryMode before each command. Allow traversal
+# of the socket directory only after exec, keeping the CLI home private.
+ExecStartPost=/usr/bin/install -d -o 0 -g 1000 -m 0710 /run/doompile-primary
 Restart=on-failure
 RuntimeDirectory=doompile-primary doompile-primary-home
 RuntimeDirectoryMode=0700
