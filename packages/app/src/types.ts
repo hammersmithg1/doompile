@@ -1,7 +1,6 @@
 import type { NoteCommands } from "./NoteActions";
 import type { InboxCommand } from "./reminders";
 import type { ReactNode } from "react";
-import type { ImageSourcePropType } from "react-native";
 import type { AgenticSearchControls } from "./agentic-search";
 
 /** Only the presentation fields cross the shared UI boundary. */
@@ -101,6 +100,5 @@ export interface DoompileAppProps {
   onRetry?: () => void;
   recordingNoteId?: string;
   removedRows?: readonly string[];
-  brandImageSource?: ImageSourcePropType;
   renderEditor: (props: EditorRenderProps) => ReactNode;
 }

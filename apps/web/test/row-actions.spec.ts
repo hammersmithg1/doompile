@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, type Locator, type Page } from "@playwright/test";
+import manifest from "../../../package.json";
 import { meetingDocument } from "../../../packages/app/src/agenda";
 import { dailyNoteId, quickCaptureNode, voiceCaptureNode } from "../../../packages/app/src/daily";
 import type { Note } from "../../../packages/app/src/model";
@@ -125,6 +126,10 @@ test("Settings group real controls in both themes and keep the system preference
   if (mobile) await id("nav-search").click({ delay: 660 });
   else await id("nav-profile").click();
   const profile = id("settings-page");
+  await expect(profile.getByRole("heading", { name: "Doompile" })).toHaveCount(0);
+  await expect(profile.locator("img")).toHaveCount(0);
+  const version = profile.getByTestId("settings-version");
+  await expect(version).toHaveText("Версия " + manifest.version);
   await expect(profile.getByTestId("people-button")).toBeVisible();
   await expect(profile.getByTestId("trash")).toBeVisible();
   await expect(id("settings-sync")).toHaveAttribute("aria-expanded", "false");
@@ -165,7 +170,8 @@ test("Settings group real controls in both themes and keep the system preference
   await id("settings-sync").click();
   if (mobile) {
     await page.setViewportSize({ width: 320, height: 640 });
-    await id("settings-transfers").scrollIntoViewIfNeeded();
+    await version.scrollIntoViewIfNeeded();
+    await expect(version).toBeInViewport({ ratio: 1 });
     await page.screenshot({ path: info.outputPath("settings-narrow.png"), scale: "css" });
   }
   await id("settings-transfers").click();

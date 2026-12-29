@@ -1,9 +1,10 @@
-import { Image, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useState } from "react";
+import { NativeModules, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import manifest from "../../../package.json";
 import { brandCopy } from "../../design/copy";
 import { agenticSearchProviderLabel } from "./agentic-search";
 import { AgenticSearchSettings } from "./AgenticSearchSettings";
 import { BackLayer } from "./BackLayer";
-import { defaultBrandSource } from "./branding";
 import { IconButton, useDesktop } from "./Ui";
 import { SettingsGroup, SettingsRow } from "./SettingsRow";
 import type { AppColors } from "./theme";
@@ -16,6 +17,17 @@ const titles = {
   transfers: "Перенос данных",
 };
 export type SettingsSection = keyof typeof titles;
+
+function SettingsVersion({ colors }: { colors: AppColors }) {
+  const [version, setVersion] = useState(manifest.version);
+  useEffect(() => {
+    if (Platform.OS !== "web") {
+      // Prefer the installed bundle, including its build number, when available.
+      NativeModules.DPInbox?.appBuild?.().then(setVersion).catch(() => {});
+    }
+  }, []);
+  return <Text testID="settings-version" selectable style={[s.version, { color: colors.muted }]}>Версия {version}</Text>;
+}
 
 export function SettingsPage({ app, colors, dark, automatic, changeTheme, section, navigate, select, active }: {
   app: DoompileAppProps;
@@ -47,12 +59,9 @@ export function SettingsPage({ app, colors, dark, automatic, changeTheme, sectio
     </View>
   );
   const root = (
-    <ScrollView testID="settings-page" contentContainerStyle={layout} keyboardShouldPersistTaps="handled">
+    <ScrollView testID="settings-page" contentContainerStyle={[layout, s.root]} keyboardShouldPersistTaps="handled">
       <View style={s.header}>
         <Text accessibilityRole="header" style={title}>Настройки</Text>
-        <View style={{ flex: 1 }} />
-        <Image accessible={false} source={app.brandImageSource ?? defaultBrandSource()} style={s.mark} />
-        {desktop && <Text accessibilityRole="header" style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>Doompile</Text>}
       </View>
       <SettingsGroup colors={colors} title="Приложение">
         <SettingsRow colors={colors} label={titles.appearance} icon={dark ? "moon" : "sun"}
@@ -82,6 +91,7 @@ export function SettingsPage({ app, colors, dark, automatic, changeTheme, sectio
         )}
         {app.renderTrash?.({ dark })}
       </SettingsGroup>
+      <SettingsVersion colors={colors} />
     </ScrollView>
   );
   const detail = section && section !== "transfers" && (
@@ -157,6 +167,7 @@ const s = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 },
   back: { marginLeft: -8 },
   body: { paddingTop: 14 },
-  mark: { width: 32, height: 32, borderRadius: 16 },
+  root: { flexGrow: 1 },
+  version: { marginTop: "auto", textAlign: "center", fontSize: 13, lineHeight: 18 },
   title: { flexShrink: 1, fontSize: 26, letterSpacing: -.65, fontWeight: "600" },
 });
