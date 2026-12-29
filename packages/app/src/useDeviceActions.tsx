@@ -205,7 +205,7 @@ function ReminderSettings({ colors, error, lead, loading, busy, select }: {
   const close = () => setOpen(false);
   return (
     <>
-      <SettingsRow colors={colors} label="Напоминания" tile="alerts" icon="history" testID="settings-alerts"
+      <SettingsRow colors={colors} label="Напоминания" icon="history" testID="settings-alerts"
         value={error ? "Проверить" : loading ? "…" : label(lead ?? null)}
         alert={!!error} onPress={() => setOpen(true)} />
       {open && (

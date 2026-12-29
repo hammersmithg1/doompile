@@ -199,19 +199,11 @@ final class NotesTests: XCTestCase {
         return Array(pixels.prefix(3))
     }
 
-    private func waitForLightAppearance(_ toggle: XCUIElement) {
+    private func waitForLightAppearance(_ appearance: XCUIElement) {
         var previousSample: [UInt8]?
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard toggle.exists else { return false }
-            let isOff: Bool
-            if let number = toggle.value as? NSNumber {
-                isOff = !number.boolValue
-            } else if let text = toggle.value as? String {
-                isOff = ["0", "false", "off", "unchecked"].contains(text.lowercased())
-            } else {
-                isOff = false
-            }
-            guard isOff, let sample = self.lightBackgroundSample(self.app.screenshot()) else {
+            guard appearance.exists, appearance.label.contains("Светлая"),
+                  let sample = self.lightBackgroundSample(self.app.screenshot()) else {
                 previousSample = nil
                 return false
             }
@@ -220,7 +212,7 @@ final class NotesTests: XCTestCase {
             return false
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 15), .completed,
-                       "The theme switch must be off and the light background stable before capture")
+                       "The light theme must be selected and the background stable before capture")
     }
 
     private func waitForLightNavigationInk() {
@@ -497,7 +489,7 @@ final class NotesTests: XCTestCase {
         waitForInteraction(search)
         search.press(forDuration: 0.9)
 #endif
-        waitForInteraction(control("theme-toggle"))
+        waitForInteraction(control("settings-appearance"))
         let trash = control("trash")
         XCTAssertTrue(trash.waitForExistence(timeout: 10))
         // Reminders and delivery details can put the trash below the fold.
@@ -990,8 +982,8 @@ final class NotesTests: XCTestCase {
         capture("profile-pull-revealed-dark")
 #endif
         control("nav-profile").tap()
-        let themeToggle = control("theme-toggle")
-        waitForInteraction(themeToggle)
+        let appearance = control("settings-appearance")
+        waitForInteraction(appearance)
         capture("profile-settings-dark")
 #if os(macOS)
         XCTAssertFalse(control("agentic-search-open").exists, "Safari search settings are available only in the iOS app")
@@ -1011,9 +1003,14 @@ final class NotesTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [selectedClaude], timeout: 5), .completed)
 #endif
-        themeToggle.tap()
+        appearance.tap()
+        waitForInteraction(control("light-theme"))
+        control("light-theme").tap()
+        waitForInteraction(control("settings-back"))
+        control("settings-back").tap()
+        waitForInteraction(appearance)
 #if os(macOS)
-        waitForLightAppearance(themeToggle)
+        waitForLightAppearance(appearance)
         waitForLightNavigationInk()
 #endif
         capture("profile-settings-light")

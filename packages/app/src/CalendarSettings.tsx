@@ -87,7 +87,7 @@ export function CalendarSettings({ sync, colors }: { sync: CalendarSync; colors:
 
   return (
     <>
-      <SettingsRow colors={colors} icon="calendar" tile="calendar" label="Календарь"
+      <SettingsRow colors={colors} icon="calendar" label="Календарь"
         value={status} alert={!!error || denied} testID="calendar-settings" onPress={() => setOpen(true)}
         action={loading ? <ActivityIndicator size="small" color={colors.muted} /> : undefined} />
       {open && (

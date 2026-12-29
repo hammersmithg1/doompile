@@ -1,103 +1,153 @@
-import { useState } from "react";
-import { Image, Platform, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { Image, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { brandCopy } from "../../design/copy";
-import tokens from "../../design/tokens.json";
 import { agenticSearchProviderLabel } from "./agentic-search";
+import { AgenticSearchSettings } from "./AgenticSearchSettings";
+import { BackLayer } from "./BackLayer";
 import { defaultBrandSource } from "./branding";
-import { useDesktop } from "./Ui";
+import { IconButton, useDesktop } from "./Ui";
 import { SettingsGroup, SettingsRow } from "./SettingsRow";
 import type { AppColors } from "./theme";
 import type { DoompileAppProps } from "./types";
 
-export function SettingsPage({ app, colors, dark, automatic, changeTheme, openSearchSettings, select }: {
+const titles = {
+  appearance: "Оформление",
+  agents: "Агенты",
+  safari: brandCopy.agenticSearch,
+  transfers: "Перенос данных",
+};
+export type SettingsSection = keyof typeof titles;
+
+export function SettingsPage({ app, colors, dark, automatic, changeTheme, section, navigate, select, active }: {
   app: DoompileAppProps;
   colors: AppColors;
   dark: boolean;
   automatic: boolean;
   changeTheme: (dark: boolean | null) => void;
-  openSearchSettings: () => void;
+  section?: SettingsSection;
+  navigate: (next?: SettingsSection) => void;
   select: (id: string) => void;
+  active: boolean;
 }) {
   const desktop = useDesktop();
-  const [transfer, setTransfer] = useState(false);
-  const track = { false: colors.line, true: colors.accent };
-  const thumb = tokens.settings.glyph;
-  const toggle = (id: string, label: string, value: boolean, update: (next: boolean) => void) => (
-    <Switch testID={id} accessibilityLabel={label} value={value}
-      onValueChange={update} trackColor={track} thumbColor={thumb}
-      {...(Platform.OS === "web" ? { activeThumbColor: thumb, style: { height: 24, width: 48 } } : {})} />
+  const ios = Platform.OS === "ios";
+  const { agents, agenticSearch } = app;
+  const waiting = agents?.badge.waiting;
+  const back = () => navigate();
+  const layout = [s.page, desktop && s.desktopPage];
+  const title = [s.title, { color: colors.text }];
+  const reminders = app.renderReminders?.({ dark });
+  const appearance = automatic ? "Как в системе" : dark ? "Тёмная" : "Светлая";
+  const header = section && (
+    <View style={[layout, { paddingBottom: 8 }]}>
+      <View style={[s.header, s.back]}>
+        <IconButton name="arrow-left" label="Назад в настройки" colors={colors} onPress={back}
+          testID={section === "safari" ? "agentic-search-back" : "settings-back"} />
+        <Text accessibilityRole="header" style={title}>{titles[section]}</Text>
+      </View>
+    </View>
   );
-  return (
-    <ScrollView testID="settings-page" contentContainerStyle={[s.page, desktop && s.desktopPage]} keyboardShouldPersistTaps="handled">
-      {desktop ? (
-        <View style={s.desktopTitle}>
-          <Text accessibilityRole="header" style={[s.title, { color: colors.text }]}>Настройки</Text>
-          <View style={{ flex: 1 }} />
-          <Image accessible={false} source={app.brandImageSource ?? defaultBrandSource()} style={s.smallMark} />
-          <Text accessibilityRole="header" style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>Doompile</Text>
-        </View>
-      ) : (
-        <View style={s.identity}>
-          <Image accessible={false} source={app.brandImageSource ?? defaultBrandSource()} style={s.mark} />
-          <Text accessibilityRole="header" style={[s.title, { color: colors.text }]}>Doompile</Text>
-          <Text style={{ color: colors.muted, fontSize: 16 }}>{brandCopy.motto}</Text>
-        </View>
-      )}
-      <SettingsGroup colors={colors} title={app.renderCalendarSettings || app.renderReminders ? "Люди и встречи" : "Люди"}>
+  const root = (
+    <ScrollView testID="settings-page" contentContainerStyle={layout} keyboardShouldPersistTaps="handled">
+      <View style={s.header}>
+        <Text accessibilityRole="header" style={title}>Настройки</Text>
+        <View style={{ flex: 1 }} />
+        <Image accessible={false} source={app.brandImageSource ?? defaultBrandSource()} style={s.mark} />
+        {desktop && <Text accessibilityRole="header" style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>Doompile</Text>}
+      </View>
+      <SettingsGroup colors={colors} title="Приложение">
+        <SettingsRow colors={colors} label={titles.appearance} icon={dark ? "moon" : "sun"}
+          testID="settings-appearance" value={appearance} onPress={() => navigate("appearance")} />
         {app.renderPeople?.({ dark, onOpen: select })}
-        {Platform.OS === "ios" && app.renderContactSettings?.({ dark })}
-        {app.renderCalendarSettings?.({ dark })}
-        {app.renderReminders?.({ dark })}
+        {agents && <SettingsRow colors={colors} label={titles.agents} icon="layers" testID="settings-agents"
+          detail={waiting ? "Ждут решения · " + waiting : undefined} onPress={() => navigate("agents")} />}
       </SettingsGroup>
-      {app.agents && (
-        <SettingsGroup colors={colors} title={app.agents.identity.name}>
-          <SettingsRow colors={colors} label="Диалоги" tile="search" icon="users" testID="settings-agent-threads"
-            value={app.agents.badge.waiting ? "Ждут решения · " + app.agents.badge.waiting : undefined}
-            onPress={() => app.agents?.show()} />
-          <SettingsRow colors={colors} label="Настройки агента" tile="system" icon="settings2" testID="settings-agents"
-            detail="Провайдеры, доступ и инструкции" onPress={() => app.agents?.show("settings")} />
-          <SettingsRow colors={colors} label="Сообщить о проблеме" tile="transfer" icon="circle-alert" testID="settings-complaint"
-            onPress={() => app.agents?.show("support")} />
+      {(ios || app.renderCalendarSettings || reminders || agenticSearch) && (
+        <SettingsGroup colors={colors} title="На устройстве">
+          {ios && app.renderContactSettings?.({ dark })}
+          {app.renderCalendarSettings?.({ dark })}
+          {reminders}
+          {agenticSearch && (
+            <SettingsRow colors={colors} label={titles.safari} icon="globe2"
+              value={agenticSearchProviderLabel(agenticSearch.provider)}
+              testID="agentic-search-open" valueID="agentic-search-current-provider" onPress={() => navigate("safari")} />
+          )}
         </SettingsGroup>
       )}
-      <SettingsGroup colors={colors} title="Интерфейс">
-        <SettingsRow colors={colors} label="Тёмная тема" tile="theme" icon="moon"
-          action={toggle("theme-toggle", "Тёмная тема", dark, changeTheme)} />
-        <SettingsRow colors={colors} label="Как в системе" tile="system"
-          icon={Platform.OS === "ios" ? "smartphone" : "monitor"}
-          action={toggle("system-theme", "Как в системе", automatic, on => changeTheme(on ? null : dark))} />
-        {app.agenticSearch && (
-          <SettingsRow colors={colors} label={brandCopy.agenticSearch} tile="search" icon="globe2"
-            value={agenticSearchProviderLabel(app.agenticSearch.provider)}
-            testID="agentic-search-open" valueID="agentic-search-current-provider" onPress={openSearchSettings} />
-        )}
-      </SettingsGroup>
-      <SettingsGroup colors={colors} title="Хранение и синхронизация">
-        {app.renderLogin?.({ dark })}
+      <SettingsGroup colors={colors} title="Данные">
         {app.renderSync?.({ dark, onOpen: select })}
-        {app.renderTrash?.({ dark })}
+        {app.renderLogin?.({ dark })}
         {app.renderTransfers && (
-          <>
-            <SettingsRow colors={colors} label="Перенос данных" tile="transfer" icon="file-archive"
-              testID="settings-transfers" expanded={transfer} onPress={() => setTransfer(value => !value)} />
-            <View style={[s.details, !transfer && { display: "none" }]}>{app.renderTransfers({ dark })}</View>
-          </>
+          <SettingsRow colors={colors} label={titles.transfers} icon="file-archive"
+            testID="settings-transfers" onPress={() => navigate("transfers")} />
         )}
+        {app.renderTrash?.({ dark })}
       </SettingsGroup>
     </ScrollView>
+  );
+  const detail = section && section !== "transfers" && (
+    <ScrollView key={section} testID={section === "safari" ? "agentic-search-settings" : "settings-" + section + "-page"}
+      contentContainerStyle={[layout, s.body]} keyboardShouldPersistTaps="handled">
+      {section === "appearance" && (
+        <SettingsGroup colors={colors} title="Тема">
+          <SettingsRow colors={colors} label="Как в системе" icon={desktop ? "monitor" : "smartphone"}
+            testID="system-theme" checked={automatic} onPress={() => changeTheme(null)} />
+          <SettingsRow colors={colors} label="Светлая" icon="sun"
+            testID="light-theme" checked={!automatic && !dark} onPress={() => changeTheme(false)} />
+          <SettingsRow colors={colors} label="Тёмная" icon="moon"
+            testID="dark-theme" checked={!automatic && dark} onPress={() => changeTheme(true)} />
+        </SettingsGroup>
+      )}
+      {section === "agents" && agents && (
+        <>
+          <SettingsGroup colors={colors}>
+            <SettingsRow colors={colors} label="Диалоги" icon="users" testID="settings-agent-threads"
+              detail={waiting ? "Ждут решения · " + waiting : undefined} onPress={() => agents.show()} />
+            <SettingsRow colors={colors} label="Настройки агентов" icon="settings2" testID="settings-agent-controls"
+              detail="Подключения, инструкции и права" onPress={() => agents.show("settings")} />
+          </SettingsGroup>
+          <SettingsGroup colors={colors} title="Поддержка">
+            <SettingsRow colors={colors} label="Сообщить о проблеме" icon="circle-alert" testID="settings-complaint"
+              onPress={() => agents.show("support")} />
+          </SettingsGroup>
+        </>
+      )}
+      {section === "safari" && agenticSearch && <AgenticSearchSettings controls={agenticSearch} colors={colors} />}
+    </ScrollView>
+  );
+  return (
+    <>
+      <View style={[s.fill, !!section && !ios && s.hidden]} collapsable={false}
+        pointerEvents={section ? "none" : "auto"} accessibilityElementsHidden={!!section}>{root}</View>
+      {detail && (
+        <BackLayer key={section} background={colors.background} onBack={back} disabled={!active}>
+          {header}
+          {detail}
+        </BackLayer>
+      )}
+      {/* Keep the web import preview and any work in progress when returning to the list. */}
+      {app.renderTransfers && (
+        <View style={[s.fill, section !== "transfers" && s.hidden]}>
+          {section === "transfers" && header}
+          <ScrollView contentContainerStyle={[layout, s.body]}>
+            {app.renderTransfers({ dark })}
+          </ScrollView>
+        </View>
+      )}
+    </>
   );
 }
 
 const s = StyleSheet.create({
+  fill: { flex: 1, minHeight: 0 },
+  hidden: { display: "none" },
   page: {
     width: "100%", maxWidth: 620, alignSelf: "center",
-    paddingHorizontal: 16, paddingTop: 16, paddingBottom: 36, gap: 24,
+    paddingHorizontal: 16, paddingTop: 14, paddingBottom: 36, gap: 22,
   },
-  desktopPage: { maxWidth: 790, paddingHorizontal: 28, paddingTop: 24, gap: 20 },
-  desktopTitle: { flexDirection: "row", alignItems: "center", gap: 9, paddingBottom: 8 },
-  smallMark: { width: 30, height: 30, borderRadius: 15 },
-  identity: { alignItems: "center", gap: 4, paddingBottom: 5 },
-  mark: { width: 90, height: 90, borderRadius: 45, marginBottom: 7 },
-  title: { fontSize: 26, letterSpacing: -.65, fontWeight: "600" },
-  details: { paddingHorizontal: 16, paddingBottom: 18 },
+  desktopPage: { maxWidth: 736, paddingHorizontal: 28, paddingTop: 28, gap: 24 },
+  header: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 },
+  back: { marginLeft: -8 },
+  body: { paddingTop: 14 },
+  mark: { width: 32, height: 32, borderRadius: 16 },
+  title: { flexShrink: 1, fontSize: 26, letterSpacing: -.65, fontWeight: "600" },
 });

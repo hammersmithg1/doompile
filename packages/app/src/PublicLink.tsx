@@ -146,7 +146,6 @@ export function LoginRow({
         label="Публичный логин"
         value={profile?.login}
         icon="globe2"
-        tile="search"
         testID="public-login"
         onPress={edit}
       />

@@ -240,9 +240,11 @@ test('daily notes share tasks, body and quick captures; calendar and hidden prof
   if (mobile) await revealProfile(page, info);
   await page.getByTestId('nav-profile').click();
   if (mobile) await expectSettledMobilePage(page, 'profile');
-  await expect(page.getByTestId('theme-toggle')).toBeInViewport();
+  await expect(page.getByTestId('settings-appearance')).toBeInViewport();
   await capture(page, info, 'profile-settings-dark');
-  await page.getByTestId('theme-toggle').click();
+  await page.getByTestId('settings-appearance').click();
+  await page.getByTestId('light-theme').click();
+  await page.getByTestId('settings-back').click();
   await expectAppTheme(page, 'light');
   await capture(page, info, 'profile-settings-light');
 });
@@ -378,7 +380,7 @@ test('mobile navigation settles slides, retains drafts and restores pages after 
   await revealProfile(page, info);
   await page.getByTestId('nav-profile').click();
   await expectSettledMobilePage(page, 'profile');
-  await expect(page.getByTestId('theme-toggle')).toBeVisible();
+  await expect(page.getByTestId('settings-appearance')).toBeVisible();
   await page.getByTestId('nav-notes').click();
   await expectSettledMobilePage(page, 'notes');
   await expect(page.getByTestId('nav-profile')).not.toBeInViewport();

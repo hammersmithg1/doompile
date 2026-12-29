@@ -640,7 +640,7 @@ test("The active profile retains its icon on rapid search close, rotation and re
   await id("nav-search").click({ delay: 620 });
   await expectSettledMobilePage(page, "profile");
   await assertActive();
-  await expect(id("theme-toggle")).toBeVisible();
+  await expect(id("settings-appearance")).toBeVisible();
   await expect(id("trash")).toBeVisible();
   await id("trash").click();
   await expect(page.getByText("Корзина пуста")).toBeVisible();

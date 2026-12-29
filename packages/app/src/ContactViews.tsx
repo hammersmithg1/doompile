@@ -69,7 +69,7 @@ export function ContactSettingsRow({ colors }: { colors: AppColors }) {
     access === "limited" ? "Выбранные" : access === "authorized" ? "Вкл." : "Нет доступа";
   return (
     <>
-      <SettingsRow colors={colors} icon="user" tile="contacts" label="Контакты iPhone"
+      <SettingsRow colors={colors} icon="user" label="Контакты iPhone"
         value={value} alert={!!error || (enabled && access === "denied")} testID="settings-contacts"
         onPress={() => setOpen(true)} />
       {open && (

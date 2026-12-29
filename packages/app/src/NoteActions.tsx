@@ -166,7 +166,7 @@ export function TrashButton({ colors, repository, settings }: {
   return (
     <>
       {settings ? (
-        <SettingsRow colors={colors} label="Корзина" icon="trash2" tile="trash" value={String(trash.length)}
+        <SettingsRow colors={colors} label="Корзина" icon="trash2" value={String(trash.length)}
           onPress={() => setOpen(true)} testID="trash" />
       ) : <Pressable
         testID="trash"
