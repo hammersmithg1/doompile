@@ -125,7 +125,7 @@ Use the public HTTPS origin with the `/mcp` path. Publish the protected-resource
 
 Codex and Claude Code use authorization code with S256 PKCE. The built-in loopback callback is exactly `http://127.0.0.1:PORT/callback` or `http://localhost:PORT/callback` with port 1024–65535. Metadata identifiers are pinned and never fetched from user input. The existing external ChatGPT callback remains compatible. Operators can pin an additional exact callback with `DOOMPILE_MCP_REDIRECT_URI`. The owner selects a single authorization for notes. It excludes subscriptions, instructions, service grants and device control. The `notes` scope has a 30-minute token lifetime bounded by the authorization. Request `offline_access` for rotating refresh tokens for up to 30 days. Changing a grant invalidates prior authorizations. Each client is independently revocable.
 
-On a development machine with `script` and the pinned CLIs installed in `infra/agent`, run `node --import tsx scripts/check-agent-cli.ts` to check both clients against a loopback issuer with disposable homes. No real login is required.
+On a development machine with `script` and the pinned CLIs installed in `infra/agent`, run `node --import tsx scripts/check-agent-cli.ts`. Both clients sign in against a loopback issuer with disposable settings. Each client must discover the read-only tools and find only the granted one of two matching notes. The Claude Messages endpoint is a local fixture. No real login is required.
 
 ### Private repair queue
 

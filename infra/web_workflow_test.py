@@ -53,7 +53,9 @@ class WebWorkflowTests(unittest.TestCase):
         self.assertIn('next build apps/web --webpack', full[-1])
         self.assertIn('npm run typecheck', checks)
         self.assertIn('npm test', checks)
-        self.assertIn('node --test infra/agent/codex.test.mjs', checks)
+        install = 'node infra/agent/node_modules/@anthropic-ai/claude-code/install.cjs'
+        suites = 'node --test infra/agent/codex.test.mjs infra/agent/void.test.mjs'
+        self.assertLess(checks.index(install), checks.index(suites))
         self.assertTrue(any('unittest discover' in command for command in checks))
         self.assertTrue(ui[-1].startswith('npm run test:ui'))
 

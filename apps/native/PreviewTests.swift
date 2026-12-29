@@ -5496,8 +5496,17 @@ final class PreviewTests: XCTestCase {
         resetWorkspaceAfterTest = true
         app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] =
             "doompile:v2:https://preview.invalid:agents:" + UUID().uuidString.lowercased()
+#if os(iOS)
+        // On a cold Simulator the navigation bar can appear several seconds
+        // before the Day editor and the account badge. Exercise a single tap
+        // with both surfaces mounted, without retrying a missed gesture.
+        launch(dark: true)
+        let entry = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "open-agents", "В работе"
+        )).firstMatch
+        require(entry, "the connected agent with a running task")
+#else
         launch(dark: true, awaitDailyEditor: false)
-#if os(macOS)
         require(control("agent-quota"), "remaining subscription allowance")
 #endif
         capture("preview-agents-entry-dark")
@@ -5788,6 +5797,7 @@ final class PreviewTests: XCTestCase {
         require(control("desktop-tab-\(firstID)"), "the retained first document tab")
 
         control("nav-profile").tap()
+        require(control("settings-appearance"), "the profile page after leaving the document")
         capture("preview-navigation-profile-light")
         chooseAppearance(dark: true, review: true)
         capture("preview-navigation-profile-dark")
