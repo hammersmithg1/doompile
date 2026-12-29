@@ -5512,6 +5512,9 @@ final class PreviewTests: XCTestCase {
         tapControl("agent-account")
         tapControl("agent-plus")
         tapControl("agent-attach")
+#if os(iOS)
+        dismissKeyboardIntroduction()
+#endif
         let note = "00000000-0000-4000-8000-000000000311"
         require(control("agent-mention-" + note), "an owned note in the picker")
         capture("preview-agents-mentions-dark")
@@ -5569,11 +5572,16 @@ final class PreviewTests: XCTestCase {
         assertDocument(text)
 #if os(iOS)
         field.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 100, dy: 100)).doubleTap()
+        // After the theme change the first WebKit AX query on 52416125701
+        // took 14.19 s. The selected word and this 80 × 44 switch were
+        // already onscreen. Allow a second snapshot inside the test budget.
+        let assign = app.switches.matching(NSPredicate(format: "label == %@", "Поручить агенту")).firstMatch
+        require(assign, "the selection toolbar action", timeout: 32)
 #else
         app.typeKey("a", modifierFlags: .command)
-#endif
         let assign = command("Поручить агенту")
         require(assign, "the selection toolbar action")
+#endif
         capture("preview-agents-selection-dark")
         assign.tap()
         let message = control("agent-message")

@@ -334,7 +334,7 @@ function Connection(props: SettingsProps) {
             <Section>
               <Line
                 label="Основная сессия сервера"
-                detail="Уже выполнен вход в CLI. Доступны задачи на доработку."
+                detail="Использовать вход в CLI на сервере. Доступны задачи на доработку."
                 selected={!!primary}
                 icon="monitor"
                 testID="agent-primary"
@@ -831,7 +831,7 @@ export function AgentSettings(props: SettingsProps) {
   if (state.page === "mcp")
     return (
       <>
-        <Section plain title="Другие клиенты">
+        <Section plain>
           <Hint>
             Встроенный {agents.identity.name} уже подключён к Doompile. Для доступа к заметкам из другого
             клиента запусти команду на его компьютере и подтверди вход.

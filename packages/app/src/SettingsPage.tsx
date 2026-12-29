@@ -11,7 +11,7 @@ import type { DoompileAppProps } from "./types";
 
 const titles = {
   appearance: "Оформление",
-  agents: "Агенты",
+  agents: "Агент",
   safari: brandCopy.agenticSearch,
   transfers: "Перенос данных",
 };
@@ -58,7 +58,7 @@ export function SettingsPage({ app, colors, dark, automatic, changeTheme, sectio
         <SettingsRow colors={colors} label={titles.appearance} icon={dark ? "moon" : "sun"}
           testID="settings-appearance" value={appearance} onPress={() => navigate("appearance")} />
         {app.renderPeople?.({ dark, onOpen: select })}
-        {agents && <SettingsRow colors={colors} label={titles.agents} icon="layers" testID="settings-agents"
+        {agents && <SettingsRow colors={colors} label={titles.agents} value={agents.identity.name} icon="layers" testID="settings-agents"
           detail={waiting ? "Ждут решения · " + waiting : undefined} onPress={() => navigate("agents")} />}
       </SettingsGroup>
       {(ios || app.renderCalendarSettings || reminders || agenticSearch) && (
@@ -100,12 +100,21 @@ export function SettingsPage({ app, colors, dark, automatic, changeTheme, sectio
       {section === "agents" && agents && (
         <>
           <SettingsGroup colors={colors}>
-            <SettingsRow colors={colors} label="Диалоги" icon="users" testID="settings-agent-threads"
-              detail={waiting ? "Ждут решения · " + waiting : undefined} onPress={() => agents.show()} />
-            <SettingsRow colors={colors} label="Настройки агентов" icon="settings2" testID="settings-agent-controls"
-              detail="Подключения, инструкции и права" onPress={() => agents.show("settings")} />
+            <SettingsRow colors={colors} label="Имя и аватар" value={agents.identity.name} icon="user"
+              testID="settings-agent-identity" onPress={() => agents.show("identity")} />
+            <SettingsRow colors={colors} label="Провайдеры" value={agents.subscription?.name} icon="monitor"
+              detail={agents.subscription ? undefined : "Подключить Codex или Claude Code"}
+              testID="settings-agent-providers" onPress={() => agents.show("connect")} />
+            <SettingsRow colors={colors} label="Доступ" icon="lock-keyhole" testID="settings-agent-controls"
+              detail="Папки, устройства и сервисы" onPress={() => agents.show("access")} />
+            <SettingsRow colors={colors} label="Инструкции" icon="list-checks" testID="settings-agent-instructions"
+              onPress={() => agents.show("global")} />
+            <SettingsRow colors={colors} label="Другие клиенты" icon="globe2" testID="settings-agent-clients"
+              detail="Доступ из Codex и Claude Code" onPress={() => agents.show("mcp")} />
           </SettingsGroup>
-          <SettingsGroup colors={colors} title="Поддержка">
+          <SettingsGroup colors={colors}>
+            <SettingsRow colors={colors} label="Чаты" icon="history" testID="settings-agent-threads"
+              detail={waiting ? "Ждут решения · " + waiting : undefined} onPress={() => agents.show()} />
             <SettingsRow colors={colors} label="Сообщить о проблеме" icon="circle-alert" testID="settings-complaint"
               onPress={() => agents.show("support")} />
           </SettingsGroup>

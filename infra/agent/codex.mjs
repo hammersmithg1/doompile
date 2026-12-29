@@ -37,7 +37,9 @@ export async function connect(home, apps = false, options = {}) {
     "shell_snapshot",
     "--disable",
     "code_mode",
-    "--disable",
+    // Code Mode-only models run tool calls in this bundled host. Neither
+    // the thread nor the turn has an execution environment.
+    "--enable",
     "code_mode_host",
     "--disable",
     "goals",

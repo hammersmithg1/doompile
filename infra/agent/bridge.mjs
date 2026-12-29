@@ -230,7 +230,9 @@ async function dispatch(request, controller, emit, call) {
       await save(slot);
     }
     slot.quota = {
-      checkedAt: Date.now(),
+      // Claude sends observations during turns. Polling its last observation
+      // does not make an old measurement current.
+      checkedAt: provider === "claude" ? (slot.measuredAt ?? Date.now()) : Date.now(),
       windows: (slot.windows ?? []).filter((w) => !w.resetsAt || w.resetsAt > Date.now()),
     };
     return slot.quota;

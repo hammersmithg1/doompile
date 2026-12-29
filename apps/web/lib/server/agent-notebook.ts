@@ -31,7 +31,7 @@ import { hash } from "./identity";
 import { bodyBlocks, projectActivity, projectNote, replaceQuote, stale } from "./agent-text";
 import { type Invocation, notebookTools } from "./agent-tools";
 
-export const denied = () => new RequestError("Для этого действия нет доступа.", 403);
+export const denied = () => new RequestError("Это действие недоступно с выбранными правами.", 403);
 const missing = () => new RequestError("Заметка недоступна.", 404);
 export function requireModes(...modes: Mode[]): Mode {
   if (modes.includes("deny")) throw denied();

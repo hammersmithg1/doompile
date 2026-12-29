@@ -407,9 +407,11 @@ test("Inbox actions on phone keep controls out of the feed and distinguish a sho
     await expectSettledMobilePage(page, "profile");
     await expect(id("search-overlay")).toHaveCount(0);
     await expect.poll(async () => {
-      const tasks = (await id("nav-tasks").boundingBox())!;
-      return Math.abs(page.viewportSize()!.width - tasks.x - tasks.width - 16);
+      const agent = (await id("nav-agent").boundingBox())!;
+      return Math.abs(page.viewportSize()!.width - agent.x - agent.width - 16);
     }).toBeLessThan(2);
+    await expect(id("nav-tasks").locator("svg")).toBeInViewport({ ratio: 1 });
+    await expect(id("open-agents")).toBeInViewport({ ratio: 1 });
     await expect(id("nav-profile").locator("svg")).toBeInViewport({ ratio: 1 });
     await shot(page, info, "profile");
   }

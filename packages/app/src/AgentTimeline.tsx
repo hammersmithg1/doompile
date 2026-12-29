@@ -317,7 +317,9 @@ function TimelineEvent({ item, busy, open, decide, undo, notes }: ActionProps & 
               lineHeight: 19,
             }}
           >
-            {item.text}
+            {item.kind === "ticket" && !expanded
+              ? item.text.replace(/^(Патч для проверки · [0-9a-f]{8})[0-9a-f]{32}$/, "$1")
+              : item.text}
           </Text>
           {!!item.status && (question || show || item.status !== "done" || !!item.approval) && (
             <Hint>

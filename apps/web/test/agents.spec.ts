@@ -229,7 +229,10 @@ test("sign in from a draft, keep the text and choose explicitly between accounts
   await page.goto("/doompile");
   await expect(id("daily-composer")).toBeEditable({ timeout: 45000 });
   await id("open-agents").click();
-  await id("agent-create").click({ timeout: 30000 });
+  await expect(id("agent-onboard")).toBeVisible({ timeout: 30000 });
+  await expect(id("agent-message")).toBeEditable();
+  await capture(page, info, "agent-onboarding");
+  await id("agent-create").click();
   await id("agent-message").fill("Составь повестку встречи");
   await expect(id("agent-send")).toBeDisabled();
   await id("agent-onboard").click();
@@ -655,6 +658,7 @@ test("Void attaches the open note and @ links notes, people and files to just th
     await id("agent-attach").click();
     await id("agent-mention-" + file).click();
     for (const key of [notes, person, file]) await expect(id("agent-attachment-" + key)).toBeVisible();
+    await expect(id("agent-attachment-" + file)).toBeInViewport({ ratio: 0.99 });
     await capture(page, info, "agent-attachments");
     await id("agent-send").click();
     await expect(id("agent-panel")).toContainText("Готово", { timeout: 15000 });

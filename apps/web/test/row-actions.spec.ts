@@ -151,6 +151,14 @@ test("Settings group real controls in both themes and keep the system preference
   await expect(id("settings-agent-controls")).toBeVisible();
   await expect(id("settings-complaint")).toBeVisible();
   await page.screenshot({ path: info.outputPath("agents.png"), scale: "css" });
+  await id("settings-agent-identity").click();
+  await expect(id("agent-save-identity")).toBeVisible();
+  await id("agent-back").click();
+  await expect(id("agent-panel")).toHaveCount(0);
+  await id("settings-agent-clients").click();
+  await expect(id("agent-new-mcp")).toBeVisible();
+  await id("agent-back").click();
+  await expect(id("agent-panel")).toHaveCount(0);
   await id("settings-back").click();
   await id("settings-sync").click();
   await expect(id("sync-audio")).toBeVisible();

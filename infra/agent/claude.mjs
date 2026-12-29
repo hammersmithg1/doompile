@@ -180,8 +180,10 @@ export async function claudeWork(slot, job, emit, call, signal, testEnv) {
           const event = JSON.parse(line);
           if (event.type === "result" && !event.is_error && typeof event.result === "string")
             final = event.result.slice(0, 32000);
-          if (event.type === "rate_limit_event" || event.rate_limits)
+          if (event.type === "rate_limit_event" || event.rate_limits) {
             slot.windows = claudeLimits(event, slot.windows);
+            slot.measuredAt = Date.now();
+          }
           if (event.type === "assistant" && event.message?.stop_reason === "tool_use") {
             for (const step of event.message.content)
               if (step.type === "text") emit(step.text.slice(0, 4000));

@@ -69,7 +69,9 @@ async function start() {
       setStatus(store, thread, "running");
       store.db
         .prepare("UPDATE agent_threads SET lease='example',expires=? WHERE id=?")
-        .run(Date.now() + 360000, thread.id);
+        // Keep the sample task active across a cold XCTest startup, even
+        // if the first snapshot comes seven minutes after the fixture.
+        .run(Date.now() + 60 * 60 * 1000, thread.id);
     } else {
       addEvent(store, thread, { kind: "assistant", text: "Готово" });
       setStatus(store, thread, "done");

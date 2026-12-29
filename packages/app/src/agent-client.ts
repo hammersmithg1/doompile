@@ -12,7 +12,8 @@ const native = Platform.OS === "web" ? undefined : NativeModules.DPInbox;
 const platform = Platform.OS as string;
 const label = platform === "macos" ? "Mac" : platform === "ios" ? "iPhone" : "Браузер";
 type Result = "saved" | "ok" | "offline" | "error" | "conflict" | "unavailable" | "available";
-type Destination = "connect" | "threads" | "new" | "settings" | "support";
+type Destination =
+  "connect" | "threads" | "new" | "settings" | "support" | "identity" | "access" | "global" | "mcp";
 type Panel = { view: Destination; key: string; source?: Anchor };
 const front = () =>
   Platform.OS === "web" ? document.visibilityState !== "hidden" : AppState.currentState === "active";

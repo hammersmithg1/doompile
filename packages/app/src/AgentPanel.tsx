@@ -119,7 +119,7 @@ function Recent({
           />
         </Section>
       )}
-      <View style={{ flex: 1, minHeight: 0, justifyContent: "center", alignItems: "center", gap: 12 }}>
+      <View style={{ flexGrow: 1, flexShrink: 0, justifyContent: "center", alignItems: "center", gap: 12 }}>
         {(!ready || !data.threads.length) && (
           <View style={{ alignItems: "center", gap: 12, maxWidth: 305, paddingVertical: 14 }}>
             <AgentAvatar identity={identity} size={desktop ? 78 : 94} />
@@ -257,12 +257,11 @@ function Panel({ agents, notes, currentNote, openNote }: Host) {
   const desktop = useDesktop();
   const initial = agents.panel!;
   const [pages, setPages] = useState<Page[]>(() =>
-    initial.view === "threads"
-      ? [{ page: "threads" }]
-      : [
-          { page: "threads" },
-          initial.view === "new" ? { page: "new", capture: !!initial.source } : { page: initial.view },
-        ],
+    // A settings deep link returns to the screen that opened the panel.
+    // An annotation can also go back to the list of conversations.
+    initial.view === "new"
+      ? [{ page: "threads" }, { page: "new", capture: !!initial.source }]
+      : [{ page: initial.view }],
   );
   const page = pages[pages.length - 1];
   const previous = pages[pages.length - 2] as Page | undefined;

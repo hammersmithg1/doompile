@@ -35,12 +35,13 @@ const tools = [
 ];
 const roots = [
   "apps/web/app",
+  "apps/web/components",
   "apps/web/lib",
   "apps/web/test",
   "apps/native",
   "packages/app",
   "packages/editor",
-  "packages/shared",
+  "packages/design",
 ];
 const allowed = (path) =>
   roots.some((root) => path.startsWith(root + "/")) &&

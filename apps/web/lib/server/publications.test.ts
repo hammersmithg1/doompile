@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { testEnvironment } from "./test-accounts";
 import { commitEdit } from "./agent-notebook";
+import { saveIdentity } from "./agent-store";
 import { emptyProfile } from "../../../../packages/app/src/agents";
 import { media } from "./media";
 import { publicOrigin, sameOrigin } from "./auth";
@@ -265,7 +266,8 @@ test("the public pointer selects an exact snapshot, isolates media, tracks chang
       404,
     );
     const book = notes(user.id);
-    const author = { ...emptyProfile("agent"), id: randomUUID(), name: "Автор правки" };
+    const author = { ...emptyProfile("agent"), id: randomUUID(), name: "Закрытая папка" };
+    const identity = await saveIdentity(book, { name: "Автор правки", revision: 0, avatar: "" });
     book.transaction(() =>
       commitEdit(book, author, { ...a, title: "только для автора" }),
     );
@@ -273,7 +275,7 @@ test("the public pointer selects an exact snapshot, isolates media, tracks chang
     const byAgent = await data(status(request(token), ctx));
     assert.equal(byAgent.publication.ahead, 1);
     assert.equal(byAgent.publication.versionId, first.currentVersionId);
-    assert.equal(book.history(a.id).versions[0].agent, author.name);
+    assert.equal(book.history(a.id).versions[0].agent, identity.name);
     assert.equal(await (await open(first.login, first.suggested)).text(), html);
     save(user.id, newNote(), "другой документ", "это не ещё одна версия");
     const c = save(user.id, b, "нужный заголовок", "готово");
@@ -287,10 +289,9 @@ test("the public pointer selects an exact snapshot, isolates media, tracks chang
         snapshot: c,
       }),
     );
-    assert.match(
-      await (await open(first.login, first.suggested)).text(),
-      /готово/,
-    );
+    const updatedHtml = await (await open(first.login, first.suggested)).text();
+    assert.match(updatedHtml, /готово/);
+    assert.doesNotMatch(updatedHtml, /Закрытая папка|Автор правки/);
     assert.equal(
       (await open(first.login, first.suggested, "media", photo)).status,
       404,

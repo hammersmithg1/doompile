@@ -86,6 +86,8 @@ export function Composer(props: Form) {
   const [expanded, expand] = useState(false);
   const [cursor, setCursor] = useState<number>();
   const input = useRef<TextInput>(null);
+  const attachments = useRef<ScrollView>(null);
+  const revealNew = useRef(false);
   const c = usePalette(),
     desktop = useDesktop();
   const window = useWindowDimensions();
@@ -159,6 +161,7 @@ export function Composer(props: Form) {
   };
   const add = (r: AgentReference) => {
     if (!mention || refs.length >= maxReferences) return;
+    revealNew.current = true;
     update({
       refs: [...draft.refs, r],
       value: draft.value.slice(0, mention.start) + draft.value.slice(mention.end),
@@ -440,6 +443,12 @@ export function Composer(props: Form) {
         )}
         {!!refs.length && (
           <ScrollView
+            ref={attachments}
+            onContentSizeChange={() => {
+              if (!revealNew.current) return;
+              revealNew.current = false;
+              attachments.current?.scrollToEnd({ animated: false });
+            }}
             horizontal
             keyboardShouldPersistTaps="handled"
             showsHorizontalScrollIndicator={false}
