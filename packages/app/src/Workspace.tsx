@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { JSONContent } from "@tiptap/core";
-import { Appearance, AppState, Platform, type ImageSourcePropType } from "react-native";
+import { Appearance, AppState, Platform } from "react-native";
 import { dayLabel, library, sourcePath, type OpenSource } from "./library";
 import { agendaIndex, eventForNote, type Event } from "./agenda";
 import { SearchResults, TaskPanel, type TaskPanelMemory } from "./LibraryViews";
@@ -91,7 +91,6 @@ function currentTab() {
 export function Workspace({
   repository,
   renderEditor,
-  brandImageSource,
   initialNoteId,
   synced = false,
   renderTransfers,
@@ -99,7 +98,6 @@ export function Workspace({
 }: {
   repository: NotesRepository;
   renderEditor: (props: EditorProps) => ReactNode;
-  brandImageSource?: ImageSourcePropType;
   initialNoteId?: string;
   synced?: boolean;
   renderTransfers?: (props: { photos: Photos; dark: boolean; onAudioReady: () => void }) => ReactNode;
@@ -787,7 +785,6 @@ export function Workspace({
       )}
       recordingNoteId={recordingNoteId}
       removedRows={removedRows}
-      brandImageSource={brandImageSource}
       renderEditor={({ noteId, dark, autoFocus, active, desktop, onRelated, onChild }) => {
         // Retained desktop panes can render a note other than the selected tab.
         // Bind each editor's writes to its requested document for its lifetime.
