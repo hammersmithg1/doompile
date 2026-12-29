@@ -68,7 +68,9 @@ export function PersonPicker({ title, colors, close, onPick, onClear, initial = 
     if (!onPick(value)) setError("Не удалось выбрать человека. Проверь, доступна ли заметка.");
   }
   const found = matches.slice(0, limit);
-  const exact = found.some(item => normalize(sourceLabel(item)) === normalize(name));
+  const key = normalize(name);
+  const exact = !!name && matches.some(item => normalize(sourceLabel(item)) === key ||
+    personAliases(item).some(alias => normalize(alias) === key));
   return (
     <Sheet title={title} colors={colors} close={close}>
       {merge && <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 21 }}>
@@ -125,9 +127,9 @@ export function PickAndSave({ onSelect, ...options }: Omit<Parameters<typeof Per
   }} />;
 }
 
-export function PersonSheet({ note, colors, close, edit, copy, origin }: {
+export function PersonSheet({ note, colors, close, edit, copy, origin, recordingNoteId }: {
   note: Note; colors: AppColors; close: () => void; edit: (field: NoteProperty) => void;
-  copy: (id: string) => void; origin?: string;
+  copy: (id: string) => void; origin?: string; recordingNoteId?: string;
 }) {
   const { repository, directory, notes } = usePeople();
   const [mode, setMode] = useState<"card" | "alias" | "link" | "remove" | "merge">("card");
@@ -145,10 +147,6 @@ export function PersonSheet({ note, colors, close, edit, copy, origin }: {
   const title = sourceLabel(note);
   const saved = new Set([title, ...personAliases(note)].map(normalize));
   const duplicate = saved.has(normalize(value));
-  const mergeDetail = (item: Note) => [
-    ...rows.filter(contact => status.links.get(contact.id) === item.id).map(contact => contact.hint),
-    ...personAliases(item), item.preview,
-  ].filter(Boolean).join(" · ");
   const reset = () => {
     Keyboard.dismiss();
     setError(""); setQuery(""); setLabel(""); setValue(""); setMove(undefined); setPair(undefined); setMode("card");
@@ -185,31 +183,43 @@ export function PersonSheet({ note, colors, close, edit, copy, origin }: {
         return true;
       }} />
   );
-  if (mode === "merge" && pair) return (
-    <Sheet title="Объединить заметки?" colors={colors} close={reset} footer={
-      <DialogActions cancel={reset} colors={colors}>
-        <Action primary label="Объединить" colors={colors} testID="person-confirm-merge" onPress={() => {
-          if (!repository.mergePeople(pair.primary, pair.other, origin))
-            return setError("Не удалось объединить заметки. Проверь изменения, связи и размер заметок.");
-          directory.reconcile();
-          reset();
-        }} />
-      </DialogActions>
-    }>
-      {[pair.primary, pair.other].map((item, index) => (
-        <View key={item.id} style={[controls.row, { paddingVertical: 6, gap: 12 }]}>
-          <Icon name="user" color={index ? colors.muted : colors.accent} />
-          <View style={{ flex: 1, gap: 3 }}>
-            <Text style={caption}>{index ? "Дубль" : "Основная заметка"}</Text>
-            <Text style={{ color: colors.text, fontSize: 17, fontWeight: "600" }}>{sourceLabel(item)}</Text>
-            {!!mergeDetail(item) && <Text style={caption} numberOfLines={2}>{mergeDetail(item)}</Text>}
+  if (mode === "merge" && pair) {
+    const recording = recordingNoteId === pair.other.id;
+    const details = [pair.primary, pair.other].map(item => ({
+      item,
+      detail: [
+        ...rows.filter(contact => status.links.get(contact.id) === item.id).map(contact => contact.hint),
+        ...personAliases(item), item.preview,
+      ].filter(Boolean).join(" · "),
+    }));
+    return (
+      <Sheet title="Объединить заметки?" colors={colors} close={reset} footer={
+        <DialogActions cancel={reset} colors={colors}>
+          <Action primary label="Объединить" colors={colors} testID="person-confirm-merge" disabled={recording} onPress={() => {
+            if (recording) return;
+            if (!repository.mergePeople(pair.primary, pair.other, origin))
+              return setError("Не удалось объединить заметки. Проверь изменения, связи и размер заметок.");
+            directory.reconcile();
+            reset();
+          }} />
+        </DialogActions>
+      }>
+        {details.map(({ item, detail }, index) => (
+          <View key={item.id} style={[controls.row, { paddingVertical: 6, gap: 12 }]}>
+            <Icon name="user" color={index ? colors.muted : colors.accent} />
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={caption}>{index ? "Дубль" : "Основная заметка"}</Text>
+              <Text style={{ color: colors.text, fontSize: 17, fontWeight: "600" }}>{sourceLabel(item)}</Text>
+              {!!detail && <Text style={caption} numberOfLines={2}>{detail}</Text>}
+            </View>
           </View>
-        </View>
-      ))}
-      <Text style={caption}>Текст, имена, свойства и связи перейдут в основную заметку. Старые личные ссылки откроют её. Разделить заметки обратно одной кнопкой нельзя.</Text>
-      {warning}
-    </Sheet>
-  );
+        ))}
+        <Text style={caption}>Текст, имена, свойства и связи перейдут в основную заметку. Старые личные ссылки откроют её. Разделить заметки обратно одной кнопкой нельзя.</Text>
+        {recording && <Text accessibilityRole="alert" style={caption}>Сначала заверши запись в заметке-дубле.</Text>}
+        {warning}
+      </Sheet>
+    );
+  }
   if (mode === "link" && move) {
     const previous = notes.get(move.previous);
     return (

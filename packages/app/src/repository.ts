@@ -1545,6 +1545,10 @@ export class NotesRepository {
     if (!this.writable) throw new Error(readError);
     const changes: Note[] = [];
     for (const [id, name] of names) {
+      // Don't fold a background rename into an unsent manual edit. It can
+      // follow on the next refresh after the edit has reached the server.
+      const pending = this.pending.get(id);
+      if (this.remote && pending && !pending.bulk) continue;
       const draft = contactDraft(id, name, this.notes.get(id));
       if (draft) changes.push(this.changedDocument(draft, draft.content));
     }

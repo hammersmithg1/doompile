@@ -35,10 +35,10 @@ export function contactDraft(id: string, value: string, existing?: Note): Note |
   if (!name) return null;
   if (!existing) {
     const note = personDraft({ id, create: name });
-    if (note) note.content.attrs = { ...note.content.attrs, importKey: id, contactTitle: true };
+    if (note) note.content.attrs = { ...note.content.attrs, contactTitle: true };
     return note;
   }
-  if (!isPerson(existing) || existing.title === name || existing.content.attrs.importKey !== id ||
+  if (!isPerson(existing) || existing.title === name || existing.id !== id ||
       existing.content.attrs.contactTitle !== true) return null;
   const [heading, ...body] = existing.content.content ?? [];
   const text = heading?.content?.[0];

@@ -6,6 +6,7 @@ import { dailyNoteDate, emptyDailyDocument, isCaptureNode, isDailyTaskList, uuid
 import { documentTitle, documentPreview, isBlockDocument, noteDocument } from "../../editor/src/content";
 import { isTaskNote, taskOriginKey } from "./task-pages";
 import { activity, type ActivityEntry } from "./activity";
+import { contactDraft } from "./person-model";
 import type { NoteProperty } from "./properties";
 
 export const canonical = (value: unknown): string =>
@@ -415,6 +416,24 @@ function mergeNewTask(base: Note | null, a: Note, b: Note, preferA: boolean): No
     createdAt: base?.createdAt ?? earlier.createdAt, revision: Math.max(a.revision, b.revision) };
 }
 
+/** A directory refresh can run before the first pull after a long offline
+ * period. A newer timestamp on a name alone must never undo a human edit,
+ * unlink, merge or deletion. Apply it only to a still-managed heading. */
+function mergeContactRename(base: Note, a: Note, b: Note, winner: Note): Note | undefined {
+  const automatic = (candidate: Note) => {
+    if (candidate.deletedAt || !candidate.content.attrs?.contactTitle) return false;
+    const renamed = contactDraft(base.id, candidate.title, base);
+    return !!renamed && renamed.title === candidate.title && equal(renamed.content, candidate.content);
+  };
+  const left = automatic(a), right = automatic(b);
+  if (!left && !right) return;
+  const revision = Math.max(a.revision, b.revision);
+  if (left && right) return { ...winner, revision };
+  const other = left ? b : a;
+  const renamed = other.title === base.title && contactDraft(base.id, (left ? a : b).title, other);
+  return renamed ? { ...renamed, revision, updatedAt: winner.updatedAt } : { ...other, revision };
+}
+
 /** Three-way, line-based rich-text merge. Both inputs remain separate history entries. */
 export function mergeNotes(base: Note | null, a: Note, b: Note): Note {
   if (a.id !== b.id || (base && base.id !== a.id))
@@ -425,6 +444,10 @@ export function mergeNotes(base: Note | null, a: Note, b: Note): Note {
     (Date.parse(a.updatedAt) === Date.parse(b.updatedAt) &&
       versionKey(a) > versionKey(b));
   const winner = preferA ? a : b;
+  if (base?.content.attrs?.contactTitle) {
+    const contact = mergeContactRename(base, a, b, winner);
+    if (contact) return contact;
+  }
   const firstDetails = mergeNewTask(base, a, b, preferA);
   if (firstDetails) return firstDetails;
   if (!base) {

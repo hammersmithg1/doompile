@@ -282,10 +282,12 @@ export class Notes {
         return { ok: true, note: current };
       }
       const processed = () => this.db.prepare("INSERT OR IGNORE INTO note_mutations(note_id, fingerprint, base_revision) VALUES (?, ?, ?)").run(draft.id, fingerprint, baseRevision);
-      // A file's first save is insert-only. An offline reimport must never
+      // The first save of a file or contact is insert-only. A replay must never
       // overwrite a more recent edit or resurrect a deleted page. Local edits
       // made before that first save carry a base and use normal merging.
-      if (current && !suppliedBase && baseRevision === 0 && draft.content.attrs?.importKey === draft.id) {
+      const attrs = draft.content.attrs;
+      if (current && !suppliedBase && baseRevision === 0 &&
+          (attrs?.importKey === draft.id || (attrs?.person && attrs.contactTitle))) {
         processed();
         return {ok:true,note:current};
       }

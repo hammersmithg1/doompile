@@ -498,6 +498,7 @@ export function Workspace({
       sub.remove();
     };
   }, [repository, today, photos, checks, setDailySession]);
+  const recordingNoteId = audio.active?.kind === "meeting" ? audio.active.noteId ?? audio.active.id : undefined;
   return (
     <PeopleProvider key={repository.key} repository={repository} notes={relations.notes}>
     <DoompileApp
@@ -613,6 +614,7 @@ export function Workspace({
               const selectedTask = isTaskNote(selected) && index.tasks.find(task => task.pageId === noteId);
               return <>
               {personId === selected.id && <PersonSheet key={selected.id} note={selected} origin={mentionOrigin} copy={copy}
+                recordingNoteId={recordingNoteId}
                 edit={field => { setPersonId(undefined); setAdding({ id: selected.id, type: "property", field }); }}
                 colors={appColors(dark)} close={() => setPersonId(undefined)} />}
               {mention?.noteId === selected.id && <PickAndSave key={mention.id} title="Упомянуть человека"
@@ -783,7 +785,7 @@ export function Workspace({
       renderRecording={({ dark }) => (
         <RecordingStatus controller={recordings} state={audio} selectedId={searchOpen || historyOpen ? null : selectedId} colors={appColors(dark)} />
       )}
-      recordingNoteId={audio.active?.kind === "meeting" ? audio.active.noteId ?? audio.active.id : undefined}
+      recordingNoteId={recordingNoteId}
       removedRows={removedRows}
       brandImageSource={brandImageSource}
       renderEditor={({ noteId, dark, autoFocus, active, desktop, onRelated, onChild }) => {

@@ -11,6 +11,7 @@ import { GET as history } from "../../app/api/v2/notes/[id]/history/route";
 import { GET as version, PUT as archive } from "../../app/api/v2/notes/[id]/history/[version]/route";
 import { dailyNoteId, dailyTasks, emptyDailyDocument } from "../../../../packages/app/src/daily";
 import { documentText, noteApiVersion } from "../../../../packages/app/src/model";
+import { contactDraft } from "../../../../packages/app/src/person-model";
 import { pageDocument } from "../../../../packages/app/src/task-pages";
 
 const origin = "https://notes.example.test";
@@ -640,7 +641,7 @@ test("contact imports are insert-only on replay and a retired person's link surv
   try {
     const source = draft();
     const target = draft();
-    const person = { ...source, content: { ...source.content, attrs: { person: true, importKey: source.id, contactTitle: true } } };
+    const person = { ...contactDraft(source.id, "Лена")!, updatedAt: time(0) };
     const saved = await put(request(account.token, person, 0), context(source.id));
     assert.equal(saved.status, 200);
     const retired = { ...source, title: "", deletedAt: time(2), content: {
@@ -650,6 +651,10 @@ test("contact imports are insert-only on replay and a retired person's link surv
     const retry = await put(request(account.token, { ...person, updatedAt: time(7) }, 0), context(source.id));
     assert.equal(retry.status, 200);
     assert.deepEqual((await retry.json()).note.content, retired.content);
+    const rename = { ...contactDraft(source.id, "Елена", person)!, updatedAt: time(8) };
+    const stale = await put(request(account.token, rename, 1), context(source.id));
+    assert.equal(stale.status, 200);
+    assert.deepEqual((await stale.json()).note.content, retired.content);
     const sync = await list(authorized(account.token, "/api/v2/notes"));
     const [note] = (await sync.json()).notes;
     assert.equal(note.deletedAt, retired.deletedAt);

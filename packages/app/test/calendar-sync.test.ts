@@ -95,6 +95,19 @@ test("calendar defaults off, a denied request never reads events and enabled rea
   stop();
 });
 
+test("a local meeting in a synced person's note is not an imported calendar event", async () => {
+  const { repository, sync, bridge, stop } = await setup();
+  try {
+    await sync.connect();
+    await sync.select("local");
+    const id = uuid();
+    repository.syncContactNames(new Map([[id, "Лена"]]));
+    assert.equal(repository.schedule(plan, id), id);
+    await sync.refresh();
+    assert.deepEqual(bridge.writes.map(write => [write.link, write.title]), [[noteURL(id, id), "Встреча"]]);
+  } finally { stop(); }
+});
+
 test("only new local plans are exported, rescheduling updates the same ID and importing never echoes", async () => {
   const { repository, sync, bridge, storage, stop } = await setup();
   const previous = repository.schedule(plan);

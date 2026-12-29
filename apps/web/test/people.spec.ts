@@ -132,7 +132,7 @@ test("Synced people stay out of the tree and merge into one note with working pr
     const key = randomUUID();
     const now = new Date().toISOString();
     const note = { id: key, title, createdAt: now, updatedAt: now, deletedAt: null, preview: text,
-      content: { type: "doc", attrs: { editorVersion: 2, ...(person && { person: true, importKey: key, contactTitle: true }) },
+      content: { type: "doc", attrs: { editorVersion: 2, ...(person && { person: true, contactTitle: true }) },
         content: [
           { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: title }] },
           { type: "paragraph", content: [{ type: "text", text }] },
@@ -165,6 +165,14 @@ test("Synced people stay out of the tree and merge into one note with working pr
   await capture("people-list");
   await panel.getByTestId("result-" + first).click();
   await expect(editor.locator("h1")).toHaveText("Марина Алексеева", { timeout: 30000 });
+  if (mobile) {
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ ...viewport, width: 320 });
+    for (const key of ["back-to-notes", "person-card", "pin-document", "note-add", "note-more"])
+      await expect(id(key)).toBeInViewport({ ratio: 1 });
+    await capture("people-narrow");
+    await page.setViewportSize(viewport);
+  }
   await id("person-card").click();
   await id("person-add-alias").click();
   await id("person-alias-value").fill("Marina A.");

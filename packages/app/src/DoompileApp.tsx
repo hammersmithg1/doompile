@@ -613,6 +613,7 @@ export function DoompileApp(props: DoompileAppProps) {
     );
   };
   const moving = props.notes.find(note => note.id === move);
+  const crowdedPerson = !desktop && !!selected?.person && !!props.publication && !!agents;
   const noteActions = (selected: NoteSummary) => (
     <>
       <Status
@@ -640,7 +641,8 @@ export function DoompileApp(props: DoompileAppProps) {
         <IconButton name="user" label="Карточка человека" colors={colors} compact={desktop} testID="person-card"
           onPress={() => { Keyboard.dismiss(); setMenu(false); props.onPerson?.(selected.id); }} />
       )}
-      {!selected.dailyDate && (
+      {/* On the smallest phones pinning is still available in note actions. */}
+      {!selected.dailyDate && !(crowdedPerson && width < 360) && (
         <IconButton name="pin" label={selected.favorite ? "Открепить" : "Закрепить"} colors={colors}
           active={selected.favorite} iconColor={selected.favorite ? colors.accent : colors.muted}
           compact={desktop} testID="pin-document" onPress={() => pinRow(selected.id, !selected.favorite)} />
@@ -805,8 +807,8 @@ export function DoompileApp(props: DoompileAppProps) {
         </ScrollView>
       </View>
     ) : null;
-  // Keep the 44 pt targets when both sharing and agents occupy the note bar.
-  const tightBar = !!props.publication && !!agents && width < 380;
+  // Keep 44 pt targets even with a person, publication and agent in the bar.
+  const tightBar = (!!selected?.person || (!!props.publication && !!agents)) && width < (crowdedPerson ? 430 : 380);
   const mobileBar = (selected: NoteSummary, activity: boolean) => !desktop && (ios || !props.renderHistory) && (
     <View style={[s.editorBar, { paddingHorizontal: width < 600 ? 14 : 28 },
       tightBar && { paddingHorizontal: 6, gap: 2 }]}>
@@ -823,7 +825,7 @@ export function DoompileApp(props: DoompileAppProps) {
           {title(selected)}
         </Text>
       )}
-      <View style={[s.editorStatus, tightBar && { gap: width < 350 ? 0 : 4, marginRight: 0 }]}>{noteActions(selected)}</View>
+      <View style={[s.editorStatus, tightBar && { gap: width < (crowdedPerson ? 390 : 350) ? 0 : 4, marginRight: 0 }]}>{noteActions(selected)}</View>
     </View>
   );
   const immersive = !selected && page === "daily" && expandedDraft && !searchOpen;

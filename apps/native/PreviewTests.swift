@@ -3591,7 +3591,9 @@ final class PreviewTests: XCTestCase {
         capture("preview-person-alias-light")
         tapControl("person-save-alias")
         tapControl("person-merge")
-        let other = app.buttons[duplicate]
+        // On Mac a background tab also has the duplicate's title.
+        let other = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'person-select-' AND label == %@", duplicate)).firstMatch
         require(other, "another person's note")
         other.tap()
         XCTAssertTrue(control("person-confirm-merge").waitForExistence(timeout: 12))

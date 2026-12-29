@@ -9,10 +9,12 @@ import { mentionId, mentionTitle, noteAction } from "../../editor/src/note-conte
 import { paragraph } from "../src/agenda";
 import { ContactDirectory, canReadContacts, type ContactAccess, type ContactDriver } from "../src/contacts";
 import { library, libraryOutline, searchNotes, taskSearchHit } from "../src/library";
+import { mergeNotes } from "../src/merge";
 import { documentText, uuid, type Storage } from "../src/model";
 import { RemoteError } from "../src/network";
 import { noteContext, noteRelations } from "../src/note-context";
-import { assignedField, isPerson, personAliases, personMatches, uniqueFieldName } from "../src/person-model";
+import { assignedField, contactDraft, isPerson, personAliases, personMatches, uniqueFieldName } from "../src/person-model";
+import { retiredPerson } from "../src/person-merge";
 import { editorBody, noteProperties } from "../src/properties";
 import { NotesRepository } from "../src/repository";
 
@@ -146,6 +148,35 @@ test("automatic contact updates after relaunch preserve custom titles, aliases, 
   people.length = 0;
   await restarted.refresh();
   assert.equal(next.getSnapshot().notes.length, 4, "a smaller address book never erases a personal note");
+});
+
+test("a stale phone rename respects manual actions on another device in either upload order", async () => {
+  const { repo, find } = await fixture();
+  const id = uuid();
+  repo.syncContactNames(new Map([[id, "Лена"]]));
+  const base = find(id);
+  const automatic = { ...contactDraft(id, "Елена", base)!, updatedAt: "2099-01-01T00:00:00.000Z" };
+  const mergeBoth = (note: typeof base) => {
+    const result = mergeNotes(base, automatic, note);
+    assert.deepEqual(result, mergeNotes(base, note, automatic));
+    return result;
+  };
+  assert.ok(repo.changeProperty(id, null, { id: uuid(), name: "Чат", kind: "text", value: "helen" }));
+  const doc = structuredClone(editorBody(find(id).content));
+  doc.content![1] = paragraph("Записано на другом устройстве");
+  repo.update(id, { content: doc });
+  const combined = mergeBoth(find(id));
+  assert.equal(combined.title, "Елена");
+  assert.deepEqual(personAliases(combined), ["helen"]);
+  assert.equal(combined.preview, "Записано на другом устройстве");
+  const plain = { ...find(id), content: { ...find(id).content, attrs: { person: true } } };
+  doc.content![0].content![0].text = "Моё имя";
+  repo.update(id, { content: doc });
+  const custom = find(id);
+  assert.ok(repo.unmarkPerson(id));
+  for (const note of [plain, custom, find(id), retiredPerson(base, uuid()), { ...base, deletedAt: base.updatedAt }])
+    assert.deepEqual(mergeBoth(note), note);
+  assert.deepEqual(mergeBoth(contactDraft(id, "Алёна", base)!), automatic);
 });
 
 test("legacy links and explicit opt-outs survive migration, transfers and account switches", async () => {
