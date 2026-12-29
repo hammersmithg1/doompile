@@ -14,3 +14,10 @@ export function wordmarkSource(): ImageSourcePropType {
   const image = asset.default ?? asset;
   return image.src ? { uri: image.src } : image;
 }
+
+export function voidAvatarSource(): ImageSourcePropType {
+  const asset = require("./assets/void.png");
+  if (typeof asset === "number") return asset;
+  const image = asset.default ?? asset;
+  return image.src ? { uri: image.src } : image;
+}

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, NativeModules, Platform, useWindowDimensions } from "react-native";
 import { changedShortcut, type Shortcuts } from "../../editor/src/workspace-shortcuts";
+import { defaultIdentity, type AgentQuota, type AgentOverview, type AgentSnapshot } from "./agents";
 import type { AgentBadge, Anchor, DeviceAction, DeviceCommand, Diagnostic, diagnosticEvents } from "./agents";
+import type { Draft } from "./AgentComposer";
 import { uuid } from "./model";
 import type { NotesRepository, Snapshot } from "./repository";
 import type { RecordingEnvironment } from "./recording-types";
@@ -10,7 +12,7 @@ const native = Platform.OS === "web" ? undefined : NativeModules.DPInbox;
 const platform = Platform.OS as string;
 const label = platform === "macos" ? "Mac" : platform === "ios" ? "iPhone" : "Браузер";
 type Result = "saved" | "ok" | "offline" | "error" | "conflict" | "unavailable" | "available";
-type Destination = "threads" | "new" | "settings" | "support";
+type Destination = "connect" | "threads" | "new" | "settings" | "support";
 type Panel = { view: Destination; key: string; source?: Anchor };
 const front = () =>
   Platform.OS === "web" ? document.visibilityState !== "hidden" : AppState.currentState === "active";
@@ -33,6 +35,7 @@ async function request<T>(environment: RecordingEnvironment, action: string, val
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...(action === "avatar" ? { "X-Doompile-Avatar": "1" } : {}),
         "X-Doompile-User-ID": environment.userId,
         ...(environment.token ? { Authorization: "Bearer " + environment.token } : {}),
       },
@@ -58,6 +61,10 @@ export function useAgents(
 ) {
   const { width } = useWindowDimensions();
   const desktop = platform === "macos" || (platform === "web" && width >= 900);
+  const drafts = useRef(new Map<string, Draft>());
+  useEffect(() => {
+    drafts.current.clear();
+  }, [repository]);
   const [panel, setPanel] = useState<Panel>();
   const [anchor, setAnchor] = useState<Anchor>();
   const [badge, setBadge] = useState(emptyBadge);
@@ -83,15 +90,88 @@ export function useAgents(
     },
     [env],
   );
+  const [overview, setOverview] = useState<AgentOverview>({ identity: defaultIdentity, subscriptions: [] });
+  const [runtime, setRuntime] = useState("");
+  useEffect(() => {
+    let live = true;
+    setRuntime("");
+    setOverview({ identity: defaultIdentity, subscriptions: [] });
+    void repository.storage
+      .getItem(prefs + ":subscription")
+      .then((id) => {
+        if (live && id) setRuntime((prev) => prev || id);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [prefs, repository]);
+  const chooseSubscription = useCallback(
+    (id: string) => {
+      setRuntime(id);
+      void repository.storage.setItem(prefs + ":subscription", id).catch(() => {});
+    },
+    [prefs, repository],
+  );
+  const summarize = useCallback((data: AgentSnapshot) => {
+    const identity = data.identity ?? defaultIdentity;
+    const subscriptions = data.runtimes
+      .filter((r) => r.status === "ready")
+      .map(({ id, name, provider, target, quota }) => ({ id, name, provider, target, quota }));
+    setOverview((prev) =>
+      prev.identity.revision === identity.revision &&
+      JSON.stringify(prev.subscriptions) === JSON.stringify(subscriptions)
+        ? prev
+        : { identity, subscriptions },
+    );
+  }, []);
+  const subscription =
+    overview.subscriptions.find((item) => item.id === runtime) ?? overview.subscriptions[0];
+  const subscriptionId = subscription?.id;
+  useEffect(() => {
+    if (!online || !state.ready) return;
+    let live = true,
+      loading = false;
+    const refresh = async () => {
+      if (!front() || !live || loading) return;
+      loading = true;
+      try {
+        const summary = await send<AgentOverview>("overview");
+        if (!live) return;
+        setOverview(summary);
+        if (!subscriptionId || !summary.subscriptions.some((s) => s.id === subscriptionId)) return;
+        const quota = await send<AgentQuota>("quota", subscriptionId);
+        if (live)
+          setOverview((prev) => ({
+            ...prev,
+            subscriptions: prev.subscriptions.map((r) => (r.id === subscriptionId ? { ...r, quota } : r)),
+          }));
+      } catch {
+        /* Unavailable limits don't block note editing. */
+      } finally {
+        loading = false;
+      }
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 180000);
+    const listener = AppState.addEventListener("change", (status) => {
+      if (status === "active") void refresh();
+    });
+    return () => {
+      live = false;
+      clearInterval(timer);
+      listener.remove();
+    };
+  }, [online, state.ready, subscriptionId, send, generation]);
   const recent = useRef<{ name: (typeof diagnosticEvents)[number]; time: number }[]>([]);
   const record = useCallback((name: (typeof diagnosticEvents)[number]) => {
     if (recent.current.at(-1)?.name === name) return;
     recent.current = [...recent.current.slice(-19), { name, time: Date.now() }];
   }, []);
   useEffect(() => {
-    const name = ({ saved: "sync_ok", saving: "sync_pending", offline: "offline", error: "sync_error" } as const)[
-      state.status
-    ];
+    const name = (
+      { saved: "sync_ok", saving: "sync_pending", offline: "offline", error: "sync_error" } as const
+    )[state.status];
     record(name);
   }, [state.status, record]);
   useEffect(() => {
@@ -110,7 +190,9 @@ export function useAgents(
     } catch {}
     const os = platform === "web" ? "unknown" : String(Platform.Version);
     return {
-      version: /^(?:r\d{8}t\d{6}z-[a-f0-9]{12,40}|[a-f0-9]{7,40}|[0-9.()+ -]{1,36}|development)$/.test(version)
+      version: /^(?:r\d{8}t\d{6}z-[a-f0-9]{12,40}|[a-f0-9]{7,40}|[0-9.()+ -]{1,36}|development)$/.test(
+        version,
+      )
         ? version
         : "unknown",
       platform: ["ios", "macos", "web", "android"].includes(platform) ? platform : "other",
@@ -287,7 +369,8 @@ export function useAgents(
         }
       } finally {
         running = false;
-        if (alive) timer = setTimeout(() => void poll(), active.current ? 1500 : opened.current ? 5000 : 18000);
+        if (alive)
+          timer = setTimeout(() => void poll(), active.current ? 1500 : opened.current ? 5000 : 18000);
       }
     };
     registered.current = 0;
@@ -313,9 +396,16 @@ export function useAgents(
     opened.current = false;
   };
   const origin =
-    environment?.apiOrigin || (Platform.OS === "web" && typeof location !== "undefined" ? location.origin : "");
+    environment?.apiOrigin ||
+    (Platform.OS === "web" && typeof location !== "undefined" ? location.origin : "");
   return {
     panel,
+    drafts,
+    identity: overview.identity,
+    subscriptions: overview.subscriptions,
+    subscription,
+    chooseSubscription,
+    summarize,
     show,
     close,
     online,

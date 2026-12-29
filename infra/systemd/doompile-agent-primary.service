@@ -1,0 +1,42 @@
+[Unit]
+Description=Doompile administrator CLI sessions
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=HOME=/run/doompile-primary-home
+Environment=DOOMPILE_PRIMARY=1
+Environment=DOOMPILE_PROJECT=/srv/projects/doompile
+Environment=DOOMPILE_PRIMARY_CODEX_HOME=/root/.codex
+Environment=DOOMPILE_PRIMARY_CLAUDE_HOME=/root/.claude
+Environment=DOOMPILE_AGENT_SOCKET=/run/doompile-primary/agent.sock
+Environment=DOOMPILE_AGENT_MEMORY=/run/doompile-primary-home/slots
+Environment=DOOMPILE_CODEX_BIN=/usr/local/bin/codex
+Environment=DOOMPILE_CLAUDE_BIN=/usr/local/lib/doompile/agent/node_modules/.bin/claude
+Environment=PATH=/root/.local/share/mise/installs/node/22.18.0/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/usr/local/lib/doompile/agent
+ExecStartPre=/usr/bin/chown 0:1000 /run/doompile-primary
+ExecStartPre=/usr/bin/chmod 0710 /run/doompile-primary
+ExecStart=/root/.local/share/mise/installs/node/22.18.0/bin/node bridge.mjs
+Restart=on-failure
+RuntimeDirectory=doompile-primary doompile-primary-home
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=-/root/.codex -/root/.claude
+InaccessiblePaths=-/root/.ssh -/root/.agents -/root/.bb-machines -/run/docker.sock -/run/tailscale -/srv/projects/doompile/runtime
+BindReadOnlyPaths=-/usr/local/lib/doompile/agent/empty.toml:/root/.codex/config.toml
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

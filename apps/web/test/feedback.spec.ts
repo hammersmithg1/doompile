@@ -627,9 +627,10 @@ test("The active profile retains its icon on rapid search close, rotation and re
     await expect.poll(async () => (await icon.boundingBox())!.width).toBeGreaterThanOrEqual(20);
     if (page.viewportSize()!.width >= 390) {
       const label = profile.getByText("Профиль");
+      await expect(label.locator("..")).toHaveCSS("opacity", "1");
       await expect.poll(() => label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     }
-    const end = (await id("nav-tasks").boundingBox())!;
+    const end = (await id("nav-agent").boundingBox())!;
     expect(Math.abs(page.viewportSize()!.width - end.x - end.width - 16)).toBeLessThan(2);
   };
   const draft = "Спросить у Макса";

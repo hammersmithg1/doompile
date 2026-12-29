@@ -83,7 +83,7 @@ function Rule({
             <Hint>
               {value.actions.read === "deny"
                 ? "Закрытая ветка имеет приоритет над разрешениями внутри неё."
-                : "«Вести свои» позволяет создавать материалы и менять только написанное этим профилем."}
+                : "«Вести свои» позволяет создавать материалы и менять только созданные с этим доступом заметки."}
             </Hint>
             <View style={s.wrap}>
               <Button
@@ -335,7 +335,7 @@ export function ServiceAccess({ profile, change, account }: EditProps & { accoun
     <Section title="Внешние сервисы" plain>
       <Hint>
         {!account
-          ? "Закрепи подключение ChatGPT, чтобы выбрать его сервисы."
+          ? "Выбери подписку Codex, чтобы настроить её сервисы."
           : account.scanning
             ? "Загружаю список инструментов…"
             : !services.length

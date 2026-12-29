@@ -17,7 +17,6 @@ import { SyncProfile } from "./SyncProfile";
 import { useSharedInbox } from "./useSharedInbox";
 import { PhotoEditor, choosePhoto } from "./PhotoViews";
 import { useAgents } from "./agent-client";
-import { AgentButton } from "./AgentPanel";
 import { DoompileApp } from "./DoompileApp";
 import { NotesRepository } from "./repository";
 import { uuid, type Note } from "./model";
@@ -701,7 +700,6 @@ export function Workspace({
       renderDaily={({ dark, desktop, active, onOpen, onOpenDraft, onExpandedChange, onTasks, underlayHeader }) => (
         <DailyInbox
           underlayHeader={underlayHeader}
-          agentButton={!desktop && (active || Platform.OS === "ios") ? <AgentButton compact control={agents} colors={appColors(dark)} /> : undefined}
           delivery={delivery}
           onRetry={retry}
           onOpenDraft={onOpenDraft}

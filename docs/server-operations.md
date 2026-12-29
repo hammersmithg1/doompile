@@ -94,24 +94,38 @@ After confirming production reads, use `./infra/ops retire-local-copies --releas
 
 ## Agent runtime
 
-The user guide is in [Agents in Doompile](agents.md). The regular application image also contains the pinned Codex CLI, the Unix socket bridge and a repair queue reader. Compose starts the bridge as a separate user process in a read-only container. Its data and temporary homes live on tmpfs. The bridge has no host network listener, application database, object storage credentials, Docker socket or release credentials. The web service and the bridge share a volume containing a Unix socket.
+[Void](agents.md) runs Codex CLI or Claude Code. An owner picks one subscription and one set of permissions for each new chat. The application cannot pass a command line, an image name or a host path to the pool. The shared note handlers enforce access at execution time for both CLI adapters and external MCP clients.
 
-Only a verified administrator matching the configured email and optional pinned account ID can start a Codex session. Each login uses a separate device-code authorization on OpenAI's page. Do not copy a workstation login, release identity or API key. Model turns use temporary threads with no shell, native plugins or execution environments. The server offers Doompile commands and explicitly allowed service IDs. A separate Codex process discovers and calls tools for that account without starting a model turn. A service can be unavailable or require further configuration in the account.
+- The administrator can select the existing host CLI login. The web service connects to a private socket mounted only in production. The broker uses the host's provider identity, starts a fresh turn in a temporary directory, masks the host Codex configuration and disables general shell tools. No workstation credentials should be copied to the server. Check the configured administrator email and pinned user ID before bringing up this service.
+- Other verified owners and additional subscriptions use isolated workers. A pool per environment starts a read-only container from the running app image digest for each subscription UUID. Each worker sees one credential proxy, an RPC socket and a temporary home. It has no application data or Docker socket. Idle workers expire after 20 minutes. The pool bounds concurrent slots and can evict an idle worker while preserving its login in setec. Legacy Codex connections continue through the Compose bridge with their existing IDs.
+- The worker receives only the tools applicable to its current task. Codex uses dynamic tools and a separate process for authorized account connectors. Claude Code uses a single-turn stdio MCP peer. Both return actions through the same job connection. Quota readings use the Codex account interface and Claude Code usage events. No estimate is substituted for missing usage data.
+- The separate development action requires an administrator and a primary session. It reads a fixed local `main` commit using Git and accepts proposals against tracked source files. A unified patch and its base commit go to the private ticket. Review the patch in a clean checkout before applying it. The model cannot trigger the release operator.
 
-For durable login on a host with a configured setec client, install the restricted broker before deployment. Ensure that the host identity can create and rotate its own entries, that the configured launcher is available to the system user, and that UID 1000 is the container service identity. Do this for each server environment. Use the same reviewed source as the deployment.
+For this Linux host the unit templates expect UID 1000 inside the application container, the paths in `doompile-agent-primary.service`, an installed host Codex CLI and access to the existing session for each selected primary provider. Use the reviewed deployment checkout. The following installs the service scripts and the exact CLI dependencies without passing API credentials to npm. Check the hosting and sign-in terms for the provider used by each tenant, including [Claude Code usage](https://code.claude.com/docs/en/legal-and-compliance). Each owner completes their own provider login.
 
 ```sh
-install -D -m 0700 infra/agent/vault.py /usr/local/lib/doompile/agent-vault.py
-install -m 0644 infra/systemd/doompile-agent-vault@.service /etc/systemd/system/
+target=/usr/local/lib/doompile/agent
+install -d -m 0700 "$target"
+install -m 0600 infra/agent/{bridge,claude,codex,limits,project,mcp-session}.mjs "$target/"
+install -m 0600 infra/agent/{empty.toml,package.json,package-lock.json,pool.py} "$target/"
+npm ci --prefix "$target" --omit=dev --ignore-scripts --no-audit
+node "$target/node_modules/@anthropic-ai/claude-code/install.cjs"
+install -m 0700 infra/agent/vault.py /usr/local/lib/doompile/agent-vault.py
+install -m 0644 infra/systemd/doompile-agent-{vault@,pool@,primary}.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now doompile-agent-vault@staging.service doompile-agent-vault@prod.service
+systemctl enable --now doompile-agent-vault@{staging,prod}.service
+systemctl enable --now doompile-agent-pool@{staging,prod}.service doompile-agent-primary.service
 ```
 
-Only the bridge mounts its corresponding broker socket. The broker derives a fixed path per stage and random account ID. The secret launcher excludes the hyphenated key from general-purpose environment exports. Disconnect disables the account first, cancels work, clears the in-memory home and replaces the current managed secret with an empty value. For provider-side revocation use the ChatGPT account controls. If the socket is absent when bringing up the deployment, the application marks logins as temporary. A broken configured vault fails closed.
+On upgrades, drain running jobs before restarting the affected units. Ensure the corresponding sockets exist under `/run/doompile-vault-<stage>`, `/run/doompile-pool-<stage>` and `/run/doompile-primary` before creating the application containers. The app only mounts the pool and, on production, the primary socket directory. Staging must never mount the primary directory. Only the legacy bridge and pool can reach the vault service. It derives a fixed path per stage, provider and random ID. The secret launcher excludes the hyphenated key from general-purpose environment exports. Disconnect disables local access, cancels work and clears the managed secret. Disconnecting a primary login only detaches Doompile. Use the provider's controls for provider-side revocation.
 
 ### MCP
 
-Use the public HTTPS origin with the `/mcp` path. Publish the protected-resource metadata at `/.well-known/oauth-protected-resource/mcp` and the issuer metadata at `/.well-known/oauth-authorization-server` on that same origin. The application serves these paths. Do not log request bodies, authorization headers, consent URLs or proof keys. The default allowlist is scoped to ChatGPT. An additional client can be pinned with `DOOMPILE_MCP_REDIRECT_URI`, an exact HTTPS callback or a loopback callback with port. The owner chooses a profile after signing in. The `notes` scope has a 30-minute token lifetime, bounded by the profile. Request `offline_access` for rotating refresh tokens for up to 30 days. Each connection is independently revocable. Changing a profile invalidates all its old authorizations.
+Use the public HTTPS origin with the `/mcp` path. Publish the protected-resource metadata at `/.well-known/oauth-protected-resource/mcp` and the issuer metadata at `/.well-known/oauth-authorization-server` on that origin. The application serves these paths. Do not log request bodies, authorization headers, consent URLs or proof keys.
+
+Codex and Claude Code use authorization code with S256 PKCE. The built-in loopback callback is exactly `http://127.0.0.1:PORT/callback` or `http://localhost:PORT/callback` with port 1024–65535. Metadata identifiers are pinned and never fetched from user input. The existing external ChatGPT callback remains compatible. Operators can pin an additional exact callback with `DOOMPILE_MCP_REDIRECT_URI`. The owner selects a single authorization for notes. It excludes subscriptions, instructions, service grants and device control. The `notes` scope has a 30-minute token lifetime bounded by the authorization. Request `offline_access` for rotating refresh tokens for up to 30 days. Changing a grant invalidates prior authorizations. Each client is independently revocable.
+
+On a development machine with `script` and the pinned CLIs installed in `infra/agent`, run `node --import tsx scripts/check-agent-cli.ts` to check both clients against a loopback issuer with disposable homes. No real login is required.
 
 ### Private repair queue
 

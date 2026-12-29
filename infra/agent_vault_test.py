@@ -71,3 +71,21 @@ if __name__=="__main__":
             run.return_value.stderr = b"network unavailable\n"
             with self.assertRaises(ValueError):
                 vault.handle("prod", read)
+
+    def test_claude_subscription_is_distinct_from_codex(self):
+        record = {"action": "save", "provider": "claude", "id": self.ident}
+        oauth = {"accessToken": "fixture", "refreshToken": "rotation", "expiresAt": 1234}
+        auth = json.dumps({"claudeAiOauth": oauth})
+        with patch.object(vault.subprocess, "run") as run:
+            for malformed in [self.session, "{}", json.dumps({"claudeAiOauth": {}}),
+                              json.dumps({"claudeAiOauth": oauth, "apiKey": "fixture"})]:
+                with self.assertRaises(ValueError):
+                    vault.handle("staging", {**record, "auth": malformed})
+            with self.assertRaises(ValueError):
+                vault.handle("staging", {**record, "auth": auth, "provider": "web"})
+            run.assert_not_called()
+            self.assertEqual(vault.handle("staging", {**record, "auth": auth}), {"ok": True})
+            command = run.call_args.args[0]
+            self.assertIn("doompile-agents/staging/claude-" + self.ident, command)
+            self.assertNotIn("fixture", " ".join(map(str, command)))
+            self.assertEqual(run.call_args.kwargs["input"], auth.encode())

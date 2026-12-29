@@ -1,11 +1,4 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type KeyboardEvent,
-} from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import {
   Animated,
   Dimensions,
@@ -19,12 +12,15 @@ import {
   View,
   type TextStyle,
 } from "react-native";
+import type { AgentControls } from "./agent-client";
+import { AgentButton } from "./AgentIdentity";
 import type { AppPage } from "./navigation";
 import type { AppColors } from "./theme";
 import { Pressable, Icon, haptic, webA11y } from "./Ui";
 import { useReducedMotion } from "./useReducedMotion";
 
 export interface MobileNavigationProps {
+  agents?: AgentControls;
   page: AppPage;
   onChange: (page: AppPage) => void;
   colors: AppColors;
@@ -42,8 +38,7 @@ const items = [
 ] as const;
 const duration = 240;
 const easing = Easing.out(Easing.cubic);
-// The bar has to change to its text-only layout in the same frame as the
-// viewport. A deferred dimensions update can leave the old icon over the title.
+// Measure in the same frame as the viewport so the icons never overlap.
 const windowSize = () => Dimensions.get("window");
 const subscribeSize = (update: () => void) => {
   const subscription = Dimensions.addEventListener("change", update);
@@ -51,14 +46,13 @@ const subscribeSize = (update: () => void) => {
 };
 const hidden = (value: boolean) => ({
   accessibilityElementsHidden: value,
-  importantForAccessibility: value
-    ? ("no-hide-descendants" as const)
-    : ("auto" as const),
+  importantForAccessibility: value ? ("no-hide-descendants" as const) : ("auto" as const),
   ...webA11y({ hidden: value }),
   ...(Platform.OS === "web" ? { inert: value } : {}),
 });
 
 export function MobileNavigation({
+  agents,
   page,
   onChange,
   colors,
@@ -80,9 +74,7 @@ export function MobileNavigation({
   const [keepSearch, setKeepSearch] = useState(searchOpen);
   const pull = useRef(new Animated.Value(page === "profile" ? 56 : 0)).current;
   const search = useRef(new Animated.Value(searchOpen ? 1 : 0)).current;
-  const selection = useRef(
-    items.map((item) => new Animated.Value(page === item.id ? 1 : 0)),
-  ).current;
+  const selection = useRef(items.map((item) => new Animated.Value(page === item.id ? 1 : 0))).current;
   const input = useRef<TextInput>(null);
   const searchButton = useRef<View>(null);
   const crossed = useRef(false);
@@ -118,7 +110,8 @@ export function MobileNavigation({
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponderCapture: (_, gesture) =>
-          !latest.current.searchOpen && latest.current.page !== "profile" &&
+          !latest.current.searchOpen &&
+          latest.current.page !== "profile" &&
           Math.abs(gesture.dx) > 12 &&
           Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
         onPanResponderGrant: () => {
@@ -126,13 +119,7 @@ export function MobileNavigation({
           crossed.current = false;
         },
         onPanResponderMove: (_, gesture) => {
-          const value = Math.max(
-            0,
-            Math.min(
-              56,
-              (latest.current.revealed ? 56 : 0) + gesture.dx * 0.55,
-            ),
-          );
+          const value = Math.max(0, Math.min(56, (latest.current.revealed ? 56 : 0) + gesture.dx * 0.55));
           pull.setValue(value);
           if (value >= 48 && !crossed.current && !latest.current.revealed) {
             haptic();
@@ -140,9 +127,7 @@ export function MobileNavigation({
           }
         },
         onPanResponderRelease: (_, gesture) => {
-          settleProfile(
-            latest.current.revealed ? gesture.dx > -55 : gesture.dx > 87,
-          );
+          settleProfile(latest.current.revealed ? gesture.dx > -55 : gesture.dx > 87);
         },
         onPanResponderTerminate: () => settleProfile(latest.current.revealed),
       }),
@@ -197,8 +182,7 @@ export function MobileNavigation({
       if (searchOpen) input.current?.focus();
       else {
         setKeepSearch(false);
-        if (Platform.OS === "web" && restoreSearchFocus.current)
-          searchButton.current?.focus();
+        if (Platform.OS === "web" && restoreSearchFocus.current) searchButton.current?.focus();
         restoreSearchFocus.current = false;
       }
     };
@@ -239,33 +223,43 @@ export function MobileNavigation({
   // Fade the labels before the moving magnifier would clip them. Keep
   // the icons visible until the expanding field reaches their positions.
   const labelOpacity = search.interpolate({
-    inputRange: [0, 0.13], outputRange: [1, 0], extrapolate: "clamp",
-  });
-  const inputOpacity = search.interpolate({
-    inputRange: [0.7, 1], outputRange: [0, 1], extrapolate: "clamp",
-  });
-  // While the profile is revealed, make room for the selected title before
-  // its pill shrinks. Keep 48-point targets even on the narrowest phones.
-  const available = Animated.subtract(Math.max(48, barWidth - 174), pull);
-  const extra = Animated.subtract(available, 48);
-  const titleWidth = Math.ceil(94 * fontScale);
-  // Keep the entire Daily Inbox label between the icon and the right inset.
-  const compact = barWidth < 174 + 41 + titleWidth + 34;
-  const profileProgress = Animated.subtract(1, Animated.add(selection[0], Animated.add(selection[1], selection[2])));
-  const profileWidth = Animated.add(pull, Animated.multiply(Animated.multiply(extra, profileProgress), Animated.divide(pull, 56)));
-  // Page selection finishes before the wider profile pill settles. Reserve
-  // room for the icon first, then reveal the text as the tab expands.
-  const profileTitle = profileWidth.interpolate({
-    inputRange: [titleWidth + 24, titleWidth + 38], outputRange: [0, 1], extrapolate: "clamp",
-  });
-  const titleInset = pull.interpolate({ inputRange: [0, 40], outputRange: [41, 9], extrapolate: "clamp" });
-  const titleRight = pull.interpolate({ inputRange: [0, 40], outputRange: [34, 9], extrapolate: "clamp" });
-  const compactTitle = pull.interpolate({
-    inputRange: [0, 40],
+    inputRange: [0, 0.13],
     outputRange: [1, 0],
     extrapolate: "clamp",
   });
-
+  const inputOpacity = search.interpolate({
+    inputRange: [0.7, 1],
+    outputRange: [0, 1],
+    extrapolate: "clamp",
+  });
+  // Every destination retains its icon and its hit target during a pull.
+  // Fade the text as soon as the icon and title stop fitting together.
+  const count = agents ? 5 : 4;
+  const size = barWidth >= (count + 1) * 48 + count * 8 + 60 ? 48 : 44;
+  const iconRoom = Math.max(0, Math.floor((barWidth - size * (count + 1)) / count));
+  // Leave enough room for the full selected title on compact phones.
+  // When the profile is revealed its button takes the place of that title.
+  const titleRoom =
+    Math.min(Math.floor((barWidth - 136) / (count - 1)), Math.floor((barWidth - 118) / count)) - size;
+  const gap = Math.min(size === 44 ? 6 : 8, iconRoom, Math.max(4, titleRoom));
+  const unit = size + gap;
+  const reveal = Animated.multiply(pull, unit / 56);
+  const extra = Animated.subtract(Math.max(unit, barWidth - unit * (count - 1) - size), reveal);
+  const profileProgress = Animated.subtract(
+    1,
+    Animated.add(selection[0], Animated.add(selection[1], selection[2])),
+  );
+  const profileWidth = Animated.add(
+    reveal,
+    Animated.multiply(Animated.multiply(extra, profileProgress), Animated.divide(pull, 56)),
+  );
+  const profileLabelWidth = Math.ceil(78 * fontScale);
+  const profileTitle = profileWidth.interpolate({
+    inputRange: [profileLabelWidth + 32 + gap, profileLabelWidth + 39 + gap],
+    outputRange: [0, 1],
+    extrapolate: "clamp",
+  });
+  const space = { width: size, minWidth: size, marginRight: gap };
   return (
     <View
       testID="nav-bar"
@@ -273,15 +267,11 @@ export function MobileNavigation({
       accessibilityLabel="Навигация. Потяните вправо, чтобы открыть профиль"
       accessibilityActions={[{ name: "profile", label: "Открыть профиль" }]}
       onAccessibilityAction={(event) => {
-        if (event.nativeEvent.actionName === "profile" && !searchOpen)
-          showProfile();
+        if (event.nativeEvent.actionName === "profile" && !searchOpen) showProfile();
       }}
       style={styles.container}
     >
-      <View
-        style={styles.bar}
-        onLayout={(event) => setBarWidth(event.nativeEvent.layout.width)}
-      >
+      <View style={styles.bar} onLayout={(event) => setBarWidth(event.nativeEvent.layout.width)}>
         <Animated.View
           {...pan.panHandlers}
           {...hidden(searchOpen)}
@@ -294,7 +284,7 @@ export function MobileNavigation({
             style={{
               width: profileWidth,
               flexShrink: 1,
-              paddingRight: Animated.divide(pull, 7),
+              paddingRight: Animated.multiply(pull, gap / 56),
               overflow: "hidden",
               opacity: pull.interpolate({
                 inputRange: [0, 40],
@@ -322,26 +312,39 @@ export function MobileNavigation({
               }}
               style={({ pressed }) => [
                 styles.circle,
-                { width: "100%", flexDirection: "row", overflow: "hidden" },
+                { width: "100%", minWidth: size, flexDirection: "row", overflow: "hidden" },
                 {
-                  backgroundColor:
-                    page === "profile" ? colors.limeSoft : colors.surface,
+                  backgroundColor: page === "profile" ? colors.limeSoft : colors.surface,
                   opacity: pressed ? 0.65 : 1,
                 },
               ]}
             >
-              <Animated.View style={barWidth >= 260 + titleWidth && page === "profile" ? {
-                transform: [{ translateX: Animated.multiply(profileTitle, -titleWidth / 2) }],
-              } : undefined}>
-                <Icon name="user" color={colors.text} />
+              <Animated.View
+                style={{
+                  transform: [{ translateX: Animated.multiply(profileTitle, -(profileLabelWidth + 4) / 2) }],
+                }}
+              >
+                <Icon name="user" color={colors.text} size={22} />
               </Animated.View>
-              {barWidth >= 260 + titleWidth && page === "profile" &&
-                <Animated.View style={{ position: "absolute", opacity: Animated.multiply(profileTitle, labelOpacity),
-                  width: titleWidth, transform: [{ translateX: 12 }] }}>
-                  <Text accessible={false} numberOfLines={1} style={[styles.labelText, {
-                    color: colors.text, width: titleWidth, paddingLeft: 8,
-                  }]}>Профиль</Text>
-                </Animated.View>}
+              {page === "profile" && (
+                <Animated.View
+                  pointerEvents="none"
+                  style={{
+                    position: "absolute",
+                    opacity: Animated.multiply(profileTitle, labelOpacity),
+                    width: profileLabelWidth,
+                    transform: [{ translateX: 13 }],
+                  }}
+                >
+                  <Text
+                    accessible={false}
+                    numberOfLines={1}
+                    style={[styles.labelText, { color: colors.text }]}
+                  >
+                    Профиль
+                  </Text>
+                </Animated.View>
+              )}
             </Pressable>
           </Animated.View>
           <Pressable
@@ -356,9 +359,7 @@ export function MobileNavigation({
                 : "Удерживайте, чтобы открыть профиль"
             }
             accessibilityState={{ expanded: searchOpen, disabled: searchOpen }}
-            accessibilityActions={[
-              { name: "profile", label: "Открыть профиль" },
-            ]}
+            accessibilityActions={[{ name: "profile", label: "Открыть профиль" }]}
             onAccessibilityAction={(event) => {
               if (event.nativeEvent.actionName === "profile") showProfile();
             }}
@@ -387,7 +388,7 @@ export function MobileNavigation({
             }}
             style={({ pressed }) => [
               styles.circle,
-              styles.gap,
+              space,
               { backgroundColor: colors.surface, opacity: pressed ? 0.65 : 1 },
             ]}
           >
@@ -396,21 +397,21 @@ export function MobileNavigation({
           {items.map((item, index) => {
             const active = page === item.id;
             const progress = selection[index];
-            const pillWidth = Animated.add(
-              48,
-              Animated.multiply(extra, progress),
-            );
-            const titleOpacity = compact
-              ? Animated.multiply(progress, compactTitle)
-              : progress;
+            const pillWidth = Animated.add(size, Animated.multiply(extra, progress));
+            const labelWidth = Math.ceil((item.id === "tasks" ? 65 : 96) * fontScale);
+            const titleOpacity = pillWidth.interpolate({
+              inputRange: [labelWidth + 32, labelWidth + 40],
+              outputRange: [0, 1],
+              extrapolate: "clamp",
+            });
             return (
               <Animated.View
                 key={item.id}
                 style={{
                   width: pillWidth,
-                  minWidth: 48,
+                  minWidth: size,
                   flexShrink: 1,
-                  marginRight: index < items.length - 1 ? 10 : 0,
+                  marginRight: index < items.length - 1 || agents ? gap : 0,
                 }}
               >
                 <Pressable
@@ -423,7 +424,6 @@ export function MobileNavigation({
                     disabled: searchOpen,
                   }}
                   {...webA11y({ selected: active, disabled: searchOpen })}
-                  {...(Platform.OS === "web" && active && !compact ? { dataSet: { wideTab: "" } } : {})}
                   onPress={() => choose(item.id)}
                   style={({ pressed }) => [
                     styles.pill,
@@ -434,30 +434,24 @@ export function MobileNavigation({
                   ]}
                 >
                   <Animated.View
+                    testID={`nav-${item.id}-icon`}
                     style={{
-                      position: "absolute",
-                      left: compact
-                        ? Animated.divide(Animated.subtract(pillWidth, 23), 2)
-                        : progress.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: [12.5, 14],
-                          }),
-                      opacity: compact
-                        ? Animated.subtract(1, titleOpacity)
-                        : Animated.subtract(1, Animated.multiply(progress, Animated.subtract(1, compactTitle))),
+                      transform: [{ translateX: Animated.multiply(titleOpacity, -(labelWidth + 5) / 2) }],
                     }}
                   >
                     <Icon name={item.icon} color={colors.text} size={23} />
                   </Animated.View>
                   <Animated.View
                     pointerEvents="none"
-                    style={[
-                      styles.label,
-                      compact ? styles.compactLabel : { left: titleInset, right: titleRight },
-                      { opacity: Animated.multiply(titleOpacity, labelOpacity) },
-                    ]}
+                    style={{
+                      position: "absolute",
+                      width: labelWidth,
+                      transform: [{ translateX: 14 }],
+                      opacity: Animated.multiply(titleOpacity, labelOpacity),
+                    }}
                   >
                     <Text
+                      testID={`nav-${item.id}-label`}
                       accessible={false}
                       numberOfLines={1}
                       style={[styles.labelText, { color: colors.text }]}
@@ -469,6 +463,9 @@ export function MobileNavigation({
               </Animated.View>
             );
           })}
+          {agents && (
+            <AgentButton compact control={agents} colors={colors} tab={size} disabled={searchOpen} />
+          )}
         </Animated.View>
         {(searchOpen || keepSearch) && (
           <Animated.View
@@ -479,10 +476,7 @@ export function MobileNavigation({
               styles.search,
               {
                 backgroundColor: colors.surface,
-                width: Animated.add(
-                  48,
-                  Animated.multiply(Math.max(0, barWidth - 48), search),
-                ),
+                width: Animated.add(size, Animated.multiply(Math.max(0, barWidth - size), search)),
                 left: Animated.multiply(profileWidth, closed),
               },
             ]}
@@ -511,9 +505,7 @@ export function MobileNavigation({
                   { color: colors.text },
                   // RN's native style type omits CSS `none`; the enclosing
                   // search pill already communicates the focused mode.
-                  Platform.OS === "web"
-                    ? ({ outlineStyle: "none" } as unknown as TextStyle)
-                    : undefined,
+                  Platform.OS === "web" ? ({ outlineStyle: "none" } as unknown as TextStyle) : undefined,
                 ]}
               />
               <Pressable
@@ -522,10 +514,7 @@ export function MobileNavigation({
                 accessibilityLabel="Закрыть поиск"
                 disabled={!searchOpen}
                 onPress={closeSearch}
-                style={({ pressed }) => [
-                  styles.circle,
-                  { opacity: pressed ? 0.65 : 1 },
-                ]}
+                style={({ pressed }) => [styles.circle, { opacity: pressed ? 0.65 : 1 }]}
               >
                 <Icon name="x" color={colors.text} size={21} />
               </Pressable>
@@ -549,18 +538,16 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  gap: { marginRight: 10 },
   pill: {
     height: 48,
     width: "100%",
     borderRadius: 26,
     overflow: "hidden",
     justifyContent: "center",
+    alignItems: "center",
   },
-  label: { position: "absolute", left: 43, right: 43, alignItems: "center" },
-  compactLabel: { left: 10, right: 10 },
   labelText: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: "600",
     textAlign: "center",
     maxWidth: "100%",

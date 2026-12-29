@@ -1,11 +1,19 @@
 import { createServer, createConnection } from "node:net";
-import { mkdir, readFile, writeFile, rm, statfs, chmod, unlink } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rm, statfs, chmod, unlink, chown } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { callService, catalogSummary, connect, services, work } from "./codex.mjs";
+import { claudeWork, startClaude, claudeSignedIn } from "./claude.mjs";
+import { maintenance } from "./project.mjs";
+import { codexLimits } from "./limits.mjs";
+import { accountRequest, callService, catalogSummary, connect, services, work } from "./codex.mjs";
 
-// Only unix sockets: the web process never gets a Codex access or refresh
-// token. A new login has its own RAM-only home. No workstation state is read.
+// Only the primary service can use an existing host login. Isolated workers
+// receive one immutable subscription id and a socket bound to that id.
+const primary = process.env.DOOMPILE_PRIMARY === "1";
+const worker = process.env.DOOMPILE_SUBSCRIPTION;
+const providerForWorker = process.env.DOOMPILE_SUBSCRIPTION_PROVIDER;
+if (worker && (primary || !["codex", "claude"].includes(providerForWorker)))
+  throw Error("Invalid worker configuration");
 const socketPath = process.env.DOOMPILE_AGENT_SOCKET || "/run/doompile/agent.sock";
 const memory = process.env.DOOMPILE_AGENT_MEMORY || "/tmp/agents";
 await mkdir(memory, { recursive: true, mode: 0o700 });
@@ -26,12 +34,12 @@ function serialized(id, work) {
 }
 const valid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const vaultPath = process.env.DOOMPILE_AGENT_VAULT;
-function vault(id, action, auth) {
+function vault(id, action, auth, provider) {
   if (!vaultPath) return Promise.resolve(null);
   return new Promise((resolve, reject) => {
     const client = createConnection(vaultPath);
     client.setTimeout(30000, () => client.destroy());
-    client.once("connect", () => client.write(JSON.stringify({ id, action, auth }) + "\n"));
+    client.once("connect", () => client.write(JSON.stringify({ id, action, auth, provider }) + "\n"));
     client.once("error", () => reject(Error("vault_unavailable")));
     client.once("close", () => reject(Error("vault_closed")));
     createInterface({ input: client }).once("line", (line) => {
@@ -46,16 +54,18 @@ function vault(id, action, auth) {
     });
   });
 }
+const credentialFile = (slot) =>
+  join(slot.home, slot.provider === "claude" ? ".credentials.json" : "auth.json");
 function save(slot) {
   return serialized(slot.id, async () => {
     if (!vaultPath || slots.get(slot.id) !== slot) return;
-    const auth = await readFile(join(slot.home, "auth.json"), "utf8");
+    const auth = await readFile(credentialFile(slot), "utf8");
     if (auth === slot.saved) return;
-    await vault(slot.id, "save", auth);
+    await vault(slot.id, "save", auth, slot.provider);
     slot.saved = auth;
   });
 }
-async function signOut(id) {
+async function signOut(id, provider) {
   const slot = slots.get(id);
   if (slot) {
     slots.delete(id);
@@ -66,9 +76,10 @@ async function signOut(id) {
     slot.scan?.abort();
   }
   await rm(join(memory, id), { force: true, recursive: true });
-  await vault(id, "forget");
+  if (!primary && (slot?.status !== "login" || slot.saved)) await vault(id, "forget", undefined, provider);
 }
 async function inventory(slot) {
+  if (slot.provider === "claude") return;
   const controller = (slot.scan = new AbortController());
   try {
     slot.services = await services(slot.home, (c) => catalogSummary(c), controller.signal);
@@ -81,10 +92,10 @@ async function inventory(slot) {
     slot.scan = null;
   }
 }
-async function startLogin(id) {
+async function startLogin(id, provider) {
   if (slots.has(id) || slots.size >= 12) throw Error("busy");
   const home = join(memory, id);
-  const slot = { id, home, status: "login", services: [] };
+  const slot = { id, provider, home, status: "login", services: [] };
   slots.set(id, slot);
   const expire = () => {
     if (slots.get(id) !== slot) return;
@@ -94,6 +105,24 @@ async function startLogin(id) {
   };
   slot.timer = setTimeout(expire, 15 * 60000);
   try {
+    if (provider === "claude") {
+      slot.client = await startClaude(home, (ok) => {
+        clearTimeout(slot.timer);
+        if (!ok) {
+          expire();
+          return;
+        }
+        void save(slot)
+          .then(() => {
+            if (slots.get(id) === slot) {
+              slot.client = null;
+              slot.status = "ready";
+            }
+          })
+          .catch(expire);
+      });
+      return { url: slot.client.url };
+    }
     slot.client = await connect(home, false, {
       event(method, info) {
         if (method !== "account/login/completed") return;
@@ -125,16 +154,27 @@ async function startLogin(id) {
     throw e;
   }
 }
-async function load(id) {
-  if (slots.has(id)) return slots.get(id);
-  if (!vaultPath || slots.size >= 12) return;
-  const auth = await vault(id, "get");
-  if (!auth) return;
-  if (slots.has(id)) return slots.get(id);
+async function load(id, provider) {
+  const current = slots.get(id);
+  if (current && current.provider !== provider) throw Error("invalid_slot");
+  if (current) return current;
+  if ((!vaultPath && !primary) || slots.size >= 12) return;
   const home = join(memory, id);
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  await writeFile(join(home, "auth.json"), auth, { mode: 0o600 });
-  const slot = { id, home, saved: auth, status: "ready", services: [] };
+  const slot = { id, home, provider, status: "ready", services: [] };
+  if (primary) {
+    const signedIn = await (
+      provider === "claude"
+        ? claudeSignedIn(home)
+        : accountRequest(home, "account/read").then((r) => r.account?.type === "chatgpt")
+    ).catch(() => false);
+    if (!signedIn) throw Error("login_required");
+  } else {
+    const auth = await vault(id, "get", undefined, provider);
+    if (!auth) return;
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    await writeFile(credentialFile(slot), auth, { mode: 0o600 });
+    slot.saved = auth;
+  }
   slots.set(id, slot);
   slot.scanning = inventory(slot).finally(() => {
     slot.scanning = null;
@@ -142,18 +182,32 @@ async function load(id) {
   return slot;
 }
 async function dispatch(request, controller, emit, call) {
-  const { id, method } = request;
+  const { id, method, provider = "codex" } = request;
   if (method === "health") return { ready: true };
-  if (!valid.test(id)) throw Error("invalid_slot");
-  if (method === "login") return serialized(id, () => startLogin(id));
+  if (
+    typeof id !== "string" ||
+    !valid.test(id) ||
+    (worker && (worker !== id || providerForWorker !== provider)) ||
+    !["codex", "claude"].includes(provider) ||
+    (provider === "claude" && !worker && !primary) ||
+    (primary && ["login", "authorize"].includes(method)) ||
+    (!primary && method === "attach")
+  )
+    throw Error("invalid_slot");
+  if (method === "login") return serialized(id, () => startLogin(id, provider));
   if (method === "forget") {
-    await serialized(id, () => signOut(id));
+    await serialized(id, () => signOut(id, provider));
     return true;
   }
-  const slot = await serialized(id, () => load(id));
+  const slot = await serialized(id, () => load(id, provider));
   if (!slot && (method === "status" || method === "refresh")) return { status: "offline", services: [] };
   if (!slot) throw Error("login_required");
-  if (method === "status" || method === "refresh") {
+  if (method === "authorize") {
+    if (provider !== "claude" || slot.status !== "login" || !slot.client?.submit) throw Error("invalid_code");
+    slot.client.submit(request.code);
+    return true;
+  }
+  if (method === "status" || method === "refresh" || method === "attach") {
     if (method === "refresh" && slot.status === "ready" && !slot.scanning && !slot.running) {
       slot.scanning = inventory(slot).finally(() => {
         slot.scanning = null;
@@ -164,12 +218,24 @@ async function dispatch(request, controller, emit, call) {
       services: slot.services,
       scanning: !!slot.scanning,
       limited: !!slot.limited,
-      volatile: !vaultPath,
+      volatile: !primary && !vaultPath,
     };
   }
   if (slot.status !== "ready" || slots.get(id) !== slot) throw Error("login_required");
   if (controller.signal.aborted) throw Error("cancelled");
-  if (method === "service") {
+  if (method === "quota") {
+    if (slot.quota && Date.now() - slot.quota.checkedAt < 60000) return slot.quota;
+    if (provider === "codex") {
+      slot.windows = codexLimits(await accountRequest(slot.home, "account/rateLimits/read"));
+      await save(slot);
+    }
+    slot.quota = {
+      checkedAt: Date.now(),
+      windows: (slot.windows ?? []).filter((w) => !w.resetsAt || w.resetsAt > Date.now()),
+    };
+    return slot.quota;
+  }
+  if (method === "service" && provider === "codex") {
     if (slot.service) throw Error("busy");
     slot.service = controller;
     try {
@@ -192,9 +258,18 @@ async function dispatch(request, controller, emit, call) {
   if (method !== "run" || slot.running) throw Error("busy");
   slot.running = controller;
   try {
-    const final = await work(slot.home, request, emit, call, controller.signal);
+    if (request.develop && !primary) throw Error("unavailable");
+    const proposal = request.develop
+      ? await maintenance(process.env.DOOMPILE_PROJECT, request, emit, controller.signal)
+      : undefined;
+    const runTool = proposal?.call ?? call;
+    const final =
+      provider === "claude"
+        ? await claudeWork(slot, request, emit, runTool, controller.signal)
+        : await work(slot.home, request, emit, runTool, controller.signal);
+    slot.quota = null;
     await save(slot);
-    return { final };
+    return { final, proposal: await proposal?.result() };
   } finally {
     slot.running = null;
   }
@@ -246,6 +321,7 @@ const server = createServer((socket) => {
             send({
               error: [
                 "login_required",
+                "invalid_code",
                 "busy",
                 "service_unavailable",
                 "tool_unavailable",
@@ -265,5 +341,6 @@ await unlink(socketPath).catch((e) => {
   if (e.code !== "ENOENT") throw e;
 });
 server.listen(socketPath, () => {
-  void chmod(socketPath, 0o600);
+  if (primary) void chown(socketPath, 0, 1000).then(() => chmod(socketPath, 0o660));
+  else void chmod(socketPath, 0o600);
 });

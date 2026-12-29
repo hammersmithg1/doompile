@@ -1,19 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Keyboard,
-  Platform,
-  Pressable,
-  ScrollView,
-  Text,
-  View,
-} from "react-native";
-import { AgentSettings, connectionState, type Manage } from "./AgentSettings";
+import { ActivityIndicator, Keyboard, Platform, ScrollView, Text, View } from "react-native";
+import { AgentSettings, accessSummary, newAssistant, profileKinds, type Manage } from "./AgentSettings";
 import { BackLayer } from "./BackLayer";
-import { Selection, ThreadRow, Timeline } from "./AgentTimeline";
-import { AgentPalette, Button, Field, Heading, Hint, Line, Section, s, usePalette } from "./AgentUI";
+import { ThreadRow, Timeline } from "./AgentTimeline";
+import { AgentPalette, Button, Field, Hint, Line, Section, s, usePalette } from "./AgentUI";
 import {
+  availableProfiles,
+  providerNames,
   diagnosticLabels,
+  type AgentLogin,
+  type AgentRuntime,
   diagnosticSummary,
   inProgress,
   type AgentEvent,
@@ -24,96 +20,38 @@ import {
   type Diagnostic,
 } from "./agents";
 import type { AgentControls } from "./agent-client";
-import { commandKey, Icon, IconButton, useDesktop, useHover } from "./Ui";
+import { Composer } from "./AgentComposer";
+import { AgentAvatar, quotaRows } from "./AgentIdentity";
+import { IconButton, useDesktop } from "./Ui";
 import type { AppColors } from "./theme";
 import type { NoteSummary } from "./types";
-import { uuid } from "./model";
-
-export function AgentButton({
-  control,
-  colors,
-  compact = false,
-}: {
-  control: AgentControls;
-  colors: AppColors;
-  compact?: boolean;
-}) {
-  const desktop = useDesktop();
-  const { hovered, ...hover } = useHover();
-  const { waiting, active, unread } = control.badge;
-  const count = waiting || active || unread;
-  const status = waiting ? "Ждут решения" : active ? "В работе" : "Новые";
-  const label = "Агенты" + (count ? " · " + status + " " + count : "");
-  return (
-    <Pressable
-      {...(desktop ? hover : {})}
-      testID="open-agents"
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ selected: !!control.panel }}
-      onPress={() => {
-        Keyboard.dismiss();
-        if (control.panel) control.close();
-        else control.show();
-      }}
-      style={({ pressed }) => [
-        s.inline,
-        {
-          borderRadius: 8,
-          minHeight: desktop ? 34 : 44,
-          paddingHorizontal: compact ? 0 : 10,
-          minWidth: desktop ? 34 : 44,
-          justifyContent: "center",
-          gap: 10,
-          backgroundColor: pressed || hovered ? colors.tool : control.panel ? colors.surface : "transparent",
-        },
-      ]}
-    >
-      <Icon name="users" size={desktop ? 18 : 22} color={control.panel ? colors.text : colors.muted} />
-      {!compact && (
-        <Text style={{ flex: 1, fontSize: 14, color: colors.text, fontWeight: control.panel ? "600" : "500" }}>
-          Агенты
-        </Text>
-      )}
-      {!!count && (
-        <View
-          style={[
-            {
-              borderRadius: 10,
-              backgroundColor: waiting ? colors.lime : colors.limeSoft,
-              paddingHorizontal: 7,
-              paddingVertical: 2,
-            },
-            compact && { position: "absolute", top: 2, right: 0, paddingHorizontal: 4, paddingVertical: 0 },
-          ]}
-        >
-          <Text style={{ color: waiting ? colors.onLime : colors.accent, fontSize: 12, fontWeight: "600" }}>
-            {count}
-          </Text>
-        </View>
-      )}
-    </Pressable>
-  );
-}
-
 type Page =
   | Manage
   | { page: "threads" }
-  | { page: "new"; preview?: boolean }
-  | { page: "support" }
+  | { page: "history" }
+  | { page: "new"; preview?: boolean; capture?: boolean }
+  | { page: "support"; develop?: boolean }
   | { page: "chat"; id: string };
 const titles = {
-  threads: "Агенты",
-  new: "Новое поручение",
+  threads: "Void",
+  history: "Все чаты",
+  new: "Новый чат",
   support: "Сообщить о проблеме",
-  settings: "Настройки агентов",
-  connect: "Аккаунты ChatGPT",
+  settings: "Настройки агента",
+  connect: "Провайдеры",
+  identity: "Имя и аватар",
+  access: "Доступ",
   global: "Инструкции",
-  profile: "Профиль",
-  mcp: "Доступ по MCP",
-  chat: "Диалог",
+  profile: "Доступ",
+  mcp: "Другие клиенты",
+  chat: "Чат",
 };
-type Host = { agents: AgentControls; notes: NoteSummary[]; openNote: (id: string) => void };
+type Host = {
+  agents: AgentControls;
+  notes: NoteSummary[];
+  currentNote?: NoteSummary;
+  openNote: (id: string) => void;
+};
 const empty: AgentSnapshot = {
   threads: [],
   profiles: [],
@@ -129,79 +67,115 @@ const empty: AgentSnapshot = {
   moreEvents: false,
   canConnect: false,
 };
-function Composer({
-  value,
-  change,
-  send,
-  disabled,
-  placeholder,
-  busy,
+function Recent({
+  data,
+  open,
+  ready,
+  enabled,
+  online,
 }: {
-  value: string;
-  change: (v: string) => void;
-  send: () => void;
-  disabled: boolean;
-  placeholder: string;
-  busy: boolean;
+  data: AgentSnapshot;
+  open: (page: Page) => void;
+  ready: boolean;
+  enabled: boolean;
+  online: boolean;
 }) {
-  const c = usePalette();
-  const desktop = useDesktop();
+  const c = usePalette(),
+    desktop = useDesktop();
+  const active = data.threads.filter((t) => inProgress(t.status));
+  const recent = data.threads.filter((t) => !inProgress(t.status));
+  const identity = data.identity;
+  const rows = (threads: AgentThread[]) =>
+    threads.map((thread, i) => (
+      <ThreadRow
+        thread={thread}
+        key={thread.id}
+        ticket={data.tickets.find((t) => t.id === thread.ticket)}
+        last={i === threads.length - 1}
+        press={() => open({ page: "chat", id: thread.id })}
+      />
+    ));
   return (
-    <View
-      // Move the UITextView, border and send button together. Fabric otherwise
-      // positions the focused input ahead of the keyboard layout animation.
-      collapsable={Platform.OS !== "ios"}
-      style={{
-        padding: 13,
-        paddingTop: 10,
-        backgroundColor: c.background,
-        borderTopWidth: 1,
-        borderColor: c.line,
+    <ScrollView
+      style={s.fill}
+      testID="agent-recents"
+      contentContainerStyle={{
+        flexGrow: 1,
+        paddingHorizontal: desktop ? 16 : 21,
+        paddingTop: 20,
+        paddingBottom: 10,
+        gap: 12,
       }}
+      keyboardShouldPersistTaps="handled"
     >
-      <View style={{ backgroundColor: c.surface, borderRadius: 16, borderWidth: 1, borderColor: c.line, gap: 3 }}>
-        <Field
-          testID="agent-message"
-          label={placeholder}
-          placeholder={placeholder}
-          value={value}
-          onChangeText={change}
-          maxLength={16000}
-          multiline
-          style={{ minHeight: 64, maxHeight: 145, borderWidth: 0, borderRadius: 16 }}
-          onKeyPress={(e) => {
-            const k = e.nativeEvent as {
-              key: string;
-              ctrlKey?: boolean;
-              metaKey?: boolean;
-              isComposing?: boolean;
-            };
-            if (
-              !disabled &&
-              !busy &&
-              value.trim() &&
-              (k.ctrlKey || k.metaKey) &&
-              k.key === "Enter" &&
-              !k.isComposing
-            ) {
-              e.preventDefault();
-              send();
-            }
-          }}
-        />
-        <View style={[s.inline, { paddingHorizontal: 9, paddingBottom: 8, justifyContent: "flex-end" }]}>
-          {desktop && Platform.OS === "web" && <Hint>{commandKey} + ↵</Hint>}
-          <Button
-            label="Отправить"
-            testID="agent-send"
-            icon="arrow-up"
-            primary
-            press={send}
-            disabled={disabled || busy || !value.trim()}
+      {!!data.exposures.length && (
+        <Section>
+          <Line
+            label="Проверить новые права"
+            icon="lock-keyhole"
+            detail={"После перемещения · " + data.exposures.length}
+            press={() => open({ page: "settings" })}
+            last
           />
-        </View>
+        </Section>
+      )}
+      <View style={{ flex: 1, minHeight: 0, justifyContent: "center", alignItems: "center", gap: 12 }}>
+        {(!ready || !data.threads.length) && (
+          <View style={{ alignItems: "center", gap: 12, maxWidth: 305, paddingVertical: 14 }}>
+            <AgentAvatar identity={identity} size={desktop ? 78 : 94} />
+            <Text
+              style={{ color: c.text, fontSize: desktop ? 19 : 22, fontWeight: "600", textAlign: "center" }}
+            >
+              {ready ? "С чего начнём?" : (identity?.name ?? "Void")}
+            </Text>
+            <Text
+              style={{ color: c.muted, fontSize: desktop ? 14 : 15, lineHeight: 21, textAlign: "center" }}
+            >
+              {ready
+                ? "Напиши задачу или выдели фрагмент в заметке. Через @ можно добавить контекст."
+                : enabled
+                  ? "Подключи Codex или Claude Code. Сообщение можно набрать уже сейчас."
+                  : online
+                    ? "Провайдеры пока недоступны на этом сервере. Можно отправить обращение."
+                    : "После входа в Doompile можно подключить провайдера."}
+            </Text>
+            {!ready && enabled && (
+              <Button
+                primary
+                icon="plus"
+                label="Подключить провайдера"
+                testID="agent-onboard"
+                press={() => open({ page: "connect" })}
+              />
+            )}
+            {!ready && (
+              <Button
+                quiet
+                icon="circle-alert"
+                label="Сообщить о проблеме"
+                testID="agent-complaint"
+                press={() => open({ page: "support" })}
+              />
+            )}
+          </View>
+        )}
       </View>
-    </View>
+      {!!active.length && (
+        <View style={{ gap: 3 }}>
+          <Text style={{ fontWeight: "600", fontSize: 14, color: c.muted }}>В работе · {active.length}</Text>
+          {rows(active.slice(0, 4))}
+        </View>
+      )}
+      {!!recent.length && (
+        <View>
+          <View style={[s.inline, { justifyContent: "space-between" }]}>
+            <Text style={{ fontWeight: "600", fontSize: 14, color: c.muted }}>Недавние</Text>
+            <Button label="Все чаты" icon="chevron-right" quiet press={() => open({ page: "history" })} />
+          </View>
+          {rows(recent.slice(0, Math.max(2, 5 - active.length)))}
+        </View>
+      )}
+    </ScrollView>
   );
 }
 function visible(p: AgentProfile) {
@@ -212,14 +186,12 @@ function ThreadList({
   criteria,
   update,
   open,
-  start,
   more,
 }: {
   data: AgentSnapshot;
   criteria: ThreadFilter;
   update: (next: ThreadFilter) => void;
   open: (p: Page) => void;
-  start: () => void;
   more: () => void;
 }) {
   const c = usePalette();
@@ -235,66 +207,13 @@ function ThreadList({
   const total = data.threadCount ?? list.length;
   return (
     <ScrollView style={s.fill} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
-      {!!data.exposures.length && (
-        <Section>
-          <Line
-            label="Проверить новые права"
-            icon="lock-keyhole"
-            detail={"После перемещения · " + data.exposures.length}
-            press={() => open({ page: "settings" })}
-            last
-          />
-        </Section>
-      )}
-      {!total && (
-        <View style={{ gap: 10, paddingTop: 9 }}>
-          <View
-            style={{
-              width: 42,
-              height: 42,
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: c.limeSoft,
-              borderRadius: 13,
-            }}
-          >
-            <Icon name="users" color={c.accent} size={23} />
-          </View>
-          <Heading big>С чего начнём?</Heading>
-          <Hint>
-            Выдели фрагмент заметки и нажми «Агент» или дай поручение здесь. В диалоге будут видны действия и
-            запросы на подтверждение.
-          </Hint>
-        </View>
-      )}
-      <View style={{ gap: 9 }}>
-        <Button primary icon="square-pen" label="Новое поручение" testID="agent-create" press={start} />
-        <Section>
-          <Line
-            label="Сообщить о проблеме"
-            icon="circle-alert"
-            testID="agent-complaint"
-            press={() => open({ page: "support" })}
-            last={!!total}
-          />
-          {!total && (
-            <Line
-              label="Настроить агентов"
-              detail="ChatGPT, права и инструкции"
-              icon="settings2"
-              press={() => open({ page: "settings" })}
-              last
-            />
-          )}
-        </Section>
-      </View>
       {!!total && (
         <Section title="Диалоги" plain>
           {total > 1 && (
             <Field
               testID="agent-thread-search"
               label="Найти диалог"
-              placeholder="Название, заметка или аккаунт"
+              placeholder="Название, заметка или подписка"
               maxLength={160}
               value={query}
               onChangeText={search}
@@ -333,27 +252,35 @@ export function AgentPanel({ colors, ...props }: Host & { colors: AppColors }) {
     </AgentPalette.Provider>
   );
 }
-function Panel({ agents, notes, openNote }: Host) {
+function Panel({ agents, notes, currentNote, openNote }: Host) {
   const c = usePalette();
   const desktop = useDesktop();
   const initial = agents.panel!;
-  const [page, setPage] = useState<Page>({ page: initial.view });
+  const [pages, setPages] = useState<Page[]>(() =>
+    initial.view === "threads"
+      ? [{ page: "threads" }]
+      : [
+          { page: "threads" },
+          initial.view === "new" ? { page: "new", capture: !!initial.source } : { page: initial.view },
+        ],
+  );
+  const page = pages[pages.length - 1];
+  const previous = pages[pages.length - 2] as Page | undefined;
+  const [login, setLogin] = useState<AgentLogin>();
   const [data, setData] = useState<AgentSnapshot>();
   const [previousThreads, extend] = useState<AgentThread[]>([]);
   const [criteria, setCriteria] = useState<ThreadFilter>({ filter: "all", query: "" });
-  const list = page.page === "threads" ? criteria : undefined;
+  const list = page.page === "history" ? criteria : undefined;
   const [previousEvents, more] = useState<AgentEvent[]>([]);
   const [earlier, hasEarlier] = useState(true);
   const [older, hasOlder] = useState(true);
-  const [message, setMessage] = useState("");
-  const [reply, setReply] = useState("");
-  const [requestId, renew] = useState(uuid);
   const [error, setError] = useState("");
   const [unavailable, disconnected] = useState(false);
   const [busy, working] = useState(false);
   const [profileId, choose] = useState("");
   const [runtimeId, connect] = useState("");
   const [deviceId, selectDevice] = useState("");
+  const [panelHeight, measurePanel] = useState(0);
   const [attach, include] = useState(true);
   const [inspect, inspectInfo] = useState(false);
   const [info, setInfo] = useState<Diagnostic>();
@@ -365,39 +292,56 @@ function Panel({ agents, notes, openNote }: Host) {
     hasOlder(true);
     setCriteria(next);
   }, []);
-  const returnTo = useRef<Page | undefined>(undefined);
-  const go = (next: Page) => {
-    if (Platform.OS === "ios" && page.page !== next.page) Keyboard.dismiss();
-    if (next.page === "settings" && (page.page === "new" || page.page === "support")) returnTo.current = page;
-    if (next.page === "threads") returnTo.current = undefined;
+  const navigate = (next: Page[]) => {
+    const destination = next[next.length - 1];
+    if (Platform.OS === "ios" && page.page !== destination.page) Keyboard.dismiss();
     setError("");
-    setPage(next);
-    if (next.page === "chat" || next.page === "threads") {
+    setPages(next);
+    if (destination.page === "chat" || destination.page === "threads") {
       more([]);
       hasEarlier(true);
-      setReply("");
-      renew(uuid());
     }
-    if (next.page === "support" && page.page !== "settings") {
-      setMessage("");
-      include(true);
+    if (destination.page !== "chat")
+      agents.setAnchor(
+        next.some((p) => p.page === "new" && p.capture) &&
+          !agents.drafts.current.get("selection:" + initial.key)?.dropSelection
+          ? initial.source
+          : undefined,
+      );
+  };
+  const go = (next: Page) => {
+    if (next.page === "support") {
+      include(!next.develop);
       setInfo(undefined);
       inspectInfo(false);
-      choose("");
-      connect("");
-      renew(uuid());
+      connect(
+        next.develop
+          ? ((
+              data?.runtimes.find((r) => r.id === agents.subscription?.id && r.target === "primary") ??
+              data?.runtimes.find((r) => r.target === "primary" && r.status === "ready")
+            )?.id ?? "")
+          : "",
+      );
     }
-    if (next.page !== "chat") agents.setAnchor(next.page === "new" && !next.preview ? initial.source : undefined);
+    if (next.page === "threads") navigate([next]);
+    else if (next.page === "chat") navigate([{ page: "threads" }, next]);
+    else if (next.page === "new") navigate([{ page: "threads" }, next]);
+    else navigate([...pages, next]);
   };
-  const previous: Page | undefined =
-    page.page === "threads" ? undefined
-    : page.page === "settings" && returnTo.current ? returnTo.current
-    : ["profile", "global", "connect", "mcp"].includes(page.page) ? { page: "settings" }
-    : { page: "threads" };
-  const back = () => {
-    if (!previous) return agents.close();
-    go(previous);
-    if (page.page === "settings") returnTo.current = undefined;
+  const back = () => (previous ? navigate(pages.slice(0, -1)) : agents.close());
+  const pickRuntime = (id: string) => {
+    connect(id);
+    choose("");
+    selectDevice("");
+    if (id && id !== "off") agents.chooseSubscription(id);
+  };
+  const saved = (profile: AgentProfile) => {
+    if (profile.channel === "agent") {
+      if (profile.runtime) pickRuntime(profile.runtime);
+      choose(profile.enabled ? profile.id : "");
+      selectDevice("");
+    }
+    back();
   };
   const load = useCallback(async () => {
     const seq = ++current.current;
@@ -405,6 +349,7 @@ function Panel({ agents, notes, openNote }: Host) {
       const result = await agents.send<AgentSnapshot>("snapshot", { selected, list });
       if (seq !== current.current) return;
       setData(result);
+      agents.summarize(result);
       disconnected(false);
       if (selected) agents.setAnchor(result.threads.find((t) => t.id === selected)?.source);
     } catch {
@@ -427,6 +372,39 @@ function Panel({ agents, notes, openNote }: Host) {
       current.current++;
     };
   }, [agents.online, load, active, !!selected]);
+  // A device login can finish while the owner is in another screen or after
+  // reopening the panel. Keep its one-time code only in memory.
+  const pending =
+    data?.canConnect && agents.online
+      ? data.runtimes
+          .filter((r) => r.status === "login" || r.scanning)
+          .map((r) => r.id)
+          .join(",")
+      : "";
+  useEffect(() => {
+    if (!pending) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      let changed = false;
+      for (const id of pending.split(",")) {
+        if (!live) return;
+        try {
+          const account = await agents.send<AgentRuntime>("status", id);
+          if (account.status !== "login") changed = true;
+        } catch {
+          /* Retry on the next poll. The account page also offers a manual refresh. */
+        }
+      }
+      if (live && changed) await load();
+      if (live) timer = setTimeout(() => void poll(), 2500);
+    };
+    timer = setTimeout(() => void poll(), 1800);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [pending, agents.send, load]);
   useEffect(() => {
     if (page.page === "support" && !info) void agents.diagnostic().then(setInfo);
   }, [page.page, !!info]);
@@ -449,34 +427,51 @@ function Panel({ agents, notes, openNote }: Host) {
       await load();
       void agents.sync().catch(() => {});
     });
-  const start = (id = "", preview = false) => {
-    choose(id);
-    connect("");
-    selectDevice("");
-    setMessage("");
-    renew(uuid());
-    go({ page: "new", preview });
+  const start = (runtime = "", preview = false) => {
+    if (runtime) pickRuntime(runtime);
+    if (preview) {
+      choose("");
+      go({ page: "new", preview: true });
+      return;
+    }
+    const i = pages.reduce((idx, p, n) => (p.page === "new" || p.page === "threads" ? n : idx), -1);
+    navigate(i < 0 ? [{ page: "threads" }] : pages.slice(0, i + 1));
   };
   const view = data ?? empty;
-  // Keep the immediate return destination mounted during interactive dismissal.
-  // Both layers share the one request, draft and action state above.
   const renderPage = (page: Page) => {
-    const thread = page.page === "chat" && view.threads.find((t) => t.id === page.id);
+    const thread = page.page === "chat" ? view.threads.find((t) => t.id === page.id) : undefined;
     const profile = thread && view.profiles.find((p) => p.id === thread.profile);
     const support = page.page === "support";
+    const develop = page.page === "support" && page.develop;
     const preview = page.page === "new" && page.preview;
-    const profiles = view.profiles.filter(
-      (p) =>
-        p.channel === (support ? "support" : "agent") &&
-        visible(p) &&
-        (!preview || !p.once) &&
-        (!p.once || !view.usedProfiles?.includes(p.id)),
-    );
-    const agent = profiles.find((p) => p.id === profileId) ?? profiles[0];
-    const ready = view.runtimes.filter((r) => r.status === "ready");
-    const session =
-      agent?.runtime || (runtimeId === "queue" ? null : runtimeId || (ready.length === 1 ? ready[0].id : null));
-    const account = view.runtimes.find((r) => r.id === session);
+    const ready = view.canConnect
+      ? view.runtimes.filter(
+          (r) =>
+            r.status === "ready" &&
+            (!develop || r.target === "primary") &&
+            (!preview ||
+              availableProfiles(view.profiles, view.usedProfiles, "agent", r.id).some((p) => !p.once)),
+        )
+      : [];
+    const preferred = runtimeId && runtimeId !== "off" ? runtimeId : agents.subscription?.id;
+    const account = thread
+      ? view.runtimes.find((r) => r.id === thread.runtime)
+      : support && runtimeId === "off"
+        ? undefined
+        : (ready.find((r) => r.id === preferred) ?? ready[0]);
+    const session = account?.id;
+    const profiles = availableProfiles(
+      view.profiles,
+      view.usedProfiles,
+      support ? "support" : "agent",
+      session ?? null,
+    ).filter((p) => !preview || !p.once);
+    const agent = thread
+      ? profile
+      : support
+        ? undefined
+        : (profiles.find((p) => p.id === profileId) ?? (profiles.length === 1 ? profiles[0] : undefined));
+    const starter = !support && !preview && !agent && !profiles.length && !!session;
     const devices = view.devices.filter((d) =>
       agent?.devices.some((g) => g.device === d.id && d.actions.some((a) => g.actions[a] !== "deny")),
     );
@@ -491,104 +486,289 @@ function Panel({ agents, notes, openNote }: Host) {
       !profile.once &&
       profile.version === thread.version &&
       visible(profile);
-    const canStart = support ? !session || account?.status === "ready" : !!agent && account?.status === "ready";
-    const input = (continued: boolean) => {
-      const value = continued ? reply : message;
-      return (
-        <Composer
-          value={value}
-          change={(v) => {
-            (continued ? setReply : setMessage)(v);
-            renew(uuid());
-          }}
-          busy={busy}
-          disabled={!agents.online || (!continued && !canStart)}
-          placeholder={
-            continued
-              ? "Продолжить диалог"
-              : preview
-                ? "Введи пример поручения"
+    const canStart = support ? !develop || !!session : !!account && (!!agent || starter);
+    const context = thread ? thread.channel === "agent" && !thread.preview : !support && !preview;
+    const draftKey = thread
+      ? "reply:" + thread.id
+      : support
+        ? develop
+          ? "develop"
+          : "support"
+        : preview
+          ? "preview"
+          : page.page === "new"
+            ? (page.capture ? "selection:" : "empty:") + initial.key
+            : "new";
+    const accessName =
+      agent?.name === "Личный" && !agent.rules.length && !agent.devices.length && !agent.services.length
+        ? "Только вложения"
+        : agent?.name;
+    const scope =
+      !agent && !starter
+        ? "Выбери доступ"
+        : devices.length && device
+          ? agent?.name + " · " + device.name
+          : (accessName ?? "Только вложения");
+    const input = (continued: boolean) => (
+      <Composer
+        key={draftKey}
+        draftKey={draftKey}
+        panelHeight={panelHeight}
+        agents={agents}
+        notes={notes}
+        currentNote={currentNote}
+        source={page.page === "new" && page.capture ? initial.source : undefined}
+        context={context}
+        account={account}
+        profile={agent}
+        busy={busy}
+        run={run}
+        disabled={!agents.online || (!continued && !canStart)}
+        placeholder={
+          continued
+            ? "Продолжить чат"
+            : preview
+              ? "Введи пример задачи"
+              : develop
+                ? "Что доработать в Doompile?"
                 : support
-                  ? "Что произошло и чего ты ожидал?"
-                  : "Что сделать?"
-          }
-          send={() =>
-            run(async () => {
-              const source =
-                !continued && !support && !preview && initial.source
-                  ? await agents.prepare(initial.source)
-                  : undefined;
-              const task = await agents.send<AgentThread>("send", {
-                requestId,
-                text: value.trim(),
-                ...(continued
-                  ? { thread: selected }
-                  : {
-                      profile: agent?.id,
-                      version: agent?.version,
-                      source,
-                      device: support || preview ? undefined : device?.id,
-                      preview: preview || undefined,
-                      runtime: session || undefined,
-                      support,
-                      diagnostic: support && attach ? info : undefined,
-                    }),
-              });
-              if (!continued) setMessage("");
-              setReply("");
-              renew(uuid());
-              Keyboard.dismiss();
-              agents.wake();
-              if (selected === task.id) await load();
-              else go({ page: "chat", id: task.id });
-            })
-          }
-        />
-      );
-    };
+                  ? "Что произошло?"
+                  : "Написать " + agents.identity.name + "…"
+        }
+        actions={
+          !continued && !support && !preview ? (
+            <>
+              <Line
+                label="Сообщить о проблеме"
+                icon="circle-alert"
+                testID={ready.length ? "agent-complaint" : "agent-menu-complaint"}
+                press={() => go({ page: "support" })}
+                last={!ready.some((r) => r.target === "primary")}
+              />
+              {view.primary && ready.some((r) => r.target === "primary") && (
+                <Line
+                  label="Доработка Doompile"
+                  icon="code2"
+                  testID="agent-develop"
+                  press={() => go({ page: "support", develop: true })}
+                  last
+                />
+              )}
+            </>
+          ) : undefined
+        }
+        subscriptions={
+          continued || (!support && !view.canConnect) ? undefined : (
+            <>
+              {support && !develop && (
+                <Line
+                  label="Без разбора"
+                  detail="Только отправить в очередь"
+                  icon="inbox"
+                  selected={!account}
+                  press={() => connect("off")}
+                />
+              )}
+              {ready.map((r, i) => (
+                <Line
+                  key={r.id}
+                  label={r.name}
+                  selected={r.id === session}
+                  testID={"agent-select-" + r.id}
+                  detail={[
+                    providerNames[r.provider ?? "codex"],
+                    r.target === "primary" ? "Сервер" : "Контейнер",
+                    ...quotaRows(agents.subscriptions.find((s) => r.id === s.id)?.quota ?? r.quota).map(
+                      (w) => w.title + " · " + w.left + "%",
+                    ),
+                  ].join(" · ")}
+                  icon={r.target === "primary" ? "monitor" : "user"}
+                  press={() => pickRuntime(r.id)}
+                  last={i === ready.length - 1 && !view.canConnect}
+                />
+              ))}
+              {view.canConnect && (
+                <Line
+                  label="Провайдеры"
+                  icon="settings2"
+                  testID="agent-provider-settings"
+                  press={() => go({ page: "connect" })}
+                  last
+                />
+              )}
+            </>
+          )
+        }
+        setup={!support && !ready.length && view.canConnect ? () => go({ page: "connect" }) : undefined}
+        scope={scope}
+        access={
+          !continued && !support && !!account ? (
+            <>
+              {profiles.map((p) => (
+                <Line
+                  key={p.id}
+                  icon="lock-keyhole"
+                  label={p.name}
+                  detail={preview ? "Только ответ на пример" : accessSummary(p)}
+                  selected={agent?.id === p.id}
+                  press={() => {
+                    choose(p.id);
+                    selectDevice("");
+                  }}
+                />
+              ))}
+              {!preview && !!devices.length && (
+                <>
+                  <Line
+                    label="Без управления устройством"
+                    selected={!device}
+                    press={() => selectDevice("none")}
+                  />
+                  {devices.map((d) => (
+                    <Line
+                      key={d.id}
+                      icon="monitor"
+                      label={d.name + (d.id === agents.device ? " · это устройство" : "")}
+                      selected={d === device}
+                      detail={Date.now() - d.seen > 120000 ? "Давно не в сети" : undefined}
+                      press={() => selectDevice(d.id)}
+                    />
+                  ))}
+                </>
+              )}
+              {!preview && (
+                <Line
+                  label="Настроить доступ"
+                  icon="settings2"
+                  press={() => go({ page: "profile", profile: agent ?? newAssistant(session) })}
+                  last
+                />
+              )}
+            </>
+          ) : undefined
+        }
+        onSend={async (draft, refs, anchor) => {
+          const source = anchor ? await agents.prepare(anchor) : undefined;
+          const state = refs.some((r) => r.kind !== "file") ? await agents.sync() : undefined;
+          const references = refs.map(({ id, kind }) => {
+            if (kind === "file") return { id, kind };
+            const note = state?.notes.find((n) => n.id === id);
+            if (!note?.revision || state?.status !== "saved")
+              throw Error("Дождись сохранения заметки или открепи её.");
+            return { kind, id, revision: note.revision };
+          });
+          const task = await agents.send<AgentThread>("send", {
+            requestId: draft.requestId,
+            text: draft.value.trim(),
+            references: references.length ? references : undefined,
+            ...(continued
+              ? { thread: thread?.id }
+              : {
+                  starter: starter || undefined,
+                  profile: agent?.id,
+                  version: agent?.version,
+                  source,
+                  device: support || preview ? undefined : device?.id,
+                  preview: preview || undefined,
+                  runtime: session || undefined,
+                  support,
+                  develop: develop || undefined,
+                  diagnostic: support && attach ? info : undefined,
+                }),
+          });
+          Keyboard.dismiss();
+          agents.wake();
+          if (selected === task.id) await load();
+          else go({ page: "chat", id: task.id });
+        }}
+      />
+    );
     const busyLoading = agents.online && !data && !unavailable;
     const errorLabel = error || (unavailable ? "Нет связи с сервером агентов." : "");
-    const records = [...view.threads, ...previousThreads.filter((t) => !view.threads.some((r) => r.id === t.id))];
+    const records = [
+      ...view.threads,
+      ...previousThreads.filter((t) => !view.threads.some((r) => r.id === t.id)),
+    ];
     const history = previousEvents.filter((e) => e.id < (view.events[0]?.id ?? Infinity)).concat(view.events);
     // The native root already follows the keyboard. A second inset here moves
     // the composer twice when focus transfers from the editor to the panel.
     return (
       <View
         testID="agent-panel"
-        style={[s.fill, { backgroundColor: c.background, borderLeftWidth: desktop ? 1 : 0, borderColor: c.line }]}
+        onLayout={(e) => measurePanel(e.nativeEvent.layout.height)}
+        style={[
+          s.fill,
+          { backgroundColor: c.background, borderLeftWidth: desktop ? 1 : 0, borderColor: c.line },
+        ]}
       >
         <View
           style={[
             s.inline,
-            { minHeight: desktop ? 49 : 56, paddingHorizontal: 10, borderBottomWidth: 1, borderColor: c.line },
+            {
+              minHeight: desktop ? 49 : 56,
+              paddingHorizontal: 10,
+              borderBottomWidth: 1,
+              borderColor: c.line,
+            },
           ]}
         >
           {page.page !== "threads" && (
-            <IconButton name="arrow-left" label="Назад к агентам" colors={c} testID="agent-back" onPress={back} />
+            <IconButton name="arrow-left" label="Назад" colors={c} testID="agent-back" onPress={back} />
+          )}
+          {page.page === "threads" && (
+            <AgentAvatar identity={view.identity ?? agents.identity} size={desktop ? 31 : 36} />
           )}
           <Text
             accessibilityRole="header"
             numberOfLines={1}
             style={{
               flex: 1,
-              paddingLeft: page.page === "threads" ? 7 : 0,
+              paddingLeft: 0,
               color: c.text,
               fontWeight: "600",
               fontSize: desktop ? 16 : 18,
             }}
           >
-            {thread ? thread.title : preview ? "Проверка инструкций" : titles[page.page]}
+            {page.page === "threads"
+              ? agents.identity.name
+              : develop
+                ? "Доработка Doompile"
+                : thread
+                  ? thread.title
+                  : preview
+                    ? "Проверка инструкций"
+                    : page.page === "profile"
+                      ? profileKinds[page.profile.channel]
+                      : titles[page.page]}
           </Text>
           {page.page === "threads" && (
+            <>
+              <IconButton
+                name="history"
+                label="Все чаты"
+                colors={c}
+                testID="agent-history"
+                onPress={() => go({ page: "history" })}
+              />
+              <IconButton
+                name="settings2"
+                label="Настройки агента"
+                colors={c}
+                testID="agent-settings"
+                onPress={() => go({ page: "settings" })}
+              />
+            </>
+          )}
+          {(page.page === "threads" || page.page === "chat" || page.page === "history") && (
             <IconButton
-              name="settings2"
-              label="Настройки агентов"
+              name="square-pen"
+              label="Новый чат"
+              testID="agent-create"
               colors={c}
-              onPress={() => go({ page: "settings" })}
-              testID="agent-settings"
+              onPress={() => go({ page: "new" })}
             />
           )}
-          <IconButton name="x" label="Закрыть агентов" colors={c} onPress={agents.close} testID="agent-close" />
+          <IconButton name="x" label="Закрыть чат" colors={c} onPress={agents.close} testID="agent-close" />
         </View>
         {!!errorLabel && (
           <View style={[s.inline, { padding: 11, backgroundColor: c.urgent }]}>
@@ -613,12 +793,22 @@ function Panel({ agents, notes, openNote }: Host) {
         {busyLoading ? (
           <ActivityIndicator style={s.fill} color={c.accent} />
         ) : page.page === "threads" ? (
+          <>
+            <Recent
+              data={view}
+              open={go}
+              ready={!!ready.length}
+              enabled={view.canConnect}
+              online={agents.online}
+            />
+            {input(false)}
+          </>
+        ) : page.page === "history" ? (
           <ThreadList
             data={{ ...view, threads: records, moreThreads: view.moreThreads && older }}
             criteria={criteria}
             update={updateList}
             open={go}
-            start={() => start()}
             more={() =>
               run(async () => {
                 const seq = current.current;
@@ -664,7 +854,7 @@ function Panel({ agents, notes, openNote }: Host) {
                 : !running &&
                   thread.channel !== "mcp" && (
                     <View style={s.inset}>
-                      <Button label="Новое поручение" icon="plus" press={() => start()} />
+                      <Button label="Новый чат" icon="plus" press={() => start()} />
                     </View>
                   )}
             </>
@@ -676,25 +866,32 @@ function Panel({ agents, notes, openNote }: Host) {
             <ScrollView style={s.fill} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
               {preview && (
                 <Hint>
-                  В этом диалоге агент получает твой пример и сохранённые инструкции. Заметки, сервисы и управление
-                  устройствами отключены.
+                  В этом диалоге агент получает твой пример и сохранённые инструкции. Заметки, сервисы и
+                  управление устройствами отключены.
                 </Hint>
               )}
-              {!support && !preview && initial.source && (
-                <>
-                  <Selection source={initial.source} notes={notes} />
-                  <View style={s.wrap}>
-                    {["Делай", "Перепиши короче", "Выдели задачи"].map((v) => (
-                      <Button key={v} label={v} press={() => setMessage(v)} />
-                    ))}
-                  </View>
-                </>
+              {!support && !preview && (
+                <View style={{ gap: 14 }}>
+                  {!ready.length && view.canConnect && (
+                    <Button
+                      label="Подключить провайдера"
+                      icon="plus"
+                      primary
+                      testID="agent-onboard"
+                      press={() => go({ page: "connect" })}
+                    />
+                  )}
+                  {ready.length > 0 && page.page === "new" && !page.capture && (
+                    <Hint>Укажи задачу и добавь через @ заметку, человека или файл.</Hint>
+                  )}
+                </View>
               )}
               {support && (
                 <>
                   <Hint>
-                    Обращение получит закрытая очередь исправлений Doompile. Не указывай пароли и личные данные. За
-                    статусом можно следить в диалоге.
+                    {develop
+                      ? "Задача попадёт в очередь доработок. Агент сможет читать исходники Doompile и предложить патч. Ты увидишь его в чате до выпуска."
+                      : "Обращение попадёт в закрытую очередь исправлений Doompile. Не указывай пароли и личные данные. За статусом можно следить в чате."}
                   </Hint>
                   <Section>
                     <Line
@@ -723,102 +920,15 @@ function Panel({ agents, notes, openNote }: Host) {
                         )}
                         {inspect &&
                           info.recent.map((event, i) => (
-                            <Hint key={i}>{event.secondsAgo + " с назад · " + diagnosticLabels[event.name]}</Hint>
+                            <Hint key={i}>
+                              {event.secondsAgo + " с назад · " + diagnosticLabels[event.name]}
+                            </Hint>
                           ))}
                       </View>
                     )}
                   </Section>
                 </>
               )}
-              {!!profiles.length && (
-                <Section title="Кому поручить">
-                  {profiles.map((p, i) => (
-                    <Line
-                      key={p.id}
-                      icon="users"
-                      label={p.name}
-                      selected={p === agent}
-                      last={i === profiles.length - 1}
-                      detail={
-                        preview
-                          ? "Только ответ на пример"
-                          : support
-                            ? p.runtime
-                              ? "С разбором Codex"
-                              : "Выбрать способ разбора"
-                            : p.rules.length
-                              ? "Правил доступа · " + p.rules.length
-                              : "Без доступа к библиотеке"
-                      }
-                      press={() => {
-                        choose(p.id);
-                        connect("");
-                        selectDevice("");
-                      }}
-                    />
-                  ))}
-                </Section>
-              )}
-              {!support && !agent && (
-                <Section plain title="Первое поручение">
-                  <Hint>
-                    Подключи аккаунт ChatGPT и создай профиль помощника. Для работы с выделением можно оставить
-                    библиотеку закрытой.
-                  </Hint>
-                </Section>
-              )}
-              {!!view.runtimes.length && (
-                <Section title={support ? "Разбор обращения в Codex" : "Подключение"}>
-                  {support && !agent?.runtime && (
-                    <Line label="Только очередь исправлений" selected={!session} press={() => connect("queue")} />
-                  )}
-                  {view.runtimes
-                    .filter((r) => !agent?.runtime || agent.runtime === r.id)
-                    .map((r) => (
-                      <Line
-                        label={r.name}
-                        key={r.id}
-                        icon="user"
-                        selected={r.id === session}
-                        detail={connectionState(r)}
-                        press={() => connect(r.id)}
-                      />
-                    ))}
-                </Section>
-              )}
-              {!preview && !!devices.length && (
-                <Section title="Управлять устройством">
-                  <Line label="Без управления" selected={!device} press={() => selectDevice("none")} />
-                  {devices.map((d) => (
-                    <Line
-                      key={d.id}
-                      icon="monitor"
-                      label={d.name + (d.id === agents.device ? " · это устройство" : "")}
-                      selected={d === device}
-                      detail={Date.now() - d.seen > 120000 ? "Давно не в сети" : undefined}
-                      press={() => selectDevice(d.id)}
-                    />
-                  ))}
-                </Section>
-              )}
-              {!preview && !!agent?.services.some((g) => g.mode !== "deny") && (
-                <Hint>
-                  {"Разрешённые сервисы · " +
-                    agent.services
-                      .filter((g) => g.mode !== "deny")
-                      .map((g) => account?.services.find((r) => r.id === g.name)?.name ?? g.name)
-                      .join(", ")}
-                </Hint>
-              )}
-              <View style={s.inline}>
-                <Button
-                  icon="settings2"
-                  label="Настроить агентов"
-                  press={() => go({ page: "settings" })}
-                  disabled={!agents.online}
-                  testID="agent-setup"
-                />
-              </View>
             </ScrollView>
             {input(false)}
           </>
@@ -835,6 +945,11 @@ function Panel({ agents, notes, openNote }: Host) {
               notes={notes}
               state={page}
               open={go}
+              login={login}
+              setLogin={setLogin}
+              resume={previous?.page === "new" || previous?.page === "threads"}
+              back={back}
+              saved={saved}
               run={run}
               refresh={load}
               busy={busy}
@@ -847,7 +962,13 @@ function Panel({ agents, notes, openNote }: Host) {
   };
   if (Platform.OS !== "ios") return renderPage(page);
   return (previous ? [previous, page] : [page]).map((route) => (
-    <BackLayer key={route.page} covered={route !== page} disabled={busy} background={c.background} onBack={back}>
+    <BackLayer
+      key={route.page}
+      covered={route !== page}
+      disabled={busy}
+      background={c.background}
+      onBack={back}
+    >
       {renderPage(route)}
     </BackLayer>
   ));

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { agents, scopeTree } from "./agent-access";
+import { agents, scopeTree, voidIdentity } from "./agent-access";
 import { denied } from "./agent-notebook";
 import { RequestError } from "./http";
 import type { Notes } from "./notes";
@@ -122,12 +122,83 @@ export function previousSettings(store: Notes, key: string) {
       };
     });
 }
+export { voidIdentity };
+export async function thumbnail(value: unknown) {
+  const data = checked(
+    z
+      .string()
+      .max(6 * 1024 * 1024)
+      .regex(/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/),
+    value,
+  );
+  const bytes = Buffer.from(data.slice(data.indexOf(",") + 1), "base64");
+  if (
+    bytes.length > 4 * 1024 * 1024 ||
+    !(
+      bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a" ||
+      bytes.subarray(0, 3).toString("hex") === "ffd8ff"
+    )
+  )
+    throw new RequestError("Выбери фото в PNG или JPEG до 4 МБ.");
+  try {
+    const sharp = (await import("sharp")).default;
+    const avatar = await sharp(bytes, { limitInputPixels: 26000000 })
+      .rotate()
+      .resize(144, 144, { fit: "cover" })
+      .png({ palette: true })
+      .toBuffer();
+    return "data:image/png;base64," + avatar.toString("base64");
+  } catch {
+    throw new RequestError("Не удалось открыть фото. Выбери другое.");
+  }
+}
+
+export async function saveIdentity(store: Notes, raw: unknown) {
+  const next = checked(
+    z.strictObject({
+      name: z
+        .string()
+        .trim()
+        .min(1)
+        .max(32)
+        .regex(/^[^\p{Cc}]+$/u),
+      revision: version,
+      avatar: z.union([
+        z.literal(""),
+        z
+          .string()
+          .max(20)
+          .regex(/^[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d\ufe0f]+$/u),
+        z
+          .string()
+          .max(120000)
+          .regex(/^data:image\/png;base64,[a-zA-Z0-9+/]+={0,2}$/),
+      ]),
+    }),
+    raw,
+  );
+  // A client may bypass the preview endpoint. Only store decoded, size-limited images.
+  if (next.avatar.startsWith("data:") && next.avatar !== voidIdentity(store).avatar)
+    next.avatar = await thumbnail(next.avatar);
+  return store.transaction(() => {
+    if (voidIdentity(store).revision !== next.revision) throw conflict();
+    const value = { ...next, revision: next.revision + 1 };
+    store.db.prepare("INSERT OR REPLACE INTO agent_settings VALUES('void',0,?)").run(JSON.stringify(value));
+    return value;
+  });
+}
+export function usedProfiles(store: Notes) {
+  return store.db
+    .prepare("SELECT id FROM agent_profiles WHERE used_by IS NOT NULL")
+    .all()
+    .map(({ id }) => String(id));
+}
 export function saveProfile(store: Notes, raw: unknown) {
   const value = checked(profileSchema, raw);
   return store.transaction(() => {
     const old = value.id ? getProfile(store, value.id) : null;
     if ((old?.version ?? 0) !== value.version || (old && old.channel !== value.channel)) throw conflict();
-    if (!old && agents(store.db).length >= 50) throw new RequestError("Можно создать до 50 профилей.");
+    if (!old && agents(store.db).length >= 50) throw new RequestError("Можно создать до 50 наборов прав.");
     if (
       (value.channel !== "agent" && (value.devices.length || value.services.length)) ||
       (value.channel === "support" && (value.rules.length || value.daily)) ||
@@ -143,11 +214,13 @@ export function saveProfile(store: Notes, raw: unknown) {
     for (const rule of value.rules) {
       if (rule.root !== "*" && !store.get(rule.root)) throw conflict();
       if (rule.root === "*" && !rule.tree) throw conflict();
-      if (rule.actions.read === "deny" && Object.values(rule.actions).some((m) => m !== "deny")) throw conflict();
+      if (rule.actions.read === "deny" && Object.values(rule.actions).some((m) => m !== "deny"))
+        throw conflict();
     }
     const profile: AgentProfile = { ...value, id: value.id || randomUUID(), version: value.version + 1 };
     const payload = JSON.stringify(profile);
-    if (Buffer.byteLength(payload) > 96 * 1024) throw new RequestError("Слишком большой профиль.");
+    if (Buffer.byteLength(payload) > 96 * 1024)
+      throw new RequestError("Слишком большой набор прав и инструкций.");
     store.db
       .prepare(
         `INSERT INTO agent_profiles(id,version,payload) VALUES(?,?,?)
@@ -156,7 +229,7 @@ export function saveProfile(store: Notes, raw: unknown) {
       .run(profile.id, profile.version, payload);
     store.db.prepare("INSERT INTO agent_settings VALUES(?,?,?)").run(profile.id, profile.version, payload);
     if (old)
-      for (const thread of activeThreads(store, old.id)) cancelThread(store, thread, "Права профиля изменились.");
+      for (const thread of activeThreads(store, old.id)) cancelThread(store, thread, "Набор прав изменился.");
     return profile;
   });
 }
@@ -184,7 +257,9 @@ export function resolveExposure(store: Notes, raw: unknown) {
   return store.transaction(() => {
     const p = getProfile(store, profile);
     if (p.version !== expectedVersion || store.get(note)?.revision !== revision) throw conflict();
-    const removed = store.db.prepare("DELETE FROM agent_blocks WHERE profile=? AND note=?").run(profile, note);
+    const removed = store.db
+      .prepare("DELETE FROM agent_blocks WHERE profile=? AND note=?")
+      .run(profile, note);
     if (!removed.changes) throw conflict();
     if (!allow) {
       saveProfile(store, {
@@ -204,10 +279,21 @@ export function getThread(store: Notes, id: string): AgentThread {
   if (!row) throw new RequestError("Диалог недоступен.", 404);
   return JSON.parse(String(row.payload));
 }
+/** A CLI can reuse an owner's named note rules. The OAuth projection never
+ * grants a runtime, direct service/device access or internal instructions. */
+export function externalAccess(p: AgentProfile): AgentProfile {
+  if (p.once || p.channel === "support") throw denied();
+  return { ...p, channel: "mcp", runtime: null, devices: [], services: [], instructions: "", skills: [] };
+}
 export function threadAccess(store: Notes, thread: AgentThread) {
-  const p = activeProfile(store, thread.profile, thread.version, thread.id);
+  const grant = activeProfile(store, thread.profile, thread.version, thread.id);
+  const p = thread.channel === "mcp" ? externalAccess(grant) : grant;
   if (p.channel !== thread.channel || (p.runtime && p.runtime !== thread.runtime)) throw denied();
-  if (thread.source && p.rules.length && rights(p, scopeTree(store.db, p.id), thread.source.id).read === "deny")
+  if (
+    thread.source &&
+    p.rules.length &&
+    rights(p, scopeTree(store.db, p.id), thread.source.id).read === "deny"
+  )
     throw denied();
   if (thread.status === "stopped") throw denied();
   return p;
@@ -216,7 +302,7 @@ export function newThread(
   store: Notes,
   profile: AgentProfile,
   title: string,
-  fields: Pick<AgentThread, "runtime" | "source" | "device" | "preview">,
+  fields: Pick<AgentThread, "runtime" | "source" | "device" | "preview" | "develop">,
   status: AgentStatus = "queued",
   id = String(randomUUID()),
 ) {
@@ -272,7 +358,12 @@ export function addEvent(
   setStatus(store, thread, thread.status);
   return Number(row.lastInsertRowid);
 }
-export function events(store: Notes, id: string, before = Number.MAX_SAFE_INTEGER, limit = 120): AgentEvent[] {
+export function events(
+  store: Notes,
+  id: string,
+  before = Number.MAX_SAFE_INTEGER,
+  limit = 120,
+): AgentEvent[] {
   return store.db
     .prepare(
       "SELECT id,thread,time,payload,status FROM agent_events WHERE thread=? AND id<? ORDER BY id DESC LIMIT ?",

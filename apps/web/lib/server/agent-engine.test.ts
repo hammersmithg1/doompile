@@ -6,8 +6,9 @@ import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { POST } from "../../app/api/v2/agents/route";
-import { emptyProfile } from "../../../../packages/app/src/agents";
+import { accessPresets, emptyProfile } from "../../../../packages/app/src/agents";
 import { notes, parseNote } from "./notes";
+import { files } from "./files";
 import { testEnvironment } from "./test-accounts";
 import { events, expireWork, getThread, newThread, saveProfile, setStatus } from "./agent-store";
 import { pendingService, perform } from "./agent-commands";
@@ -27,14 +28,23 @@ async function fixture(t: TestContext) {
   let external = 0;
   let runs = 0;
   let behavior = "service";
+  const requests: { input: string; instructions: string; id: string; tools: { name: string }[] }[] = [];
   const server = createServer((socket) => {
     socket.on("error", () => {});
     const send = (data: unknown) => socket.write(JSON.stringify(data) + "\n");
     createInterface({ input: socket }).on("line", (line) => {
       const msg = JSON.parse(line);
       if (msg.method === "login")
-        send({ result: { code: "DEMO-123", url: "https://auth.openai.com/codex/device" } });
-      if (msg.method === "status")
+        send({
+          result:
+            msg.provider === "claude"
+              ? { url: "https://claude.ai/oauth/authorize?fixture=1" }
+              : { code: "DEMO-123", url: "https://auth.openai.com/codex/device" },
+        });
+      if (msg.method === "authorize") send({ result: true });
+      if (msg.method === "quota")
+        send({ result: { checkedAt: Date.now(), windows: [{ minutes: 300, used: 15 }] } });
+      if (["status", "attach"].includes(msg.method))
         send({ result: { status: "ready", services: [{ id: "mail", name: "Mail", tools: 3 }] } });
       if (msg.method === "forget") send({ result: true });
       if (msg.method === "service") {
@@ -43,12 +53,28 @@ async function fixture(t: TestContext) {
         send({ result: { value: { draft: 37 } } });
       }
       if (msg.method === "run") {
+        requests.push(msg);
         const input = JSON.parse(msg.input);
         runs++;
         assert.doesNotMatch(msg.input, /private context/);
+        if (msg.develop) {
+          send({
+            result: {
+              final: "Готово",
+              proposal: { revision: "a".repeat(40), patch: "--- a/fixture\n+++ b/fixture\n" },
+            },
+          });
+          return;
+        }
         if (behavior === "hold") return;
         if (input.continuation) {
           if (behavior === "service") assert.equal(input.continuation.result.draft, 37);
+          send({ result: { final: "Готово" } });
+        } else if (behavior === "first") {
+          assert.deepEqual(msg.tools, []);
+          assert.deepEqual(input.services, []);
+          assert.equal(input.device, undefined);
+          assert.equal(input.selection, undefined);
           send({ result: { final: "Готово" } });
         } else if (behavior === "preview") {
           assert.equal(input.preview, true);
@@ -89,7 +115,13 @@ async function fixture(t: TestContext) {
   t.after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await delay(20);
-    for (const key of ["DOOMPILE_AGENT_SOCKET", "DOOMPILE_ADMIN_EMAIL", "DOOMPILE_ADMIN_USER_ID"]) {
+    for (const key of [
+      "DOOMPILE_AGENT_SOCKET",
+      "DOOMPILE_AGENT_PRIMARY_SOCKET",
+      "DOOMPILE_AGENT_POOL_SOCKET",
+      "DOOMPILE_ADMIN_EMAIL",
+      "DOOMPILE_ADMIN_USER_ID",
+    ]) {
       if (old[key] === undefined) delete process.env[key];
       else process.env[key] = old[key];
     }
@@ -101,6 +133,7 @@ async function fixture(t: TestContext) {
         method: "POST",
         headers: {
           authorization: "Bearer " + who.token,
+          ...(action === "avatar" ? { "x-doompile-avatar": "1" } : {}),
           "content-type": "application/json",
           "x-doompile-user-id": who.user.id,
         },
@@ -121,11 +154,13 @@ async function fixture(t: TestContext) {
   };
   return {
     store,
+    user: account.user,
     call,
     env,
     runtime,
     until,
     profile: { ...emptyProfile("agent"), runtime },
+    requests,
     runCount: () => runs,
     external: () => external,
     mode: (s: string) => {
@@ -133,6 +168,327 @@ async function fixture(t: TestContext) {
     },
   };
 }
+
+test("the primary subscription is admin-only and different verified users get only their own container", async (t) => {
+  const { call, env, mode, requests, until } = await fixture(t);
+  mode("finish");
+  const other = env.account("another-owner");
+  process.env.DOOMPILE_AGENT_PRIMARY_SOCKET = process.env.DOOMPILE_AGENT_SOCKET;
+  process.env.DOOMPILE_AGENT_POOL_SOCKET = process.env.DOOMPILE_AGENT_SOCKET;
+  const request = { name: "Сервер", provider: "codex", target: "primary" };
+  const data = await call("snapshot", undefined, 200, other);
+  assert.equal(data.primary, false);
+  assert.equal(data.isolated, true);
+  await call("connect", request, 403, other);
+  const primary = await call("connect", request);
+  await call("connect", { ...request, name: "Сервер 2" }, 400);
+  assert.equal((await call("snapshot")).runtimes.at(-1).target, "primary");
+  assert.equal((await call("quota", primary.id)).windows[0].used, 15);
+  await call("quota", primary.id, 403, other);
+  const external = await call("connect", { ...request, target: "isolated", provider: "claude" }, 200, other);
+  assert.ok(external.url.startsWith("https://claude.ai/"));
+  await call("authorize", { id: external.id, code: "test-confirmation" }, 403);
+  await call("authorize", { id: external.id, code: "test-confirmation" }, 200, other);
+  await call("status", external.id, 200, other);
+  await call(
+    "send",
+    { text: "Новая панель", runtime: external.id, requestId: randomUUID(), support: true, develop: true },
+    403,
+    other,
+  );
+  await call(
+    "send",
+    { text: "Обычный чат", runtime: primary.id, requestId: randomUUID(), starter: true, develop: true },
+    403,
+  );
+  const task = await call("send", {
+    text: "Новая панель",
+    runtime: primary.id,
+    requestId: randomUUID(),
+    support: true,
+    develop: true,
+  });
+  const log = await until(task.id, "done");
+  assert.equal(log.at(-2)?.kind, "ticket");
+  assert.ok(log.at(-2)?.detail?.includes("--- a/"));
+  assert.equal(requests.at(-1)?.tools.length, 0);
+  assert.equal((await call("snapshot", undefined, 200, other)).runtimes.length, 1);
+  await call("disconnect", primary.id);
+  assert.equal((await call("status", external.id, 200, other)).status, "ready");
+});
+test("identity uses optimistic updates and applies to the same agent in tickets and tasks", async (t) => {
+  const { call, mode, requests, until, runtime } = await fixture(t);
+  mode("finish");
+  const identity = (await call("overview")).identity;
+  assert.equal(identity.name, "Void");
+  const saved = await call("identity", { ...identity, name: "Шторм", avatar: "🪐" });
+  assert.equal(saved.revision, 1);
+  assert.deepEqual((await call("snapshot")).identity, saved);
+  await call("identity", { ...identity, name: "Stale" }, 409);
+  await call("identity", { ...saved, avatar: "https://bad.example/pixel.png" }, 400);
+  await call("identity", { ...saved, avatar: "data:image/png;base64,dGVzdA==" }, 400);
+  await call("avatar", "data:image/png;base64,iVBORw0KGgo=", 400);
+  for (const support of [true, false]) {
+    const task = await call("send", {
+      support,
+      runtime,
+      text: "Проверь",
+      requestId: randomUUID(),
+      ...(!support ? { starter: true } : {}),
+    });
+    await until(task.id, "done");
+    assert.equal(JSON.parse(requests.at(-1)!.input).agent, "Шторм");
+  }
+});
+test("mentions verify ownership, revision and scope, and only the latest message attaches content", async (t) => {
+  const { call, env, mode, requests, until, profile, store, runtime, user } = await fixture(t);
+  mode("finish");
+  const id = randomUUID(),
+    other = randomUUID(),
+    stamp = new Date().toISOString();
+  for (const key of [id, other])
+    store.save(
+      parseNote(
+        {
+          id: key,
+          title: "Пример",
+          createdAt: stamp,
+          updatedAt: stamp,
+          content: {
+            type: "doc",
+            attrs: { editorVersion: 2, ...(key === other ? { person: true } : {}) },
+            content: [
+              { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: "Пример" }] },
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: key === id ? "строка заметки" : "описание человека" }],
+              },
+            ],
+          },
+        },
+        key,
+      ),
+      0,
+    );
+  const owner = files(user.id);
+  const outsider = files(env.account("elsewhere").user.id);
+  t.after(() => {
+    owner.close();
+    outsider.close();
+  });
+  const upload = async (drive: typeof owner, name: string) => {
+    const data = "файл для задачи";
+    const file = randomUUID();
+    await drive.upload(
+      file,
+      new Request(origin, {
+        method: "PUT",
+        headers: {
+          "X-Doompile-Filename": encodeURIComponent(name),
+          "content-type": "application/octet-stream",
+          "content-length": String(Buffer.byteLength(data)),
+        },
+        body: data,
+      }),
+    );
+    return { kind: "file", id: file };
+  };
+  const file = await upload(owner, "Бриф.md"),
+    binary = await upload(owner, "Договор.pdf"),
+    foreign = await upload(outsider, "Foreign.txt");
+  assert.equal((await call("files")).length, 2);
+  const note = { kind: "note", id, revision: 1 },
+    person = { kind: "person", id: other, revision: 1 };
+  const send = (references: unknown[], status = 200) =>
+    call("send", { text: "Прочитай", requestId: randomUUID(), starter: true, runtime, references }, status);
+  await send([foreign], 404);
+  await send([{ ...note, revision: 4 }], 409);
+  await send([{ ...note, label: "forged" }], 400);
+  await send([note, note], 400);
+  const thread = await send([note, person, file, binary]);
+  const log = await until(thread.id, "done");
+  assert.equal(log[0].references?.length, 4);
+  assert.doesNotMatch(JSON.stringify(log), /строка заметки|файл для задачи/);
+  const context = JSON.parse(requests.at(-1)!.input).references;
+  assert.match(context[0].text, /строка заметки/);
+  assert.match(context[1].text, /описание человека/);
+  assert.equal(context[2].text, "файл для задачи");
+  assert.equal(context[3].metadataOnly, true);
+  assert.equal(context[0].id, undefined);
+  await call("send", { text: "Ещё", requestId: randomUUID(), thread: thread.id });
+  await until(thread.id, "done");
+  assert.deepEqual(JSON.parse(requests.at(-1)!.input).references, []);
+  const locked = await call("profile", {
+    ...profile,
+    name: "Согласование",
+    rules: [{ root: id, tree: true, actions: { ...accessPresets.read.actions, read: "ask" } }],
+  });
+  const restricted = (target: unknown, status = 200) =>
+    call(
+      "send",
+      {
+        text: "Проверь",
+        requestId: randomUUID(),
+        runtime,
+        profile: locked.id,
+        version: locked.version,
+        references: [target],
+      },
+      status,
+    );
+  await restricted(person, 403);
+  const asked = await restricted(note);
+  await until(asked.id, "done");
+  assert.deepEqual(JSON.parse(requests.at(-1)!.input).references, [
+    { id, kind: "note", requiresApproval: true, tool: "fetch" },
+  ]);
+  await call("send", { text: "Заявка", support: true, requestId: randomUUID(), references: [note] }, 403);
+});
+
+test("two sets of rights on one subscription never pool folders, service tools or conversation history", async (t) => {
+  const { call, runtime, store, mode, profile, until, requests } = await fixture(t);
+  mode("finish");
+  const create = (title: string, parentId?: string) => {
+    const id = randomUUID(),
+      date = new Date().toISOString();
+    store.save(
+      parseNote(
+        {
+          id,
+          title,
+          createdAt: date,
+          updatedAt: date,
+          content: {
+            type: "doc",
+            attrs: { editorVersion: 2, ...(parentId ? { parentId } : {}) },
+            content: [{ type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: title }] }],
+          },
+        },
+        id,
+      ),
+      0,
+    );
+    return id;
+  };
+  const make = async (name: string, mail: boolean) => {
+    const folder = create(name);
+    const note = create("Запись " + name, folder);
+    const assistant = await call("profile", {
+      ...profile,
+      name,
+      instructions: "Инструкция " + name,
+      rules: [{ root: folder, tree: true, actions: accessPresets.read.actions }],
+      services: mail ? [{ name: "mail", mode: "ask" }] : [],
+    });
+    const thread = await call("send", {
+      profile: assistant.id,
+      version: assistant.version,
+      requestId: randomUUID(),
+      text: "Сообщение " + name,
+    });
+    await until(thread.id, "done");
+    return { folder, note, name, assistant, thread };
+  };
+  const work = await make("Проекты", true);
+  const diary = await make("Дневник", false);
+  for (const [own, other] of [
+    [work, diary],
+    [diary, work],
+  ]) {
+    const read = (id: string) => perform(store, own.thread.id, invocation("fetch", { id }), origin);
+    const result = perform(store, own.thread.id, invocation("search", { query: "Запись" }), origin);
+    assert.deepEqual(
+      (result.data as { results: { id: string }[] }).results.map((n) => n.id),
+      [own.note],
+    );
+    assert.ok(JSON.stringify(read(own.note).data).includes(own.name));
+    for (const id of [other.folder, other.note]) assert.throws(() => read(id), /недоступна/);
+    await call(
+      "send",
+      { thread: own.thread.id, profile: other.assistant.id, text: "Продолжи", requestId: randomUUID() },
+      403,
+    );
+    await call("send", { thread: own.thread.id, text: "Продолжи", requestId: randomUUID() });
+    await until(own.thread.id, "done");
+    const request = requests.at(-1)!;
+    assert.equal(request.id, runtime);
+    assert.ok(request.input.includes("Сообщение " + own.name));
+    assert.ok(request.instructions.includes("Инструкция " + own.name));
+    assert.ok(!JSON.stringify(request).includes(other.name));
+    assert.equal(
+      request.tools.some((tool) => tool.name === "service_call"),
+      own === work,
+    );
+  }
+  assert.throws(() =>
+    perform(store, diary.thread.id, invocation("service_tools", { service: "mail" }), origin),
+  );
+  await call("profile", { ...work.assistant, enabled: false });
+  assert.throws(() => perform(store, work.thread.id, invocation("fetch", { id: work.note }), origin));
+  assert.ok(perform(store, diary.thread.id, invocation("fetch", { id: diary.note }), origin).data);
+});
+
+test("first send provisions only a private account-bound assistant and keeps other grants separate", async (t) => {
+  const { call, env, runtime, profile, mode, runCount, until } = await fixture(t);
+  mode("first");
+  const mcp = await call("profile", { ...emptyProfile("mcp"), instructions: "private context" });
+  const disabled = await call("profile", { ...profile, enabled: false, instructions: "private context" });
+  const stale = await call("profile", {
+    ...profile,
+    expires: Date.now() - 1,
+    instructions: "private context",
+  });
+  const other = env.account("second");
+  const first = { text: "Проверь идею", requestId: randomUUID(), runtime, starter: true };
+  for (const extra of [
+    { runtime: undefined },
+    { version: 0 },
+    { profile: mcp.id },
+    { support: true },
+    { preview: true },
+    { thread: randomUUID() },
+    { device: randomUUID() },
+  ])
+    await call("send", { ...first, ...extra }, 403);
+  await call("send", first, 403, other);
+  const { id: pending } = await call("connect", "Рабочий");
+  await call("send", { ...first, runtime: pending }, 409);
+  assert.equal((await call("snapshot")).profiles.length, 3);
+  assert.equal(runCount(), 0);
+  const thread = await call("send", first);
+  assert.equal(thread.runtime, runtime);
+  assert.equal((await call("send", first)).id, thread.id);
+  await until(thread.id, "done");
+  const { profiles } = await call("snapshot");
+  assert.equal(profiles.length, 4);
+  for (const untouched of [mcp, disabled, stale])
+    assert.deepEqual(
+      profiles.find((p: typeof mcp) => p.id === untouched.id),
+      untouched,
+    );
+  assert.deepEqual(
+    profiles.find((p: typeof mcp) => p.id === thread.profile),
+    { ...profile, id: thread.profile, version: 1 },
+  );
+  await call("send", { ...first, requestId: randomUUID() }, 409);
+  assert.equal(runCount(), 1);
+  await call("status", pending);
+  const separate = await call("send", { ...first, requestId: randomUUID(), runtime: pending });
+  assert.notEqual(separate.profile, thread.profile);
+  assert.equal(separate.runtime, pending);
+  await until(separate.id, "done");
+  await call("send", { thread: thread.id, requestId: randomUUID(), text: "Продолжи" });
+  await until(thread.id, "done");
+  assert.equal(runCount(), 3);
+});
+
+test("a private draft cannot silently pick up permissions added on another device", async (t) => {
+  const { call, runtime, profile, runCount } = await fixture(t);
+  await call("profile", { ...profile, services: [{ name: "mail", mode: "allow" }] });
+  await call("send", { requestId: randomUUID(), text: "Проверь идею", starter: true, runtime }, 409);
+  assert.equal(runCount(), 0);
+  assert.equal((await call("snapshot")).profiles.length, 1);
+});
 
 test("an isolated account can pause, approve an exact call and deliver its result only once", async (t) => {
   const { call, env, profile, external, runCount, until } = await fixture(t);
@@ -350,7 +706,11 @@ test("separate ChatGPT connections keep their own queues and cannot be substitut
   const personal = await call("profile", profile);
   const other = await call("profile", { ...profile, name: "Рабочий", runtime: work });
   const start = (p: typeof personal, runtime: string, status = 200) =>
-    call("send", { profile: p.id, version: p.version, runtime, text: "Сводка", requestId: randomUUID() }, status);
+    call(
+      "send",
+      { profile: p.id, version: p.version, runtime, text: "Сводка", requestId: randomUUID() },
+      status,
+    );
   await start(personal, work, 403);
   mode("hold");
   const a = await start(personal, profile.runtime);

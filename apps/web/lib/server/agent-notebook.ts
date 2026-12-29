@@ -24,14 +24,14 @@ import {
 import { noteDocument } from "../../../../packages/editor/src/content";
 import { RequestError } from "./http";
 import { parseNote, type Notes, type Note } from "./notes";
-import { scopeTree, scopeNode, agents } from "./agent-access";
+import { scopeTree, scopeNode, agents, voidIdentity } from "./agent-access";
 import { versionKey } from "../../../../packages/app/src/merge";
 import { search } from "./agent-search";
 import { hash } from "./identity";
 import { bodyBlocks, projectActivity, projectNote, replaceQuote, stale } from "./agent-text";
 import { type Invocation, notebookTools } from "./agent-tools";
 
-export const denied = () => new RequestError("Действие недоступно для этого профиля.", 403);
+export const denied = () => new RequestError("Для этого действия нет доступа.", 403);
 const missing = () => new RequestError("Заметка недоступна.", 404);
 export function requireModes(...modes: Mode[]): Mode {
   if (modes.includes("deny")) throw denied();
@@ -82,6 +82,9 @@ function taskPatch(note: Note, item: string, status: string, deadline: string | 
 function withAttrs(note: Note, attrs: Record<string, unknown>) {
   return { ...note, content: { ...note.content, attrs: { ...note.content.attrs, ...attrs } } };
 }
+const authorName = (store: Notes, profile: AgentProfile) =>
+  profile.channel === "agent" ? voidIdentity(store).name : profile.name;
+
 export function commitEdit(store: Notes, profile: AgentProfile, change: Note): Change {
   const incoming = parseNote({ ...change, updatedAt: new Date().toISOString() }, change.id);
   if (Buffer.byteLength(JSON.stringify(incoming)) > 2 * 1024 * 1024)
@@ -93,7 +96,7 @@ export function commitEdit(store: Notes, profile: AgentProfile, change: Note): C
   if (saved.revision !== change.revision)
     store.db
       .prepare("INSERT INTO agent_edits VALUES(?,?,?,?,?)")
-      .run(change.id, saved.revision, profile.id, profile.name, hash(versionKey(saved)));
+      .run(change.id, saved.revision, profile.id, authorName(store, profile), hash(versionKey(saved)));
   return { note: change.id, before: change.revision, after: saved.revision };
 }
 export function planNotebook(
@@ -397,7 +400,7 @@ export function planNotebook(
         id: randomUUID(),
         at: new Date().toISOString(),
         author: "agent",
-        name: profile.name,
+        name: authorName(store, profile),
         kind,
         text: message,
       });
@@ -428,7 +431,7 @@ export function planNotebook(
           id: randomUUID(),
           at: new Date().toISOString(),
           author: "agent",
-          name: profile.name,
+          name: authorName(store, profile),
           kind: "status",
           from,
           to: status,

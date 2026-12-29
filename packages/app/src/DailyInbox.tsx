@@ -264,7 +264,6 @@ function DesktopDateButton({ date, expanded, toggle, colors, slim }: {
 }
 
 function DateHeader({
-  agentButton,
   expanded, setExpanded,
   date,
   active,
@@ -277,7 +276,6 @@ function DateHeader({
   typing = false,
   desktop = false,
 }: {
-  agentButton?: ReactNode;
   expanded: boolean;
   setExpanded: React.Dispatch<React.SetStateAction<boolean>>;
   date: string;
@@ -579,7 +577,6 @@ function DateHeader({
               </Text>
             </Pressable>
           )}
-          {!expanded && !composerButton && !typing && date.slice(0, 7) === center.slice(0, 7) && agentButton}
           {composerButton}
           {expanded && scheduleButton}
           <Pressable
@@ -1203,7 +1200,6 @@ function Day({
 
 type DailyInboxProps = {
   underlayHeader?: ReactNode;
-  agentButton?: ReactNode;
   delivery?: DeliveryContext;
   onRetry?: () => void;
   onDeleted: (id: string) => void;
@@ -2218,7 +2214,6 @@ export function DailyInbox(props: DailyInboxProps) {
       ),
       header: (
         <DateHeader
-          agentButton={props.agentButton}
           key={calendarRequest}
           expanded={calendarOpen}
           setExpanded={setCalendarOpen}
@@ -2414,7 +2409,6 @@ export function DailyInbox(props: DailyInboxProps) {
       session.taskDrafts,
       session.taskInputs,
       marked,
-      props.agentButton,
       compactCalendar,
       holdKeyboardDuringSwipe,
       bodyFocused,

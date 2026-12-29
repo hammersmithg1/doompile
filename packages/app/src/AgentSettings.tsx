@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Linking, NativeModules, Platform, Text, View } from "react-native";
 import { BranchAccess, DeviceAccess, ServiceAccess } from "./AgentAccess";
 import { Button, Field, Hint, Line, Section, s, usePalette } from "./AgentUI";
@@ -12,13 +12,18 @@ import {
 } from "./agents";
 import type { AgentControls } from "./agent-client";
 import type { NoteSummary } from "./types";
-import { commandKey } from "./Ui";
+import { commandKey, Pressable } from "./Ui";
+import { AgentAvatar, Quota } from "./AgentIdentity";
+import { choosePhoto } from "./PhotoViews";
+import { providerNames, type Provider } from "./agents";
 
 export type Manage =
   | { page: "settings" }
   | { page: "connect" }
   | { page: "global" }
   | { page: "mcp" }
+  | { page: "identity" }
+  | { page: "access" }
   | { page: "profile"; profile: AgentProfile };
 export type SettingsProps = {
   agents: AgentControls;
@@ -29,16 +34,39 @@ export type SettingsProps = {
   run: (work: () => Promise<void>) => void;
   refresh: () => Promise<void>;
   busy: boolean;
-  start: (id: string, preview?: boolean) => void;
+  login?: AgentLogin;
+  setLogin: (login?: AgentLogin) => void;
+  resume: boolean;
+  back: () => void;
+  saved: (profile: AgentProfile) => void;
+  start: (runtime?: string, preview?: boolean) => void;
 };
-export const profileKinds = { agent: "Помощник", support: "Поддержка", mcp: "Доступ по MCP" };
+export const profileKinds = {
+  agent: "Права и инструкции",
+  support: "Для обращений",
+  mcp: "Доступ к заметкам",
+};
+
+export function newAssistant(runtime?: string | null) {
+  return { ...emptyProfile("agent"), runtime: runtime || null };
+}
+export function accessSummary(p?: AgentProfile) {
+  const limits = [
+    p?.rules.some((r) => r.actions.read !== "deny") && "Заметки",
+    p?.services.some((s) => s.mode !== "deny") && "Сервисы",
+    p?.devices.some((d) => Object.values(d.actions).some((a) => a !== "deny")) && "Устройства",
+  ].filter(Boolean);
+  return limits.length ? limits.join(" · ") : "Только сообщения и вложения";
+}
 export const connectionState = (r: AgentRuntime) =>
   r.status === "ready"
     ? r.scanning
       ? "Ищу сервисы…"
       : r.limited
         ? "Подключён · сервисы недоступны"
-        : "Подключён · сервисов " + r.services.length
+        : r.services.length
+          ? "Сервисов · " + r.services.length
+          : "Подключён"
     : r.status === "login"
       ? "Ждёт входа"
       : "Нет связи";
@@ -63,99 +91,173 @@ function Copy({ text, label }: { text: string; label: string }) {
     />
   );
 }
-function Connection({ agents, data, run, refresh, busy }: SettingsProps) {
-  const [login, setLogin] = useState<AgentLogin>();
-  const [name, setName] = useState("");
-  const [remove, askRemove] = useState("");
-  const [pending, setPending] = useState("");
+function StartButton({
+  start,
+  resume,
+  busy,
+  runtime,
+}: Pick<SettingsProps, "start" | "busy" | "resume"> & { runtime?: string }) {
+  return (
+    <Button
+      primary
+      icon="square-pen"
+      label={resume ? "Вернуться в чат" : "Написать сообщение"}
+      testID="agent-start"
+      disabled={busy}
+      press={() => start(runtime)}
+    />
+  );
+}
+function IdentityEditor({ agents, run, refresh, busy, back, data }: SettingsProps) {
   const c = usePalette();
-  const poll = useRef(false);
-  const id = login?.id || pending || data.runtimes.find((r) => r.status === "login" || r.scanning)?.id;
-  useEffect(() => {
-    if (!id) return;
-    let active = true;
-    const timer = setInterval(async () => {
-      if (poll.current || busy) return;
-      poll.current = true;
-      try {
-        const account = await agents.send<AgentRuntime>("status", id);
-        if (!active) return;
-        if (account.status !== "login") setLogin(undefined);
-        if (!account.scanning && account.status !== "login") setPending("");
-        if (account.status !== "login") await refresh();
-      } catch {
-        /* The refresh button also reports connection failures. */
-      } finally {
-        poll.current = false;
-      }
-    }, 2500);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [id, busy, agents.send]);
+  const [value, set] = useState(data.identity ?? agents.identity);
+  const [picking, setPicking] = useState(false);
+  const change = (avatar: string) => set((prev) => ({ ...prev, avatar }));
+  const [custom, setCustom] = useState("");
   return (
     <>
-      <Section title="Отдельный вход для каждого аккаунта" plain>
-        <Hint>
-          Серверный Codex использует выбранный аккаунт ChatGPT. Доступные инструменты зависят от его настроек и
-          рабочего пространства. История чатов ChatGPT сюда не переносится.
-        </Hint>
-        {data.runtimes.map((r) => (
-          <Section key={r.id}>
-            <Line label={r.name} icon="user" detail={connectionState(r)} last />
-            <View style={s.inset}>
-              {r.volatile && <Hint alert>Вход сохранится до перезапуска сервера.</Hint>}
-              {!!r.services.length && <Hint>{r.services.map((service) => service.name).join(" · ")}</Hint>}
-              {remove === r.id ? (
-                <>
-                  <Hint alert>Активные поручения остановятся, а закреплённые профили отключатся.</Hint>
-                  <View style={s.wrap}>
-                    <Button label="Оставить" press={() => askRemove("")} />
-                    <Button
-                      danger
-                      label="Отключить аккаунт"
-                      disabled={busy}
-                      press={() =>
-                        run(async () => {
-                          await agents.send("disconnect", r.id);
-                          setLogin(undefined);
-                          setPending("");
-                          await refresh();
-                        })
-                      }
-                    />
-                  </View>
-                </>
-              ) : (
-                <View style={s.wrap}>
-                  <Button
-                    icon="refresh-cw"
-                    label="Обновить"
-                    disabled={busy}
-                    press={() =>
-                      run(async () => {
-                        await agents.send("refresh", r.id);
-                        setPending(r.id);
-                        await refresh();
-                      })
-                    }
-                  />
-                  <Button danger quiet label="Отключить" press={() => askRemove(r.id)} />
-                </View>
-              )}
-            </View>
-          </Section>
-        ))}
-        {!data.canConnect ? (
-          <Hint>Подключения Codex доступны владельцу настроенного сервера.</Hint>
-        ) : login ? (
-          <Section>
-            <View style={s.inset}>
-              <Hint emphasis>
-                Введи одноразовый код на странице OpenAI. При необходимости включи вход по коду устройства в
-                настройках безопасности ChatGPT.
-              </Hint>
+      <View style={{ alignItems: "center", paddingVertical: 12 }}>
+        <AgentAvatar size={100} identity={value} />
+      </View>
+      <Section plain title="Имя">
+        <Field
+          label="Имя агента"
+          testID="agent-name"
+          value={value.name}
+          maxLength={32}
+          onChangeText={(name) => set((prev) => ({ ...prev, name }))}
+        />
+      </Section>
+      <Section title="Аватар" plain>
+        <View style={s.wrap}>
+          {["", "👻", "🪐", "🦊", "🤖", "🦉"].map((item, i) => (
+            <Pressable
+              key={i}
+              testID={"agent-avatar-" + i}
+              accessibilityRole="button"
+              accessibilityLabel={item || "Аватар Void"}
+              accessibilityState={{ selected: item === value.avatar }}
+              onPress={() => {
+                change(item);
+                setCustom("");
+              }}
+              style={({ pressed }) => ({
+                width: 45,
+                height: 45,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: 24,
+                borderWidth: 1,
+                borderColor: item === value.avatar ? c.accent : c.line,
+                backgroundColor: item === value.avatar ? c.limeSoft : c.surface,
+                opacity: pressed ? 0.65 : 1,
+              })}
+            >
+              <AgentAvatar size={31} identity={{ ...value, avatar: item }} />
+            </Pressable>
+          ))}
+        </View>
+        <Button
+          icon="image-plus"
+          label={picking ? "Подготовка фото…" : "Выбрать фото"}
+          disabled={busy}
+          testID="agent-photo"
+          press={() =>
+            run(async () => {
+              const photo = await choosePhoto();
+              if (!photo) return;
+              setPicking(true);
+              try {
+                change(await agents.send<string>("avatar", photo));
+                setCustom("");
+              } finally {
+                setPicking(false);
+              }
+            })
+          }
+        />
+        <Field
+          label="Свой эмодзи"
+          maxLength={20}
+          placeholder="Или вставь эмодзи"
+          value={custom}
+          onChangeText={(v) => {
+            setCustom(v);
+            if (v && /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d\ufe0f]+$/u.test(v)) change(v);
+          }}
+        />
+      </Section>
+      <Button
+        label="Сохранить"
+        primary
+        testID="agent-save-identity"
+        disabled={!value.name.trim() || busy || (!!custom && custom !== value.avatar)}
+        press={() =>
+          run(async () => {
+            await agents.send("identity", value);
+            await refresh();
+            agents.wake();
+            back();
+          })
+        }
+      />
+      <Button
+        label="Вернуть Void"
+        quiet
+        press={() => {
+          set({ ...value, name: "Void", avatar: "" });
+          setCustom("");
+        }}
+      />
+    </>
+  );
+}
+function Connection(props: SettingsProps) {
+  const { agents, data, run, refresh, busy, login, setLogin } = props;
+  const c = usePalette();
+  const [provider, select] = useState<Provider>("codex");
+  const [isolated, isolate] = useState(false);
+  const [name, setName] = useState("");
+  const [code, setCode] = useState("");
+  const [adding, add] = useState(false);
+  const [remove, askRemove] = useState("");
+  const ready = data.runtimes.filter((r) => r.status === "ready");
+  const current = data.runtimes.find((r) => r.id === login?.id);
+  const waiting = !!login?.url && (!current || current.status === "login");
+  const primaryPossible =
+    data.primary && !data.runtimes.some((r) => r.target === "primary" && r.provider === provider);
+  const primary = primaryPossible && (!data.isolated || !isolated);
+  const label = providerNames[provider];
+  const nameBase = label + (primary ? " · сервер" : "");
+  const defaultName = () => {
+    let candidate = nameBase;
+    for (let i = 2; data.runtimes.some((r) => r.name === candidate); i++) candidate = nameBase + " " + i;
+    return candidate;
+  };
+  const connectionName = name.trim() || defaultName();
+  const duplicate = data.runtimes.some((r) => r.name.toLowerCase() === connectionName.toLowerCase());
+  const legacy = !data.primary && !data.isolated;
+  const disconnect = (id: string) =>
+    run(async () => {
+      await agents.send("disconnect", id);
+      if (login?.id === id) setLogin();
+      askRemove("");
+      await refresh();
+      agents.wake();
+    });
+  const start = (id: string) => {
+    agents.chooseSubscription(id);
+    props.start(id);
+  };
+  return (
+    <>
+      {!data.canConnect ? (
+        <Hint>Подключение CLI недоступно. Проверь вход в Doompile и настройки сервера.</Hint>
+      ) : waiting && login?.url ? (
+        <Section title={"Заверши вход · " + providerNames[login.provider ?? "codex"]} plain>
+          {!!login.code && (
+            <>
+              <Hint>Скопируй код, открой страницу OpenAI и введи его там. Затем вернись сюда.</Hint>
               <Text
                 selectable
                 testID="agent-device-code"
@@ -163,47 +265,227 @@ function Connection({ agents, data, run, refresh, busy }: SettingsProps) {
               >
                 {login.code}
               </Text>
-              <Hint>Используй только свой код. Никому его не отправляй.</Hint>
               <Copy text={login.code} label="Скопировать код" />
+            </>
+          )}
+          {login.provider === "claude" && (
+            <Hint>Авторизуйся в Claude и вставь сюда код подтверждения с открывшейся страницы.</Hint>
+          )}
+          <Button
+            primary
+            icon="arrow-up-right"
+            label={login.provider === "claude" ? "Войти в Claude" : "Войти через ChatGPT"}
+            press={() =>
+              run(async () => {
+                await Linking.openURL(login.url!);
+              })
+            }
+          />
+          {login.provider === "claude" && (
+            <>
+              <Field
+                label="Код подтверждения Claude"
+                testID="agent-claude-code"
+                autoCorrect={false}
+                autoCapitalize="none"
+                secureTextEntry
+                value={code}
+                placeholder="Код подтверждения"
+                maxLength={2048}
+                onChangeText={setCode}
+              />
               <Button
-                primary
-                icon="arrow-up-right"
-                label="Войти через ChatGPT"
+                label="Подтвердить"
+                testID="agent-authorize"
+                disabled={busy || !code.trim()}
                 press={() =>
                   run(async () => {
-                    await Linking.openURL(login.url);
+                    await agents.send("authorize", { id: login.id, code: code.trim() });
+                    setCode("");
+                    await refresh();
                   })
                 }
               />
-            </View>
-          </Section>
-        ) : (
-          <>
-            <Field
-              label="Название подключения"
-              placeholder="Например, Рабочий ChatGPT"
-              value={name}
-              onChangeText={setName}
-              maxLength={64}
-              testID="agent-account-name"
-            />
-            <Button
-              primary
-              icon="plus"
-              label="Подключить ChatGPT"
-              disabled={!name.trim() || busy}
-              testID="agent-connect"
-              press={() =>
-                run(async () => {
-                  setLogin(await agents.send<AgentLogin>("connect", name.trim()));
+            </>
+          )}
+          <Hint>Код используется только для входа в CLI. Не отправляй его в чат.</Hint>
+          <Button quiet label="Отменить вход" disabled={busy} press={() => disconnect(login.id)} />
+        </Section>
+      ) : adding || !data.runtimes.length ? (
+        <Section plain title="Выбери провайдера">
+          <View style={s.inline}>
+            {(["codex", "claude"] as const).map((item) => (
+              <Button
+                key={item}
+                grow
+                label={providerNames[item]}
+                selected={item === provider}
+                testID={"agent-provider-" + item}
+                disabled={item === "claude" && legacy}
+                press={() => {
+                  select(item);
                   setName("");
-                  await refresh();
-                })
-              }
-            />
-          </>
-        )}
-      </Section>
+                  isolate(false);
+                }}
+              />
+            ))}
+          </View>
+          {primaryPossible && data.isolated && (
+            <Section>
+              <Line
+                label="Основная сессия сервера"
+                detail="Уже выполнен вход в CLI. Доступны задачи на доработку."
+                selected={!!primary}
+                icon="monitor"
+                testID="agent-primary"
+                press={() => isolate(false)}
+              />
+              <Line
+                label="Отдельная подписка"
+                detail="Новый вход в изолированном контейнере"
+                selected={!primary}
+                icon="user"
+                testID="agent-isolated"
+                last
+                press={() => isolate(true)}
+              />
+            </Section>
+          )}
+          {!primaryPossible && (
+            <Hint>
+              Войди в {label} со своей подпиской. Для неё Doompile запустит CLI в отдельном контейнере на
+              сервере.
+            </Hint>
+          )}
+          <Field
+            label="Название подписки"
+            maxLength={64}
+            testID="agent-account-name"
+            value={name}
+            onChangeText={setName}
+            placeholder={defaultName()}
+          />
+          {duplicate && <Hint alert>Выбери другое название подписки.</Hint>}
+          <Button
+            primary
+            label={primary ? "Использовать сессию " + label : "Подключить " + label}
+            testID="agent-connect"
+            disabled={busy || duplicate || (!primary && !data.isolated && !legacy)}
+            press={() =>
+              run(async () => {
+                const next = await agents.send<AgentLogin>(
+                  "connect",
+                  legacy
+                    ? connectionName
+                    : { name: connectionName, provider, target: primary ? "primary" : "isolated" },
+                );
+                setLogin(next);
+                setCode("");
+                add(false);
+                setName("");
+                await refresh();
+                agents.wake();
+              })
+            }
+          />
+          {adding && <Button quiet label="Отменить" press={() => add(false)} />}
+        </Section>
+      ) : current?.status === "ready" ? (
+        <Section plain title={current.name + " подключён"}>
+          <Hint>
+            Можно написать первое сообщение. Для поиска по библиотеке выбери папки в разделе «Доступ».
+          </Hint>
+          <StartButton {...props} start={() => start(current.id)} runtime={current.id} />
+        </Section>
+      ) : null}
+      {!!data.runtimes.length &&
+        data.runtimes
+          .filter((r) => !waiting || r.id !== login?.id)
+          .map((r) => {
+            const preferred = r.id === agents.subscription?.id;
+            const subscription = agents.subscriptions.find((s) => s.id === r.id);
+            return (
+              <Section key={r.id}>
+                <Line
+                  label={r.name}
+                  icon={r.target === "primary" ? "monitor" : "user"}
+                  detail={[
+                    providerNames[r.provider ?? "codex"],
+                    r.target === "primary" ? "Сервер" : "Контейнер",
+                    connectionState(r),
+                  ].join(" · ")}
+                  selected={preferred}
+                  last
+                />
+                <View style={[s.inset, { paddingTop: 0 }]}>
+                  {r.status === "ready" && <Quota detail colors={c} quota={subscription?.quota ?? r.quota} />}
+                  {r.status === "ready" && r.provider === "claude" && !r.quota?.windows.length && (
+                    <Hint>Claude сообщает лимиты во время работы, когда они доступны.</Hint>
+                  )}
+                  {r.status === "login" && (
+                    <Hint>Вход не завершён. Если страница закрыта, отключи подписку и начни заново.</Hint>
+                  )}
+                  {r.status === "offline" && <Hint alert>Подключи подписку заново.</Hint>}
+                  {r.volatile && <Hint alert>Вход сохранится до перезапуска сервера.</Hint>}
+                  {!!r.services.length && (
+                    <Hint>{r.services.map((service) => service.name).join(" · ")}</Hint>
+                  )}
+                  {remove === r.id ? (
+                    <>
+                      <Hint alert>
+                        Активные задачи остановятся. Связанные наборы прав отключатся.
+                        {r.target === "primary" ? " Серверная сессия CLI останется активной." : ""}
+                      </Hint>
+                      <View style={s.wrap}>
+                        <Button label="Оставить" press={() => askRemove("")} />
+                        <Button
+                          danger
+                          label="Отключить подписку"
+                          disabled={busy}
+                          press={() => disconnect(r.id)}
+                        />
+                      </View>
+                    </>
+                  ) : (
+                    <View style={s.wrap}>
+                      {r.status === "ready" && (
+                        <Button icon="square-pen" label="Новый чат" press={() => start(r.id)} />
+                      )}
+                      {r.status !== "offline" && (
+                        <Button
+                          quiet
+                          icon="refresh-cw"
+                          label="Обновить"
+                          disabled={busy}
+                          press={() =>
+                            run(async () => {
+                              await agents.send("refresh", r.id);
+                              if (r.status === "ready") await agents.send("quota", r.id);
+                              await refresh();
+                            })
+                          }
+                        />
+                      )}
+                      <Button quiet danger label="Отключить" press={() => askRemove(r.id)} />
+                    </View>
+                  )}
+                </View>
+              </Section>
+            );
+          })}
+      {!!data.runtimes.length && !adding && !waiting && data.canConnect && (
+        <Button
+          icon="plus"
+          label={ready.length ? "Ещё одна подписка" : "Добавить провайдера"}
+          testID="agent-add-account"
+          press={() => {
+            setLogin();
+            add(true);
+            setName("");
+            setCode("");
+          }}
+        />
+      )}
     </>
   );
 }
@@ -222,7 +504,7 @@ function Instructions({
   const skills = profile.skills;
   const edit = (index: number, patch: Partial<(typeof skills)[number]>) =>
     change({ skills: skills.map((item, k) => (k === index ? { ...item, ...patch } : item)) });
-  const label = global ? "Общие инструкции" : "Инструкции профиля";
+  const label = global ? "Общие инструкции" : "Личные инструкции";
   return (
     <Section plain title={label}>
       <Field
@@ -239,7 +521,8 @@ function Instructions({
         onChangeText={(instructions) => change({ instructions })}
       />
       <Hint>
-        Сначала общие инструкции, затем профиль, включённые навыки и твоя задача. Изменить права через текст нельзя.
+        Сначала общие инструкции, затем личные, включённые навыки и твоя задача. Изменить права через текст
+        нельзя.
       </Hint>
       {!global &&
         skills.map((skill, i) => (
@@ -302,7 +585,8 @@ function Instructions({
       {history && (
         <>
           <Hint>
-            Выбери версию для восстановления текста. Права останутся прежними. Для применения нажми «Сохранить».
+            Выбери версию для восстановления текста. Права останутся прежними. Для применения нажми
+            «Сохранить».
           </Hint>
           {history.map((v) => (
             <Line
@@ -321,7 +605,7 @@ function Instructions({
   );
 }
 function Editor(props: SettingsProps) {
-  const { agents, data, notes, run, busy, state, refresh, open } = props;
+  const { agents, data, notes, run, busy, state, refresh, back } = props;
   const global = state.page === "global";
   const [profile, set] = useState<AgentProfile>(
     state.page === "profile"
@@ -331,16 +615,19 @@ function Editor(props: SettingsProps) {
   const change = (patch: Partial<AgentProfile>) => set((p) => ({ ...p, ...patch }));
   const account = data.runtimes.find((r) => r.id === profile.runtime);
   const [expiry, chooseExpiry] = useState("");
-  const back = () => open({ page: "settings" });
   const [review, setReview] = useState(false);
   const base = { profile, change };
   const save = () =>
     run(async () => {
-      if (global)
+      if (global) {
         await agents.send("instructions", { instructions: profile.instructions, version: profile.version });
-      else await agents.send("profile", profile);
-      await refresh();
-      back();
+        await refresh();
+        back();
+      } else {
+        const saved = await agents.send<AgentProfile>("profile", profile);
+        await refresh();
+        props.saved(saved);
+      }
     });
   const ends = profile.expires && new Date(profile.expires).toLocaleString("ru-RU");
   const expired = !!profile.expires && profile.expires <= Date.now();
@@ -348,11 +635,14 @@ function Editor(props: SettingsProps) {
     <>
       {!global && (
         <>
-          <Section title={profileKinds[profile.channel]} plain>
+          <Section title="Название набора прав" plain>
+            {profile.channel === "agent" && !profile.rules.length && (
+              <Hint>Без выбранных папок доступны только сообщения и их вложения.</Hint>
+            )}
             <Field
-              label="Имя профиля"
+              label="Название"
               testID="agent-profile-name"
-              placeholder="Имя профиля"
+              placeholder="Название"
               value={profile.name}
               onChangeText={(name) => change({ name })}
               maxLength={64}
@@ -365,7 +655,7 @@ function Editor(props: SettingsProps) {
           {profile.channel !== "mcp" && (
             <Section title="Подключение">
               <Line
-                label="Выбирать перед запуском"
+                label="Любая подписка"
                 selected={!profile.runtime}
                 press={() => change({ runtime: null, services: [] })}
                 last={!data.runtimes.length}
@@ -386,8 +676,8 @@ function Editor(props: SettingsProps) {
           )}
           {profile.channel === "support" ? (
             <Hint>
-              Поддержка получает только жалобу и приложенную диагностику. Доступ к заметкам, устройствам и другим
-              сервисам закрыт.
+              Для разбора доступны только жалоба и приложенную диагностику. Доступ к заметкам, устройствам и
+              другим сервисам закрыт.
             </Hint>
           ) : (
             <BranchAccess
@@ -438,13 +728,15 @@ function Editor(props: SettingsProps) {
       {profile.channel !== "mcp" && <Instructions {...base} global={global} agents={agents} run={run} />}
       {!global && !!profile.id && (
         <Hint>
-          Изменения остановят незавершённые поручения профиля.
-          {profile.channel === "mcp" ? " Для MCP потребуется новый вход." : ""}
+          {profile.channel === "mcp"
+            ? "После изменения прав подключи внешний клиент заново."
+            : "Изменения остановят активные задачи с этим набором прав. Внешним клиентам потребуется новый вход."}
         </Hint>
       )}
       {review && (
         <Hint emphasis>
-          Разрешён доступ ко всей библиотеке в пределах выбранных правил. Проверь исключения и доступ к Daily Inbox.
+          Разрешён доступ ко всей библиотеке в пределах выбранных правил. Проверь исключения и доступ к Daily
+          Inbox.
         </Hint>
       )}
       <View style={s.inline}>
@@ -473,12 +765,113 @@ export function AgentSettings(props: SettingsProps) {
   const url = agents.origin + "/mcp";
   const [clearKeys, confirm] = useState(false);
   const [revoke, askRevoke] = useState("");
-  const create = (channel: AgentProfile["channel"]) => open({ page: "profile", profile: emptyProfile(channel) });
+  const ready = data.runtimes.filter((r) => r.status === "ready");
+  const assistants = data.profiles.filter((p) => p.channel === "agent");
+  const grants = data.profiles.filter((p) => p.channel === "mcp");
+  const reports = data.profiles.filter((p) => p.channel === "support");
+  const edit = (profile: AgentProfile) => open({ page: "profile", profile });
+  const rows = (items: AgentProfile[]) =>
+    items.map((p, index) => {
+      const status = !p.enabled
+        ? "Отключён"
+        : p.expires && p.expires <= Date.now()
+          ? "Срок истёк"
+          : p.once && data.usedProfiles?.includes(p.id)
+            ? "Уже использован"
+            : p.once
+              ? "На одно поручение"
+              : "";
+      const detail =
+        p.channel === "mcp"
+          ? p.rules.some((r) => r.actions.read !== "deny")
+            ? "Правил доступа · " + p.rules.length
+            : "Заметки не выбраны"
+          : p.channel === "support"
+            ? "Разбор обращения"
+            : accessSummary(p);
+      const account = data.runtimes.find((r) => r.id === p.runtime);
+      return (
+        <Line
+          key={p.id}
+          label={p.name}
+          detail={[status, account?.name, detail].filter(Boolean).join(" · ")}
+          icon={p.channel === "mcp" ? "globe2" : p.channel === "support" ? "circle-alert" : "lock-keyhole"}
+          press={() => edit(p)}
+          testID={"agent-profile-" + p.id}
+          last={index === items.length - 1}
+        />
+      );
+    });
   if (state.page === "profile" || state.page === "global") return <Editor {...props} />;
   if (state.page === "connect") return <Connection {...props} />;
+  if (state.page === "identity") return <IdentityEditor {...props} />;
+  if (state.page === "access")
+    return (
+      <>
+        <Hint>
+          Выбери папки, действия, устройства и сервисы. В чате действует один набор прав. Можно настроить
+          отдельные наборы для работы и личных задач.
+        </Hint>
+        {!!assistants.length && <Section title="В Doompile">{rows(assistants)}</Section>}
+        <Button
+          label={assistants.length ? "Добавить набор прав" : "Выбрать папки и действия"}
+          icon="plus"
+          primary={!assistants.length}
+          testID="agent-new-profile"
+          press={() => edit(newAssistant(agents.subscription?.id))}
+        />
+        {!!grants.length && <Section title="Только для внешних клиентов">{rows(grants)}</Section>}
+        {!!reports.filter((p) => p.instructions || p.runtime || p.skills.length).length && (
+          <Section title="Инструкции для обращений">
+            {rows(reports.filter((p) => p.instructions || p.runtime || p.skills.length))}
+          </Section>
+        )}
+      </>
+    );
   if (state.page === "mcp")
     return (
       <>
+        <Section plain title="Другие клиенты">
+          <Hint>
+            Встроенный {agents.identity.name} уже подключён к Doompile. Для доступа к заметкам из другого
+            клиента запусти команду на его компьютере и подтверди вход.
+          </Hint>
+          <Hint>
+            При входе выбери один сохранённый набор прав. Внешнему клиенту будут доступны только действия с
+            заметками.
+          </Hint>
+          <Hint>Если Codex только добавил сервер, выполни codex mcp login doompile.</Hint>
+          <Button
+            label="Выбрать папки"
+            icon="folder"
+            testID="agent-new-mcp"
+            press={() => edit(emptyProfile("mcp"))}
+          />
+        </Section>
+        {!!grants.length && <Section title="Отдельные права для внешних клиентов">{rows(grants)}</Section>}
+        {(
+          [
+            ["Codex", "codex mcp add doompile --url " + url],
+            [
+              "Claude Code",
+              "claude mcp add --transport http --scope user doompile " +
+                url +
+                " && claude mcp login doompile",
+            ],
+          ] as const
+        ).map(([name, cmd]) => (
+          <Section key={name}>
+            <View style={s.inset}>
+              <Hint emphasis>{name}</Hint>
+              <Hint selectable>{cmd}</Hint>
+              <Copy label={"Скопировать для " + name} text={cmd} />
+            </View>
+          </Section>
+        ))}
+        <Section plain title="Адрес MCP">
+          <Hint selectable>{url}</Hint>
+          <Copy label="Скопировать адрес" text={url} />
+        </Section>
         {!!data.connections.length && (
           <Section plain title="Активные подключения">
             {data.connections.map((grant) => (
@@ -494,7 +887,9 @@ export function AgentSettings(props: SettingsProps) {
                 <View style={s.inset}>
                   {revoke === grant.id ? (
                     <>
-                      <Hint alert>Запросы этого подключения остановятся. Для нового доступа потребуется вход.</Hint>
+                      <Hint alert>
+                        Запросы этого подключения остановятся. Для нового доступа потребуется вход.
+                      </Hint>
                       <View style={s.wrap}>
                         <Button label="Оставить" press={() => askRevoke("")} />
                         <Button
@@ -520,30 +915,81 @@ export function AgentSettings(props: SettingsProps) {
             ))}
           </Section>
         )}
-        <Section plain title="Подключить Doompile к ChatGPT">
-          <Hint>1. Создай профиль MCP и выбери заметки и действия, доступные этому подключению.</Hint>
-          <Button label="Создать профиль MCP" icon="plus" testID="agent-new-mcp" press={() => create("mcp")} />
-          <Hint>2. На сайте ChatGPT открой плагины. Нажми «+», добавь свой MCP-сервер и выбери OAuth.</Hint>
-          <Hint selectable emphasis>
-            {url}
-          </Hint>
-          <Copy label="Скопировать адрес" text={url} />
-          <Hint>
-            3. Войди в Doompile и подтверди профиль. Запросы появятся в списке диалогов. Доступность записи зависит
-            от режима ChatGPT.
-          </Hint>
-          <Hint>
-            Через MCP доступны заметки. Настройки приложения, устройства и другие подключения остаются закрыты.
-          </Hint>
-        </Section>
       </>
     );
-  const counts = data.runtimes.filter((r) => r.status === "ready").length;
-  const canTry = data.profiles.some(
-    (p) => p.channel === "agent" && p.enabled && !p.once && (!p.expires || p.expires > Date.now()),
+  const canTry = ready.some((r) =>
+    assistants.some(
+      (p) =>
+        (!p.runtime || p.runtime === r.id) && p.enabled && !p.once && (!p.expires || p.expires > Date.now()),
+    ),
   );
+  const waiting = data.runtimes.some((r) => r.status === "login");
+  const current = data.identity ?? agents.identity;
   return (
     <>
+      <Section>
+        <Line
+          label={current.name}
+          detail="Имя и аватар"
+          aside={<AgentAvatar identity={current} size={48} />}
+          press={() => open({ page: "identity" })}
+          testID="agent-identity"
+          last
+        />
+      </Section>
+      <Section>
+        <Line
+          label="Провайдеры"
+          icon="monitor"
+          testID="agent-accounts"
+          detail={
+            waiting
+              ? "Заверши вход"
+              : ready.map((r) => r.name).join(" · ") || "Подключить Codex или Claude Code"
+          }
+          press={() => open({ page: "connect" })}
+        />
+        <Line
+          label="Доступ"
+          icon="lock-keyhole"
+          detail={
+            assistants.length ? assistants.map((p) => p.name).join(" · ") : "Папки, устройства и сервисы"
+          }
+          testID="agent-access"
+          press={() => open({ page: "access" })}
+        />
+        <Line
+          label="Инструкции"
+          icon="list-checks"
+          detail="Как отвечать и выполнять задачи"
+          testID="agent-global"
+          press={() => open({ page: "global" })}
+          last={!canTry}
+        />
+        {canTry && (
+          <Line
+            label="Проверить инструкции"
+            icon="play"
+            testID="agent-try"
+            press={() => start("", true)}
+            last
+          />
+        )}
+      </Section>
+      <Section>
+        <Line
+          label="Другие клиенты"
+          icon="globe2"
+          detail={
+            data.connections.length
+              ? "Подключений · " + data.connections.length
+              : "Доступ из Codex и Claude Code"
+          }
+          testID="agent-mcp"
+          press={() => open({ page: "mcp" })}
+          last
+        />
+      </Section>
       {!!data.exposures.length && (
         <Section title="Изменился доступ после перемещения" plain>
           <Hint>До твоего решения доступ к перемещённой заметке закрыт.</Hint>
@@ -579,79 +1025,6 @@ export function AgentSettings(props: SettingsProps) {
           ))}
         </Section>
       )}
-      <Section title="Подключения">
-        <Line
-          label="Аккаунты ChatGPT"
-          detail={counts ? "Подключено аккаунтов · " + counts : "Войти для работы через Codex"}
-          testID="agent-accounts"
-          icon="user"
-          press={() => open({ page: "connect" })}
-        />
-        <Line
-          label="Doompile в ChatGPT"
-          detail="Адрес MCP и доступ к заметкам"
-          icon="globe2"
-          press={() => open({ page: "mcp" })}
-          last
-          testID="agent-mcp"
-        />
-      </Section>
-      <Section title="Профили и права" plain>
-        {!!data.profiles.length && (
-          <Section>
-            {data.profiles.map((profile, i) => {
-              const expired = profile.expires !== null && profile.expires <= Date.now();
-              const account = data.runtimes.find((r) => r.id === profile.runtime);
-              const info = [
-                profileKinds[profile.channel],
-                account?.name,
-                profile.enabled ? (expired ? "Истёк" : profile.once ? "Одно поручение" : "") : "Отключён",
-              ]
-                .filter(Boolean)
-                .join(" · ");
-              return (
-                <Line
-                  key={profile.id}
-                  label={profile.name}
-                  detail={info}
-                  last={i === data.profiles.length - 1}
-                  icon={
-                    profile.channel === "mcp" ? "globe2" : profile.channel === "support" ? "circle-alert" : "users"
-                  }
-                  press={() => open({ page: "profile", profile })}
-                  testID={"agent-profile-" + profile.id}
-                />
-              );
-            })}
-          </Section>
-        )}
-        <View style={s.wrap}>
-          <Button label="Помощник" icon="plus" testID="agent-new-profile" press={() => create("agent")} />
-          <Button label="Профиль MCP" icon="plus" testID="agent-add-mcp" press={() => create("mcp")} />
-          <Button label="Поддержка" icon="plus" press={() => create("support")} />
-        </View>
-        <Hint>У каждого профиля свои права. Новые профили не видят библиотеку, пока ты не выберешь ветки.</Hint>
-      </Section>
-      <Section title="Поведение">
-        <Line
-          label="Общие инструкции"
-          detail="Действуют для всех встроенных агентов"
-          icon="file-text"
-          testID="agent-global"
-          press={() => open({ page: "global" })}
-          last={!canTry}
-        />
-        {canTry && (
-          <Line
-            label="Проверить инструкции"
-            detail="На примере, без доступа к данным и командам"
-            icon="check"
-            testID="agent-try"
-            press={() => start("", true)}
-            last
-          />
-        )}
-      </Section>
       {(!!Object.keys(agents.shortcuts).length || !!agents.previousShortcuts) && (
         <Section title="Горячие клавиши этого устройства" plain>
           {Object.entries(agents.shortcuts).map(([k, v]) => (
@@ -679,7 +1052,10 @@ export function AgentSettings(props: SettingsProps) {
               disabled={props.busy}
               press={() =>
                 run(async () => {
-                  if (!agents.previousShortcuts || !(await agents.updateShortcuts(agents.previousShortcuts, true)))
+                  if (
+                    !agents.previousShortcuts ||
+                    !(await agents.updateShortcuts(agents.previousShortcuts, true))
+                  )
                     throw Error("Не удалось вернуть сочетания клавиш.");
                   confirm(false);
                 })
@@ -702,9 +1078,6 @@ export function AgentSettings(props: SettingsProps) {
             />
           )}
         </Section>
-      )}
-      {data.profiles.some((p) => p.channel === "agent" && p.enabled) && (
-        <Button primary label="Начать диалог" press={() => start("")} />
       )}
     </>
   );

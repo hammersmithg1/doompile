@@ -1,0 +1,27 @@
+[Unit]
+Description=Doompile private CLI workers (%i)
+After=docker.service doompile-agent-vault@%i.service
+Requires=docker.service doompile-agent-vault@%i.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /usr/local/lib/doompile/agent/pool.py %i
+Restart=on-failure
+RuntimeDirectory=doompile-pool-%i doompile-workers-%i
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

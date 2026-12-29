@@ -10,7 +10,7 @@ import {
   type ViewProps,
   type ViewStyle,
 } from "react-native";
-import { AgentButton } from "./AgentPanel";
+import { AgentButton, LimitMeter } from "./AgentIdentity";
 import { desktopCanvas, type AppColors } from "./theme";
 import type { NoteSummary } from "./types";
 import { tabLayout, type AppPage, type OpenDocumentTab } from "./navigation";
@@ -491,6 +491,7 @@ export function DesktopShell({
         </View>
       )}
       <View style={[styles.sections, !shown && { paddingHorizontal: 5 }]}>
+        {agents && <AgentButton compact={!shown} control={agents} colors={colors} />}
         {sections.map(([key, text, icon]) => (
           <Destination key={key} page={key} label={text} icon={icon} colors={colors} select={selectPage}
             current={!searchOpen && !selectedNoteId && activePage === key} rail={!shown} />
@@ -510,7 +511,7 @@ export function DesktopShell({
         />
       ) : <View style={{ flex: 1 }} />}
       <View style={[styles.sidebarFooter, { borderTopColor: colors.line }, !shown && { paddingHorizontal: 5 }]}>
-        {agents && <AgentButton compact={!shown} control={agents} colors={colors} />}
+        {agents && <LimitMeter compact={!shown} control={agents} colors={colors} />}
         <Destination page="profile" label="Настройки" icon="settings" colors={colors} select={selectPage}
           current={!searchOpen && !selectedNoteId && activePage === "profile"} rail={!shown} />
         {shown && footerStatus && <View pointerEvents="none" style={styles.footerStatus}>{footerStatus}</View>}

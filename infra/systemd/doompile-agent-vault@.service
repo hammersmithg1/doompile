@@ -1,5 +1,5 @@
 [Unit]
-Description=Doompile Codex session store (%i)
+Description=Doompile CLI session store (%i)
 After=tailscaled.service network-online.target
 
 [Service]

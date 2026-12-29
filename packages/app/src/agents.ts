@@ -67,7 +67,7 @@ export function emptyProfile(channel: AgentProfile["channel"]): AgentProfile {
   return {
     id: "",
     version: 0,
-    name: channel === "mcp" ? "ChatGPT" : channel === "support" ? "Поддержка" : "Помощник",
+    name: channel === "mcp" ? "Внешний доступ" : channel === "support" ? "Обращения" : "Личный",
     channel,
     enabled: true,
     expires: null,
@@ -80,6 +80,24 @@ export function emptyProfile(channel: AgentProfile["channel"]): AgentProfile {
     services: [],
     runtime: null,
   };
+}
+/** Only this account's active assistants can take a new assignment. An unbound
+ * assistant can be used with any account, but cannot hold service grants. */
+export function availableProfiles(
+  profiles: AgentProfile[],
+  used: string[] | undefined,
+  channel: "agent" | "support",
+  runtime: string | null,
+) {
+  const now = Date.now();
+  return profiles.filter(
+    (p) =>
+      p.channel === channel &&
+      p.enabled &&
+      (p.expires === null || p.expires > now) &&
+      (!p.once || !used?.includes(p.id)) &&
+      (!p.runtime || p.runtime === runtime),
+  );
 }
 export type ScopeNode = {
   id: string;
@@ -138,10 +156,34 @@ export function rights(profile: AgentProfile, nodes: ReadonlyMap<string, ScopeNo
 export function widened(before: Actions, after: Actions) {
   return (Object.keys(noteActions) as NoteAction[]).some((a) => level[after[a]] > level[before[a]]);
 }
+export type AgentReference = {
+  kind: "note" | "person" | "file";
+  id: string;
+  label: string;
+  revision?: number;
+  mode?: "ask" | "text" | "metadata";
+};
+export const maxReferences = 8;
+export function isTextAttachment(name: string) {
+  return /\.(txt|md|mdx|markdown|csv|tsv|srt|vtt|log|json|jsonl|xml|yaml|yml|html?|css|js|ts|jsx|tsx|py|swift|sql|toml)$/i.test(
+    name,
+  );
+}
 export type Anchor = { id: string; revision: number; text: string; from?: number; to?: number };
 export type AgentService = { id: string; name: string; tools: number };
+export type Provider = "codex" | "claude";
+export const providerNames = { codex: "Codex", claude: "Claude Code" };
+export type AgentQuota = {
+  checkedAt: number;
+  windows: { used: number; minutes: number; resetsAt?: number }[];
+};
+export type VoidIdentity = { name: string; avatar: string; revision: number };
+export const defaultIdentity: VoidIdentity = { name: "Void", avatar: "", revision: 0 };
 export type AgentRuntime = {
   id: string;
+  provider?: Provider;
+  target?: "primary" | "isolated";
+  quota?: AgentQuota;
   name: string;
   status: "ready" | "offline" | "login";
   services: AgentService[];
@@ -149,9 +191,19 @@ export type AgentRuntime = {
   limited?: boolean;
   volatile?: boolean;
 };
-export type AgentLogin = { id: string; url: string; code: string };
+export type AgentLogin = { id: string; url?: string; code?: string; provider?: Provider };
+export type AgentOverview = {
+  identity: VoidIdentity;
+  subscriptions: Pick<AgentRuntime, "name" | "id" | "target" | "provider" | "quota">[];
+};
 export type McpConnection = { id: string; profile: string; client: string; until: number };
-export type AgentDevice = { id: string; name: string; seen: number; actions: DeviceAction[]; platform?: string };
+export type AgentDevice = {
+  id: string;
+  name: string;
+  seen: number;
+  actions: DeviceAction[];
+  platform?: string;
+};
 export type AgentStatus = "queued" | "running" | "waiting" | "device" | "done" | "failed" | "stopped";
 export const statusLabel: Record<AgentStatus, string> = {
   queued: "В очереди",
@@ -162,7 +214,8 @@ export const statusLabel: Record<AgentStatus, string> = {
   failed: "Ошибка",
   stopped: "Остановлен",
 };
-export const inProgress = (status: AgentStatus) => ["queued", "running", "waiting", "device"].includes(status);
+export const inProgress = (status: AgentStatus) =>
+  ["queued", "running", "waiting", "device"].includes(status);
 export type ThreadFilter = { filter: "all" | "active" | "waiting"; query: string };
 export type AgentThread = {
   id: string;
@@ -177,6 +230,7 @@ export type AgentThread = {
   source?: Anchor;
   channel: AgentProfile["channel"];
   preview?: boolean;
+  develop?: boolean;
   ticket?: number;
   device?: string;
   unread?: boolean;
@@ -196,6 +250,7 @@ export type AgentEvent = {
   undo?: boolean;
   approval?: number;
   recipients?: string[];
+  references?: AgentReference[];
 };
 export type DeviceCommand = {
   id: number;
@@ -209,6 +264,9 @@ export type DeviceCommand = {
 };
 export type Exposure = { profile: string; note: string; revision: number; name: string };
 export type AgentSnapshot = {
+  identity?: VoidIdentity;
+  primary?: boolean;
+  isolated?: boolean;
   profiles: AgentProfile[];
   usedProfiles?: string[];
   threads: AgentThread[];

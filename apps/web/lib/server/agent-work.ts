@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  availableProfiles,
   diagnosticEvents,
   emptyProfile,
   inProgress,
@@ -8,9 +9,11 @@ import {
   type Ticket,
 } from "../../../../packages/app/src/agents";
 import { agents } from "./agent-access";
+import { describeReferences, references } from "./agent-references";
+import type { User } from "./identity";
 import { deviceList } from "./agent-commands";
 import { denied } from "./agent-notebook";
-import { runtimeById } from "./agent-runtime";
+import { runtimeById, authorizedRuntime } from "./agent-runtime";
 import {
   activeThreads,
   addEvent,
@@ -21,6 +24,7 @@ import {
   saveProfile,
   setStatus,
   threadAccess,
+  usedProfiles,
 } from "./agent-store";
 import { uuidSchema } from "./agent-tools";
 import { RequestError } from "./http";
@@ -53,14 +57,19 @@ const message = z.strictObject({
   version: integer.optional(),
   device: uuidSchema.optional(),
   source: anchor.optional(),
+  references: references.optional(),
+  develop: z.literal(true).optional(),
   diagnostic: diagnostic.optional(),
   support: z.boolean().optional(),
+  starter: z.literal(true).optional(),
   preview: z.boolean().optional(),
   runtime: uuidSchema.optional(),
 });
 export function tickets(store: Notes, selected?: number): Ticket[] {
   return store.db
-    .prepare("SELECT id,title,status,thread,release FROM agent_tickets ORDER BY (id=?) DESC,id DESC LIMIT 100")
+    .prepare(
+      "SELECT id,title,status,thread,release FROM agent_tickets ORDER BY (id=?) DESC,id DESC LIMIT 100",
+    )
     .all(selected ?? null) as unknown as Ticket[];
 }
 function supportTicket(store: Notes, thread: AgentThread, text: string, info?: Diagnostic) {
@@ -69,7 +78,9 @@ function supportTicket(store: Notes, thread: AgentThread, text: string, info?: D
     JSON.stringify([text.trim().replace(/\s+/g, " ").toLowerCase(), info?.platform, info?.version]),
   );
   const duplicate = store.db
-    .prepare("SELECT id FROM agent_tickets WHERE fingerprint=? AND status <> 'released' ORDER BY id DESC LIMIT 1")
+    .prepare(
+      "SELECT id FROM agent_tickets WHERE fingerprint=? AND status <> 'released' ORDER BY id DESC LIMIT 1",
+    )
     .get(fingerprint);
   const ticket =
     duplicate?.id ??
@@ -86,7 +97,7 @@ function supportTicket(store: Notes, thread: AgentThread, text: string, info?: D
 
 /** An explicit owner message starts a turn. Captures contain only the selected
  * span. Whole-page access continues to require the profile's notebook rules. */
-export function submit(store: Notes, raw: unknown, canRun: boolean) {
+export function submit(store: Notes, raw: unknown, canRun: boolean, user?: User) {
   const data = checked(message, raw);
   return store.transaction(() => {
     const retry = store.db.prepare("SELECT thread FROM agent_turns WHERE id=?").get(data.requestId);
@@ -94,7 +105,23 @@ export function submit(store: Notes, raw: unknown, canRun: boolean) {
     if (activeThreads(store).length >= 24)
       throw new RequestError("Заверши активные задачи перед запуском новой.", 429);
     if (data.device && !deviceList(store).some((d) => d.id === data.device)) throw denied();
-    if (data.thread && (data.source || data.profile || data.runtime || data.device || data.preview))
+    if (
+      data.thread &&
+      (data.develop || data.source || data.profile || data.runtime || data.device || data.preview)
+    )
+      throw denied();
+    if (
+      data.starter &&
+      (!canRun ||
+        !data.runtime ||
+        data.thread ||
+        data.profile ||
+        data.version !== undefined ||
+        data.support ||
+        data.preview ||
+        data.device ||
+        data.diagnostic)
+    )
       throw denied();
     let thread: AgentThread;
     if (data.thread) {
@@ -104,19 +131,33 @@ export function submit(store: Notes, raw: unknown, canRun: boolean) {
       setStatus(store, thread, "queued");
     } else {
       const autoSupport = data.support && !data.profile;
-      const p = autoSupport
-        ? (agents(store.db).find(
-            (p) =>
-              p.channel === "support" &&
-              p.enabled &&
-              !p.once &&
-              !p.runtime &&
-              (!p.expires || p.expires > Date.now()),
-          ) ?? saveProfile(store, emptyProfile("support")))
-        : getProfile(store, data.profile ?? "");
-      if ((!autoSupport && p.version !== data.version) || p.channel === "mcp") throw denied();
+      // Only an explicit first send may create an assistant. Never adopt grants
+      // saved by another client while this user was writing a private draft.
+      if (
+        data.starter &&
+        availableProfiles(agents(store.db), usedProfiles(store), "agent", data.runtime!).length
+      )
+        throw new RequestError("Доступ изменился. Проверь настройки перед отправкой.", 409);
+      const p = data.starter
+        ? saveProfile(store, { ...emptyProfile("agent"), runtime: data.runtime })
+        : autoSupport
+          ? (agents(store.db).find(
+              (p) =>
+                p.channel === "support" &&
+                p.enabled &&
+                !p.once &&
+                !p.runtime &&
+                (!p.expires || p.expires > Date.now()),
+            ) ?? saveProfile(store, emptyProfile("support")))
+          : getProfile(store, data.profile ?? "");
+      if ((!autoSupport && !data.starter && p.version !== data.version) || p.channel === "mcp")
+        throw denied();
+      if (data.develop && (!data.support || !user)) throw denied();
       if (data.preview && (p.channel !== "agent" || p.once || data.source || data.device)) throw denied();
-      if ((p.channel === "support" && (data.source || data.device)) || (p.channel !== "support" && data.support))
+      if (
+        (p.channel === "support" && (data.source || data.device)) ||
+        (p.channel !== "support" && data.support)
+      )
         throw denied();
       const runtime = p.runtime ?? data.runtime ?? null;
       if ((data.runtime && data.runtime !== runtime) || (p.services.length && !p.runtime)) throw denied();
@@ -138,13 +179,28 @@ export function submit(store: Notes, raw: unknown, canRun: boolean) {
         device: data.device,
         source: data.source,
         preview: data.preview,
+        develop: data.develop,
       });
+      if (data.source) threadAccess(store, thread);
     }
+    if (thread.runtime && user) authorizedRuntime(user, runtimeById(store, thread.runtime));
+    if (
+      thread.develop &&
+      (!user ||
+        !thread.runtime ||
+        runtimeById(store, thread.runtime).target !== "primary" ||
+        thread.channel !== "support")
+    )
+      throw denied();
     if (thread.runtime && (!canRun || runtimeById(store, thread.runtime).status !== "ready")) {
-      throw new RequestError("Войди в ChatGPT в настройках агентов.", 409);
+      throw new RequestError("Подключи провайдера в настройках агента.", 409);
     }
     if (thread.channel !== "support" && (data.diagnostic || !thread.runtime)) throw denied();
-    addEvent(store, thread, { kind: "user", text: data.text });
+    if (data.references?.length && (thread.channel !== "agent" || thread.preview)) throw denied();
+    const refs = data.references?.length
+      ? describeReferences(store, user?.id, threadAccess(store, thread), data.references)
+      : undefined;
+    addEvent(store, thread, { kind: "user", text: data.text, references: refs });
     if (thread.channel === "support") {
       if (!thread.ticket) supportTicket(store, thread, data.text, data.diagnostic);
       else

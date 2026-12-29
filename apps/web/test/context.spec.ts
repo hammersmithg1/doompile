@@ -403,7 +403,9 @@ test("Task pages show all statuses, deadline and a persistent body without creat
     const viewport = page.viewportSize()!;
     // At this intermediate width the selected tab used to truncate Daily Inbox.
     await page.setViewportSize({ width: 362, height: 640 });
-    const title = id("nav-daily").getByText("Daily Inbox");
+    const title = id("nav-daily-label");
+    await expect(title).toHaveText("Daily Inbox");
+    await expect(title.locator("..")).toHaveCSS("opacity", "1");
     await expect.poll(() => title.evaluate(el => el.clientWidth >= el.scrollWidth)).toBe(true);
     await page.setViewportSize(viewport);
   }
@@ -433,9 +435,12 @@ test("Task pages show all statuses, deadline and a persistent body without creat
     await expect.poll(() => status.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await expect.poll(() => id("nav-tasks").evaluate(el => {
       const box = el.getBoundingClientRect();
-      const label = el.lastElementChild!.firstElementChild!;
-      return Math.abs(box.right - innerWidth + 16) < 1 && label.clientWidth >= label.scrollWidth &&
-        Number(getComputedStyle(el.firstElementChild!).opacity) === 0;
+      const icon = el.firstElementChild!;
+      const frame = icon.getBoundingClientRect();
+      const agent = document.querySelector('[data-testid="nav-agent"]')!.getBoundingClientRect();
+      return Math.abs(agent.right - innerWidth + 16) < 1 && box.right <= agent.left &&
+        frame.left >= box.left && frame.right <= box.right && frame.width >= 20 &&
+        Number(getComputedStyle(icon).opacity) === 1;
     })).toBe(true);
     await capture(page, info, "tasks-narrow");
     await page.setViewportSize(viewport);

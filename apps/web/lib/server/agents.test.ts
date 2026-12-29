@@ -15,6 +15,7 @@ import {
   getThread,
   cancelThread,
   threadAccess,
+  saveIdentity,
 } from "./agent-store";
 import { invocation } from "./agent-tools";
 import {
@@ -29,6 +30,7 @@ import {
 } from "./agent-commands";
 import {
   authorize,
+  mcpPrincipal,
   canApproveRequest,
   connectedClients,
   consent,
@@ -128,7 +130,10 @@ test("scoped tools resolve ancestry before snippets, links, task data and proper
   const view = JSON.stringify(call("fetch", { id: sample.id }).data);
   assert.doesNotMatch(view, /Protected|Secret/);
   assert.equal(view.includes(hidden.id), false);
-  assert.throws(() => call("create_note", { title: "No", parentId: root.id, requestId: "abc" }), /недоступно/);
+  assert.throws(
+    () => call("create_note", { title: "No", parentId: root.id, requestId: "abc" }),
+    /недоступно/,
+  );
   assert.throws(() => call("control_device", { action: "sync" }), /недоступно/);
   assert.throws(() => call("note_history", { id: sample.id }), /недоступно/);
   assert.throws(
@@ -757,7 +762,10 @@ test("the search index follows both edits and branch permissions and backlinks r
     ...report,
     content: {
       ...report.content,
-      content: [report.content.content![0], { type: "paragraph", content: [{ type: "text", text: "Горизонт" }] }],
+      content: [
+        report.content.content![0],
+        { type: "paragraph", content: [{ type: "text", text: "Горизонт" }] },
+      ],
     },
   });
   assert.match(text("горизонт"), /Встреча/);
@@ -778,7 +786,7 @@ test("the search index follows both edits and branch permissions and backlinks r
   assert.equal(readExposures(store).length, 0);
 });
 test("history credits the profile, undo keeps unrelated owner changes and never targets a duplicate", (t) => {
-  const { call, store, write, reviews } = setup(t);
+  const { call, store, write, reviews, profile } = setup(t);
   const draft = call("create_note", {
     title: "Эскиз",
     parentId: reviews.id,
@@ -787,7 +795,7 @@ test("history credits the profile, undo keeps unrelated owner changes and never 
   });
   const id = (draft.data as { id: string }).id;
   const edit = call("edit_note", { id, revision: 1, quote: "Первая", replacement: "Свежая" });
-  assert.equal(store.history(id).versions.find((v) => v.current)?.agent, "ChatGPT");
+  assert.equal(store.history(id).versions.find((v) => v.current)?.agent, profile.name);
   const current = store.get(id)!;
   current.content.content![1].content = [{ type: "text", text: "Правка автора" }];
   current.content.content!.push({ type: "paragraph", content: [{ type: "text", text: "Свежая строка" }] });
@@ -795,4 +803,129 @@ test("history credits the profile, undo keeps unrelated owner changes and never 
   assert.throws(() => undoEvent(store, edit.id), /изменился/);
   assert.equal(store.history(id).versions.find((v) => v.current)?.agent, undefined);
   assert.match(JSON.stringify(store.get(id)), /Правка автора/);
+});
+
+test("native clients reuse one notebook grant without inheriting services, devices or subscriptions", async (t) => {
+  const { store, user, reviews } = setup(t);
+  const scope = saveProfile(store, {
+    ...emptyProfile("agent"),
+    runtime: randomUUID(),
+    instructions: "Private behavior",
+    skills: [{ name: "Internal", text: "Private", enabled: true }],
+    services: [{ name: "calendar", mode: "allow" }],
+    devices: [
+      {
+        device: randomUUID(),
+        actions: { open: "allow", theme: "ask", shortcut: "deny", sync: "deny", update: "deny" },
+      },
+    ],
+    rules: [{ root: reviews.id, tree: true, actions: accessPresets.read.actions }],
+  });
+  const internal = newThread(store, scope, "Чат", { runtime: scope.runtime }, "done");
+  const resource = origin + "/mcp";
+  const cookie = "doompile_session=" + identities().issue(user.id, "web").token;
+  const post = (url: string, body: Record<string, string>) =>
+    new Request(url, { method: "POST", headers: { cookie, origin }, body: new URLSearchParams(body) });
+  for (const [client_id, redirect_uri, client] of [
+    ["https://chatgpt.com/oauth/codex/client.json", "http://127.0.0.1:38001/callback", "Codex"],
+    ["https://claude.ai/oauth/claude-code-client-metadata", "http://localhost:4218/callback", "Claude Code"],
+  ]) {
+    const code_verifier = opaque();
+    const start = (uri: string, id = client_id) =>
+      authorize(
+        new Request(
+          origin +
+            "/api/mcp/authorize?" +
+            new URLSearchParams({
+              redirect_uri: uri,
+              client_id: id,
+              resource,
+              state: opaque(),
+              response_type: "code",
+              scope: "notes offline_access",
+              code_challenge_method: "S256",
+              code_challenge: createHash("sha256").update(code_verifier).digest("base64url"),
+            }),
+        ),
+      );
+    for (const bad of [
+      "http://127.0.0.1.example.org:38001/callback",
+      "http://localhost:621/callback",
+      "http://localhost:65536/callback",
+      "http://localhost:4001/other",
+      "http://0.0.0.0:4001/callback",
+      redirect_uri + "?next=remote",
+      redirect_uri + "#fragment",
+      redirect_uri.replace("//", "//user@"),
+    ])
+      assert.equal(start(bad).status, 400);
+    assert.equal(start(redirect_uri, client_id + "?bad").status, 400);
+    const location = start(redirect_uri).headers.get("location")!;
+    const html = await (await consent(new Request(location, { headers: { cookie } }))).text();
+    assert.ok(html.includes(client));
+    assert.doesNotMatch(html, /Private behavior/);
+    const binding = html.match(/name="binding" value="([^"]+)"/)![1];
+    const accepted = await consent(
+      post(location, { binding, choice: "yes", profile: scope.id + "." + scope.version }),
+    );
+    const callback = new URL(accepted.headers.get("location")!);
+    assert.equal(callback.origin + callback.pathname, redirect_uri);
+    const response = await token(
+      post(origin + "/api/mcp/token", {
+        grant_type: "authorization_code",
+        code: callback.searchParams.get("code")!,
+        client_id,
+        redirect_uri,
+        resource,
+        code_verifier,
+      }),
+    );
+    assert.equal(response.status, 200);
+    const authorization = "Bearer " + (await response.json()).access_token;
+    const req = new Request(resource, { headers: { authorization } });
+    const session = mcpPrincipal(req)!;
+    assert.deepEqual(session.profile, {
+      ...scope,
+      channel: "mcp",
+      runtime: null,
+      instructions: "",
+      skills: [],
+      devices: [],
+      services: [],
+    });
+    const invoke = async (method: string, name?: string) =>
+      mcp(
+        new Request(resource, {
+          method: "POST",
+          headers: { authorization, "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { name, arguments: {} } }),
+        }),
+      );
+    const list = await (await invoke("tools/list")).json();
+    assert.deepEqual(
+      list.result.tools.map((v: { name: string }) => v.name),
+      ["search", "fetch", "backlinks", "list_notes", "read_task_activity", "decision"],
+    );
+    const result = await (await invoke("tools/call", "list_notes")).json();
+    assert.ok(!result.result.isError);
+    assert.deepEqual(threadAccess(store, getThread(store, session.id)), session.profile);
+    assert.equal(connectedClients(user.id, [scope])[0].client, client);
+    revokeConnection(user.id, session.id);
+    assert.ok(!mcpPrincipal(req));
+    assert.equal((await invoke("tools/call", "list_notes")).status, 401);
+    assert.deepEqual(threadAccess(store, internal), scope);
+  }
+});
+test("editing from an internal chat credits the chosen name while retaining grant ownership", async (t) => {
+  const { store, reviews, rules, call } = setup(t);
+  const profile = saveProfile(store, { ...emptyProfile("agent"), name: "Work", rules });
+  const thread = newThread(store, profile, "Void", { runtime: null }, "done");
+  await saveIdentity(store, { revision: 0, avatar: "", name: "Шторм" });
+  const edit = call("create_note", { title: "Идеи", parentId: reviews.id, requestId: "draft" }, thread.id);
+  const { id } = edit.data as { id: string };
+  assert.equal(store.history(id).versions.find((v) => v.current)?.agent, "Шторм");
+  assert.equal(
+    store.db.prepare("SELECT profile FROM agent_owners WHERE note=?").get(id)?.profile,
+    profile.id,
+  );
 });

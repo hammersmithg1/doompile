@@ -417,6 +417,7 @@ jobs:
             filters+=("-only-testing:DoompileUITests/PreviewTests/testPhotoCancellationPreview")
           fi
           if [ "$PREVIEW_SCENARIO" = agents ]; then
+            filters+=("-only-testing:DoompileUITests/PreviewTests/testAgentConnectionPreview")
             filters+=("-only-testing:DoompileUITests/PreviewTests/testAgentPreview")
           fi
           if [ "$PREVIEW_SCENARIO" = navigation ]; then
@@ -497,8 +498,8 @@ jobs:
             done
             test -s "$run_file"
           fi
-          if [ "$PREVIEW_SCENARIO" = files ]; then
-            node --import tsx scripts/preview-files.ts &
+          if [ "$PREVIEW_SCENARIO" = files ] || [ "$PREVIEW_SCENARIO" = agents ]; then
+            node --import tsx "scripts/preview-${PREVIEW_SCENARIO}.ts" &
             coordinator=$!
             for attempt in {1..100}; do
               kill -0 "$coordinator" 2>/dev/null || exit 1

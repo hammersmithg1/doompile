@@ -18,6 +18,8 @@ const env = {
   NODE_ENV: focus ? 'development' : 'production',
   DOOMPILE_DATA_DIR: data,
   DOOMPILE_DEV_LOGIN: '0',
+  DOOMPILE_AGENT_PRIMARY_SOCKET: path.join(data,'agents.sock'),
+  DOOMPILE_AGENT_POOL_SOCKET: path.join(data,'agents.sock'),
   DOOMPILE_AGENT_SOCKET: path.join(data, 'agents.sock'),
   DOOMPILE_ADMIN_EMAIL: 'agent-fixture@example.test',
   DOOMPILE_ADMIN_USER_ID: '',

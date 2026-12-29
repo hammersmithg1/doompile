@@ -44,54 +44,73 @@ export function ThreadRow({
   const { note, account, action } = thread.summary ?? {};
   const title = note ? note + " · " + thread.title : thread.title;
   const activity = inProgress(thread.status) || thread.status === "failed" || isMcp ? action : undefined;
-  const by = [thread.ticket ? "№" + thread.ticket : (thread.preview ? "Проверка · " : "") + thread.name, account]
+  const by = [
+    thread.ticket
+      ? "№" + thread.ticket
+      : thread.preview
+        ? "Проверка"
+        : isMcp || thread.name !== "Личный"
+          ? thread.name
+          : undefined,
+    account,
+  ]
     .filter(Boolean)
     .join(" · ");
   const icon = isMcp
     ? "globe2"
-    : thread.channel === "support"
-      ? "circle-alert"
-      : thread.source || note
-        ? "highlighter"
-        : "users";
+    : thread.develop
+      ? "code2"
+      : thread.ticket
+        ? "circle-alert"
+        : note
+          ? "highlighter"
+          : thread.preview
+            ? "play"
+            : "square-pen";
+  const progress = inProgress(thread.status);
+  const state = ticketLabel(thread, ticket) ?? statusLabel[thread.status];
+  const label = thread.ticket ? "Заявка №" + thread.ticket : by;
+  const color =
+    thread.status === "failed"
+      ? c.danger
+      : thread.status === "waiting"
+        ? c.link
+        : progress
+          ? c.accent
+          : c.muted;
   return (
     <Pressable
       onPress={press}
       accessibilityRole="button"
       testID={"agent-thread-" + thread.id}
-      accessibilityLabel={[title, ticketLabel(thread, ticket) ?? statusLabel[thread.status], by, activity]
-        .filter(Boolean)
-        .join(" · ")}
+      accessibilityLabel={[title, state, by, activity].filter(Boolean).join(" · ")}
       style={({ pressed }) => [
-        s.line,
+        s.inline,
         {
-          alignItems: "flex-start",
-          paddingVertical: 13,
-          backgroundColor: pressed ? c.tool : c.surface,
-          borderBottomWidth: last ? 0 : 1,
-          borderColor: c.line,
+          gap: 11,
+          paddingVertical: desktop ? 9 : 11,
+          borderRadius: 10,
+          paddingHorizontal: 7,
+          backgroundColor: pressed ? c.tool : "transparent",
         },
       ]}
     >
-      <View style={{ marginTop: 1 }}>
-        <Icon name={icon} size={18} color={thread.unread ? c.accent : c.muted} />
-        {thread.unread && (
-          <View
-            style={{
-              backgroundColor: c.accent,
-              position: "absolute",
-              right: -3,
-              top: -1,
-              width: 6,
-              height: 6,
-              borderRadius: 4,
-            }}
-          />
-        )}
+      <View
+        style={{
+          width: 32,
+          height: 32,
+          borderWidth: 1,
+          borderRadius: 10,
+          borderColor: c.line,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Icon name={icon} color={color} size={17} />
       </View>
-      <View style={[s.fill, { gap: 7 }]}>
+      <View style={[s.fill, { gap: 4 }]}>
         <Text
-          numberOfLines={2}
+          numberOfLines={1}
           style={{
             color: c.text,
             fontSize: desktop ? 14 : 16,
@@ -99,21 +118,27 @@ export function ThreadRow({
             fontWeight: thread.unread ? "600" : "500",
           }}
         >
-          {title}
+          {thread.title}
         </Text>
         {!!activity && (
-          <Text numberOfLines={1} style={{ color: c.muted, fontSize: 13, lineHeight: 18 }}>
-            {activity}
+          <Text numberOfLines={1} style={{ color, fontSize: 13 }}>
+            {state + " · " + activity}
           </Text>
         )}
-        <View style={s.wrap}>
-          <State value={thread.status} label={ticketLabel(thread, ticket)} />
-          <Text numberOfLines={1} style={{ flexShrink: 1, color: c.muted, fontSize: 13, lineHeight: 18 }}>
-            {by}
-          </Text>
-        </View>
+        <Text numberOfLines={1} style={{ color: c.muted, fontSize: desktop ? 12 : 13, lineHeight: 17 }}>
+          {[
+            !activity && (thread.ticket || progress || thread.status === "failed") ? state : null,
+            note,
+            label,
+            threadTime(thread.updated),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </Text>
       </View>
-      <Text style={{ fontSize: 12, lineHeight: 20, color: c.muted }}>{threadTime(thread.updated)}</Text>
+      {thread.unread || progress ? (
+        <View style={{ backgroundColor: color, width: 7, height: 7, borderRadius: 4 }} />
+      ) : null}
     </Pressable>
   );
 }
@@ -196,6 +221,24 @@ function TimelineEvent({ item, busy, open, decide, undo, notes }: ActionProps & 
           maxWidth: item.kind === "user" ? "94%" : "100%",
         }}
       >
+        {item.references?.map((ref) => (
+          <Pressable
+            key={ref.id}
+            disabled={ref.kind === "file"}
+            accessibilityRole={ref.kind === "file" ? "text" : "button"}
+            onPress={() => open(ref.id)}
+            style={[s.inline, { justifyContent: "flex-end", paddingHorizontal: 6 }]}
+          >
+            <Icon
+              name={ref.kind === "file" ? "file" : ref.kind === "person" ? "user" : "file-text"}
+              color={c.muted}
+              size={14}
+            />
+            <Text style={{ color: c.muted, fontSize: 13, flexShrink: 1 }} numberOfLines={1}>
+              {ref.label}
+            </Text>
+          </Pressable>
+        ))}
         <Text
           selectable
           style={[
@@ -211,7 +254,11 @@ function TimelineEvent({ item, busy, open, decide, undo, notes }: ActionProps & 
           {item.text}
         </Text>
         <Text
-          style={{ fontSize: 11, color: c.muted, alignSelf: item.kind === "user" ? "flex-end" : "flex-start" }}
+          style={{
+            fontSize: 11,
+            color: c.muted,
+            alignSelf: item.kind === "user" ? "flex-end" : "flex-start",
+          }}
         >
           {time(item.time)}
         </Text>
@@ -255,7 +302,11 @@ function TimelineEvent({ item, busy, open, decide, undo, notes }: ActionProps & 
         style={[s.inline, { alignItems: "flex-start", gap: 9 }]}
       >
         <View style={{ marginTop: 2 }}>
-          <Icon name={icon} color={item.kind === "error" ? c.danger : pending ? c.accent : c.muted} size={16} />
+          <Icon
+            name={icon}
+            color={item.kind === "error" ? c.danger : pending ? c.accent : c.muted}
+            size={16}
+          />
         </View>
         <View style={[s.fill, { gap: 3 }]}>
           <Text
@@ -298,7 +349,7 @@ function TimelineEvent({ item, busy, open, decide, undo, notes }: ActionProps & 
       )}
       {show && !!item.recipients?.length && (
         <Hint emphasis>
-          Перемещение затрагивает доступ профилей «{item.recipients.join("», «")}». Новые права нужно подтвердить
+          Перемещение меняет доступ для «{item.recipients.join("», «")}». Новые права нужно подтвердить
           отдельно.
         </Hint>
       )}
@@ -396,7 +447,19 @@ export function Timeline({
       >
         <View style={[s.fill, { gap: 3 }]}>
           <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: "600", color: c.text }}>
-            {[thread.preview && "Проверка", thread.name, account?.name].filter(Boolean).join(" · ")}
+            {[
+              thread.preview && "Проверка",
+              thread.develop
+                ? "Доработка"
+                : thread.ticket
+                  ? "Обращение"
+                  : thread.name === "Личный" && account
+                    ? null
+                    : thread.name,
+              account?.name,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </Text>
           <State value={thread.status} label={ticketLabel(thread, ticket)} />
         </View>
@@ -424,7 +487,9 @@ export function Timeline({
           <Section>
             <Line
               label={"Заявка №" + ticket.id}
-              detail={[ticketStates[ticket.status] ?? ticket.status, ticket.release].filter(Boolean).join(" · ")}
+              detail={[ticketStates[ticket.status] ?? ticket.status, ticket.release]
+                .filter(Boolean)
+                .join(" · ")}
               icon="inbox"
               last
             />

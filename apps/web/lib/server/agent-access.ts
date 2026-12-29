@@ -1,8 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Note } from "../../../../packages/app/src/model";
 import type { AgentProfile, ScopeNode } from "../../../../packages/app/src/agents";
-import { rights, widened } from "../../../../packages/app/src/agents";
+import { defaultIdentity, type VoidIdentity, rights, widened } from "../../../../packages/app/src/agents";
 import { noteParentId, dailyNoteDate } from "../../../../packages/app/src/daily";
+
+export function voidIdentity(store: { db: DatabaseSync }): VoidIdentity {
+  const row = store.db.prepare("SELECT payload FROM agent_settings WHERE key='void' AND version=0").get();
+  return row ? JSON.parse(String(row.payload)) : defaultIdentity;
+}
 
 /** Keep these tables in the notebook so moves, access checks, undo history
  * and committed writes have one transaction and one backup boundary. */

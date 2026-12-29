@@ -1,5 +1,5 @@
 """A local Unix socket for dedicated Doompile device logins held in setec.
-Only the Codex container mounts this directory. The web container never does.
+The legacy bridge and host pool have access. Workers see only a scoped proxy.
 """
 import json
 import os
@@ -20,10 +20,18 @@ item=client['request'](server,'get',{'Name':sys.argv[2]})
 sys.stdout.buffer.write(base64.b64decode(item['Value'],validate=True))
 """
 
-def checked_login(auth):
+def checked_login(auth, provider="codex"):
     if not isinstance(auth, str) or len(auth.encode()) > LIMIT:
         raise ValueError()
     session = json.loads(auth)
+    if provider == "claude":
+        if not isinstance(session, dict) or set(session) != {"claudeAiOauth"}:
+            raise ValueError()
+        tokens = session["claudeAiOauth"]
+        if (not isinstance(tokens, dict) or not isinstance(tokens.get("expiresAt"), int)
+                or not all(isinstance(tokens.get(k), str) and tokens[k] for k in ("accessToken", "refreshToken"))):
+            raise ValueError()
+        return auth
     if not isinstance(session, dict) or session.get("auth_mode") != "chatgpt" or session.get("OPENAI_API_KEY"):
         raise ValueError()
     if set(session) - {"auth_mode", "OPENAI_API_KEY", "tokens", "last_refresh"}:
@@ -36,12 +44,16 @@ def checked_login(auth):
 
 
 def handle(stage, data):
+    provider = data.get("provider", "codex")
+    if provider not in ("codex", "claude"):
+        raise ValueError()
     ident = data["id"]
     if not ID.fullmatch(ident) or stage not in ("prod", "staging"):
         raise ValueError()
     # A hyphenated final component keeps managed OAuth credentials out of the
     # general ENV exported to unrelated commands by the setec launcher.
-    name = f"doompile-agents/{stage}/session-{ident}"
+    prefix = "claude" if provider == "claude" else "session"
+    name = f"doompile-agents/{stage}/{prefix}-{ident}"
     action = data["action"]
     if action == "get":
         # stdout is a private pipe, never the service journal.
@@ -55,16 +67,16 @@ def handle(stage, data):
             return {"ok": True, "auth": None}
         if result.returncode or len(result.stdout) > LIMIT:
             raise ValueError()
-        return {"ok": True, "auth": checked_login(result.stdout.decode()) if result.stdout != b"{}" else None}
+        return {"ok": True, "auth": checked_login(result.stdout.decode(), provider) if result.stdout != b"{}" else None}
     if action == "forget":
         auth = "{}"
     elif action == "save":
-        auth = checked_login(data["auth"])
+        auth = checked_login(data["auth"], provider)
     else:
         raise ValueError()
     subprocess.run(
         [sys.executable, RUNNER, "--put", name, "--category", "Doompile",
-         "--description", "Doompile Codex device session (" + stage + ")"],
+         "--description", "Doompile " + provider.title() + " device session (" + stage + ")"],
         input=auth.encode(), capture_output=True, timeout=25, check=True,
     )
     return {"ok": True}

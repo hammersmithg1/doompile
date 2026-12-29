@@ -66,6 +66,8 @@ def compose_env(environment, current, remote=None):
                if environment == 'prod' and settings.get('DOOMPILE_SHARING_URL') else origin)
     base = RUNTIME/environment
     vault = Path('/run/doompile-vault-'+environment)
+    pool = Path('/run/doompile-pool-'+environment)
+    primary = Path('/run/doompile-primary' if environment == 'prod' else '/run/doompile-primary-disabled')
     for name in ['data','s3','downloads/macos','backups']:
         p = base/name
         p.mkdir(parents=True,exist_ok=True,mode=0o750)
@@ -82,6 +84,10 @@ def compose_env(environment, current, remote=None):
         'DOOMPILE_MACOS_RELEASES_PATH':str(base/'downloads/macos'),
         'DOOMPILE_AGENT_VAULT_DIR':str(vault),
         'DOOMPILE_AGENT_VAULT':'/run/vault/vault.sock' if (vault/'vault.sock').is_socket() else '',
+        'DOOMPILE_AGENT_POOL_DIR':str(pool),
+        'DOOMPILE_AGENT_POOL_SOCKET':'/run/pool/pool.sock' if (pool/'pool.sock').is_socket() else '',
+        'DOOMPILE_AGENT_PRIMARY_DIR':str(primary),
+        'DOOMPILE_AGENT_PRIMARY_SOCKET':'/run/primary/agent.sock' if environment == 'prod' and (primary/'agent.sock').is_socket() else '',
         'DOOMPILE_S3_BUCKET_PREFIX':cfg['bucket_prefix'],
     }
 

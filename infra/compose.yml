@@ -27,6 +27,8 @@ services:
       DOOMPILE_ADMIN_EMAIL: ${DOOMPILE_ADMIN_EMAIL:-}
       DOOMPILE_ADMIN_USER_ID: ${DOOMPILE_ADMIN_USER_ID:-}
       DOOMPILE_AGENT_SOCKET: /run/doompile/agent.sock
+      DOOMPILE_AGENT_POOL_SOCKET: ${DOOMPILE_AGENT_POOL_SOCKET:-}
+      DOOMPILE_AGENT_PRIMARY_SOCKET: ${DOOMPILE_AGENT_PRIMARY_SOCKET:-}
       DOOMPILE_MCP_REDIRECT_URI: ${DOOMPILE_MCP_REDIRECT_URI:-}
       DOOMPILE_S3_ENDPOINT: ${DOOMPILE_APP_S3_ENDPOINT:-http://s3:9000}
       DOOMPILE_S3_REGION: ${DOOMPILE_APP_S3_REGION:-us-east-1}
@@ -36,6 +38,8 @@ services:
       DOOMPILE_S3_BUCKET_PREFIX: ${DOOMPILE_S3_BUCKET_PREFIX:-doompile}
     volumes:
       - agent-socket:/run/doompile:ro
+      - ${DOOMPILE_AGENT_POOL_DIR:-/run/doompile-pool-disabled}:/run/pool:ro
+      - ${DOOMPILE_AGENT_PRIMARY_DIR:-/run/doompile-primary-disabled}:/run/primary:ro
       - ${DOOMPILE_DATA_PATH:-../runtime/staging/data}:/data
       - ${DOOMPILE_MACOS_RELEASES_PATH:-../runtime/staging/downloads/macos}:/releases/macos:ro
     depends_on:

@@ -3,7 +3,7 @@ import { authConfiguration, constantTimeEqual, principal, publicOrigin, sameOrig
 import { hash, identities, opaque } from "./identity";
 import { notes } from "./notes";
 import { agents } from "./agent-access";
-import { activeProfile, cancelThread, getThread } from "./agent-store";
+import { activeProfile, cancelThread, getThread, externalAccess } from "./agent-store";
 import { readJSON } from "./http";
 import {
   inProgress,
@@ -15,6 +15,8 @@ import {
 
 const callback = "https://chatgpt.com/connector_platform_oauth_redirect";
 const clientDocument = "https://chatgpt.com/oauth/client.json";
+const codexDocument = "https://chatgpt.com/oauth/codex/client.json";
+const claudeDocument = "https://claude.ai/oauth/claude-code-client-metadata";
 const scopes = ["notes", "offline_access"];
 // MCP clients prefer the challenge over the discovery document. Advertise
 // renewal here too. A client may still request a short, notes-only grant.
@@ -79,9 +81,14 @@ export function discovery(request: Request, kind: "resource" | "issuer") {
 // Pre-validated client metadata and exact redirect allowlist. No outbound
 // request to a URL supplied by an OAuth client. Optional operators can pin a
 // separate callback for a second MCP host.
+function localRedirect(uri: string) {
+  const found = /^http:\/\/(?:127\.0\.0\.1|localhost):([1-9]\d{3,4})\/callback$/.exec(uri);
+  return !!found && Number(found[1]) >= 1024 && Number(found[1]) <= 65535 && new URL(uri).href === uri;
+}
 function trustedRedirect(uri: string) {
   return (
     uri === callback ||
+    localRedirect(uri) ||
     (!!uri &&
       uri === process.env.DOOMPILE_MCP_REDIRECT_URI &&
       /^(https:\/\/|http:\/\/127\.0\.0\.1:\d+\/)[^#\s]+$/.test(uri) &&
@@ -162,7 +169,11 @@ export function authorize(request: Request) {
     if (
       !paramsOnly(q) ||
       !trustedRedirect(redirect) ||
-      !(client === clientFor(redirect) || (client === clientDocument && redirect === callback)) ||
+      !(
+        client === clientFor(redirect) ||
+        ((client === codexDocument || client === claudeDocument) && localRedirect(redirect)) ||
+        (client === clientDocument && redirect === callback)
+      ) ||
       q.get("response_type") !== "code" ||
       resource !== origin + "/mcp" ||
       !state ||
@@ -171,7 +182,8 @@ export function authorize(request: Request) {
     )
       return invalid();
     const requested = (q.get("scope") || "notes").trim().split(/\s+/);
-    if (!requested.includes("notes") || requested.some((s) => !scopes.includes(s))) return invalid("invalid_scope");
+    if (!requested.includes("notes") || requested.some((s) => !scopes.includes(s)))
+      return invalid("invalid_scope");
     const db = database();
     db.prepare("DELETE FROM mcp_flows WHERE expires<=?").run(Date.now());
     db.prepare("DELETE FROM mcp_tokens WHERE until<=?").run(Date.now());
@@ -258,7 +270,14 @@ export async function consent(request: Request) {
     const pending = flow(code);
     if (pending?.stage !== "consent" || pending.resource !== origin + "/mcp") return invalid();
     const user = principal(request);
-    const service = esc(new URL(pending.redirect).host);
+    const service =
+      (pending.client === codexDocument
+        ? "Codex · "
+        : pending.client === claudeDocument
+          ? "Claude Code · "
+          : localRedirect(pending.redirect)
+            ? "Локальный клиент · "
+            : "") + esc(new URL(pending.redirect).host);
     const heading = `<h1>Подключить ${service} к Doompile</h1>`;
     if (request.method === "GET") {
       if (!user || user.kind !== "web") {
@@ -277,12 +296,12 @@ export async function consent(request: Request) {
       }
       const store = notes(user.user.id);
       const available = agents(store.db).filter(
-        (p) => p.channel === "mcp" && p.enabled && (!p.expires || p.expires > Date.now()),
+        (p) => p.channel !== "support" && !p.once && p.enabled && (!p.expires || p.expires > Date.now()),
       );
       if (!available.length)
         return page(
           heading +
-            `<p>Сначала создай профиль MCP в разделе «Настройки → Агенты». Затем вернись сюда и обнови страницу.</p><a href="/doompile" target="_blank" rel="noopener">Открыть Doompile</a>`,
+            `<p>Открой «Настройки агента → Доступ» и сохрани доступ. Затем вернись сюда и обнови страницу.</p><a href="/doompile" target="_blank" rel="noopener">Открыть Doompile</a>`,
         );
       const rows = available.map((p) => {
         const rules = p.rules.map((r) => {
@@ -299,7 +318,7 @@ export async function consent(request: Request) {
       });
       return page(
         heading +
-          `<p>${esc(user.user.email)} · Выбери один профиль. Срок подключения до ${pending.offline ? "30 дней с продлением сеанса" : "30 минут"}, в пределах срока профиля. Данные, переданные в чат, могут сохраниться после отключения.</p>
+          `<p>${esc(user.user.email)} · Выбери один набор прав на заметки. Подписки, устройства и сервисы останутся в Doompile. ${localRedirect(pending.redirect) ? "Продолжай, только если сам начал вход на этом устройстве." : ""} Подключение действует до ${pending.offline ? "30 дней с продлением сеанса" : "30 минут"}, в пределах выданного срока. Данные, переданные в чат, могут сохраниться после отключения.</p>
         <form method="post"><input type="hidden" name="binding" value="${hash(code + user.sessionHash)}">${rows.join("")}
         <button name="choice" value="yes">Подключить</button><button name="choice" value="no" formnovalidate>Отмена</button></form>`,
       );
@@ -317,8 +336,14 @@ export async function consent(request: Request) {
     else {
       const [profile, v] = (fields.get("profile") ?? "").split(".");
       const p = activeProfile(notes(user.user.id), profile, Number(v));
-      if (p.channel !== "mcp") return invalid();
-      const grant = saveFlow({ ...pending, stage: "exchange", user: user.user.id, profile, version: p.version });
+      externalAccess(p);
+      const grant = saveFlow({
+        ...pending,
+        stage: "exchange",
+        user: user.user.id,
+        profile,
+        version: p.version,
+      });
       location.searchParams.set("code", grant);
     }
     return new Response(null, { status: 303, headers: { ...headers, Location: location.href } });
@@ -338,8 +363,7 @@ type Grant = {
 function validate(grant: Grant) {
   if (!identities().user(grant.user)) throw Error();
   const p = activeProfile(notes(grant.user), grant.profile, grant.version);
-  if (p.channel !== "mcp") throw Error();
-  return p;
+  return externalAccess(p);
 }
 export async function token(request: Request) {
   try {
@@ -379,13 +403,19 @@ export async function token(request: Request) {
         return invalid("invalid_scope");
       offline = requested.includes("offline_access");
       const row = db
-        .prepare("DELETE FROM mcp_tokens WHERE refresh_hash=? AND client=? AND resource=? AND until>? RETURNING *")
+        .prepare(
+          "DELETE FROM mcp_tokens WHERE refresh_hash=? AND client=? AND resource=? AND until>? RETURNING *",
+        )
         .get(hash(q.get("refresh_token") ?? ""), client, resource, Date.now());
       if (!row) return invalid("invalid_grant");
       grant = row as unknown as Grant;
     } else return invalid("unsupported_grant_type");
     const profile = validate(grant);
-    const until = Math.min(grant.until, profile.expires ?? Infinity, offline ? Infinity : Date.now() + 1800000);
+    const until = Math.min(
+      grant.until,
+      profile.expires ?? Infinity,
+      offline ? Infinity : Date.now() + 1800000,
+    );
     const access = "dp_a_" + opaque(),
       refresh = "dp_r_" + opaque();
     const seconds = Math.min(1800, Math.floor((until - Date.now()) / 1000));
@@ -420,7 +450,9 @@ export async function revoke(request: Request) {
     const q = await form(request);
     const key = hash(q.get("token") ?? "");
     const row = database()
-      .prepare("DELETE FROM mcp_tokens WHERE resource=? AND (access_hash=? OR refresh_hash=?) RETURNING user,id")
+      .prepare(
+        "DELETE FROM mcp_tokens WHERE resource=? AND (access_hash=? OR refresh_hash=?) RETURNING user,id",
+      )
       .get(secureOrigin(request) + "/mcp", key, key);
     if (row) closeGrant(String(row.user), String(row.id));
     return new Response(null, { headers });
@@ -443,17 +475,26 @@ export function revokeConnection(user: string, id: string) {
 }
 export function connectedClients(user: string, profiles: AgentProfile[]): McpConnection[] {
   const rows = database()
-    .prepare("SELECT id,profile,version,until,client FROM mcp_tokens WHERE user=? AND until>? ORDER BY rowid DESC")
+    .prepare(
+      "SELECT id,profile,version,until,client FROM mcp_tokens WHERE user=? AND until>? ORDER BY rowid DESC",
+    )
     .all(user, Date.now());
   return rows.flatMap((row) => {
     const p = profiles.find((p) => p.id === row.profile && p.version === row.version);
-    if (!p?.enabled || p.channel !== "mcp" || (p.expires && p.expires <= Date.now())) return [];
+    if (!p?.enabled || p.once || p.channel === "support" || (p.expires && p.expires <= Date.now())) return [];
     return [
       {
         id: String(row.id),
         profile: p.id,
         until: Number(row.until),
-        client: row.client === clientDocument || row.client === clientFor(callback) ? "ChatGPT" : "MCP",
+        client:
+          row.client === codexDocument
+            ? "Codex"
+            : row.client === claudeDocument
+              ? "Claude Code"
+              : row.client === clientDocument || row.client === clientFor(callback)
+                ? "ChatGPT"
+                : "MCP",
       },
     ];
   });

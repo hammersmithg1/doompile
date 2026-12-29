@@ -4,7 +4,8 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const executable = fileURLToPath(new URL("./node_modules/.bin/codex", import.meta.url));
+const executable =
+  process.env.DOOMPILE_CODEX_BIN || fileURLToPath(new URL("./node_modules/.bin/codex", import.meta.url));
 export async function connect(home, apps = false, options = {}) {
   await mkdir(join(home, "empty"), { recursive: true, mode: 0o700 });
   const args = [
@@ -21,7 +22,9 @@ export async function connect(home, apps = false, options = {}) {
     "check_for_update_on_startup=false",
     "-c",
     'history.persistence="none"',
-    ...(apps ? ["--enable", "apps"] : ["--disable", "apps", "--disable", "plugins", "--disable", "remote_plugin"]),
+    ...(apps
+      ? ["--enable", "apps"]
+      : ["--disable", "apps", "--disable", "plugins", "--disable", "remote_plugin"]),
     "--disable",
     "shell_tool",
     "--disable",
@@ -53,7 +56,7 @@ export async function connect(home, apps = false, options = {}) {
     env: {
       PATH: process.env.PATH,
       HOME: home,
-      CODEX_HOME: home,
+      CODEX_HOME: process.env.DOOMPILE_PRIMARY_CODEX_HOME || home,
       LANG: "C.UTF-8",
       RUST_LOG: "off",
       NO_COLOR: "1",
@@ -144,6 +147,16 @@ export async function connect(home, apps = false, options = {}) {
   }
 }
 
+// A provider login authenticates only to OpenAI. The application supplies
+// the permission-checked actions afresh for each ephemeral turn.
+export async function accountRequest(home, method) {
+  const client = await connect(home);
+  try {
+    return await client.request(method, method === "account/read" ? { refreshToken: false } : {}, 20000);
+  } finally {
+    client.close();
+  }
+}
 const isolated = { ephemeral: true, environments: [], sandbox: "read-only", approvalPolicy: "never" };
 export async function work(home, job, sink, call, signal, options = {}) {
   let final = "",

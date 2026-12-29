@@ -14,6 +14,10 @@ import { drive, stopJob } from "../../../../lib/server/agent-engine";
 import { denied } from "../../../../lib/server/agent-notebook";
 import {
   canConnect,
+  canUsePrimary,
+  canUseContainers,
+  finishClaudeLogin,
+  refreshQuota,
   connectAccount,
   disconnectAccount,
   refreshAccount,
@@ -27,18 +31,23 @@ import {
   events,
   expireWork,
   getInstructions,
+  thumbnail,
+  saveIdentity,
+  voidIdentity,
   getThread,
   previousSettings,
   readExposures,
   resolveExposure,
   saveInstructions,
   saveProfile,
+  usedProfiles,
   threads,
 } from "../../../../lib/server/agent-store";
 import { uuidSchema } from "../../../../lib/server/agent-tools";
 import { submit, tickets } from "../../../../lib/server/agent-work";
 import { publicOrigin } from "../../../../lib/server/auth";
 import { api, options, readJSON, RequestError } from "../../../../lib/server/http";
+import { files } from "../../../../lib/server/files";
 import { notes, type Notes } from "../../../../lib/server/notes";
 import { canApproveRequest, connectedClients, revokeConnection } from "../../../../lib/server/mcp-oauth";
 
@@ -47,7 +56,10 @@ export const dynamic = "force-dynamic";
 export const OPTIONS = options;
 const command = z.strictObject({ action: z.string().min(1).max(64), value: z.unknown().optional() });
 const count = z.number().int().positive().max(500);
-const threadFilter = z.strictObject({ filter: z.enum(["all", "active", "waiting"]), query: z.string().max(160) });
+const threadFilter = z.strictObject({
+  filter: z.enum(["all", "active", "waiting"]),
+  query: z.string().max(160),
+});
 const eventId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const yes = (value: unknown = true) => Response.json(value);
 function badge(store: Notes, session: string, raw: unknown): AgentBadge {
@@ -93,7 +105,8 @@ function snapshot(store: Notes, raw: unknown, canRun: boolean, userId: string): 
     raw ?? {},
   );
   const current = selected && getThread(store, selected);
-  if (current) store.db.prepare("UPDATE agent_threads SET seen=? WHERE id=?").run(current.updated, current.id);
+  if (current)
+    store.db.prepare("UPDATE agent_threads SET seen=? WHERE id=?").run(current.updated, current.id);
   const rows = threads(store, limit + 1, 0, list);
   const page = rows.slice(0, limit);
   if (current) {
@@ -104,11 +117,9 @@ function snapshot(store: Notes, raw: unknown, canRun: boolean, userId: string): 
   const log = selected ? events(store, selected, undefined, history + 1) : [];
   const profiles = agents(store.db);
   return {
+    identity: voidIdentity(store),
     profiles,
-    usedProfiles: store.db
-      .prepare("SELECT id FROM agent_profiles WHERE used_by IS NOT NULL")
-      .all()
-      .map(({ id }) => String(id)),
+    usedProfiles: usedProfiles(store),
     connections: connectedClients(userId, profiles),
     threads: page,
     threadCount: Number(store.db.prepare("SELECT COUNT(*) n FROM agent_threads").get()?.n),
@@ -132,12 +143,35 @@ export function POST(request: Request) {
       request.headers.get("content-type")?.split(";")[0] !== "application/json"
     )
       throw denied();
-    const { action, value } = checked(command, await readJSON(request, 192 * 1024));
+    const photo = request.headers.get("X-Doompile-Avatar") === "1";
+    const { action, value } = checked(command, await readJSON(request, photo ? 6 * 1024 * 1024 : 192 * 1024));
+    if (photo !== (action === "avatar")) throw denied();
     const store = notes(user.id);
     const origin = publicOrigin(request);
     const canRun = canConnect(user);
     if (["connect", "disconnect", "refresh", "status"].includes(action) && !canRun) throw denied();
-    if (action === "connect") return yes(await connectAccount(store, value));
+    if (action === "files")
+      return yes(
+        files(user.id)
+          .list()
+          .filter((f) => !f.trashedAt && f.kind === "file")
+          .map((f) => ({ kind: "file", id: f.id, label: f.name })),
+      );
+    if (action === "avatar") return yes(await thumbnail(value));
+    if (action === "identity") return yes(await saveIdentity(store, value));
+    if (action === "overview")
+      return yes({
+        identity: voidIdentity(store),
+        subscriptions: runtimes(store)
+          .filter((r) => r.status === "ready")
+          .map(({ id, name, provider, target, quota }) => ({ id, name, provider, target, quota })),
+      });
+    if (action === "quota") return yes(await refreshQuota(store, user, checked(uuidSchema, value)));
+    if (action === "connect") return yes(await connectAccount(store, value, user));
+    if (action === "authorize") {
+      await finishClaudeLogin(store, user, value);
+      return yes();
+    }
     if (action === "revokeMcp") {
       revokeConnection(user.id, checked(uuidSchema, value));
       return yes();
@@ -145,13 +179,13 @@ export function POST(request: Request) {
     if (action === "disconnect") {
       const id = checked(uuidSchema, value);
       const old = activeThreads(store).filter((t) => t.runtime === id);
-      const removal = disconnectAccount(store, id);
+      const removal = disconnectAccount(store, id, user);
       for (const t of old) stopJob(t.id);
       await removal;
       return yes();
     }
     if (action === "status" || action === "refresh")
-      return yes(await refreshAccount(store, checked(uuidSchema, value), action === "refresh"));
+      return yes(await refreshAccount(store, checked(uuidSchema, value), action === "refresh", user));
     if (action === "instructions") return yes(saveInstructions(store, value));
     if (action === "versions")
       return yes(previousSettings(store, checked(z.union([uuidSchema, z.literal("global")]), value)));
@@ -193,7 +227,12 @@ export function POST(request: Request) {
     }
     expireWork(store);
     if (action === "badge") return yes(store.transaction(() => badge(store, auth.sessionHash, value)));
-    if (action === "snapshot") return yes(snapshot(store, value, canRun, user.id));
+    if (action === "snapshot")
+      return yes({
+        ...snapshot(store, value, canRun, user.id),
+        primary: canUsePrimary(user),
+        isolated: canUseContainers(user),
+      });
     if (action === "older") {
       const { id, before } = checked(z.strictObject({ id: uuidSchema, before: eventId }), value);
       return yes(events(store, id, before, 60));
@@ -206,7 +245,7 @@ export function POST(request: Request) {
       );
     }
     let result: unknown = true;
-    if (action === "send") result = submit(store, value, canRun);
+    if (action === "send") result = submit(store, value, canRun, user);
     else if (action === "decision") {
       const { id, accept } = checked(z.strictObject({ id: eventId, accept: z.boolean() }), value);
       if (accept && !canApproveRequest(user.id, id)) throw denied();

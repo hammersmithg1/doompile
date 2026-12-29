@@ -282,7 +282,7 @@ export class Files {
 const globals = globalThis as typeof globalThis & {
   doompileFiles?: Map<string, Files>;
 };
-export function files(userId: string) {
+export function files(userId: string): Files {
   if (!noteID.test(userId)) throw new Error("Invalid authenticated user ID.");
   const key = resolve(dataDirectory(), "users", userId);
   const stores = (globals.doompileFiles ??= new Map());

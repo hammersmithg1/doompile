@@ -15,7 +15,8 @@ import {
 import { appColors, useAppColorScheme, type AppColors } from "./theme";
 import { useDeviceActions, WorkspaceShortcut } from "./useDeviceActions";
 import { localDateKey, validDateKey } from "./daily";
-import { AgentButton, AgentPanel } from "./AgentPanel";
+import { AgentButton } from "./AgentIdentity";
+import { AgentPanel } from "./AgentPanel";
 import { SettingsPage } from "./SettingsPage";
 import { ConfirmNoteDeletion, type NoteCommands } from "./NoteActions";
 import { PrepareTaskDeletion } from "./PlanActions";
@@ -895,6 +896,7 @@ export function DoompileApp(props: DoompileAppProps) {
   const mobileHeader = !desktop && (ios || !selected || searchOpen) && (
     <View style={s.headerWidth}>
       <MobileNavigation
+        agents={agents}
         page={page === "files" ? "notes" : page}
         onChange={changePage}
         colors={colors}
@@ -1008,7 +1010,7 @@ export function DoompileApp(props: DoompileAppProps) {
         </View>
         {agents?.panel && (
           <View style={pinned ? { width: panelWidth } : [StyleSheet.absoluteFill, { zIndex: 5 }]}>
-            <AgentPanel key={agents.panel.key} agents={agents} notes={props.notes} colors={colors}
+            <AgentPanel key={agents.panel.key} agents={agents} notes={props.notes} colors={colors} currentNote={selected ?? undefined}
               openNote={id => { select(id); if (!pinned) agents.close(); }} />
           </View>
         )}

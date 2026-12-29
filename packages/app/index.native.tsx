@@ -161,7 +161,9 @@ function Notes({ apiOrigin, session, reviewMode, reviewStorageKey, onUnauthorize
   return <Workspace key={repository.key} repository={repository} synced={Boolean(session)} recordingEnvironment={{ apiOrigin, userId: session?.user.id ?? reviewAudioOwner, token: session?.token, offline: !session }} renderEditor={props => <RichEditor key={props.note.id} {...props} />} />;
 }
 export default function Application({ apiOrigin, reviewMode = false, reviewReset = false, reviewStorageKey = 'doompile:v2:review' }: NativeProps) {
-  const filePreview = reviewMode && !reviewReset && reviewStorageKey.startsWith('doompile:v2:https://preview.invalid:files:') &&
+  const loopbackPreview = reviewMode && !reviewReset &&
+    (reviewStorageKey.startsWith('doompile:v2:https://preview.invalid:files:') ||
+      reviewStorageKey.startsWith('doompile:v2:https://preview.invalid:agents:')) &&
     typeof NativeModules.DPAudioRecorder?.resetReviewRecordings === 'function';
   const reviewOrigin = 'http://127.0.0.1:4217';
   const dark = useColorScheme() === 'dark';
@@ -198,7 +200,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
             await storage.setItem(draftPrefix(reviewStorageKey) + 'text', '');
             await storage.setItem(draftPrefix(reviewStorageKey) + 'photos', '');
             await storage.setItem(reviewStorageKey, JSON.stringify({ version: 2, notes: [], pending: [] }));
-          } else if (filePreview) {
+          } else if (loopbackPreview) {
             const response = await fetch(reviewOrigin + '/session', { credentials: 'omit', cache: 'no-store' });
             const preview: unknown = await response.json();
             if (!validSession(preview)) throw new Error('preview');
@@ -259,7 +261,7 @@ export default function Application({ apiOrigin, reviewMode = false, reviewReset
   const activeSession = useRef(session);
   activeSession.current = session;
   // Resolve local session/reset state before mounting either screen's Images.
-  const content = !ready ? null : (reviewMode || session) ? <Notes apiOrigin={filePreview ? reviewOrigin : apiOrigin} session={session} reviewMode={reviewMode} reviewStorageKey={reviewStorageKey} onUnauthorized={() => {
+  const content = !ready ? null : (reviewMode || session) ? <Notes apiOrigin={loopbackPreview ? reviewOrigin : apiOrigin} session={session} reviewMode={reviewMode} reviewStorageKey={reviewStorageKey} onUnauthorized={() => {
     if (activeSession.current?.token !== session?.token) return;
     setSession(null);
     if (reviewMode) return;

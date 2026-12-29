@@ -5493,6 +5493,39 @@ final class PreviewTests: XCTestCase {
     }
 #endif
 
+    /// Exercise the connected rail and native mention picker with a disposable
+    /// account on the simulator host. No provider traffic leaves this test.
+    func testAgentConnectionPreview() {
+        executionTimeAllowance = 180
+        resetWorkspaceAfterTest = true
+        app.launchEnvironment["DOOMPILE_REVIEW_STORAGE_KEY"] =
+            "doompile:v2:https://preview.invalid:agents:" + UUID().uuidString.lowercased()
+        launch(dark: true, awaitDailyEditor: false)
+#if os(macOS)
+        require(control("agent-quota"), "remaining subscription allowance")
+#endif
+        capture("preview-agents-entry-dark")
+        tapControl("open-agents")
+        require(control("agent-setup"), "the active permission set")
+        let message = control("agent-message")
+        require(message, "a composer alongside recent chats")
+        capture("preview-agents-connected-dark")
+        tapControl("agent-account")
+        require(control("agent-provider-settings"), "the provider selector")
+        capture("preview-agents-subscriptions-dark")
+        tapControl("agent-account")
+        tapControl("agent-plus")
+        tapControl("agent-attach")
+        let note = "00000000-0000-4000-8000-000000000311"
+        require(control("agent-mention-" + note), "an owned note in the picker")
+        capture("preview-agents-mentions-dark")
+        tapControl("agent-mention-" + note)
+        require(control("agent-attachment-" + note), "a removable note in the draft")
+        capture("preview-agents-attachment-dark")
+        tapControl("agent-attachment-" + note)
+        tapControl("agent-close")
+    }
+
     /// Real document selection and the agent rail. This review account is
     /// offline, so no complaint or note content can leave the simulator.
     func testAgentPreview() {
